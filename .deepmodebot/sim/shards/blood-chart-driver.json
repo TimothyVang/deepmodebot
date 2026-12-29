@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The compatibility driver duplicates statechart argument and folder checks",
+    "domain": "runtime",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/statechart.ts",
+      "native/blood/chart_check.blood",
+      "native/blood/chart_cli.blood",
+      "native/blood/chart_publish.blood",
+      "native/blood/statechart.test.mjs"
+    ],
+    "fixed": [
+      "driver"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "blood",
+    "predicted": [
+      "driver"
+    ],
+    "proposal_sha256": "b45feade2f486f872fb2bb2e8619cdec925848ab7038ed6ca74d708f14544680",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Use Blood for driver argument parsing and preflight"
+  },
+  "name": "The compatibility driver duplicates statechart argument and folder checks",
+  "opened_round": 1,
+  "problem_id": "P-a4fd5782",
+  "proposal_id": "blood-chart-driver",
+  "schema_version": 1
+}

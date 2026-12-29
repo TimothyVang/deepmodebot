@@ -1,0 +1,113 @@
+namespace dmb
+
+priv const CI_RECEIPT: str = ".scratch/dmb-ci-full.json"
+
+priv fn ci_invalidate(root: str) needs { std.sys.Fs } fails { UsageError } {
+    if cq_symlink(native_join(root,".scratch")) { fail UsageError { message:"cannot invalidate previous full CI receipt: symlinked scratch directory" } }
+    std.sys.Fs.remove(native_join(root,CI_RECEIPT)) catch {
+        std.sys.IoError { kind:.NotFound, .. } => { return }
+        std.sys.IoError { kind, .. } => { fail UsageError { message:"cannot invalidate previous full CI receipt: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn ci_collect_tokens(part: str, mut tokens: Vec<str>) {
+    let redirect = false
+    for word in std.text.split_whitespace(part) {
+        if redirect { redirect = false; continue }
+        if word.ends_with(">") { redirect = true; continue }
+        if word.contains(">") { continue }
+        let start: u64 = 0
+        let end = word.len()
+        while start < end && ci_trim_quote(word.byte(start)) { start += 1 }
+        while end > start && ci_trim_quote(word.byte(end-1)) { end -= 1 }
+        if end > start { tokens.push(word[start..end].clone()) }
+    }
+}
+
+priv fn ci_tool_tokens(wf: CiWorkflow) -> Vec<str> {
+    let tokens: Vec<str> = [if std.os.target() == .Windows { "cmd" } else { "sh" },"git"]
+    for id in wf.jobs.keys_view() {
+        let job = wf.jobs.get_view(id) ?? { continue }
+        for step in job.steps {
+            for part in step.run.replace(";","\n").replace("&","\n").replace("|","\n").split("\n") {
+                ci_collect_tokens(part,mut tokens)
+            }
+        }
+    }
+    tokens
+}
+
+priv fn ci_trim_quote(b: u8) -> bool { b == 39 || b == 34 || b == 40 || b == 41 }
+
+priv fn ci_receipt_tools(root: str, wf: CiWorkflow) -> str needs { std.sys.Fs,std.sys.Env,CiVolumes,std.Unsafe } fails { UsageError } {
+    let tools = Map.new<str,str>()
+    let exe = studio_executable() ?? { fail UsageError { message:"cannot fingerprint CI executable" } }
+    let identity = ci_file_identity(exe) ?? { fail UsageError { message:"cannot fingerprint CI executable" } }
+    tools.insert(exe,identity)
+    for token in ci_tool_tokens(wf) {
+        let .Some(path) = ci_resolve_tool(root,token) else { continue }
+        if tools.contains(path) { continue }
+        let hash = ci_file_identity(path) ?? { fail UsageError { message:"cannot fingerprint CI tool $path" } }
+        tools.insert(path,hash)
+    }
+    let paths = tools.keys()
+    paths.sort()
+    let values: Vec<str> = []
+    for path in paths { values.push("${sim_debug(path)}: ${sim_debug(tools.get(path) ?? "")}") }
+    "{${std.text.join(values,", ")}}"
+}
+
+priv fn ci_fingerprint(root: str, wf: CiWorkflow) -> str needs { std.sys.Fs,std.sys.Process,std.sys.Env,CiVolumes,std.Unsafe } fails { UsageError } {
+    let source = ci_source_digest(root) ?? { fail UsageError { message:"cannot snapshot CI source inputs (unreadable file or symlink)" } }
+    let data = rules_bytes("full-ci-v3\u{0}$root\u{0}$source\u{0}${ci_workflow_debug(wf)}\u{0}")
+    let identity = ci_build_identity(root)?
+    data.push_u64_le(identity.len())
+    data.push_bytes(identity)
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C",root.clone(),"rev-parse","--is-inside-work-tree"]
+    let result = std.sys.Process.run(cmd) ?? { fail UsageError { message:"cannot inspect Git state: git failed to start" } }
+    if result.status == (.Code { code:0 }) && result.stdout.starts_with("true") {
+        data.push_bytes("git")
+    } else {
+        if std.sys.Fs.exists(native_join(root,".git")) ?? false { fail UsageError { message:"cannot inspect repository Git state" } }
+        data.push_bytes("not-git")
+    }
+    data.push_bytes(ci_receipt_tools(root,wf)?)
+    std.enc.hex_32(std.crypto.sha256(data.view_of()))
+}
+
+priv fn ci_receipt_valid(record: std.json.Value, root: str, fingerprint: str) -> bool {
+    record.is_object() && record.len() == 5 && board_render_score(record,"version") == 1 &&
+        (record.get("success") ?? .Null).as_bool() == .Some(true) &&
+        board_display(record,"mode") == "full" && board_display(record,"root") == root &&
+        !fingerprint.is_empty() && board_display(record,"fingerprint") == fingerprint
+}
+
+priv fn ci_current(root: str, wf: CiWorkflow) -> bool needs { std.sys.Fs,std.sys.Process,std.sys.Env,CiVolumes,std.Unsafe } {
+    let path = native_join(root,CI_RECEIPT)
+    if cq_symlink(native_join(root,".scratch")) || cq_symlink(path) { return false }
+    let text = std.sys.Fs.read_text(path) ?? { return false }
+    let record = std.json.Value.parse(text) ?? { return false }
+    ci_receipt_valid(record,root,ci_fingerprint(root,wf) ?? "")
+}
+
+priv fn ci_record(root: str, wf: CiWorkflow, before: str) needs { std.sys.Fs,std.sys.Process,std.sys.Env,CiVolumes,std.Unsafe } fails { UsageError } {
+    let after = ci_fingerprint(root,wf)?
+    if before != after { fail UsageError { message:"source, HEAD or CI inputs changed during full CI; rerun --full" } }
+    let json = "{\"version\":1,\"root\":${std.json.encode(root)},\"fingerprint\":\"$after\",\"mode\":\"full\",\"success\":true}"
+    let dir = native_join(root,".scratch")
+    if cq_symlink(dir) { fail UsageError { message:"cannot persist full CI receipt: symlinked scratch directory" } }
+    std.sys.Fs.make_dir_all(dir) ?? { fail UsageError { message:"cannot create CI scratch directory" } }
+    std.sys.Fs.write_atomic(native_join(root,CI_RECEIPT),json) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:"cannot persist full CI receipt: ${gate_map_error(kind)}" } }
+    }
+}
+
+test "full CI accepts only a successful receipt for the same root and exact fingerprint" {
+    let value = std.json.Value.parse(r#"{"version":1,"root":"/repo","mode":"full","success":true,"fingerprint":"abc"}"#)?
+    assert ci_receipt_valid(value,"/repo","abc")
+    assert !ci_receipt_valid(value,"/repo","changed")
+    assert !ci_receipt_valid(value,"/other","abc")
+    let partial = std.json.Value.parse(r#"{"version":1,"root":"/repo","mode":"partial","success":true,"fingerprint":"abc"}"#)?
+    assert !ci_receipt_valid(partial,"/repo","abc")
+}

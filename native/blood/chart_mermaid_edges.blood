@@ -1,0 +1,75 @@
+namespace dmb
+
+priv struct ChartMmEdge {
+    source:Vec<str> = [],
+    dest:Vec<str>,
+    start:bool = false,
+    label:Option<str> = .None,
+}
+
+priv fn chart_mm_within(parent:Vec<str>,path:Vec<str>) -> bool {
+    if parent.len() > path.len() { return false }
+    for i in 0..parent.len() { if parent[i] != path[i] { return false } }
+    true
+}
+
+priv fn chart_mm_enters(parent:Vec<str>,e:ChartMmEdge) -> bool {
+    e.dest.len() > parent.len() && chart_mm_within(parent,e.dest) && !chart_mm_within(parent,e.source)
+}
+
+// A parent can replace incoming edges only when they share one source.
+priv fn chart_mm_enter(parent:Vec<str>,edges:Vec<ChartMmEdge>) -> Vec<ChartMmEdge> {
+    let incoming:Vec<ChartMmEdge> = []
+    for e in edges {
+        if !chart_mm_enters(parent,e) { continue }
+        if !incoming.is_empty() && (incoming[0].start != e.start ||
+            std.json.encode(incoming[0].source) != std.json.encode(e.source)) { return edges.clone() }
+        incoming.push(e.clone())
+    }
+    if incoming.is_empty() { return edges.clone() }
+    let rewritten:Vec<ChartMmEdge> = []
+    let inserted = false
+    let single = incoming.len() == 1
+    for e in edges {
+        if !chart_mm_enters(parent,e) { rewritten.push(e.clone()); continue }
+        if inserted { continue }
+        inserted = true
+        rewritten.push(ChartMmEdge {source:e.source.clone(),start:e.start,dest:parent.clone(),
+            label:if single { e.label.clone() } else { .None }})
+        for child in incoming {
+            rewritten.push(ChartMmEdge {source:parent.clone(),start:true,dest:child.dest.clone(),
+                label:if single { .None } else { child.label.clone() }})
+        }
+    }
+    rewritten
+}
+
+priv fn chart_mm_edges(panel:std.json.Value) -> Vec<ChartMmEdge> {
+    let edges:Vec<ChartMmEdge> = []
+    let parents:Vec<Vec<str>> = []
+    let ranks:Vec<ChartRank> = []
+    let seen = Set.new<str>()
+    for state in rules_rows(panel,"states") {
+        let path = cockpit_strings(state,"path")
+        if (state.get("start") ?? .Null).as_bool() ?? false {
+            edges.push(ChartMmEdge {dest:path.clone(),start:true})
+        }
+        for i in 1..path.len() {
+            let prefix = path.slice(0,i)
+            let key = std.json.encode(prefix)
+            if seen.contains(key) { continue }
+            let _ = seen.insert(key)
+            ranks.push(ChartRank {first:i,second:0,pos:parents.len()})
+            parents.push(prefix)
+        }
+    }
+    for step in rules_rows(panel,"steps") {
+        let label = board_display(step,"label")
+        let guard = board_display(step,"when")
+        if !guard.is_empty() { label.push(" [$guard]") }
+        edges.push(ChartMmEdge {source:cockpit_strings(step,"from"),dest:cockpit_strings(step,"to"),label:.Some(label)})
+    }
+    ranks.sort_by(chart_rank_order)
+    for rank in ranks { edges = chart_mm_enter(parents[rank.pos],edges) }
+    edges
+}

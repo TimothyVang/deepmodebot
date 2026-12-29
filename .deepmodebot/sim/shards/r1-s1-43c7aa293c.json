@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Controls rely on the checkout Python evaluation runner despite Blood grading support",
+    "domain": "runtime",
+    "files": [
+      "native/blood/impact_operator.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_plan.blood",
+      "native/blood/control_run.blood"
+    ],
+    "fixed": [
+      "controls"
+    ],
+    "missed": [],
+    "passed": 1285,
+    "policy": "blood",
+    "predicted": [
+      "controls"
+    ],
+    "proposal_sha256": "43c7aa293c26b9a75ba1e6e57eba565f3e2fc2d9287d207670a3d33c3f3c170d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1285,
+    "what": "Plan and execute pinned impact control experiments with native isolated grading and preflight"
+  },
+  "name": "Controls rely on the checkout Python evaluation runner despite Blood grading support",
+  "opened_round": 1,
+  "problem_id": "P-0991e5db",
+  "proposal_id": "r1-s1-43c7aa293c",
+  "schema_version": 1
+}

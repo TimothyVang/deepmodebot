@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Deleting a thread can leave active processes and orphan Git worktrees",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_async.blood",
+      "native/blood/http_routes.blood",
+      "native/blood/http_worktree.blood",
+      "native/blood/mcp_tools.blood",
+      "native/blood/http.test.mjs"
+    ],
+    "fixed": [
+      "thread-delete"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "thread-delete"
+    ],
+    "proposal_sha256": "1b64f19a788a9fa0da9181cbc636f0c74437d4c316fadaa7460909a463cf3370",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Cancel live jobs on thread deletion and clean up clean worktrees registered by this Studio instance"
+  },
+  "name": "Deleting a thread can leave active processes and orphan Git worktrees",
+  "opened_round": 1,
+  "problem_id": "P-f2a175f3",
+  "proposal_id": "r1-s1-1b64f19a78",
+  "schema_version": 1
+}

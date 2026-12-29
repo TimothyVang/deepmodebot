@@ -1,0 +1,50 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-56bf0a2c",
+    "domain": "blood",
+    "files": [
+      "native/blood/fence.blood",
+      "native/blood/guard_config.blood",
+      "native/blood/guard_custom.blood",
+      "native/blood/guard_scan.blood",
+      "native/blood/hook_agy_session.blood",
+      "native/blood/hook_claude.blood",
+      "native/blood/hook_holdout.blood",
+      "native/blood/hook_holdout_paths.blood",
+      "native/blood/hook_scope.blood",
+      "native/blood/hook_shell.blood",
+      "native/blood/hook_tool_paths.blood",
+      "native/blood/ledger_judge.blood",
+      "native/blood/net_guard.blood",
+      "native/blood/net_http.blood",
+      "native/blood/overlap_net.blood",
+      "native/blood/rules_guard_shell.blood",
+      "native/blood/rules_source.blood",
+      "native/blood/rules_watch.blood",
+      "native/blood/slop_lines.blood"
+    ],
+    "fixed": [
+      "guards"
+    ],
+    "missed": [],
+    "passed": 1314,
+    "policy": "preserve",
+    "predicted": [
+      "guards"
+    ],
+    "proposal_sha256": "6b34471d46418fcdefa9176f2ecacc309948dd16ce650e24c770484c4ad343ef",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1314,
+    "what": "Separate parsing, validation and diagnostics for Blood hooks, workspace rules and network policy while preserving enforcement and failures"
+  },
+  "name": "Nested branches in the Blood port combine parsing, decisions and output",
+  "opened_round": 1,
+  "problem_id": "P-56bf0a2c",
+  "proposal_id": "r1-s1-6b34471d46",
+  "schema_version": 1
+}

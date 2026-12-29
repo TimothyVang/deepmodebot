@@ -1,0 +1,100 @@
+namespace invoice
+
+priv linear struct Client {
+    fd:std.os.Fd,
+    start:u64,
+    input:std.bytes.Bytes = std.bytes.Bytes.new(),
+    output:std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent:u64 = 0,
+}
+
+priv fn close_client(move c:Client) needs { std.sys.Net } {
+    let Client {fd,..} = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn finished(mut c:Client,db:u64,host:str) -> bool
+    needs { std.sys.Clock,std.sys.Net,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    if std.sys.Clock.now()-c.start > 15000000000 { return true }
+    if c.output.len() == 0 {
+        if std.sys.Net.recv_upto(c.fd,mut c.input,32768)? == 0 { return true }
+        let reply = request(db,host,c.input.view_of()) ?? .Some(reply_error(500,"Database error"))
+        let .Some(response) = reply else { return false }
+        c.output = wire(response)
+    }
+    let n = std.sys.Net.send_from(c.fd,c.output,c.sent)?
+    c.sent += n
+    n == 0 || c.sent == c.output.len()
+}
+
+priv fn poll_clients(mut clients:Vec<Client>,db:u64,host:str) needs { std.sys.Clock,std.sys.Net,Sqlite,std.Unsafe } {
+    let i:u64 = 0
+    while i < clients.len() {
+        let close = finished(mut clients[i],db,host) catch {
+            std.sys.IoError {kind,..} => kind != .WouldBlock
+        }
+        if !close { i += 1; continue }
+        let c = clients.swap_remove(i) ?? { break }
+        close_client(move c)
+    }
+}
+
+priv fn serve(db:u64,port:u16) -> u8
+    needs { std.sys.Net,std.sys.Clock,std.sys.Stdio,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    let address = std.sys.SocketAddr.parse("127.0.0.1:$port") ?? { return 2 }
+    let listener = std.sys.Net.listen(address,std.sys.ListenOptions {})?
+    defer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Net.set_nonblocking(listener,true)?
+    let host = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    std.sys.Stdio.write_out("invoice-e2e listening http://$host\n")?
+    let clients:Vec<Client> = []
+    defer { clients.drain_with(close_client) }
+    loop {
+        poll_clients(mut clients,db,host)
+        let fd = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError {kind:.WouldBlock,..} => { std.sys.Clock.sleep(std.time.millis(5)); continue }
+            std.sys.IoError {kind,path} => { fail std.sys.IoError {kind,path} }
+        }
+        if clients.len() >= 32 { std.sys.Net.close_quiet(move fd); continue }
+        clients.push(Client {fd:move fd,start:std.sys.Clock.now()})
+    }
+}
+
+priv fn options(args:Vec<str>) -> Option<(str,u16)> {
+    let db = ""
+    let port:u16 = 18991
+    let i:u64 = 0
+    while i < args.len() {
+        let flag = std.text.splitn(args[i],"=",2)
+        i += 1
+        let value = if flag.len() == 2 { flag[1].clone() } else {
+            if i == args.len() { return .None }
+            i += 1
+            args[i-1].clone()
+        }
+        match flag[0] {
+            "--database" => { db = value }
+            "--port" => { port = std.num.parse_u16(value) ?? { return .None } }
+            _ => { return .None }
+        }
+    }
+    if db.is_empty() { return .None }
+    .Some((db,port))
+}
+
+pub fn main() -> u8 needs { std.sys.Env,std.sys.Fs,std.sys.Net,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let .Some((path,port)) = options(args) else {
+        std.sys.Stdio.eprintln("Usage: invoice --database PATH [--port PORT] (default 18991)")
+        return if args.contains("--help") || args.contains("-h") { 0 } else { 2 }
+    }
+    if (try std.path.parent_in(std.path.host_flavor(),path)) is .Ok(dir) {
+        if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+    }
+    provide { Sqlite,std.Unsafe } {
+        let db = open_db(path) catch { DbError {message} => { std.sys.Stdio.eprintln(message); return 1 } }
+        defer { let _ = Sqlite.close(db) }
+        init_exports(db) catch { DbError {message} => { std.sys.Stdio.eprintln(message); return 1 } }
+        serve(db,port)?
+    }
+}

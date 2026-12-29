@@ -1,0 +1,50 @@
+name: Set up Blood
+description: Install the pinned Blood compiler and platform build prerequisites
+inputs:
+  target:
+    description: Deepmodebot build target
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Blood 0.0.24
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        case "$TARGET" in
+          win32-x64)
+            ARCHIVE=blood-0.0.24-windows-x86_64.zip
+            SHA256=4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2 ;;
+          linux-x64)
+            ARCHIVE=blood-0.0.24-linux-x86_64.tar.gz
+            SHA256=e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94 ;;
+          darwin-arm64)
+            ARCHIVE=blood-0.0.24-macos-arm64.tar.gz
+            SHA256=092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7 ;;
+          *) echo "Unsupported Blood target" >&2; exit 1 ;;
+        esac
+        if [ "$RUNNER_OS" = Linux ]; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libsqlite3-dev
+        fi
+        clang --version
+        mkdir -p .scratch/blood-toolchain
+        cd .scratch/blood-toolchain
+        curl --fail --location --retry 3 --proto '=https' -o "$ARCHIVE" \
+          "https://github.com/anomalyco/blood/releases/download/v0.0.24/$ARCHIVE"
+        if [ "$RUNNER_OS" = macOS ]; then
+          printf '%s  %s\n' "$SHA256" "$ARCHIVE" | shasum -a 256 --check -
+        else
+          printf '%s  %s\n' "$SHA256" "$ARCHIVE" | sha256sum --check -
+        fi
+        if [ "$RUNNER_OS" = Windows ]; then
+          lld-link --version
+          unzip -q "$ARCHIVE"
+          cygpath -w "$PWD/bin" >> "$GITHUB_PATH"
+        else
+          tar -xzf "$ARCHIVE"
+          chmod +x blood
+          echo "$PWD" >> "$GITHUB_PATH"
+        fi

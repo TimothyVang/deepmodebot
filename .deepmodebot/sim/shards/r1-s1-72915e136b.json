@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood lacks owner rule approval workflows",
+    "domain": "cli",
+    "files": [
+      "native/blood/rules*.blood",
+      "native/blood/rules.test.mjs",
+      "native/blood/main.blood",
+      "native/blood/gate.blood",
+      "native/blood/slop.blood"
+    ],
+    "fixed": [
+      "rules-ledger"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "parity",
+    "predicted": [
+      "rules-ledger"
+    ],
+    "proposal_sha256": "72915e136bcc46282fc306492f3bde98935c040a685c1fe674301dae2d67832d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Port owner rules ledger, decisions, checks and watch to Blood"
+  },
+  "name": "Blood lacks owner rule approval workflows",
+  "opened_round": 1,
+  "problem_id": "P-65c6477a",
+  "proposal_id": "r1-s1-72915e136b",
+  "schema_version": 1
+}

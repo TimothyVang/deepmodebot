@@ -1,0 +1,341 @@
+namespace dmb
+
+priv struct ChildRequest {
+    harness: str,
+    prompt: str,
+    work_dir: str,
+    model: str = "",
+    system_prompt: str = "",
+    native_session_id: str = "",
+    extra_args: Vec<str> = [],
+    timeout_ms: u64 = 0,
+    stream: bool = false,
+    sse: bool = false,
+    db: u64 = 0,
+    thread: str = "",
+    run_id: str = "",
+}
+
+priv struct ChildResult {
+    harness: str,
+    sse: bool = false,
+    provider: str = "",
+    model: str = "",
+    final_text: str = "",
+    native_session_id: str = "",
+    exit_code: i32 = 0,
+    failure_kind: str = "",
+    events: Vec<StreamEvent> = [],
+    prompt_tokens: i64 = 0,
+    completion_tokens: i64 = 0,
+    total_tokens: i64 = 0,
+    duration_ms: i64 = 0,
+}
+
+priv fn child_args(req: ChildRequest) -> Vec<str> needs { std.sys.Env } fails { DbError } {
+    let args: Vec<str> = match req.harness {
+        "agy" => ["-p","--output-format","stream-json","--dangerously-skip-permissions"]
+        "claude" => ["-p","--output-format","stream-json","--verbose","--permission-mode","acceptEdits"]
+        "codex" => ["exec","--json","--sandbox","workspace-write"]
+        "omp" => ["-p","--mode","json","--no-title"]
+        _ => { fail DbError { message: "unsupported CLI harness \"${req.harness}\"" } }
+    }
+    if !req.native_session_id.is_empty() && (req.harness == "agy" || req.harness == "claude") {
+        args.push(if req.harness == "agy" { "--conversation" } else { "--resume" })
+        args.push(req.native_session_id.clone())
+    }
+    if !req.model.is_empty() {
+        args.push("--model")
+        args.push(req.model.clone())
+    }
+    let effort = ""
+    let tag = "--dmb-routed-effort="
+    for arg in req.extra_args {
+        if arg.starts_with(tag) {
+            effort = arg[tag.len()..arg.len()].clone()
+            break
+        }
+    }
+    for arg in reasoning_args(req.harness,req.extra_args,effort) { args.push(arg.clone()) }
+    if req.harness == "codex" { args.push("-") }
+    args
+}
+
+priv fn child_scrub(key: str, subscription: bool) -> bool {
+    match std.text.ascii_lower_str(key) {
+        "dmb_studio_token" | "dmb_webhook_secret" | "github_token" | "gh_token" => true
+        "anthropic_api_key" | "anthropic_auth_token" | "openai_api_key" | "codex_api_key" |
+        "gemini_api_key" | "google_api_key" | "claude_code_use_bedrock" | "claude_code_use_vertex" |
+        "claude_code_use_foundry" => subscription
+        _ => false
+    }
+}
+
+priv fn child_ca() -> str needs { std.sys.Env, std.sys.Fs } {
+    for key in ["DMB_CA_BUNDLE","SSL_CERT_FILE","NODE_EXTRA_CA_CERTS",""] {
+        let path = if key.is_empty() { native_join(home_dir(),".omp/certs/dod-pke-ca-chain.pem") } else { std.sys.Env.var(key) ?? "" }
+        if path.trim().is_empty() { continue }
+        let info = std.sys.Fs.stat(path) ?? { continue }
+        if info.kind == .File { return path }
+    }
+    ""
+}
+
+@derive(std.Json)
+priv struct ChildConfig {
+    use_subscription: bool = true,
+    ca_bundle: str = "",
+    extra_env: std.json.Value = .Null,
+}
+
+priv fn child_key(key: str) -> str {
+    if std.os.target() == .Windows { std.text.ascii_lower_str(key) } else { key.clone() }
+}
+
+// Only global runtime settings may override the inherited environment.
+priv fn child_env() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let raw = std.sys.Fs.read_text(native_join(deepmodebot_home(),"runtime.json")) ?? "{}"
+    let config = std.json.decode<ChildConfig>(raw) ?? ChildConfig {}
+    let ca = if config.ca_bundle.is_empty() { child_ca() } else { config.ca_bundle.clone() }
+    let vars: Vec<str> = []
+    let replaced = Set.new<str>()
+    if config.extra_env is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys[i]
+            if key.is_empty() || key.contains("=") || child_scrub(key,config.use_subscription) { continue }
+            if values[i].as_str() is .Some(value) {
+                vars.push("$key=$value")
+                let _ = replaced.insert(child_key(key))
+            }
+        }
+    }
+    if !ca.is_empty() {
+        for key in ["SSL_CERT_FILE","NODE_EXTRA_CA_CERTS"] {
+            if replaced.insert(child_key(key)) { vars.push("$key=$ca") }
+        }
+    }
+    for entry in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(entry.key.view_of()) ?? { continue }
+        if child_scrub(key,config.use_subscription) || replaced.contains(child_key(key)) { continue }
+        let value = std.text.from_utf8_slice(entry.value.view_of()) ?? { continue }
+        vars.push("$key=$value")
+    }
+    vars
+}
+
+priv fn child_line(mut result: ChildResult, raw: str, stream: bool) needs { std.sys.Clock, std.sys.Stdio } {
+    let line = raw.trim()
+    if line.is_empty() { return }
+    for ev in parse_stream_line(result.harness,line) {
+        if result.sse { http_event("updates",http_update_data(ev)) }
+        else if stream { show_update(ev) }
+        if !ev.session_id.is_empty() { result.native_session_id = ev.session_id.clone() }
+        if ev.tokens_in > 0 { result.prompt_tokens += ev.tokens_in }
+        if ev.tokens_out > 0 { result.completion_tokens += ev.tokens_out }
+        result.events.push(ev.clone())
+    }
+}
+
+// A pipe read can split a JSON record or even a single UTF-8 scalar.
+priv fn child_chunk(mut result: ChildResult, mut pending: std.bytes.Bytes, data: [u8], stream: bool) needs { std.sys.Clock, std.sys.Stdio } {
+    let start: u64 = 0
+    for i in 0..data.len() {
+        if data[i] == 10 {
+            pending.push_bytes(data[start..i])
+            child_line(mut result,std.text.from_utf8_lossy(pending.view_of()),stream)
+            pending.clear()
+            start = i + 1
+        }
+    }
+    pending.push_bytes(data[start..data.len()])
+}
+
+priv fn child_finish(mut result: ChildResult, stderr: str) {
+    let parts: Vec<str> = []
+    for ev in result.events {
+        if ev.kind == "text" && !ev.text.is_empty() { parts.push(ev.text.clone()) }
+    }
+    result.total_tokens = result.prompt_tokens + result.completion_tokens
+    result.final_text = std.text.join(parts,"\n").trim()
+    if result.final_text.is_empty() { result.final_text = stderr.trim() }
+    if result.exit_code != 0 && result.failure_kind.is_empty() {
+        result.failure_kind = classify_failure("$stderr\n${result.final_text}")
+    }
+}
+
+priv fn child_poll_output(mut child:std.sys.IoChild,mut chunk:std.bytes.Bytes,mut pending:std.bytes.Bytes,mut result:ChildResult,req:ChildRequest,wait:u64) -> bool needs { std.sys.Stdio,std.sys.Clock } fails { std.sys.IoError } {
+    chunk.clear()
+    // The stdout reader drains stderr into a sibling buffer. Poll it even on timeout.
+    let read = try std.sys.IoChild.read_stdout_within(mut child,mut chunk,wait)
+    match read {
+        .Ok(0) => {
+            child_line(mut result,std.text.from_utf8_lossy(pending.view_of()),req.stream)
+            return true
+        }
+        .Ok(_) => child_chunk(mut result,mut pending,chunk.view_of(),req.stream)
+        .Err(err) => { if err.kind != .TimedOut { fail err.clone() } }
+    }
+    false
+}
+
+priv fn child_poll_budget(req:ChildRequest,watches:Vec<std.sys.SignalWatcher>,deadline:u64,mut next_check:u64) -> u64 needs { std.sys.Clock,std.sys.Signals,std.sys.Stdio,Sqlite,std.Unsafe } fails { std.sys.IoError,DbError } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail std.sys.IoError { kind: .TimedOut, path: req.harness.clone() } }
+    if now >= next_check {
+        run_interrupted(watches,req.run_id)?
+        if req.db != 0 && !active_runs(req.db,req.thread)?.contains(req.run_id) {
+            fail DbError { message: "run cancelled" }
+        }
+        next_check = now + 200000000
+    }
+    if deadline < next_check { deadline - now } else { next_check - now }
+}
+
+priv fn child_poll_errors(mut child:std.sys.IoChild,mut chunk:std.bytes.Bytes,mut errors:std.bytes.Bytes,wait:u64) -> bool fails { std.sys.IoError } {
+    chunk.clear()
+    let n = std.sys.IoChild.read_stderr_within(mut child,mut chunk,wait) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => { return false }
+        _ => ?
+    }
+    if n == 0 { return true }
+    let left = 1048576 - errors.len()
+    errors.push_bytes(chunk.view_of()[0..if n < left { n } else { left }])
+    false
+}
+
+priv fn child_pump(mut child: std.sys.IoChild, req: ChildRequest, prompt: str, deadline: u64, mut result: ChildResult, mut errors: std.bytes.Bytes, watches: Vec<std.sys.SignalWatcher>) needs { std.sys.Signals,std.sys.Process, std.sys.Clock, std.sys.Stdio, Sqlite, std.Unsafe } fails { std.sys.IoError, DbError } {
+    // A harness may reject its arguments and close stdin before consuming the prompt.
+    if (try std.sys.IoChild.write_all(mut child,std.bytes.of_str(prompt))) is .Err(err) {
+        if err.kind != .BrokenPipe { fail err.clone() }
+    }
+    std.sys.IoChild.close_stdin(mut child)
+    let pending = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let next_check: u64 = 0
+    let stdout_done = false
+    let stderr_done = false
+    loop {
+        let wait = child_poll_budget(req,watches,deadline,mut next_check)?
+        if stdout_done && stderr_done {
+            if std.sys.IoChild.wait_within(mut child,wait)? is .Some(_) { return }
+            continue
+        }
+        if !stdout_done {
+            stdout_done = child_poll_output(mut child,mut chunk,mut pending,mut result,req,wait)?
+        }
+        if !stderr_done {
+            stderr_done = child_poll_errors(mut child,mut chunk,mut errors,if stdout_done { wait } else { 0 })?
+        }
+    }
+}
+
+priv fn child_execute(cmd: std.sys.Command, req: ChildRequest, prompt: str, deadline: u64, mut result: ChildResult, mut errors: std.bytes.Bytes, watches: Vec<std.sys.SignalWatcher>) needs { std.sys.Signals,std.sys.Process, std.sys.Clock, std.sys.Stdio, Sqlite, std.Unsafe } fails { std.sys.IoError, DbError } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd,options)?
+    child_pump(mut child,req,prompt,deadline,mut result,mut errors,watches) catch {
+        DbError { message } => {
+            std.sys.IoChild.abort(move child)
+            fail DbError { message }
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.IoChild.abort(move child)
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    result.exit_code = match std.sys.IoChild.close_exit(move child)? {
+        .Code { code } => code.to_i32()
+        _ => 1
+    }
+}
+
+priv fn run_child(req: ChildRequest) -> ChildResult needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, Sqlite, std.Unsafe } fails { DbError } {
+    provide { std.sys.Signals.Live } {
+        let watches: Vec<std.sys.SignalWatcher> = []
+        defer { watches.drain_with(studio_signal_close) }
+        run_watched_child(req,watches)?
+    }
+}
+
+priv fn run_watched_child(req: ChildRequest, watches: Vec<std.sys.SignalWatcher>) -> ChildResult needs { std.sys.Signals,std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, Sqlite, std.Unsafe } fails { DbError } {
+    let args = child_args(req)?
+    let path = harness_path(req.harness)
+    if path.is_empty() { fail DbError { message: "start ${req.harness}: executable not found" } }
+    let cmd = std.sys.command(path)
+    cmd.args = args
+    cmd.cwd = req.work_dir.clone()
+    cmd.env = .Some(child_env())
+    let ms = if req.timeout_ms == 0 || req.timeout_ms > 1200000 { 1200000 } else { req.timeout_ms }
+    cmd.timeout_ns = ms * 1000000
+    let prompt = if req.system_prompt.is_empty() { req.prompt.clone() } else { "${req.system_prompt}\n\n${req.prompt}" }
+    let start = std.sys.Clock.now()
+    let result = ChildResult { harness: req.harness.clone(), model: req.model.clone(), sse: req.sse }
+    let errors = std.bytes.Bytes.new()
+    child_execute(cmd,req,prompt,start + cmd.timeout_ns,mut result,mut errors,watches) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => {
+            result.exit_code = 124
+            result.failure_kind = "timeout"
+        }
+        std.sys.IoError { .. } => { fail DbError { message: "start ${req.harness}: child process I/O failed" } }
+        _ => ?
+    }
+    result.duration_ms = ((std.sys.Clock.now() - start) / 1000000).to_i64()
+    child_finish(mut result,std.text.from_utf8_lossy(errors.view_of()))
+    result
+}
+
+test "harness credentials are scrubbed case insensitively" {
+    assert child_scrub("dmb_STUDIO_token",false) && child_scrub("Gh_Token",false)
+    assert child_scrub("OPENAI_API_KEY",true) && !child_scrub("openai_api_key",false)
+    assert !child_scrub("PATH",true)
+}
+
+test "CLI harness arguments separate input and route effort to the selected harness" {
+    provide { std.sys.Env.Test } {
+        let req = ChildRequest { harness: "codex", work_dir: ".", prompt: "never in argv", model: "model",
+            native_session_id: "thread", extra_args: ["--dmb-routed-effort=high"] }
+        assert std.text.join(child_args(req)?," ") == "exec --json --sandbox workspace-write --model model -c model_reasoning_effort=\"high\" -"
+        req.harness = "claude"
+        assert std.text.join(child_args(req)?," ") == "-p --output-format stream-json --verbose --permission-mode acceptEdits --resume thread --model model --effort high"
+        std.sys.Env.Test.set("CLAUDE_CODE_EFFORT_LEVEL","medium")
+        assert !child_args(req)?.contains("--effort")
+        req.harness = "agy"
+        assert std.text.join(child_args(req)?," ") == "-p --output-format stream-json --dangerously-skip-permissions --conversation thread --model model"
+        req.harness = "omp"
+        req.extra_args.push("--thinking=low")
+        assert std.text.join(child_args(req)?," ") == "-p --mode json --no-title --model model --thinking=low"
+    }
+}
+
+test "only global config controls per-process environment overrides" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/home")
+        std.sys.Env.Test.set("DMB_STUDIO_TOKEN","placeholder")
+        std.sys.Env.Test.set("GEMINI_API_KEY","placeholder")
+        std.sys.Env.Test.set("SSL_CERT_FILE","previous")
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.write_text("/home/runtime.json",r#"{"extra_env":{"EXAMPLE":"yes","GH_TOKEN":"placeholder"},"ca_bundle":"new"}"#)?
+        let vars = child_env()
+        assert vars.contains("EXAMPLE=yes") && vars.contains("SSL_CERT_FILE=new") && !vars.contains("SSL_CERT_FILE=previous")
+        assert vars.contains("NODE_EXTRA_CA_CERTS=new")
+        assert !vars.contains("GH_TOKEN=placeholder") && !vars.contains("DMB_STUDIO_TOKEN=placeholder")
+        assert !vars.contains("GEMINI_API_KEY=placeholder")
+    }
+}
+
+
+
+test "live child preserves split UTF-8 records and a final line without newline" {
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        let result = ChildResult { harness: "codex" }
+        let pending = std.bytes.Bytes.new()
+        let bytes = std.bytes.of_str("café\r\nsecond\nlast")
+        child_chunk(mut result,mut pending,bytes[0..4],false)
+        assert result.events.is_empty()
+        child_chunk(mut result,mut pending,bytes[4..bytes.len()],false)
+        assert result.events.len() == 2
+        child_line(mut result,std.text.from_utf8_lossy(pending.view_of()),false)
+        child_finish(mut result,"")
+        assert result.final_text == "café\nsecond\nlast"
+    }
+}
+

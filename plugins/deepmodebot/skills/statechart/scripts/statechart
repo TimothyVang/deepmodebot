@@ -1,4 +1,26 @@
 #!/bin/sh
+# Only executable view modules need a script host.
+view=none
+for arg do
+  if [ "$view" = next ]; then
+    case $arg in *.json) view=json ;; *) view=script; break ;; esac
+  else
+    case $arg in
+      --) break ;;
+      --view) view=next ;;
+      --view=*.json) view=json ;;
+      --view=*) view=script; break ;;
+    esac
+  fi
+done
+if [ "$view" != script ]; then
+  if [ -n "$DMB_BIN" ]; then
+    exec "$DMB_BIN" statechart "$@"
+  fi
+  if [ "$(dmb --runtime 2>/dev/null)" = deepmodebot-runtime:blood ]; then
+    exec dmb statechart "$@"
+  fi
+fi
 self=$0
 while [ -L "$self" ]; do
   link=$(readlink "$self")
@@ -17,7 +39,7 @@ version() {
 }
 node=$(version node)
 if [ "$node" -ge 23006000 ] || { [ "$node" -ge 22018000 ] && [ "$node" -lt 23000000 ]; }; then
-  exec node --disable-warning=ExperimentalWarning "$entry" "$@"
+  exec node --disable-warning=ExperimentalWarning "${entry%.ts}.mjs" "$@"
 fi
 if [ "$(version bun)" -ge 1001005 ]; then
   exec bun "$entry" "$@"

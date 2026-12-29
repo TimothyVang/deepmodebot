@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood cannot refresh a board after the worktree changes",
+    "domain": "cli",
+    "files": [
+      "native/blood/board_plan.blood",
+      "native/blood/board_recheck.blood",
+      "native/blood/board_schedule.blood",
+      "native/blood/board_verify.blood",
+      "native/blood/board_evidence.blood",
+      "native/blood/board_status.blood",
+      "native/blood/main.blood",
+      "native/blood/reverify.test.mjs"
+    ],
+    "fixed": [
+      "spec-reverify"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "parity",
+    "predicted": [
+      "spec-reverify"
+    ],
+    "proposal_sha256": "0022e8a52cf0b5ade689734b7313119a70192544d6f81e8bec2e051cc97a901b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Port bulk verification, stale receipt recovery and command deduplication"
+  },
+  "name": "Blood cannot refresh a board after the worktree changes",
+  "opened_round": 1,
+  "problem_id": "P-0bb3bb28",
+  "proposal_id": "r1-s1-0022e8a52c",
+  "schema_version": 1
+}

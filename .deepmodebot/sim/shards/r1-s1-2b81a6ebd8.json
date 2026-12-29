@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Test references and cold start recipes still require retired scripts.",
+    "domain": "runtime",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/inner-loop.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "Exercise all ported evaluation commands without an interpreter",
+    "predicted": [],
+    "proposal_sha256": "2b81a6ebd8eb4bb172fbf497e5a1d0c77925d051b391a7e8f2f395c5747e6412",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Run native Blood evaluation suites, probes and workflow verification directly."
+  },
+  "name": "Test references and cold start recipes still require retired scripts.",
+  "opened_round": 1,
+  "problem_id": "P-a83a9369",
+  "proposal_id": "r1-s1-2b81a6ebd8",
+  "schema_version": 1
+}

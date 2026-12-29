@@ -1,0 +1,131 @@
+namespace dmb
+
+priv struct E2eOptions {
+    source: Option<str> = .None,
+    output: Option<str> = .None,
+    browser: str = "agent-browser",
+    skills: Option<str> = .None,
+    votes: Option<str> = .None,
+    seconds: u64 = 300,
+    command_seconds: u64 = 30,
+    max_frames: u64 = 12,
+}
+
+priv fn e2e_options(cmd: str,args: Vec<str>) -> E2eOptions fails { DbError } {
+    let opts = E2eOptions {}
+    let flags: Vec<str> = match cmd {
+        "design" => ["--bundle","--out","--json"]
+        "review" => ["--output","--votes-dir","--model","--minutes","--max-cost","--json"]
+        _ => ["--output","--browser","--browser-skills-dir","--seconds","--command-seconds","--max-frames"]
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let key = args[i]
+        i += 1
+        if !flags.contains(key) {
+            if cmd != "design" && !key.starts_with("--") && opts.source is .None {
+                opts.source = .Some(key.clone())
+                continue
+            }
+            fail DbError { message:"e2e $cmd: unknown arg ${sim_debug(key)}" }
+        }
+        if key == "--json" { continue }
+        let value = args.get(i) ?? { fail DbError { message:"missing value for $key" } }
+        i += 1
+        match key {
+            "--bundle" => opts.source = .Some(value.clone())
+            "--output" | "--out" => opts.output = .Some(value.clone())
+            "--browser" => opts.browser = value.clone()
+            "--browser-skills-dir" => opts.skills = .Some(value.clone())
+            "--votes-dir" => opts.votes = .Some(value.clone())
+            "--seconds" | "--command-seconds" | "--max-frames" => {
+                let n = std.num.parse_u64(value) ?? { fail DbError { message:"invalid $key" } }
+                if key == "--seconds" { opts.seconds = n }
+                else if key == "--command-seconds" { opts.command_seconds = n }
+                else { opts.max_frames = n }
+            }
+            _ => ()
+        }
+    }
+    if opts.source is .None || opts.output is .None {
+        let message = match cmd {
+            "design" => "e2e design requires --bundle and --out"
+            "review" => "e2e review requires <bundle> and --output <dir>"
+            _ => "e2e record/replay requires <source> and --output <dir>"
+        }
+        fail DbError { message }
+    }
+    opts
+}
+
+priv fn e2e_evidence(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    let sub = args.get(0) ?? { std.sys.Stdio.eprintln("usage: e2e evidence <verify|validate-scenario> <PATH> [--require-success]"); return 2 }
+    if sub == "validate-scenario" {
+        let path = args.get(1) ?? { std.sys.Stdio.eprintln("e2e evidence validate-scenario requires a JSON path"); return 2 }
+        let v = e2e_read(path) catch {
+            DbError { message } => { std.sys.Stdio.eprintln("scenario invalid: $message"); return 1 }
+        }
+        e2e_validate(v) catch {
+            DbError { message } => { std.sys.Stdio.eprintln("scenario invalid: $message"); return 1 }
+        }
+        std.sys.Stdio.write_out("{\"ok\": true}\n")?
+        return 0
+    }
+    if sub != "verify" { std.sys.Stdio.eprintln("e2e evidence: unknown subcommand ${sim_debug(sub)}"); return 2 }
+    let path = for i in 1..args.len() {
+        if !args[i].starts_with("--") { break args[i].clone() }
+    } else { std.sys.Stdio.eprintln("e2e evidence verify requires a bundle path"); return 2 }
+    let (manifest,digest) = e2e_load(path,args.contains("--require-success")) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("evidence verify failed: $message"); return 1 }
+    }
+    let result = cockpit_object([("bundle_sha256",cockpit_str(digest)),("ok",std.json.Value.parse("true") ?? .Null),("state",manifest.get("state") ?? .Null)])
+    std.sys.Stdio.write_out("${pretty_json(ordered_json(result))}\n")?
+    0
+}
+
+priv fn e2e_cli(args: Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.sys.Stdio,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    let help = "e2e <design|evidence|record|replay|rehearsal|review>"
+    let cmd = args.get(0) ?? { std.sys.Stdio.eprintln("usage: $help ..."); return 2 }
+    let rest = args.slice(1,args.len())
+    match cmd {
+        "-h" | "--help" | "help" => { std.sys.Stdio.write_out("$help\n")?; return 0 }
+        "evidence" => { return e2e_evidence(rest)? }
+        "rehearsal" => { return e2e_rehearsal_cli(rest)? }
+        "design" | "review" | "record" | "replay" => ()
+        _ => { std.sys.Stdio.eprintln("e2e: unknown subcommand ${sim_debug(cmd)}"); return 2 }
+    }
+    let opts = e2e_options(if cmd == "replay" { "record" } else { cmd },rest) catch {
+        DbError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+    }
+    let source = opts.source ?? ""
+    let out = opts.output ?? ""
+    if cmd == "design" {
+        let report = e2e_design(source,out) catch {
+            DbError { message } => { std.sys.Stdio.eprintln("design export failed: $message"); return 2 }
+        }
+        let result = cockpit_object([("output",cockpit_str(out)),("source_bundle_sha256",report.get("source_bundle_sha256") ?? .Null),("kind",report.get("kind") ?? .Null)])
+        std.sys.Stdio.write_out("${ordered_json(result)}\n")?
+        return 0
+    }
+    if cmd == "review" {
+        let report = e2e_review(source,out,opts.votes) catch {
+            DbError { message } => { std.sys.Stdio.eprintln("visual review: $message"); return 2 }
+        }
+        let result = cockpit_object([("state",report.get("state") ?? .Null),("accepted",report.get("accepted") ?? .Null),("report",cockpit_str(native_join(out,"review.json")))])
+        std.sys.Stdio.write_out("${ordered_json(result)}\n")?
+        return if mcp_bool(report,"accepted") { 0 } else { 2 }
+    }
+    let reason = e2e_record(opts,cmd == "replay") catch { DbError { message } => message.clone() }
+    std.sys.Stdio.eprintln(reason)
+    1
+}
+
+test "e2e capture flags support replay source and preserve explicit caps" {
+    let opts = e2e_options("record",["--browser","local","--seconds","37","source","--output","out","--command-seconds","2","--max-frames","19"])?
+    assert opts.seconds == 37 && opts.command_seconds == 2 && opts.max_frames == 19
+    assert (opts.source ?? "") == "source" && opts.browser == "local"
+    assert (try e2e_options("record",["--seconds","-1"])) is .Err(_)
+    assert (try e2e_options("design",["source","--out","dir"])) is .Err(_)
+}
+

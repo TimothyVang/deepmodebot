@@ -1,0 +1,177 @@
+namespace dmb
+
+priv struct InstallTree {
+    files: Set<str> = Set.new<str>(),
+    dirs: Vec<str> = [],
+}
+
+priv fn install_ignored(name: str) -> bool {
+    ci_in(["__pycache__",".pytest_cache","node_modules","bun.lock"],name) ||
+        name.ends_with(".pyc") || name.contains(".bak") ||
+        (name.ends_with(".py") && (name.starts_with("test_") || name.ends_with("_test.py")))
+}
+
+// Check parents too, including cache paths beneath a linked client directory.
+priv fn install_plain(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    let base = std.sys.Fs.resolve(".") ?? { return false }
+    let walk = std.path.resolve_start_in(std.path.host_flavor(),base,path)
+    loop {
+        let .Some(part) = std.path.resolve_next(mut walk) else { break }
+        let info = std.sys.Fs.lstat(part) catch {
+            std.sys.IoError { kind:.NotFound,.. } => { continue }
+            std.sys.IoError { .. } => { return false }
+        }
+        if info.kind == .Symlink { return false }
+    }
+    true
+}
+
+priv fn install_listing(root: str,all: bool) -> InstallTree needs { std.sys.Fs } fails { UsageError } {
+    let tree = InstallTree {}
+    let stack: Vec<str> = [""]
+    while !stack.is_empty() {
+        let dir = stack.pop() ?? { break }
+        let path = native_join(root,dir)
+        let entries = std.sys.Fs.list(path) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+        }
+        for entry in entries {
+            let name = entry.name
+            if name == "node_modules" || (!all && install_ignored(name)) || entry.kind == .Symlink { continue }
+            if name == "." || name == ".." || name.contains("\\") || name.contains(":") || name.contains("/") {
+                fail UsageError { message:"invalid plugin filename: $name" }
+            }
+            let rel = if dir.is_empty() { name.clone() } else { "$dir/$name" }
+            if entry.kind == .Dir { tree.dirs.push(rel.clone()); stack.push(rel) }
+            else if entry.kind == .File { tree.files.insert(rel) }
+        }
+    }
+    tree
+}
+
+priv fn install_chunk(fd: std.os.Fd,mut chunk: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    chunk.clear()
+    while chunk.len() < 65536 {
+        let count = std.sys.Fs.read_some_max(fd,mut chunk,65536-chunk.len()) ?? { return false }
+        if count == 0 { break }
+    }
+    true
+}
+
+priv fn install_equal(src: str,dst: str) -> bool needs { std.sys.Fs } {
+    let a = std.sys.Fs.lstat(src) ?? { return false }
+    let b = std.sys.Fs.lstat(dst) ?? { return false }
+    if a.kind != .File || b.kind != .File || a.len != b.len { return false }
+    if a.len == 0 { return true }
+    let left = std.sys.Fs.open(src,.Read) ?? { return false }
+    defer { std.sys.Fs.close(left) ?? () }
+    let right = std.sys.Fs.open(dst,.Read) ?? { return false }
+    defer { std.sys.Fs.close(right) ?? () }
+    let x = std.bytes.Bytes.new()
+    let y = std.bytes.Bytes.new()
+    loop {
+        if !install_chunk(left,mut x) || !install_chunk(right,mut y) || x.view_of() != y.view_of() { return false }
+        if x.len() < 65536 { return true }
+    }
+}
+
+priv fn install_tree_diffs(src: str,dst: str,limit: u64) -> Vec<str> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(dst) ?? false) { return ["<not installed>"] }
+    let left = install_listing(src,false) catch { UsageError { message } => { return [message] } }
+    let right = install_listing(dst,false) catch { UsageError { message } => { return [message] } }
+    let keys: Vec<str> = []
+    for key in left.files.items_view() { keys.push(key.clone()) }
+    for key in right.files.items_view() { if !left.files.contains(key) { keys.push(key.clone()) } }
+    keys.sort()
+    let diffs: Vec<str> = []
+    for key in keys {
+        if !left.files.contains(key) || !right.files.contains(key) || !install_equal(native_join(src,key),native_join(dst,key)) {
+            diffs.push(key.clone())
+        }
+        if diffs.len() >= limit { break }
+    }
+    diffs
+}
+
+priv fn install_mirror(src: str,dst: str) needs { std.sys.Fs } fails { UsageError } {
+    if !install_plain(dst) || (inside(src,dst) ?? true) || (inside(dst,src) ?? true) {
+        fail UsageError { message:"refusing linked or overlapping plugin cache: $dst" }
+    }
+    let keep = install_listing(src,false)?
+    try {
+        std.sys.Fs.make_dir_all(dst)?
+        for rel in keep.files.items_view() {
+            let target = agents_safe_target(dst,rel)?
+            let source = native_join(src,rel)
+            let parent = std.path.parent_in(std.path.host_flavor(),target) ?? { fail UsageError { message:"missing mirror directory" } }
+            std.sys.Fs.make_dir_all(parent)?
+            // Replace the directory entry instead of modifying potential hard-link peers.
+            let staged = native_join(parent,".dmb-mirror-${std.enc.hex_32(std.crypto.sha256(rel))}")
+            let _ = std.sys.Fs.copy_file_with(source,staged,std.sys.CopyOptions { overwrite:.FailIfExists })?
+            errdefer { std.sys.Fs.remove(staged) ?? () }
+            std.sys.Fs.rename(staged,target)?
+        }
+        let before = install_listing(dst,true)?
+        for rel in before.files.items_view() {
+            if !keep.files.contains(rel) { std.sys.Fs.remove(agents_safe_target(dst,rel)?)? }
+        }
+        while !before.dirs.is_empty() {
+            let rel = before.dirs.pop() ?? { break }
+            let path = agents_safe_target(dst,rel)?
+            if std.sys.Fs.list(path)?.is_empty() { std.sys.Fs.remove_tree(path)? }
+        }
+    } catch {
+        std.sys.IoError { kind,path } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+        _ => ?
+    }
+}
+
+test "installer compares binary files, prunes stale entries and retains dependencies" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/sub")?
+        std.sys.Fs.make_dir_all("/dst/sub")?
+        std.sys.Fs.make_dir_all("/dst/node_modules/pkg")?
+        std.sys.Fs.make_dir_all("/dst/obsolete/nested")?
+        std.sys.Fs.write("/src/sub/a",[0,255,1])?
+        std.sys.Fs.write("/dst/sub/a",[0,255,2])?
+        std.sys.write_text("/src/test_sample.py","skip")?
+        std.sys.write_text("/dst/bun.lock","stale")?
+        std.sys.write_text("/dst/node_modules/pkg/tool","keep")?
+        std.sys.write_text("/dst/obsolete/nested/file","remove")?
+        assert install_tree_diffs("/src","/missing",1) == ["<not installed>"]
+        assert install_tree_diffs("/src","/dst",5) == ["obsolete/nested/file","sub/a"]
+        install_mirror("/src","/dst")?
+        assert install_tree_diffs("/src","/dst",5).is_empty()
+        assert !std.sys.Fs.exists("/dst/bun.lock")?
+        assert !std.sys.Fs.exists("/dst/obsolete")?
+        assert !std.sys.Fs.exists("/dst/test_sample.py")?
+        assert std.sys.Fs.read_text("/dst/node_modules/pkg/tool")? == "keep"
+    }
+}
+
+test "installer compares the tail after a full 64 KiB chunk" {
+    provide { std.sys.MemFs } {
+        let bytes = Vec.filled<u8>(65537,42)
+        std.sys.Fs.write("/a",bytes)?
+        std.sys.Fs.write("/b",bytes)?
+        assert install_equal("/a","/b")
+        bytes[65536] = 41
+        std.sys.Fs.write("/b",bytes)?
+        assert !install_equal("/a","/b")
+    }
+}
+
+test "installer never writes through a nested link or prunes on missing source" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/sub")?
+        std.sys.Fs.make_dir_all("/dst")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.write_text("/outside/file","original")?
+        std.sys.write_text("/src/sub/file","replacement")?
+        std.sys.Fs.symlink("/outside","/dst/sub")?
+        assert (try install_mirror("/src","/dst")) is .Err(_)
+        assert (try install_mirror("/missing","/outside")) is .Err(_)
+        assert std.sys.Fs.read_text("/outside/file")? == "original"
+    }
+}

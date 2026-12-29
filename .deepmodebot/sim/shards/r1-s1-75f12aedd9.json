@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood has prompt classification but no tournament command",
+    "domain": "cli",
+    "files": [
+      "native/blood/tournament.blood",
+      "native/blood/tournament_cli.blood",
+      "native/blood/tournament_report.blood"
+    ],
+    "fixed": [
+      "tournament"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "tournament"
+    ],
+    "proposal_sha256": "75f12aedd983b11ca5d13cca8603decb119352b89a9eece4ce893bd350a56630",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Port tournament bracket state, voting, receipts and rendering to Blood"
+  },
+  "name": "Blood has prompt classification but no tournament command",
+  "opened_round": 1,
+  "problem_id": "P-50d2f2e8",
+  "proposal_id": "r1-s1-75f12aedd9",
+  "schema_version": 1
+}

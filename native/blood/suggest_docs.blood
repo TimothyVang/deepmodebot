@@ -1,0 +1,172 @@
+namespace dmb
+
+priv struct SuggestDocHits {
+    claims: Vec<std.json.Value> = [], links: Vec<std.json.Value> = [], tasks: Vec<std.json.Value> = [],
+}
+
+priv fn suggest_doc_rules() -> Map<str, Pattern> {
+    let rules = Map.new<str, Pattern>()
+    rules.insert("unchecked_task",compile_rule(r"^\s*[-*]\s+\[\s\]\s+(.{6,200})$"))
+    rules.insert("backtick_span",compile_rule(r"`[^`]+`"))
+    rules.insert("fence_open",compile_rule(r"^(`{3,}|~{3,})"))
+    rules.insert("keep_100_scope",compile_rule(r"(?i)\bkeep\s+100%\s+of\s+scope\b|\b100%\s+vs\b"))
+    rules.insert("negated_overclaim",compile_rule(r"(?i)\b(?:never\s+(?:claim|say|assert|promise|report|ship)|do\s+not\s+claim|ban(?:s|ned|ning)?|forbid(?:s|den)?|avoid|flag(?:s|ged)?|reject(?:s|ed)?|overclaim|anti[- ]overclaim)\b"))
+    rules.insert("overclaim_universal",compile_rule(r"(?i)\b100%\s+(?:accurate|accuracy|reliable|reliability|uptime|bug[- ]free|error[- ]free|pass(?:ing)?|secure|safe|guaranteed|working)\b|\b(?:accuracy|uptime|reliability|success\s+rate)\s*(?:of|is|=|:)\s*100%(?:$|[^A-Za-z0-9_])|\b(?:always\s+works|zero\s+(?:bugs|errors|failures)|guaranteed\s+to|completely\s+bug[- ]free)\b"))
+    rules.insert("never_fails",compile_rule(r"(?i)\bnever\s+fails\b"))
+    rules.insert("never_fails_safe_suffix",compile_rule(r"(?i)^\s+(?:open|closed|silently|fast)\b"))
+    rules.insert("overclaim_unbounded",compile_rule(r"(?i)\b(?:supports?\s+all|handles?\s+every|works?\s+everywhere|fully\s+automated|production[- ]ready)\b"))
+    rules.insert("overclaim_unbacked",compile_rule(r"(?i)\b(?:all\s+tests\s+pass|every\s+check\s+passes|fully\s+verified)\b"))
+    rules.insert("md_link",compile_rule(r"\[[^\]]+\]\((<[^>]+>|[^)\s]+)\)"))
+    rules.insert("uri_scheme",compile_rule(r"^[a-zA-Z][a-zA-Z0-9+.-]*://"))
+    rules
+}
+
+priv fn suggest_doc_bases(rel: str, skills: Set<str>) -> Vec<str> {
+    let dir = graph_parent(rel)
+    let bases: Vec<str> = [dir.clone(), ""]
+    while !skills.contains(dir) {
+        if dir.is_empty() { return bases }
+        dir = graph_parent(dir)
+    }
+    let parent = graph_parent(dir)
+    for skill in skills.items_view() {
+        if skill != bases[0] && !skill.is_empty() && graph_parent(skill) == parent {
+            bases.push(skill.clone())
+        }
+    }
+    bases
+}
+
+priv fn suggest_doc_exists(target: str, bases: Vec<str>, all: Set<str>) -> bool {
+    let start: u64 = 0
+    while start < target.len() && target.byte(start) == 47 { start += 1 }
+    let clean = target[start..].clone()
+    for base in bases {
+        let norm = if base.is_empty() { suggest_normpath(clean) } else { suggest_normpath("$base/$clean") }
+        if !norm.starts_with("..") && !norm.starts_with("/") && all.contains(norm) { return true }
+    }
+    false
+}
+
+priv fn suggest_doc_roadmap(rel: str, name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    if lower.contains("template") || std.text.ascii_lower_str("/$rel").contains("/issue_template/") { return false }
+    if ci_in(["skill.md","worker.md","agents.md","claude.md","contributing.md","changelog.md"], lower) { return false }
+    let padded = "/$rel"
+    !suggest_aux(rel) && !padded.contains("/references/") && !padded.contains("/commands/")
+}
+
+priv fn suggest_doc_claim(prose: str, rules: Map<str, Pattern>) -> Option<(str,str)> {
+    if matches(rules,"keep_100_scope",prose) || matches(rules,"negated_overclaim",prose) { return .None }
+    for hit in captures(rules,"overclaim_universal",prose) { return .Some(("universal-guarantee",hit.groups[0].clone())) }
+    for hit in captures(rules,"never_fails",prose) {
+        if !matches(rules,"never_fails_safe_suffix",prose[hit.end..]) {
+            return .Some(("universal-guarantee",hit.groups[0].clone()))
+        }
+    }
+    for hit in captures(rules,"overclaim_unbounded",prose) { return .Some(("unbounded-coverage",hit.groups[0].clone())) }
+    for hit in captures(rules,"overclaim_unbacked",prose) { return .Some(("unbacked-pass-claim",hit.groups[0].clone())) }
+    .None
+}
+
+priv fn suggest_doc_target(raw: str, template: bool, rules: Map<str, Pattern>) -> Option<str> {
+    let path = md_trim(raw,"<>")
+    let fragment = path.find("#") ?? path.len()
+    let query = path.find("?") ?? path.len()
+    let target = path[0..std.num.min<u64>(fragment,query)].clone().trim()
+    if target.is_empty() || matches(rules,"uri_scheme",target) || target.starts_with("mailto:") ||
+        target.contains("{{") || target.contains("}}") || (template && target.starts_with("../")) { return .None }
+    .Some(target.clone())
+}
+
+priv struct SuggestDoc {
+    rel: str, bases: Vec<str>, template: bool, roadmap: bool,
+}
+
+priv fn suggest_doc_tasks(line:str,location:str,rules:Map<str,Pattern>,mut hits:SuggestDocHits) {
+    for hit in captures(rules,"unchecked_task",line) {
+        let task = hit.groups[1].trim()
+        if !task.contains("<") {
+            hits.tasks.push(std.json.Value.parse("{$location,\"task\":${std.json.encode(task)}}") ?? .Null)
+        }
+    }
+}
+
+priv fn suggest_doc_scan(doc: SuggestDoc, raw: str, rules: Map<str, Pattern>, all: Set<str>, mut hits: SuggestDocHits) {
+    let path = std.json.encode(doc.rel)
+    let fence: u64 = 0
+    let number: u64 = 0
+    for line in raw.lines() {
+        number += 1
+        let fences = captures(rules,"fence_open",line.trim())
+        if !fences.is_empty() {
+            let ticks = fences[0].groups[1].len()
+            if fence == 0 { fence = ticks } else if ticks >= fence { fence = 0 }
+            continue
+        }
+        if fence > 0 { continue }
+        let location = "\"line\":$number,\"path\":$path"
+        if doc.roadmap && hits.tasks.len() < 60 {
+            suggest_doc_tasks(line,location,rules,mut hits)
+        }
+        let prose = replace_matches(rules,"backtick_span",line," ")
+        if suggest_doc_claim(prose,rules) is .Some((kind,matched)) {
+            let excerpt = std.json.encode(first_chars(line.trim(),140))
+            let report = "{\"excerpt\":$excerpt,\"kind\":\"$kind\",\"line\":$number,\"match\":${std.json.encode(matched)},\"path\":$path}"
+            hits.claims.push(std.json.Value.parse(report) ?? .Null)
+        }
+        for link in captures(rules,"md_link",prose) {
+            let .Some(target) = suggest_doc_target(link.groups[1],doc.template,rules) else { continue }
+            if !suggest_doc_exists(target,doc.bases,all) {
+                hits.links.push(std.json.Value.parse("{$location,\"target\":${std.json.encode(target)}}") ?? .Null)
+            }
+        }
+    }
+}
+
+priv fn suggest_docs(root: str, files: Vec<str>, all: Set<str>) -> (Vec<std.json.Value>,Vec<std.json.Value>,Vec<std.json.Value>) needs { std.sys.Fs } {
+    let skills = Set.new<str>()
+    for rel in files {
+        if rel.ends_with("/SKILL.md") || rel == "SKILL.md" { let _ = skills.insert(graph_parent(rel)) }
+    }
+    let hits = SuggestDocHits {}
+    let rules = suggest_doc_rules()
+    for rel in files {
+        if !std.text.ascii_lower_str(rel).ends_with(".md") { continue }
+        let path = native_join(root,rel)
+        let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? { continue }
+        if meta.kind != .File || meta.len > 512000 { continue }
+        let raw = std.sys.Fs.read_text(path) ?? { continue }
+        let name = structure_leaf(rel)
+        let doc = SuggestDoc { rel:rel.clone(), bases:suggest_doc_bases(rel,skills), template:name.ends_with(".template.md"), roadmap:suggest_doc_roadmap(rel,name) }
+        suggest_doc_scan(doc,raw,rules,all,mut hits)
+    }
+    (hits.claims,hits.links,hits.tasks)
+}
+
+test "suggest docs respects code fences, claim precedence, safe suffixes and unchecked tasks" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/README.md","````\n100% accurate\n```\n- [ ] hidden item\n````\nNever fails closed\nAvoid zero bugs\n`always works`\nFully verified, never fails\n- [ ] Write docs\n- [ ] <to fill>\n[missing](guide.md?q=1#intro)")?
+        let (claims,links,tasks) = suggest_docs("/repo",["README.md"],Set.new<str>())
+        assert claims.len() == 1 && board_display(claims[0],"match") == "never fails"
+        assert ((claims[0].get("line") ?? .Null).as_u64() ?? 0) == 9
+        assert tasks.len() == 1 && board_display(tasks[0],"task") == "Write docs"
+        assert links.len() == 1 && board_display(links[0],"target") == "guide.md"
+    }
+}
+
+test "suggest docs accepts sibling skill links and skips template parent links" {
+    let skills = Set.new<str>()
+    let _ = skills.insert("skills/a")
+    let _ = skills.insert("skills/b")
+    let bases = suggest_doc_bases("skills/a/references/doc.md",skills)
+    let all = Set.new<str>()
+    let _ = all.insert("skills/b/lib.md")
+    assert suggest_doc_exists("lib.md",bases,all)
+    assert !suggest_doc_exists("../../../../lib.md",bases,all)
+    let rules = suggest_doc_rules()
+    assert suggest_doc_target("../guide.md",true,rules).is_none()
+    assert suggest_doc_target("https://example.org",false,rules).is_none()
+    assert !suggest_doc_roadmap("docs/CHANGELOG.md","CHANGELOG.md")
+}

@@ -1,0 +1,46 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Node drives board, proof worker and verify-control integration checks.",
+    "domain": "cli",
+    "files": [
+      "test/cli/main.blood",
+      "test/cli/fixtures.blood",
+      "test/cli/commands.blood",
+      "test/cli/control.blood",
+      "test/cli/spec.blood",
+      "test/cli/workflow.blood",
+      "test/cli/board_helpers.blood",
+      "native/blood/README.md",
+      "native/blood/control.test.mjs",
+      "native/blood/workflow.test.mjs",
+      "native/blood/spec.test.mjs"
+    ],
+    "fixed": [
+      "control",
+      "spec",
+      "workflow"
+    ],
+    "missed": [],
+    "passed": 11,
+    "policy": "blood",
+    "predicted": [
+      "control",
+      "spec",
+      "workflow"
+    ],
+    "proposal_sha256": "d57cd0ed2ab70adecd927e116cfe7ccec3b4becc52ece7336c12f41a665a3c62",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 11,
+    "what": "Run those checks from the existing Blood parity runner including native workers and SQL receipt assertions."
+  },
+  "name": "Node drives board, proof worker and verify-control integration checks.",
+  "opened_round": 1,
+  "problem_id": "P-d3176c31",
+  "proposal_id": "blood-board-suites",
+  "schema_version": 1
+}

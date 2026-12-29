@@ -1,0 +1,60 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Nested branches in the Blood port combine parsing, decisions and output",
+    "domain": "blood",
+    "files": [
+      "native/blood/agents.blood",
+      "native/blood/agents_audit.blood",
+      "native/blood/agents_blocks.blood",
+      "native/blood/agents_spans.blood",
+      "native/blood/autoroute.blood",
+      "native/blood/constraints.blood",
+      "native/blood/dl_inspect_rank.blood",
+      "native/blood/gate_skills.blood",
+      "native/blood/graph.blood",
+      "native/blood/grill_cli.blood",
+      "native/blood/grill_questions.blood",
+      "native/blood/grill_session.blood",
+      "native/blood/grill_strip.blood",
+      "native/blood/menu_catalog.blood",
+      "native/blood/prompt_classify.blood",
+      "native/blood/prompt_parts.blood",
+      "native/blood/prompt_upgrade.blood",
+      "native/blood/proof_audit.blood",
+      "native/blood/proof_dag.blood",
+      "native/blood/route_runner.blood",
+      "native/blood/route_verify.blood",
+      "native/blood/setup_audit.blood",
+      "native/blood/setup_instructions.blood",
+      "native/blood/sim_check.blood",
+      "native/blood/sim_validate.blood",
+      "native/blood/suggest_code.blood",
+      "native/blood/suggest_docs.blood",
+      "native/blood/symbols.blood",
+      "native/blood/verdicts.blood"
+    ],
+    "fixed": [
+      "routing"
+    ],
+    "missed": [],
+    "passed": 1314,
+    "policy": "preserve",
+    "predicted": [
+      "routing"
+    ],
+    "proposal_sha256": "2f26afe8a4d0b2374d17828c4ae95cac111cc635572608e2d6b8c0dd39cbb398",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1314,
+    "what": "Separate Blood project setup, routing and analysis decisions from parsing and output"
+  },
+  "name": "Nested branches in the Blood port combine parsing, decisions and output",
+  "opened_round": 1,
+  "problem_id": "P-56bf0a2c",
+  "proposal_id": "r1-s1-2f26afe8a4",
+  "schema_version": 1
+}

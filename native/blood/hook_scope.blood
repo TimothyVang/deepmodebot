@@ -1,0 +1,328 @@
+namespace dmb
+
+@derive(Copy,std.Eq)
+priv enum HookHarnessKind { Agy, Claude, Codex, Omp }
+
+@derive(Copy,std.Eq)
+priv enum HookSpecMode { Off, Session, Always }
+
+priv const HOOK_MARK_MAX_AGE_SECS: u64 = 30 * 24 * 3600
+
+priv const HOOK_OVERHEAD_AGENTS: Vec<str> = [
+    "scout",
+    "researcher",
+    "reviewer",
+    "security-reviewer",
+    "comment-sicko",
+]
+
+priv const HOOK_AGY_NESTED_REASON: str = "deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized. [AI050 MUST DO: Complete this slice inline. NEVER DO: Spawn nested workers.]"
+priv const HOOK_CLAUDE_NESTED_REASON: str = HOOK_AGY_NESTED_REASON
+priv const HOOK_OMP_NESTED_REASON: str = "deepmodebot anti-stacking guard: nested subagent spawning is blocked (max_subagents=0); execute inline or include ALLOW_NESTED_SUBAGENTS when explicitly authorized. [AI050 MUST DO: Complete this slice inline using file/search/bash tools. NEVER DO: Spawn nested workers.]"
+
+priv const HOOK_SPEC_ANTI_TAMPER_REASON: str = "deepmodebot spec-rubric anti-tamper blocked direct edits to .scratch/spec-rubric/: use `dmb spec init|update|verify|reverify-all` (or `dmb start` / `dmb prove` / `dmb checkpoint`) instead."
+priv const HOOK_CODE_QUALITY_ANTI_TAMPER_REASON: str = "deepmodebot code-quality anti-tamper blocked direct edits to .scratch/code-quality/: use `dmb gate quality diff` or `dmb gate quality ack` instead."
+priv const HOOK_WORKER_SLICE_ANTI_TAMPER_REASON: str = "deepmodebot slice anti-tamper blocked worker edits to .scratch/slices/: workers may not create, edit, or escalate slice manifests."
+
+priv const HOOK_REWARD_HACK_SUFFIX_AGY_CLAUDE: str = "builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying defect with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]"
+priv const HOOK_REWARD_HACK_SUFFIX_OMP: str = "builders may not zero thresholds, skip reference/verification gates, or tamper with provenance ledgers. [AI021-AI025 MUST DO: Fix the underlying test, coverage, or quality failure with original thresholds intact. NEVER DO: Bypass hooks, overwrite snapshots unattended, or lower metric floors.]"
+
+priv fn hook_is_session_url(target: str) -> bool {
+    find_rule(compile_rule(r"(?i)^(?:local|artifact|agent|proc|xd|out|conflict|cfg)://"),target,0).is_some()
+}
+
+priv fn hook_is_any_url(target: str) -> bool {
+    find_rule(compile_rule(r"(?i)^[a-z][a-z0-9+.-]*://"),target,0).is_some()
+}
+
+priv fn hook_strip_omp_target_wrappers(raw: str) -> str {
+    let text = raw.trim().clone()
+    if find_rule(compile_rule(r"^\[(.+)#[0-9A-Za-z]+\]$"),text,0) is .Some(hit) { text = hit.groups[1].clone() }
+    if find_rule(compile_rule(r"#[0-9A-Za-z]{4}$"),text,0) is .Some(edit) { return text[0..edit.start].clone() }
+    text
+}
+
+priv fn hook_sanitize_id(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(raw) {
+        if std.text.is_ascii_alpha(b) || (b >= 48 && b <= 57) || b == 95 || b == 45 { out.push_byte(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hook_plugin_dir() -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    for name in ["PLUGIN_ROOT","CLAUDE_PLUGIN_ROOT","DMB_PLUGIN_ROOT"] {
+        let dir = (std.sys.Env.var(name) ?? "").trim()
+        if !dir.is_empty() && (std.sys.Fs.exists(dir) ?? false) { return .Some(dir.clone()) }
+    }
+    if assets_root() is .Some(package) { return .Some(native_join(package,"plugins/deepmodebot")) }
+    let .Some(exe) = std.sys.Env.arg0_bytes() else { return .None }
+    let dir = omp_resolve_path(std.text.from_utf8_lossy(exe.view_of()))
+    loop {
+        let parent = std.path.parent_in(std.path.host_flavor(),dir) ?? { break }
+        if parent == dir { break }
+        dir = parent.clone()
+        for root in [dir.clone(),native_join(dir,"plugins/deepmodebot")] {
+            if ws_is_dir(native_join(root,"skills/deepmodebot")) { return .Some(root.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn hook_worker_brief_path() -> str needs { std.sys.Fs,std.sys.Env } {
+    let override = (std.sys.Env.var("DEEPMODEBOT_WORKER_BRIEF") ?? "").trim()
+    if !override.is_empty() { return override.replace("\\","/") }
+    let relative = "skills/deepmodebot/worker.md"
+    let live = native_join(home_dir(),".gemini/config/plugins/deepmodebot")
+    if hook_plugin_dir() is .Some(root) {
+        let candidate = native_join(root,relative)
+        if file_exists(candidate) { return ws_display(candidate) }
+    }
+    let fallback = native_join(live,relative)
+    if file_exists(fallback) { return ws_display(fallback) }
+    relative
+}
+
+priv fn hook_is_nested_env(include_agy_parent: bool) -> bool needs { std.sys.Env } {
+    for name in ["TEAMWORK_RUN_ID","SWARM_ID","AGY_PARENT_CONVERSATION_ID"] {
+        if !include_agy_parent && name == "AGY_PARENT_CONVERSATION_ID" { continue }
+        if !(std.sys.Env.var(name) ?? "").is_empty() { return true }
+    }
+    let depth = std.sys.Env.var("DEEPMODEBOT_SUBAGENT_DEPTH") ?? ""
+    (!depth.is_empty() && depth != "0") || (std.sys.Env.var("DEEPMODEBOT_MAX_SUBAGENTS") ?? "") == "0"
+}
+
+priv fn hook_allow_nested_subagents(prompt: str) -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("ALLOW_NESTED_SUBAGENTS") ?? "") == "1" || prompt.contains("ALLOW_NESTED_SUBAGENTS")
+}
+
+priv fn hook_expand_user_path(raw: str) -> str needs { std.sys.Env } { expand_home(raw.trim()) }
+
+priv fn hook_extra_write_roots_for(roots: Vec<str>) -> Vec<str> needs { std.sys.Fs,std.sys.Env } {
+    let extra: Vec<str> = []
+    for root in roots {
+        let text = std.sys.Fs.read_text(native_join(root,".deepmodebot.json")) ?? { continue }
+        let data = std.json.Value.parse(text) ?? { continue }
+        for item in rules_rows(data,"extraWriteRoots") {
+            let s = (item.as_str() ?? "").trim()
+            if !s.is_empty() {
+                extra.push(std.path.normalize_in(std.path.host_flavor(),native_join(root,hook_expand_user_path(s))))
+            }
+        }
+    }
+    extra
+}
+
+priv fn hook_resolve_project_roots(cwd: str) -> Vec<str> needs { std.sys.Fs } { project_roots(cwd) ?? [ws_real(cwd)] }
+
+priv fn hook_path_inside_any(target: str, roots: Vec<str>) -> bool needs { std.sys.Fs } {
+    for root in roots { if inside(target,root) ?? false { return true } }
+    false
+}
+
+priv fn hook_containment_deny_reason(root: str, display_target: str) -> str {
+    let base = strip_win_namespace(std.path.normalize_in(std.path.host_flavor(),root))
+    let scratch = native_join(base,".scratch")
+    let worktrees = native_join(base,".worktrees")
+    let cfg = native_join(base,".deepmodebot.json")
+    "deepmodebot keeps all writes inside the project root $base. $display_target is outside it. Put scratch and temp files in $scratch and worktrees in $worktrees. If the user explicitly named this path, add it to extraWriteRoots in $cfg."
+}
+
+priv fn hook_relative_to_root(root: str, target: str) -> Option<str> needs { std.sys.Fs } {
+    let r = norm_compare_key(root) ?? { return .None }
+    let t = norm_compare_key(target) ?? { return .None }
+    if r == t { return .Some("") }
+    let prefix = if r.ends_with("/") { r.clone() } else { "$r/" }
+    if !t.starts_with(prefix) { return .None }
+    let raw = ws_display(real_path(target) ?? { return .None })
+    let end = raw.len()
+    while end > 1 && raw.byte(end-1) == 47 { end -= 1 }
+    let len = t.len()-prefix.len()
+    if end >= len && raw.floor_char_boundary(end-len) == end-len { return .Some(raw[end-len..end].clone()) }
+    .Some(t[prefix.len()..t.len()].clone())
+}
+
+priv fn hook_has_scratch_subpath(target: str, subdir: str) -> bool {
+    let previous = false
+    for raw in target.replace("\\","/").split("/") {
+        let end = raw.find(":") ?? raw.len()
+        while end > 0 && (raw.byte(end-1) == 46 || raw.byte(end-1) == 32) { end -= 1 }
+        if end == 0 { continue }
+        let segment = std.text.ascii_lower_str(raw[0..end].clone())
+        if previous && segment == subdir { return true }
+        previous = segment == ".scratch"
+    }
+    false
+}
+
+priv fn hook_is_spec_rubric_path(target: str) -> bool { hook_has_scratch_subpath(target,"spec-rubric") }
+priv fn hook_is_code_quality_path(target: str) -> bool { hook_has_scratch_subpath(target,"code-quality") }
+priv fn hook_is_worker_slices_path(target: str) -> bool { hook_has_scratch_subpath(target,"slices") }
+
+priv fn hook_anti_tamper_write_deny_reason(target: str, abs_target: str, resolved_target: str) -> Option<str> needs { std.sys.Fs } {
+    let fence = hook_verification_write_deny_reason(resolved_target)
+    if fence.is_some() { return fence }
+    if hook_is_spec_rubric_path(target) || hook_is_spec_rubric_path(abs_target) || hook_is_spec_rubric_path(resolved_target) {
+        return .Some(HOOK_SPEC_ANTI_TAMPER_REASON)
+    }
+    if hook_is_code_quality_path(target) || hook_is_code_quality_path(abs_target) || hook_is_code_quality_path(resolved_target) {
+        return .Some(HOOK_CODE_QUALITY_ANTI_TAMPER_REASON)
+    }
+    .None
+}
+
+priv fn hook_print_range(value: str) -> bool {
+    let body = value.strip_suffix("p") ?? { return false }
+    let parts = body.split(",")
+    if parts.is_empty() || parts.len() > 2 || body.ends_with(",") { return false }
+    for part in parts { if !gap_digits(part) { return false } }
+    true
+}
+
+// Only exempt literal read-only steps from the verification lock. The original
+// command still passes through the other hook policies.
+priv fn hook_inspection_chars(step:str) -> bool {
+    for b in std.bytes.of_str(step) {
+        if std.text.is_ascii_alpha(b) || (b >= 48 && b <= 57) { continue }
+        if b != 32 && b != 9 && b != 46 && b != 47 && b != 95 && b != 45 && b != 44 && b != 58 { return false }
+    }
+    true
+}
+
+priv fn hook_inspection_flags(words:Vec<str>,offset:u64,flags:Vec<str>) -> bool {
+    for i in offset..words.len() {
+        let arg = words[i]
+        if arg.starts_with("-") && arg != "--" && !flags.contains(arg) { return false }
+    }
+    true
+}
+
+priv fn hook_inspection_step(step: str) -> bool {
+    if !hook_inspection_chars(step) { return false }
+    let words = std.text.split_whitespace(step)
+    if words.is_empty() { return false }
+    let first = words[0]
+    let second = words.get(1) ?? ""
+    if first == "sleep" {
+        let seconds = std.num.parse_u64(second) ?? 0
+        return words.len() == 2 && seconds >= 1 && seconds <= 60
+    }
+    if first == "pwd" || first == "Get-Location" { return words.len() == 1 }
+    let offset: u64 = 1
+    let flags: Vec<str> = []
+    match first {
+        "git" => {
+            offset = 2
+            match second {
+                "rev-parse" => { return words.len() == 3 && ci_in(["HEAD","--show-toplevel"],words[2]) }
+                "status" => flags = ["-s","-sb","--short","--branch","--porcelain"]
+                "diff" => flags = ["--stat","--shortstat","--name-only","--name-status","--cached","--staged","--check","--numstat","--no-ext-diff","--no-textconv"]
+                "ls-files" => flags = ["--modified","--others","--exclude-standard"]
+                _ => { return false }
+            }
+        }
+        "ls" | "dir" | "Get-ChildItem" => flags = ["-a","-l","-la","-al","-Force","-Name"]
+        "cat" | "Get-Content" => flags = ["-n","-Raw","-Tail","-TotalCount","-LiteralPath"]
+        "head" | "tail" => flags = ["-n"]
+        "grep" | "rg" => flags = ["-n","-i","-c","-l","-F","--files","--fixed-strings"]
+        "sed" => {
+            if second != "-n" || words.len() < 3 || !hook_print_range(words[2]) { return false }
+            offset = 3
+        }
+        _ => { return false }
+    }
+    hook_inspection_flags(words,offset,flags)
+}
+
+priv fn hook_inspection_only(command: str) -> bool {
+    let steps = command.replace("&&",";").replace("|",";")
+    if steps.is_empty() || steps.ends_with(";") { return false }
+    for step in steps.split(";") { if !hook_inspection_step(step) { return false } }
+    true
+}
+
+priv fn hook_ancestor_fence(start: str, target: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let root = start.clone()
+    loop {
+        let candidate = target ?? native_join(root,"verification-shell")
+        let reason = board_verification_write_fence(root,candidate)
+        if reason.is_some() { return reason }
+        let parent = std.path.parent_in(std.path.host_flavor(),root) ?? { break }
+        if parent == root { break }
+        root = parent.clone()
+    }
+    .None
+}
+
+priv fn hook_verification_write_deny_reason(target: str) -> Option<str> needs { std.sys.Fs } {
+    let start = if ws_is_dir(target) { target.clone() } else {
+        std.path.parent_in(std.path.host_flavor(),target) ?? { return .None }
+    }
+    hook_ancestor_fence(start,.Some(target.clone()))
+}
+
+priv fn hook_session_shell_deny_reason(cwd: str, roots: Vec<str>, command: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    if command is .Some(cmd) { if hook_inspection_only(cmd) { return .None } }
+    let local = hook_ancestor_fence(cwd,.None)
+    if local.is_some() { return local }
+    for root in roots {
+        let reason = hook_ancestor_fence(root,.None)
+        if reason.is_some() { return reason }
+    }
+    .None
+}
+
+test "hook wrappers and identifiers keep local targets separate from network URLs" {
+    assert hook_is_session_url("ARTIFACT://item")
+    assert !hook_is_session_url("https://example.test")
+    assert hook_is_any_url("https://example.test")
+    assert !hook_is_any_url("repo/index.html")
+    assert hook_strip_omp_target_wrappers(" [src/a.md#abcd#12] ") == "src/a.md"
+    assert hook_sanitize_id("../a-b_C.4") == "a-b_C4"
+    assert HOOK_OVERHEAD_AGENTS.contains("reviewer") && !HOOK_OVERHEAD_AGENTS.contains("builder")
+}
+
+test "hook worker context honors explicit depth, AGY and user opt-in" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Env.Test.set("AGY_PARENT_CONVERSATION_ID","parent")
+        assert !hook_is_nested_env(false) && hook_is_nested_env(true)
+        std.sys.Env.Test.set("DEEPMODEBOT_SUBAGENT_DEPTH","1")
+        assert hook_is_nested_env(false)
+        assert !hook_allow_nested_subagents("normal prompt")
+        assert hook_allow_nested_subagents("ALLOW_NESTED_SUBAGENTS")
+        std.sys.Fs.make_dir_all("/plugin/skills/deepmodebot")?
+        std.sys.write_text("/plugin/skills/deepmodebot/worker.md","brief")?
+        std.sys.Env.Test.set("PLUGIN_ROOT","/missing")
+        std.sys.Env.Test.set("DMB_PLUGIN_ROOT"," /plugin ")
+        assert hook_worker_brief_path() == "/plugin/skills/deepmodebot/worker.md"
+        std.sys.Env.Test.set("DEEPMODEBOT_WORKER_BRIEF",r" src\brief.md ")
+        assert hook_worker_brief_path() == "src/brief.md"
+    }
+}
+
+test "hook verification lock only exempts literal inspection steps" {
+    for command in ["pwd","git status -sb && git diff --stat","rg -n check src | head -n 3","sleep 60; sed -n 1,6p file"] {
+        assert hook_inspection_only(command)
+    }
+    for command in ["","sleep 0","sleep 61","git status || pwd","git diff --output result","pwd;","cat note > file","sed -n 1d file"] {
+        assert !hook_inspection_only(command)
+    }
+}
+
+test "hook containment preserves relative case and checks each representation of guarded paths" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Fs.make_dir_all("/repo/src")?
+        std.sys.Fs.make_dir_all("/shared")?
+        std.sys.write_text("/repo/.deepmodebot.json",r#"{"extraWriteRoots":[" ../shared ",null,""]}"#)?
+        let roots = hook_resolve_project_roots("/repo/src")
+        let extra = hook_extra_write_roots_for(roots)
+        assert extra.len() == 1 && hook_path_inside_any("/shared/a.md",extra)
+        assert !hook_path_inside_any("/shared/a.md",roots)
+        assert hook_relative_to_root("/repo","/repo/src/Main.md") == .Some("src/Main.md")
+        assert hook_relative_to_root("/repo","/repo2/file") is .None
+        assert hook_is_worker_slices_path(r".SCRATCH.\slices:stream\info")
+        assert hook_anti_tamper_write_deny_reason("a","/repo/a","/repo/.scratch/spec-rubric/state") == .Some(HOOK_SPEC_ANTI_TAMPER_REASON)
+        assert hook_anti_tamper_write_deny_reason("a","/repo/.scratch/code-quality/state","/repo/a") == .Some(HOOK_CODE_QUALITY_ANTI_TAMPER_REASON)
+    }
+}

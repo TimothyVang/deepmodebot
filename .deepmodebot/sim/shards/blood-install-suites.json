@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Node and shell still needed for offline CLI comparisons",
+    "domain": "testing",
+    "files": [
+      "native/blood/install.test.mjs",
+      "native/blood/hook_git.test.mjs",
+      "native/blood/lifecycle.test.mjs",
+      "test/cli/install.blood",
+      "test/cli/hook_git.blood",
+      "test/cli/lifecycle.blood",
+      "test/cli/main.blood",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "install",
+      "git",
+      "lifecycle"
+    ],
+    "missed": [],
+    "passed": 15,
+    "policy": "parity",
+    "predicted": [
+      "install",
+      "git",
+      "lifecycle"
+    ],
+    "proposal_sha256": "961b3d27790cf24f0e274115bb294dda2d6e1db1bf7662462e0be31fceb5dd66",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 15,
+    "what": "Port install, git hook and lifecycle comparisons and Unix scheduler fixture to Blood"
+  },
+  "name": "Node and shell still needed for offline CLI comparisons",
+  "opened_round": 1,
+  "problem_id": "P-d704f003",
+  "proposal_id": "blood-install-suites",
+  "schema_version": 1
+}

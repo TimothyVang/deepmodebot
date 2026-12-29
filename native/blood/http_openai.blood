@@ -1,0 +1,108 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct ChatMessage { role:str, content:str }
+
+@derive(std.Json)
+priv struct CompletionRequest {
+    model:str = "", messages:Vec<ChatMessage> = [], max_tokens:i32 = 0,
+    temperature:Option<f64> = .None, stream:bool = false,
+}
+
+priv struct CompletionResult {
+    provider:str, model:str, text:str, prompt_tokens:i64 = 0, completion_tokens:i64 = 0, total_tokens:i64 = 0,
+}
+
+@derive(std.Json)
+priv struct OpenAiJob { responses:bool, request:CompletionRequest }
+
+priv fn http_openai_parse(body:str,responses:bool) -> OpenAiJob fails { std.json.Bad } {
+    if !responses {
+        return OpenAiJob { responses:false,request:std.json.decode<CompletionRequest>(body)? }
+    }
+    let doc = std.json.Value.parse(body)?
+    let messages:Vec<ChatMessage> = []
+    let input = doc.get("input") ?? .Null
+    if input.as_str() is .Some(content) {
+        messages.push(ChatMessage { role:"user",content })
+    } else if input is .List { items } {
+        for i in 0..items.len() {
+            if !items[i].is_object() { continue }
+            let role = board_display(items[i],"role")
+            if role.is_empty() { role = "user" }
+            messages.push(ChatMessage { role,content:board_display(items[i],"content") })
+        }
+    }
+    OpenAiJob { responses:true,request:CompletionRequest { model:board_display(doc,"model"),messages } }
+}
+
+priv fn http_openai(mut workers:Vec<HttpWorker>,server:StudioMcp,req:HttpRequest,origin:str) -> HttpResponse
+    needs { Sqlite,std.Unsafe,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    if req.method != "POST" { return http_error(405,"POST required") }
+    if req.body.len() > 16777216 { return http_error(400,"length limit exceeded") }
+    let job = http_openai_parse(req.body,req.path == "/v1/responses") catch {
+        bad => { return http_error(400,guard_json_error(req.body,bad)) }
+    }
+    let args = std.json.Value.parse(std.json.encode(job)) ?? { return http_error(400,"invalid completion request") }
+    http_schedule(mut workers,server,"openai-${live_id(server.db)?}",args,"openai",origin)?
+}
+
+priv fn http_openai_inputs(req:CompletionRequest) -> str {
+    let src = "{\"model\":${std.json.encode(req.model)},\"messages\":${std.json.encode(req.messages)},\"stream\":${req.stream}"
+    if req.max_tokens != 0 { src.push(",\"max_tokens\":${req.max_tokens}") }
+    if req.temperature is .Some(t) { src.push(",\"temperature\":${std.json.encode(t)}") }
+    src.push("}")
+    src
+}
+
+priv fn http_openai_trace(db:u64,req:CompletionRequest,res:CompletionResult,start:str,elapsed:i64)
+    needs { Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
+    let id = live_id(db)?
+    let tags:Vec<str> = ["gateway",res.provider.clone()]
+    execute(db,"SAVEPOINT gateway_run")?
+    errdefer { execute(db,"ROLLBACK TO gateway_run; RELEASE gateway_run") ?? () }
+    execute_bound(db,"INSERT OR IGNORE INTO sessions(id,name,created_at) VALUES (?,'provider-gateway',?)",[
+        .Text(live_id(db)?),.Text(start.clone()),
+    ])?
+    execute_bound(db,"INSERT INTO runs($RUN_COLUMNS) VALUES (?1,?1,'','','provider-gateway',?2,'llm','success','provider-gateway',?3,?4,'',?5,?6,?7,?8,?9,?10,?11,?12,'{}',?13,'')",[
+        .Text(id.clone()),.Text("gateway:${res.provider}/${res.model}"),.Text(res.provider.clone()),.Text(res.model.clone()),
+        .Text(start.clone()),.Text(trace_iso(std.sys.Clock.wall())),.Integer(elapsed),
+        .Integer(res.prompt_tokens),.Integer(res.completion_tokens),.Integer(res.total_tokens),
+        .Text(http_openai_inputs(req)),.Text("{\"text\":${std.json.encode(res.text)}}"),.Text(std.json.encode(tags)),
+    ])?
+    index_run(db,id)?
+    execute(db,"RELEASE gateway_run")?
+}
+
+priv fn http_openai_reply(job:OpenAiJob,res:CompletionResult,uuid:str,now:i64) -> str {
+    let suffix = first_chars(uuid,12)
+    let model = std.json.encode("${res.provider}/${res.model}")
+    let text = std.json.encode(res.text)
+    if job.responses {
+        let output = "[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":$text}]}]"
+        let usage = "{\"input_tokens\":${res.prompt_tokens},\"output_tokens\":${res.completion_tokens},\"total_tokens\":${res.total_tokens}}"
+        return "{\"id\":\"resp_$suffix\",\"object\":\"response\",\"model\":$model,\"output_text\":$text,\"output\":$output,\"usage\":$usage}"
+    }
+    let common = "\"id\":\"chatcmpl-$suffix\",\"created\":$now,\"model\":$model"
+    let message = "{\"role\":\"assistant\",\"content\":$text}"
+    if job.request.stream {
+        let start = "{$common,\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":$message,\"finish_reason\":null}]}"
+        let stop = "{$common,\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}"
+        return "data: $start\n\ndata: $stop\n\ndata: [DONE]\n\n"
+    }
+    let usage = "{\"prompt_tokens\":${res.prompt_tokens},\"completion_tokens\":${res.completion_tokens},\"total_tokens\":${res.total_tokens}}"
+    "{\"object\":\"chat.completion\",$common,\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":$message}],\"usage\":$usage}"
+}
+
+priv fn http_openai_worker(server:StudioMcp,raw:str) -> str
+    needs { Sqlite,std.Unsafe,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    let job = std.json.decode<OpenAiJob>(raw) ?? { fail DbError { message:"invalid completion request" } }
+    let start = std.sys.Clock.now()
+    let stamp = trace_iso(std.sys.Clock.wall())
+    let result = provider_complete(server.db,server.cfg,job.request)?
+    if !job.responses {
+        let elapsed = ((std.sys.Clock.now()-start)/1000000).to_i64()
+        http_openai_trace(server.db,job.request,result,stamp,elapsed) ?? ()
+    }
+    http_openai_reply(job,result,live_id(server.db)?,std.sys.Clock.wall().ns/1000000000)
+}

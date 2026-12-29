@@ -1,0 +1,210 @@
+namespace dmb
+
+priv const CQ_HELP: str = "dmb-gate quality (alias: codequality) — standalone polyglot complexity backpressure engine\nUsage:\ndmb-gate quality [scan] [--root DIR] [--files | --functions] [--metrics LIST] [--top N] [--all] [--include-tests] [--no-receipt] [--json] [PATHS...]\ndmb-gate quality diff [--root DIR] [--base REF] [--staged] [--files a,b] [--include-tests] [--no-receipt] [--markdown] [--brief] [--json]\ndmb-gate quality ack --root DIR --fn <file::name> --reason \"<tradeoff>\" [--base REF] [--staged] [--files a,b] [--json]\ndmb-gate quality verdict [--root DIR] [--base REF] [--staged] [--files a,b] [--require-receipt] [--include-tests] [--json]\ndmb-gate quality hook-check --root DIR --event <pre-ship|stop> [--base REF] [--staged] [--dirty] [--require-receipt] [--json]"
+
+priv struct CqOptions {
+    cmd: str = "scan", root: str = ".", help: bool = false,
+    files: bool = false, functions: bool = false, metrics: Vec<str> = [], all: bool = false, top: u64 = 10,
+    include_tests: bool = false, no_receipt: bool = false, json: bool = false,
+    paths: Vec<str> = [], base: Option<str> = .None, explicit: Vec<str> = [], staged: bool = false,
+    brief: bool = false, selector: str = "", reason: str = "", event: str = "",
+    require_receipt: bool = false, dirty: bool = false,
+}
+
+priv fn cq_pick(raw: str) -> Vec<str> fails { DbError } {
+    let valid: Vec<str> = ["cognitive","cyclomatic","nesting","npath","exits","lines","params","fan_out"]
+    let selected: Vec<str> = []
+    let bad: Vec<str> = []
+    for part in raw.split(",") {
+        let key = std.text.ascii_lower_str(part.trim()).replace("-","_")
+        if key == "" { continue }
+        if valid.contains(key) { selected.push(key.clone()) } else { bad.push(key.clone()) }
+    }
+    if bad.len() > 0 {
+        let errors = std.text.join(bad,", ")
+        let choices = std.text.join(valid,", ")
+        fail DbError { message: "unknown metric(s): $errors (valid: $choices)" }
+    }
+    if selected.is_empty() { cq_defaults() } else { selected }
+}
+
+// Keep presence separate from the value. An explicitly empty --reason, for
+// example, is checked by the acknowledgement command after parsing.
+priv struct CqArguments {
+    metrics: str = "",
+    has_selector: bool = false,
+    has_reason: bool = false,
+    has_event: bool = false,
+}
+
+priv fn cq_scan_switch(mut opts: CqOptions, key: str) -> bool {
+    match key {
+        "--files" => opts.files = true
+        "--functions" => opts.functions = true
+        "--all" => opts.all = true
+        "--no-receipt" => opts.no_receipt = true
+        _ => { return false }
+    }
+    true
+}
+
+priv fn cq_switch(mut opts: CqOptions, key: str) -> bool {
+    if key == "--json" { opts.json = true; return true }
+    if key == "--include-tests" && opts.cmd != "hook-check" && opts.cmd != "ack" {
+        opts.include_tests = true
+        return true
+    }
+    if opts.cmd == "scan" { return cq_scan_switch(mut opts,key) }
+    if key == "--staged" { opts.staged = true; return true }
+    match opts.cmd {
+        "diff" => match key {
+            "--markdown" => {}
+            "--brief" => opts.brief = true
+            "--no-receipt" => opts.no_receipt = true
+            _ => { return false }
+        }
+        "verdict" => match key {
+            "--strict" => {}
+            "--require-receipt" => opts.require_receipt = true
+            _ => { return false }
+        }
+        "hook-check" => match key {
+            "--require-receipt" => opts.require_receipt = true
+            "--no-require-receipt" => opts.require_receipt = false
+            "--dirty" => opts.dirty = true
+            _ => { return false }
+        }
+        _ => { return false }
+    }
+    true
+}
+
+priv fn cq_takes_value(cmd: str, key: str) -> bool {
+    match key {
+        "--root" => true
+        "--base" => cmd != "scan"
+        "--metrics" | "--top" => cmd == "scan"
+        "--files" => cmd != "hook-check" && cmd != "scan"
+        "--fn" | "--reason" => cmd == "ack"
+        "--event" => cmd == "hook-check"
+        _ => false
+    }
+}
+
+priv fn cq_apply_value(mut opts: CqOptions, mut pending: CqArguments, key: str, value: str) fails { DbError } {
+    match key {
+        "--root" => opts.root = value.clone()
+        "--base" => opts.base = .Some(value.clone())
+        "--metrics" => pending.metrics = value.clone()
+        "--top" => opts.top = std.num.parse_u64(value) ?? { fail DbError { message: "invalid --top value: $value" } }
+        "--fn" => { opts.selector = value.clone(); pending.has_selector = true }
+        "--reason" => { opts.reason = value.clone(); pending.has_reason = true }
+        "--event" => { opts.event = value.clone(); pending.has_event = true }
+        _ => {
+            for part in value.split(",") {
+                if part.trim() != "" { opts.explicit.push(part.trim()) }
+            }
+        }
+    }
+}
+
+priv fn cq_validate_options(mut opts: CqOptions, pending: CqArguments) needs { std.sys.Fs } fails { DbError } {
+    if opts.files && opts.functions { fail DbError { message: "--files and --functions are mutually exclusive" } }
+    if opts.cmd == "ack" {
+        if !pending.has_selector { fail DbError { message: "--fn is required" } }
+        if !pending.has_reason { fail DbError { message: "--reason is required" } }
+    }
+    if opts.cmd == "hook-check" {
+        if !pending.has_event { fail DbError { message: "--event is required (pre-ship or stop)" } }
+        if opts.event != "pre-ship" && opts.event != "stop" {
+            fail DbError { message: "invalid --event ${std.json.encode(opts.event)} (expected pre-ship or stop)" }
+        }
+    }
+    opts.metrics = cq_pick(pending.metrics)?
+    let resolved = ws_real(opts.root)
+    if !(std.sys.Fs.exists(resolved) ?? false) { fail DbError { message: "root does not exist: $resolved" } }
+    opts.root = resolved
+}
+
+priv fn cq_options(args: Vec<str>) -> CqOptions needs { std.sys.Fs } fails { DbError } {
+    let opts = CqOptions {}
+    let pending = CqArguments {}
+    let first = args.get(0) ?? ""
+    let i: u64 = 0
+    match first {
+        "help" => { opts.help = true; return opts }
+        "scan" | "diff" | "ack" | "verdict" | "hook-check" => { opts.cmd = first.clone(); i = 1 }
+        _ => {}
+    }
+    opts.require_receipt = opts.cmd == "hook-check"
+    while i < args.len() {
+        let raw = args[i]
+        i += 1
+        let parts = std.text.splitn(raw,"=",2)
+        let key = parts[0]
+        if key == "--help" || key == "-h" { opts.help = true; return opts }
+        if cq_switch(mut opts,key) { continue }
+        if !cq_takes_value(opts.cmd,key) {
+            if opts.cmd != "scan" { fail DbError { message: "unknown argument: $key" } }
+            if key.starts_with("-") { fail DbError { message: "unknown flag: $key" } }
+            opts.paths.push(raw.clone())
+            continue
+        }
+        let value = if parts.len() > 1 { parts[1].clone() } else {
+            let next = args.get(i) ?? { fail DbError { message: "missing value for $key" } }
+            i += 1
+            next
+        }
+        cq_apply_value(mut opts,mut pending,key,value)?
+    }
+    cq_validate_options(mut opts,pending)?
+    opts
+}
+
+priv fn cq_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError } {
+    try {
+        let opts = cq_options(args)?
+        if opts.help { std.sys.Stdio.write_out("$CQ_HELP\n")?; return 0 }
+        if opts.cmd == "ack" { return cq_ack_cli(opts)? }
+        if opts.cmd == "verdict" || opts.cmd == "hook-check" { return cq_gate_cli(opts)? }
+        if opts.cmd == "diff" {
+            let delta = cq_diff_text(opts)?
+            std.sys.Stdio.write_out("$delta\n")?
+            return 0
+        }
+        let report = cq_scan(opts.root,opts.paths,opts.include_tests)
+        if !opts.no_receipt { cq_scan_receipt(opts.root,report,opts.paths) }
+        let text = if opts.json { pretty_json(std.json.encode(report)) }
+            else if opts.functions { cq_format_functions(report,opts.metrics,opts.all,opts.top) }
+            else if opts.files { cq_format_files(report,opts.all,opts.top) }
+            else { cq_format_overview(report,opts.metrics) }
+        std.sys.Stdio.write_out("$text\n")?
+        0
+    } catch {
+        DbError { message } => { std.sys.Stdio.eprintln("error: $message"); 2 }
+        _ => ?
+    }
+}
+
+test "quality options distinguish scan flags and paths from explicit diff files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let scan = cq_options(["--root=/repo","--files","a=b.rs","--metrics=bad","--metrics","Fan-Out"])?
+        assert scan.files && scan.paths[0] == "a=b.rs" && scan.metrics[0] == "fan_out"
+        let diff = cq_options(["diff","--root","/repo","--files=a.rs, ,b.rs","--files","c.rs","--markdown"])?
+        assert !diff.files && std.text.join(diff.explicit,",") == "a.rs,b.rs,c.rs"
+    }
+}
+
+test "quality options keep empty supplied values distinct from missing flags" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let ack = cq_options(["ack","--root=/repo","--fn=","--reason="])?
+        assert ack.selector.is_empty() && ack.reason.is_empty()
+        assert (try cq_options(["ack","--root=/repo","--fn="])) is .Err(_)
+        let hook = cq_options(["hook-check","--event=stop","--root=/repo","--no-require-receipt","--require-receipt"])?
+        assert hook.require_receipt
+        assert (try cq_options(["hook-check","--event=stop","--files=a.rs","--root=/repo"])) is .Err(_)
+        assert cq_options(["hook-check","--help"])?.help
+    }
+}

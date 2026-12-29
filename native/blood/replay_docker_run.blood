@@ -1,0 +1,152 @@
+namespace dmb
+
+priv const REPLAY_OUTPUT_LIMIT: u64 = 4194304
+
+priv fn replay_docker_chunk(mut stream: std.bytes.Bytes,chunk: [u8]) fails { UsageError } {
+    if chunk.len() > REPLAY_OUTPUT_LIMIT-stream.len() { fail UsageError { message:"isolated output exceeds replay limit" } }
+    stream.push_bytes(chunk)
+}
+
+// Alternate reads because either pipe can fill while the other is quiet.
+// The deadline covers both pipe drains and process exit.
+priv fn replay_docker_read(mut child:std.sys.IoChild,mut output:std.bytes.Bytes,mut chunk:std.bytes.Bytes,wait:u64,stderr_stream:bool) -> bool fails { std.sys.IoError,UsageError } {
+    chunk.clear()
+    let read = if stderr_stream { try std.sys.IoChild.read_stderr_within(mut child,mut chunk,wait) }
+        else { try std.sys.IoChild.read_stdout_within(mut child,mut chunk,wait) }
+    match read {
+        .Ok(0) => { return true }
+        .Ok(_) => replay_docker_chunk(mut output,chunk.view_of())?
+        .Err(err) => { if err.kind != .TimedOut { fail err.clone() } }
+    }
+    false
+}
+
+priv fn replay_docker_drain(mut child: std.sys.IoChild,deadline: u64) -> (std.bytes.Bytes,std.bytes.Bytes)
+    needs { std.sys.Clock } fails { std.sys.IoError,UsageError } {
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let out_done = false
+    let err_done = false
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail std.sys.IoError { kind:.TimedOut,path:"" } }
+        let wait = std.num.min<u64>(deadline-now,25000000)
+        if out_done && err_done {
+            if std.sys.IoChild.wait_within(mut child,wait)? is .Some(_) { break }
+            continue
+        }
+        if !out_done {
+            out_done = replay_docker_read(mut child,mut stdout,mut chunk,wait,false)?
+        }
+        if !err_done {
+            err_done = replay_docker_read(mut child,mut stderr,mut chunk,if out_done { wait } else { 0 },true)?
+        }
+    }
+    (stdout,stderr)
+}
+
+priv fn replay_docker_output(root: str,args: Vec<str>,seconds: u64) -> F2pOutput
+    needs { std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let cmd = std.sys.command("docker")
+    cmd.args = args.clone()
+    cmd.cwd = root.clone()
+    let options = std.sys.SpawnOptions { stdin:.Null,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,options) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    let deadline = std.sys.Clock.now()+seconds*1000000000
+    let (stdout,stderr) = replay_docker_drain(mut child,deadline) catch {
+        std.sys.IoError { kind,.. } => {
+            std.sys.IoChild.abort(move child)
+            if kind == .TimedOut { fail UsageError { message:"Docker command timed out" } }
+            fail UsageError { message:gate_map_error(kind) }
+        }
+        UsageError { message } => { std.sys.IoChild.abort(move child); fail UsageError { message:message.clone() } }
+    }
+    let status = std.sys.IoChild.close_exit(move child) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    F2pOutput { status,stdout,stderr }
+}
+
+priv fn replay_docker_remove(root: str,target: str) needs { std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let output = replay_docker_output(root,["rm","--force",target.clone()],15) catch {
+        UsageError { message } => { fail UsageError { message:"Docker cleanup for $target: $message" } }
+    }
+    if output.status != (.Code { code:0 }) {
+        let detail = std.text.from_utf8_lossy(output.stderr.view_of()).trim()
+        fail UsageError { message:"Docker cleanup failed for $target: $detail" }
+    }
+}
+
+priv fn replay_docker_state(state: std.json.Value,code: u8,stderr: str) fails { UsageError } {
+    if board_display(state,"Status") != "exited" || (state.get("ExitCode") ?? .Null).as_u64() != .Some(code.to_u64()) ||
+        (state.get("Error") ?? .Null).as_str() != .Some("") || (state.get("OOMKilled") ?? .Null).as_bool() != .Some(false) {
+        fail UsageError { message:"Docker did not complete a normal test run: ${ordered_json(state)}; ${stderr.trim()}" }
+    }
+}
+
+priv fn replay_docker_attach(root: str,id: str,seconds: u64) -> std.json.Value
+    needs { std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let output = replay_docker_output(root,["start","--attach",id.clone()],seconds) catch {
+        UsageError { message } => {
+            if message == "Docker command timed out" { return cockpit_object([("timed_out",.Bool { value:true })]) }
+            fail UsageError { message:message.clone() }
+        }
+    }
+    let .Code { code } = output.status else { fail UsageError { message:"Docker process terminated without an exit code" } }
+    let diagnostic = std.text.from_utf8_lossy(output.stderr.view_of())
+    if code >= 125 && code <= 127 {
+        fail UsageError { message:"isolated runtime failed: ${first_chars(diagnostic,2000)}" }
+    }
+    let inspect = replay_docker_output(root,["container","inspect","--format","{{json .State}}",id.clone()],10)?
+    if inspect.status != (.Code { code:0 }) {
+        let detail = std.text.from_utf8_lossy(inspect.stderr.view_of()).trim()
+        fail UsageError { message:"Docker state inspection failed: $detail" }
+    }
+    let raw = std.text.from_utf8_slice(inspect.stdout.view_of()) ?? { fail UsageError { message:"invalid Docker state UTF-8" } }
+    let state = std.json.Value.parse(raw) catch {
+        err => { fail UsageError { message:guard_json_error(raw,err) } }
+    }
+    replay_docker_state(state,code,diagnostic)?
+    cockpit_object([("exit",cockpit_num(code.to_u64())),("stdout",cockpit_str(std.text.from_utf8_lossy(output.stdout.view_of())))])
+}
+
+priv fn replay_docker_run(root: str,name: str,args: Vec<str>,seconds: u64) -> std.json.Value
+    needs { std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let created = replay_docker_output(root,args,15) catch {
+        UsageError { message } => {
+            let cleanup = match try replay_docker_remove(root,name) {
+                .Ok(_) => "container removed"
+                .Err(err) => "container state unknown: ${err.message}"
+            }
+            fail UsageError { message:"Docker create for $name: $message; $cleanup" }
+        }
+    }
+    if created.status != (.Code { code:0 }) {
+        let detail = std.text.from_utf8_lossy(created.stderr.view_of()).trim()
+        fail UsageError { message:"Docker create for $name: $detail" }
+    }
+    let id = std.text.from_utf8_lossy(created.stdout.view_of()).trim()
+    let valid = e2e_hex64(std.text.ascii_lower_str(id))
+    let target = if valid { id.clone() } else { name.clone() }
+    let result = try {
+        if !valid { fail UsageError { message:"Docker create did not return a container ID" } }
+        replay_docker_attach(root,id,seconds)?
+    }
+    let cleanup = try replay_docker_remove(root,target)
+    match result {
+        .Err(err) => {
+            if cleanup is .Err(problem) { fail UsageError { message:"${err.message}; ${problem.message}" } }
+            fail UsageError { message:err.message.clone() }
+        }
+        .Ok(value) => {
+            if cleanup is .Err(problem) {
+                if mcp_bool(value,"timed_out") { fail UsageError { message:"isolated execution timed out; ${problem.message}" } }
+                fail UsageError { message:problem.message.clone() }
+            }
+            value
+        }
+    }
+}

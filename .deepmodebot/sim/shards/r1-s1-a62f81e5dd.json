@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Workspace describes only the legacy runtime",
+    "domain": "cli",
+    "files": [
+      "AGENTS.md",
+      ".omp/RULES.md",
+      "native/blood/agents_audit.blood"
+    ],
+    "fixed": [
+      "instructions"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "instructions"
+    ],
+    "proposal_sha256": "a62f81e5dd315e026fd7bb4bfb133992fea99e90a93c163d5fedae092ae0646d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Point workspace instructions and audits at the Blood runtime while preserving Rust reference checks"
+  },
+  "name": "Workspace describes only the legacy runtime",
+  "opened_round": 1,
+  "problem_id": "P-023253be",
+  "proposal_id": "r1-s1-a62f81e5dd",
+  "schema_version": 1
+}

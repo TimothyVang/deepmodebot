@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Full checkpoint and prove require matching quality gate",
+    "domain": "cli",
+    "files": [
+      "native/blood/quality_gate.blood",
+      "native/blood/quality_ack.blood",
+      "native/blood/quality_gate.test.mjs",
+      "native/blood/prove.blood",
+      "native/blood/prove.test.mjs",
+      "native/blood/main.blood"
+    ],
+    "fixed": [
+      "quality-verdict"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "parity",
+    "predicted": [
+      "quality-verdict"
+    ],
+    "proposal_sha256": "060a77f75f005b2550a746dfe702336100a0afec0039bf2eecbc1ab118bcfb2c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Use native complexity verdicts and receipts during task verification"
+  },
+  "name": "Full checkpoint and prove require matching quality gate",
+  "opened_round": 1,
+  "problem_id": "P-c56482c9",
+  "proposal_id": "r1-s1-060a77f75f",
+  "schema_version": 1
+}

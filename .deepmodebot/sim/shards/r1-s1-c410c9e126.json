@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Nested source parsers and complexity walkers in the Blood port exceed the quality gate limits",
+    "domain": "blood",
+    "files": [
+      "native/blood/quality_blood.blood",
+      "native/blood/quality_body.blood",
+      "native/blood/quality_diff.blood",
+      "native/blood/quality_functions.blood",
+      "native/blood/quality_py_expr.blood",
+      "native/blood/quality_py_tokens.blood",
+      "native/blood/quality_python.blood",
+      "native/blood/quality_scan.blood",
+      "native/blood/quality_tokens.blood",
+      "native/blood/quality_types.blood"
+    ],
+    "fixed": [
+      "metrics"
+    ],
+    "missed": [],
+    "passed": 1313,
+    "policy": "runtime",
+    "predicted": [
+      "metrics"
+    ],
+    "proposal_sha256": "c410c9e1262ac74774f003b38527fd94b24420fc15b1723cc202dc0d250e32b8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1313,
+    "what": "Separate metric computation stages, preserve measured scores, and compare output to the old runtime"
+  },
+  "name": "Nested source parsers and complexity walkers in the Blood port exceed the quality gate limits",
+  "opened_round": 1,
+  "problem_id": "P-52b5c7ba",
+  "proposal_id": "r1-s1-c410c9e126",
+  "schema_version": 1
+}

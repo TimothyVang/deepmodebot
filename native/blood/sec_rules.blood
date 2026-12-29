@@ -1,0 +1,214 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct SecFinding {
+    file: str,
+    line: u64,
+    severity: str,
+    rule: str,
+    cwe: str,
+    message: str,
+}
+
+priv struct SecRule {
+    exts: Vec<str>,
+    pattern: Pattern,
+    severity: str,
+    rule: str,
+    cwe: str,
+    message: str,
+    unless: Vec<str> = [],
+}
+
+priv const SEC_EXTS: Vec<str> = ["py","js","ts","mjs","cjs","jsx","tsx","svelte","vue","go","rs"]
+priv const SEC_ENV_NAMES: str = r"(?:NEXT_PUBLIC|VITE|EXPO_PUBLIC|NUXT_PUBLIC)_[A-Z0-9_]*(?:SECRET|PRIVATE_KEY|SERVICE_ROLE|DATABASE_URL|WEBHOOK_SECRET)[A-Z0-9_]*"
+
+priv fn sec_python_rules() -> Vec<SecRule> {
+    [
+        SecRule { exts: ["py"], pattern: compile_rule(r"\bpickle\.loads?\s*\("), severity: "warning",
+            rule: "unsafe-pickle-loads", cwe: "CWE-502",
+            message: "pickle.load/loads executes arbitrary code on untrusted bytes; verify trust boundary" },
+        SecRule { exts: ["py"], pattern: compile_rule(r#"(?i)\b(?:cursor|conn|db|session)\.execute\s*\(\s*f['"](?:SELECT|INSERT|UPDATE|DELETE|DROP)\b"#), severity: "error",
+            rule: "sql-fstring-interpolation", cwe: "CWE-89",
+            message: "SQL query built via Python f-string inside .execute(); bind parameters instead" },
+        SecRule { exts: ["py"], pattern: compile_rule(r#"\bsubprocess\.(?:run|Popen|call|check_output|check_call)\s*\(\s*f['"].*shell\s*=\s*True"#), severity: "warning",
+            rule: "subprocess-shell-fstring", cwe: "CWE-78",
+            message: "subprocess call combines f-string command interpolation with shell=True; pass an argv list with shell=False" },
+    ]
+}
+
+priv fn sec_script_rules() -> Vec<SecRule> {
+    [
+        SecRule { exts: ["js","ts","mjs","cjs","jsx","tsx"], pattern: compile_rule(r"(?i)\b(?:db|pool|client|conn|sql)\.(?:query|execute)\s*\(\s*`\s*(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^`]*\$\{"), severity: "error",
+            rule: "sql-template-interpolation", cwe: "CWE-89",
+            message: "SQL query built via template literal interpolation; use parameterized placeholders" },
+        SecRule { exts: ["js","ts","mjs","cjs"], pattern: compile_rule(r"\b(?:exec|execSync)\s*\(\s*`[^`]*\$\{"), severity: "warning",
+            rule: "command-injection-exec", cwe: "CWE-78",
+            message: "Shell command built via template literal interpolation; use execFile/spawn with an argument array" },
+        SecRule { exts: ["js","ts","jsx","tsx","svelte","vue"], pattern: compile_rule(r#"(?:dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:|\.innerHTML\s*=\s*(?:`[^`]*\$\{|[^'"`;\n]+\+))"#), severity: "warning",
+            rule: "xss-inner-html", cwe: "CWE-79",
+            message: "Unsanitized HTML sink (dangerouslySetInnerHTML / innerHTML); sanitize with DOMPurify or render text nodes",
+            unless: ["DOMPurify","sanitize"] },
+        SecRule { exts: ["js","ts","mjs","cjs","jsx","tsx","svelte","vue"], pattern: compile_rule(r"\bdangerouslyAllowBrowser\s*:\s*true\b"), severity: "error",
+            rule: "llm-sdk-browser-key-exposure", cwe: "CWE-798",
+            message: "LLM SDK dangerouslyAllowBrowser: true leaks provider API keys to browser clients; proxy via server route" },
+    ]
+}
+
+priv fn sec_shared_rules() -> Vec<SecRule> {
+    [
+        SecRule { exts: ["py","js","ts","mjs","cjs"], pattern: compile_rule(r"\b(?:hmac_digest|expected_sig|expected_hmac|webhook_sig|signature_hex)\s*(?:===|!==|==|!=)\s*\w+"), severity: "error",
+            rule: "non-constant-time-secret-eq", cwe: "CWE-208",
+            message: "Comparing cryptographic MAC/signature digests with == leaks timing; use hmac.compare_digest / crypto.timingSafeEqual" },
+        SecRule { exts: ["py","js","ts","mjs","cjs"], pattern: compile_rule(r#"(?:requests\.(?:get|post|put|delete|request)\s*\(\s*f['"]https?://|fetch\s*\(\s*`https?://[^`]*\$\{(?:req\.|request\.|url|target))"#), severity: "warning",
+            rule: "ssrf-unvalidated-fetch", cwe: "CWE-918",
+            message: "Outbound HTTP request interpolates dynamic URL; validate host against an allowlist and block private IPs" },
+        SecRule { exts: SEC_EXTS.clone(), pattern: compile_rule(r#"(?:verify\s*=\s*False\b|rejectUnauthorized\s*:\s*false\b|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]0['"]|InsecureSkipVerify\s*:\s*true\b|danger_accept_invalid_certs\s*\(\s*true\s*\))"#), severity: "error",
+            rule: "tls-verify-disabled", cwe: "CWE-295",
+            message: "TLS certificate verification is disabled; remove bypass and configure trusted CA roots" },
+        SecRule { exts: ["py","js","ts","mjs","cjs","jsx","tsx","svelte","vue"], pattern: compile_rule("\\b${SEC_ENV_NAMES}\\b"), severity: "error",
+            rule: "client-bundle-secret-env", cwe: "CWE-200",
+            message: "Client-bundled public env prefix exposes server secret/key/DB credential to browser bundles; keep server-only" },
+    ]
+}
+
+priv struct SecRules {
+    code: Vec<SecRule>,
+    yaml_load: Pattern,
+    env_secret: Pattern,
+    literal: Pattern,
+    wrangler: Pattern,
+    trigger: Pattern,
+    head_ref: Pattern,
+    uses: Pattern,
+    sha: Pattern,
+    event_text: Pattern,
+    run: Pattern,
+}
+
+priv fn sec_rules() -> SecRules {
+    let code = sec_python_rules()
+    for rule in sec_script_rules() { code.push(rule.clone()) }
+    for rule in sec_shared_rules() { code.push(rule.clone()) }
+    let pem: Vec<str> = ["-----BEGIN ","(?:RSA |EC |OPENSSH )?","PRIVATE"," KEY-----"]
+    let fields = r"issue\.title|issue\.body|pull_request\.title|pull_request\.body|pull_request\.head\.ref|pull_request\.head\.label|comment\.body|review\.body|commits\[[^\]]*\]\.message|head_commit\.message|discussion\.title|discussion\.body"
+    SecRules {
+        code,
+        yaml_load: compile_rule(r"\byaml\.load\s*\(([^)]*)\)"),
+        env_secret: compile_rule("^\\s*(?:export\\s+)?${SEC_ENV_NAMES}\\s*="),
+        literal: compile_rule("\\bAKIA[0-9A-Z]{16}\\b|\\bghp_[A-Za-z0-9]{36}\\b|\\bsk_live_[A-Za-z0-9]{16,}\\b|${std.text.join(pem,"")}"),
+        wrangler: compile_rule(r#"(?i)['"]?([A-Za-z0-9_]+)['"]?\s*[:=]\s*['"]([^'"]{6,})['"]"#),
+        trigger: compile_rule(r"^\s*pull_request_target\s*:"),
+        head_ref: compile_rule(r"github\.event\.pull_request\.head\.(?:sha|ref)"),
+        uses: compile_rule(r#"^\s*-?\s*uses:\s*['"]?([^#'"\s]+)['"]?"#),
+        sha: compile_rule(r"(?i)^[0-9a-f]{40}$"),
+        event_text: compile_rule("(?i)\\$$\\{\\{\\s*github\\.event\\.(?:$fields)\\s*\\}\\}"),
+        run: compile_rule(r"^\s*-?\s*run\s*:"),
+    }
+}
+
+priv fn sec_hashes_after(line: str, from: u64, limit: u64) -> u64 {
+    let count: u64 = 0
+    while count < limit && from+count < line.len() && line.byte(from+count) == 35 { count += 1 }
+    count
+}
+
+priv fn sec_rust_literal_end(line: str, quote: u64) -> u64 {
+    let hashes: u64 = 0
+    while hashes < quote && line.byte(quote-1-hashes) == 35 { hashes += 1 }
+    let raw = hashes < quote && line.byte(quote-1-hashes) == 114
+    let needed = if raw { hashes } else { 0 }
+    let end = quote+1
+    while end < line.len() {
+        if !raw && line.byte(end) == 92 { end += 2; continue }
+        if line.byte(end) == 34 && sec_hashes_after(line,end+1,needed) == needed { return end+1 }
+        end += 1
+    }
+    line.len()
+}
+
+priv fn sec_quote_char(line: str, at: u64) -> bool {
+    at+2 < line.len() && line.byte(at) == 39 && line.byte(at+1) == 34 && line.byte(at+2) == 39
+}
+
+// Rust scanners name these APIs in strings, so blank literals before matching calls.
+priv fn sec_rust_line(line: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        let end = if sec_quote_char(line,i) { i+3 } else if b == 34 { sec_rust_literal_end(line,i) } else { i }
+        if end == i { out.push_byte(b); i += 1; continue }
+        while i < end { out.push_byte(32); i += 1 }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn sec_yaml_line(rules: SecRules, rel: str, line: str, number: u64, mut out: Vec<SecFinding>) {
+    let from: u64 = 0
+    while find_rule(rules.yaml_load,line,from) is .Some(hit) {
+        if !hit.groups[1].contains("SafeLoader") {
+            out.push(SecFinding { file: rel.clone(), line: number, severity: "error", rule: "unsafe-yaml-load", cwe: "CWE-502", message: "yaml.load() without SafeLoader executes arbitrary Python objects; use yaml.safe_load()" })
+        }
+        from = hit.end
+    }
+}
+
+priv fn sec_literal_line(rules: SecRules, raw: str) -> bool {
+    let trim = raw.trim()
+    !trim.starts_with("#") && !trim.starts_with("//") && !raw.contains("Regex::new") && !raw.contains("re.compile") &&
+        find_rule(rules.literal,raw,0).is_some()
+}
+
+priv fn sec_in_ranges(ranges: Vec<SlopRange>, line: u64) -> bool {
+    for range in ranges { if line >= range.start && line <= range.end { return true } }
+    false
+}
+
+priv fn sec_code_line(rules: SecRules, rel: str, ext: str, source: str, number: u64, mut out: Vec<SecFinding>) {
+    let line = if ext == "rs" { sec_rust_line(source) } else { source.clone() }
+    if ext == "py" { sec_yaml_line(rules,rel,line,number,mut out) }
+    for rule in rules.code {
+        if !rule.exts.contains(ext) || perf_matches(line,rule.unless) { continue }
+        if find_rule(rule.pattern,line,0).is_some() {
+            out.push(SecFinding { file: rel.clone(), line: number, severity: rule.severity.clone(), rule: rule.rule.clone(), cwe: rule.cwe.clone(), message: rule.message.clone() })
+        }
+    }
+}
+
+priv fn sec_scan_code(rules: SecRules, rel: str, ext: str, text: str) -> Vec<SecFinding> {
+    let out: Vec<SecFinding> = []
+    let clean = if ext == "py" { py_strip(text,true) } else { gate_c_source(text,true,false) }
+    let ranges: Vec<SlopRange> = if ext == "rs" { slop_rust_ranges(text) } else { [] }
+    let raw = text.lines()
+    let number: u64 = 0
+    for line in clean.lines() {
+        number += 1
+        if line.trim().is_empty() || sec_in_ranges(ranges,number) { continue }
+        sec_code_line(rules,rel,ext,line,number,mut out)
+        if number <= raw.len() && sec_literal_line(rules,raw[number-1]) {
+            out.push(SecFinding { file: rel.clone(), line: number, severity: "error", rule: "hardcoded-secret-literal", cwe: "CWE-798", message: "Hardcoded secret or private key material detected; load from secret manager or environment" })
+        }
+    }
+    out
+}
+
+test "comment markers inside script strings do not hide a later HTML sink" {
+    let src = "const a = \"https://example.com/*\";\nconst b = 'https://example.com/*';\nconst c = `https://example.com/*`;\nconst d = \"escaped \\\" quote https://example.com/*\";\n/* real block comment: el.innerHTML = `<b>$${ignored}</b>`; */\nel.innerHTML = `<b>$${user}</b>`;\n"
+    let rows = sec_scan_code(sec_rules(),"app.ts","ts",src)
+    assert rows.len() == 1
+    assert rows[0].rule == "xss-inner-html" && rows[0].line == 6
+}
+
+test "Rust TLS scan ignores strings and test modules but reports production calls" {
+    let src = "\npub fn scanner_rule(low: &str) -> bool {\n    let msg = \"Production code disables TLS (verify=False / InsecureSkipVerify)\";\n    let _ = msg;\n    low.contains(\"danger_accept_invalid_certs(true)\")\n}\npub fn real_bypass() {\n    let _ = Client::builder().danger_accept_invalid_certs(true);\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn fixture() {\n        let _ = \"requests.get(url, verify=False)\";\n        let _ = Client::builder().danger_accept_invalid_certs(true);\n    }\n}\n"
+    let rows = sec_scan_code(sec_rules(),"src/scanner.rs","rs",src)
+    assert rows.len() == 1
+    assert rows[0].rule == "tls-verify-disabled" && rows[0].line == 8
+}
+
+test "literal credentials are reported outside comments" {
+    let token = "ghp_${"a".repeat(36)}"
+    let rows = sec_scan_code(sec_rules(),"app.go","go","// $token\nvar t = \"$token\"\n")
+    assert rows.len() == 1 && rows[0].line == 2 && rows[0].rule == "hardcoded-secret-literal"
+}

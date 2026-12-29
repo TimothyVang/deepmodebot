@@ -1,0 +1,162 @@
+namespace dmb
+
+priv fn chart_break(mut breaks:Vec<std.json.Value>,rule:std.json.Value) {
+    let key = chart_rule_key(rule)
+    for item in breaks { if chart_rule_key(item) == key { return } }
+    breaks.push(rule.clone())
+}
+
+priv fn chart_mark_break(mut g:ChartDrawing,id:str,rule:std.json.Value,unique:bool,terminal:bool) {
+    let state = g.states.get(id) ?? .Null
+    let breaks = rules_rows(state,"breaks")
+    if unique { chart_break(mut breaks,rule) }
+    else { breaks.push(rule.clone()) }
+    state = tour_put(state,"breaks",tour_rows(breaks))
+    if terminal {
+        let ends = rules_rows(state,"ends")
+        ends.push(rule.clone())
+        state = tour_put(state,"ends",tour_rows(ends))
+    }
+    g.states.insert(id.clone(),state)
+}
+
+priv fn chart_index_graph(mut g:ChartDrawing,graph:std.json.Value) {
+    g.states = decision_fields(graph.get("states") ?? .Null)
+    g.order = cockpit_strings(graph,"stateOrder")
+    if g.order.is_empty() {
+        if (graph.get("states") ?? .Null) is .Object { keys,.. } {
+            for i in 0..keys.len() { g.order.push(keys[i].clone()) }
+        }
+    }
+    for id in g.order {
+        let state = g.states.get(id) ?? .Null
+        if !mcp_bool(state,"excluded") {
+            g.ids.insert(chart_state_key(state.get("vars") ?? .Null,g.names),id.clone())
+        }
+    }
+    g.steps = rules_rows(graph,"steps")
+    for step in g.steps {
+        let src = board_display(step,"from")
+        let key = chart_edge_key(src,board_display(step,"to"),board_display(step,"action"))
+        if !g.taken.contains(key) { g.taken.insert(key,step.clone()) }
+        let _ = g.outgoing.insert(src)
+    }
+}
+
+priv fn chart_apply_marks(mut g:ChartDrawing,input:std.json.Value) {
+    let broken = Map.new<str,std.json.Value>()
+    for verdict in rules_rows(input,"rules") {
+        let rule = verdict.get("rule") ?? .Null
+        if board_display(rule,"kind") == "invariant" && board_display(verdict,"outcome") == "broken" {
+            broken.insert(board_display(rule,"name"),rule)
+        }
+    }
+    for mark in rules_rows(input,"marks") {
+        let parts:Vec<str> = []
+        for item in rules_rows(mark,"values") { parts.push(chart_value_key(item)) }
+        let key = std.text.join(parts,",")
+        for name in cockpit_strings(mark,"broken") {
+            let rule = broken.get(name) ?? { continue }
+            if (try g.ids.get(key)) is .Ok(id) {
+                chart_mark_break(mut g,id,rule,false,false)
+            } else {
+                let pending = g.past.get(key) ?? []
+                chart_break(mut pending,rule)
+                g.past.insert(key.clone(),pending)
+            }
+        }
+    }
+}
+
+priv fn chart_add_past(mut g:ChartDrawing,seq:Vec<std.json.Value>,rule:std.json.Value,excludes:bool) fails { UsageError } {
+    let end = seq.len()-1
+    let src = ""
+    for i in 0..end {
+        let k = chart_state_key(seq[i].get("vars") ?? .Null,g.names)
+        src = g.ids.get(k) ?? {
+            fail UsageError { message:"TLC's trace for ${board_display(rule,"name")} has a state before its last that the dump does not list." }
+        }
+    }
+    let vars = seq[end].get("vars") ?? .Null
+    let key = chart_state_key(vars,g.names)
+    let action = board_display(seq[end],"action")
+    let dest = g.ids.get(key) ?? ""
+    let reached = g.states.get(dest) ?? .Null
+    let excluded = excludes && end > 0 && !dest.is_empty() && !mcp_bool(reached,"past")
+        && !g.taken.contains(chart_edge_key(src,dest,action))
+    if excluded { dest = "past $dest $action $src" }
+    if dest.is_empty() { dest = "past ${g.order.len()}" }
+    if !g.states.contains(dest) {
+        let marked = if excluded { rules_rows(reached,"breaks") } else { g.past.get(key) ?? [] }
+        let breaks:Vec<std.json.Value> = []
+        for item in marked { chart_break(mut breaks,item) }
+        let state = cockpit_object([("vars",vars),("start",.Bool { value:end == 0 }),("breaks",tour_rows(breaks)),
+            ("past",.Bool { value:true }),("excluded",.Bool { value:excluded })])
+        g.states.insert(dest.clone(),state)
+        g.order.push(dest.clone())
+        if !excluded { g.ids.insert(key,dest.clone()) }
+    }
+    chart_mark_break(mut g,dest,rule,true,true)
+    if !src.is_empty() && mcp_bool(g.states.get(dest) ?? .Null,"past") {
+        let _ = chart_add_edge(mut g,src,dest,action)
+    }
+}
+
+priv fn chart_dead_ends(mut g:ChartDrawing,rule:std.json.Value) {
+    let order = g.order.clone()
+    for id in order {
+        if !g.outgoing.contains(id) && !mcp_bool(g.states.get(id) ?? .Null,"past") {
+            chart_mark_break(mut g,id,rule,false,false)
+        }
+    }
+}
+
+priv fn chart_rule_trace(mut g:ChartDrawing,verdict:std.json.Value,create:bool,partial:bool,excludes:bool)
+    -> Option<std.json.Value> fails { UsageError } {
+    if (verdict.get("trace") ?? .Null) is .Null { return .None }
+    let rule = verdict.get("rule") ?? .Null
+    let seq = rules_rows(verdict,"trace")
+    if !create && partial && chart_route(mut g,seq,false)?.is_none() { return .None }
+    if seq.is_empty() { fail UsageError { message:"TLC's trace for ${board_display(rule,"name")} has no states." } }
+    if !create {
+        chart_add_past(mut g,seq,rule,excludes)?
+        return .None
+    }
+    let .Some(route) = chart_route(mut g,seq,true)? else { return .None }
+    let id = chart_path_id(mut g,seq[seq.len()-1].get("vars") ?? .Null,false,false)?
+    chart_mark_break(mut g,id,rule,true,false)
+    .Some(tour_put(route,"rule",rule))
+}
+
+priv fn chart_annotate(input:std.json.Value) -> std.json.Value fails { UsageError } {
+    let spec = input.get("spec") ?? .Null
+    let g = ChartDrawing { names:cockpit_strings(spec,"variables") }
+    let graph = input.get("graph") ?? .Null
+    let create = graph is .Null
+    let partial = !((input.get("drawing") ?? .Null) is .Null)
+    if !create {
+        chart_index_graph(mut g,graph)
+        chart_apply_marks(mut g,input)
+    }
+    let excludes = false
+    let constrained = false
+    for section in rules_rows(spec,"written") {
+        let kind = board_display(section,"key")
+        if kind == "ACTION_CONSTRAINT" { excludes = true }
+        if kind == "CONSTRAINT" { constrained = true }
+    }
+    let paths:Vec<std.json.Value> = []
+    for verdict in rules_rows(input,"rules") {
+        if board_display(verdict,"outcome") != "broken" { continue }
+        let rule = verdict.get("rule") ?? .Null
+        if !create && !partial && !constrained && !excludes && board_display(rule,"kind") == "deadlock" {
+            chart_dead_ends(mut g,rule)
+        }
+        if chart_rule_trace(mut g,verdict,create,partial,excludes)? is .Some(path) { paths.push(path) }
+    }
+    let properties = chart_properties(mut g,rules_rows(input,"properties"),create)?
+    let result = cockpit_object([("states",rules_obj(g.states)),("stateOrder",model_list(g.order)),("steps",tour_rows(g.steps))])
+    let out = cockpit_object([("graph",result),("properties",properties)])
+    if create { return tour_put(out,"paths",tour_rows(paths)) }
+    out
+}

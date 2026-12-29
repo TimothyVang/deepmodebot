@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The CLI entrypoint is hidden behind npm and GitHub bootstraps Blood with Node",
+    "domain": "runtime",
+    "files": [
+      ".github/workflows/test.yml",
+      "README.md",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "cli"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "blood",
+    "predicted": [
+      "cli"
+    ],
+    "proposal_sha256": "2913c0650fdf65e7cfe0e5f5c0ddcffdf5f1687863fe98b1b772997b453a190a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Use the direct Blood workspace CLI in GitHub verification and quick start"
+  },
+  "name": "The CLI entrypoint is hidden behind npm and GitHub bootstraps Blood with Node",
+  "opened_round": 1,
+  "problem_id": "P-7d88ae19",
+  "proposal_id": "blood-workspace-cli",
+  "schema_version": 1
+}

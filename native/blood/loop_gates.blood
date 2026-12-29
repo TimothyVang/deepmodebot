@@ -1,0 +1,147 @@
+namespace dmb
+
+priv struct LoopGate {
+    exit_code: Option<i32>,
+    stage: str,
+    output: str,
+    manifest_summary: Option<std.json.Value> = .None,
+}
+
+priv fn loop_invalid(reason: str) -> LoopGate {
+    LoopGate { exit_code:.Some(4),stage:"invalid_feedback",output:reason.clone() }
+}
+
+priv fn loop_new_rule_violations(findings: Vec<(str,u64,str,str)>,baseline: Map<str,u64>,stage: str,policy: str) -> Option<LoopGate> {
+    let seen = Map.new<str,u64>()
+    let added: Vec<str> = []
+    for (file,line,rule,msg) in findings {
+        let key = loop_slop_key(file,rule)
+        let count = (seen.get(key) ?? 0) + 1
+        seen.insert(key.clone(),count)
+        if count > (baseline.get(key) ?? 0) { added.push("$file:$line: [$rule] $msg") }
+    }
+    if added.is_empty() { return .None }
+    .Some(LoopGate { exit_code:.Some(1),stage:stage.clone(),output:"[$policy gate failed]\n${std.text.join(added,"\n")}\n" })
+}
+
+priv fn loop_policy_failure(ctx: LoopContext,skip: Set<str>,slop: Map<str,u64>,reward: Map<str,u64>) -> Option<LoopGate>
+    needs { std.sys.Fs,std.tasks.Tasks } {
+    if ctx.forbid_slop {
+        let found = loop_scan_repo_slop_native(ctx.root,skip)
+        if (loop_new_rule_violations(found,slop,"slop_guard","forbid_slop")) is .Some(g) { return .Some(g) }
+    }
+    if ctx.forbid_reward_hacks {
+        return loop_new_rule_violations(loop_scan_repo_reward_native(ctx.root,skip),reward,"reward_guard","forbid_reward_hacks")
+    }
+    .None
+}
+
+priv fn loop_sim_failure(root: str) -> Option<LoopGate> needs { std.sys.Fs,std.sys.Process } {
+    let report = sim_check(root,.None,false,.None)
+    let counts = gate_counts(report.findings)
+    if !report.enforced || (counts.P0 == 0 && counts.P1 == 0) { return .None }
+    let msg = "[sim_guard failed]\n"
+    for f in report.findings { msg.push("  [${f.severity}] ${f.rule}: ${f.message}\n") }
+    .Some(LoopGate { exit_code:.Some(1),stage:"sim_guard",output:msg })
+}
+
+priv fn loop_check_holdouts(root: str) -> Option<LoopGate>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    let report = match try loop_run_holdouts(root) {
+        .Ok(data) => data
+        .Err(e) => return .Some(LoopGate { stage:"tampered_holdout",exit_code:.Some(4),output:"[private holdout error] ${e.message}\n" })
+    }
+    if mcp_bool(report,"ok") { return .None }
+    .Some(LoopGate { stage:"holdout",exit_code:.Some(1),output:"[private holdout gate failed]\n${pretty_json(ordered_json(report))}\n" })
+}
+
+priv fn loop_command_gate(ctx: LoopContext,cmd: str,minutes: f64,stage: str) -> LoopGate
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    match try loop_feedback_check(cmd,ctx.root,ctx.protect,minutes) {
+        .Ok(pair) => {
+            let (code,out) = pair
+            LoopGate { exit_code:code,stage:stage.clone(),output:out }
+        }
+        .Err(e) => loop_invalid(e.message)
+    }
+}
+
+priv fn loop_manifest_gate(ctx: LoopContext,data: std.json.Value,minutes: f64) -> LoopGate
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    let (code,output,summary) = loop_evaluate_manifest(data,ctx.root,ctx.protect,minutes,ctx.active_sprint)
+    let gate = LoopGate { exit_code:code,stage:"manifest",output,manifest_summary:.Some(summary.clone()) }
+    if mcp_bool(summary,"invalid_feedback") {
+        gate.stage = "invalid_feedback"
+        gate.exit_code = .Some(4)
+    } else if mcp_bool(summary,"sme_gate_blocked") {
+        gate.stage = "sme_gate"
+        gate.exit_code = .Some(6)
+    }
+    gate
+}
+
+priv fn loop_evaluate_gates(ctx: LoopContext,skip: Set<str>,slop: Map<str,u64>,reward: Map<str,u64>,holdouts: bool)
+    -> LoopGate needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks } {
+    if (loop_sim_failure(ctx.root)) is .Some(failure) { return failure }
+    let fields = ctx.goal.fields
+    let check = fields.get("check") ?? ""
+    if (try loop_feedback_command(check)) is .Err(e) { return loop_invalid(e.message) }
+    let fast = (fields.get("fast_check") ?? "").trim()
+    if !fast.is_empty() {
+        let fast_m = std.num.parse_f64(fields.get("fast_check_minutes") ?? "") ?? 5.0
+        let gate = loop_command_gate(ctx,fast,fast_m,"fast_check")
+        if gate.exit_code != .Some(0) { return gate }
+    }
+    if (loop_policy_failure(ctx,skip,slop,reward)) is .Some(failure) { return failure }
+    let minutes = std.num.parse_f64(fields.get("check_minutes") ?? "") ?? 15.0
+    let summary: Option<std.json.Value> = .None
+    if (ctx.manifest_data) is .Some(data) {
+        let gate = loop_manifest_gate(ctx,data,minutes)
+        if gate.exit_code != .Some(0) { return gate }
+        summary = gate.manifest_summary
+    }
+    let gate = loop_command_gate(ctx,check,minutes,"check")
+    gate.manifest_summary = summary.clone()
+    if gate.exit_code != .Some(0) { return gate }
+    if holdouts {
+        if (loop_check_holdouts(ctx.root)) is .Some(failure) {
+            let failed = failure
+            failed.manifest_summary = summary
+            return failed
+        }
+    }
+    gate.stage = "passed"
+    loop_verify_delivery(gate,ctx.root,fields)
+}
+
+priv fn loop_check(ctx: LoopContext) -> (u8,str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks } {
+    let skip = loop_skip(ctx)
+    let slop = loop_head_slop_counts(ctx.root,skip)
+    let start = std.sys.Clock.now()
+    let gate = loop_evaluate_gates(ctx,skip,slop,Map.new<str,u64>(),true)
+    let status: u8 = match gate.exit_code {
+        .None => 5
+        .Some(0) => 0
+        .Some(c) => std.num.max<i32>(1,std.num.min<i32>(255,c)).to_u8()
+    }
+    if !ctx.opts.as_json { return (status,gate.output) }
+    let seconds = (std.sys.Clock.now()-start).to_f64()/1000000000.0
+    let payload = cockpit_object([
+        ("ok",.Bool { value:status == 0 }),
+        ("exit_code",std.json.Value.parse(std.json.encode(gate.exit_code)) ?? .Null),
+        ("stage",cockpit_str(gate.stage)),
+        ("verification_seconds",std.json.Value.parse(std.json.encode(seconds)) ?? .Null),
+        ("manifest",gate.manifest_summary ?? .Null),
+        ("output",cockpit_str(gate.output)),
+    ])
+    (status,"${pretty_json(ordered_json(payload))}\n")
+}
+
+test "loop baseline absorbs only matching file and rule occurrences" {
+    let prior = Map.new<str,u64>()
+    prior.insert(loop_slop_key("source", "A"),1)
+    let findings: Vec<(str,u64,str,str)> = [("source",1,"A","old"),("source",2,"A","new"),("source",3,"B","another")]
+    let g = loop_new_rule_violations(findings,prior,"slop_guard","forbid_slop") ?? { fail DbError { message:"missing violation" } }
+    assert g.output == "[forbid_slop gate failed]\nsource:2: [A] new\nsource:3: [B] another\n"
+}

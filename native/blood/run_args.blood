@@ -1,0 +1,250 @@
+namespace dmb
+
+priv const MAX_PROMPT_BYTES: u64 = 1048576
+
+priv struct RunCliOpts {
+    harness: str = "auto",
+    model: str = "",
+    sandbox_tier: str = "",
+    repo: str = "",
+    thread: str = "",
+    continue_latest: bool = false,
+    route: bool = false,
+    force_gates: bool = false,
+    max_attempts: i32 = 0,
+    extra_args: Vec<str> = [],
+    prompt_file: str = "",
+    stream: bool = true,
+    as_json: bool = false,
+    dry_run: bool = false,
+    prompt: str = "",
+    help: bool = false,
+}
+
+priv fn run_help() -> str {
+    std.text.join([
+        "Usage: deepmode [run] [options] [--] <prompt>",
+        "",
+        "Run a guarded, durable Deepmode turn backed by dmb-studio + subscription harnesses.",
+        "",
+        "Options:",
+        "--harness <id>        Harness: auto|agy|claude|codex|omp|direct (default: auto)",
+        "--model <id>          Optional model override",
+        "--sandbox <tier>      Sandbox: worktree|none|local|docker|ssh (default: config/worktree)",
+        "--repo <dir>          Repository root directory (default: current directory)",
+        "--thread <id|prefix>  Continue an existing durable thread by ID or unique prefix",
+        "--continue, -c        Continue the most recent thread for this repository",
+        "--route               Attach deterministic autoroute skill/signal context (0 LLM calls)",
+        "--force-gates         Force code verification gates even when git diff is clean",
+        "--max-attempts <N>    Max gate-retry attempts (1..=20)",
+        "--extra-arg <arg>     Extra argument forwarded to harness (repeatable)",
+        "--prompt-file <path>  Read prompt from file, or `-` for stdin",
+        "--stream / --no-stream Stream live tool/gate updates to stderr (default: on)",
+        "--json                Emit structured JSON summary to stdout",
+        "--dry-run             Resolve plan, harness, sandbox, and route without running",
+        "-h, --help            Show this help",
+        "",
+    ], "\n")
+}
+
+priv fn read_run_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { UsageError } {
+    let fd = std.sys.Fs.open(path, .Read) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            let detail = if std.os.target() == .Windows { "The system cannot find the file specified. (os error 2)" } else { "No such file or directory (os error 2)" }
+            fail UsageError { message: "open file: $detail" }
+        }
+        std.sys.IoError { kind: .Denied, .. } => {
+            let detail = if std.os.target() == .Windows { "Access is denied. (os error 5)" } else { "Permission denied (os error 13)" }
+            fail UsageError { message: "open file: $detail" }
+        }
+        std.sys.IoError { .. } => { fail UsageError { message: "open file: cannot open $path" } }
+    }
+    defer { std.sys.Fs.close(fd) ?? () }
+    let info = std.sys.Fs.stat_fd(fd) ?? { fail UsageError { message: "stat file: cannot inspect $path" } }
+    if info.kind != .File { fail UsageError { message: "target path is not a regular file" } }
+    let too_large = "file exceeds $MAX_PROMPT_BYTES byte limit"
+    if info.len > MAX_PROMPT_BYTES { fail UsageError { message: too_large } }
+    let bytes = std.bytes.Bytes.with_capacity(info.len)
+    loop {
+        let n = std.sys.Fs.read_some_max(fd, mut bytes, MAX_PROMPT_BYTES + 1 - bytes.len()) ?? {
+            fail UsageError { message: "read file: cannot read $path" }
+        }
+        if bytes.len() > MAX_PROMPT_BYTES { fail UsageError { message: too_large } }
+        if n == 0 { break }
+    }
+    bytes
+}
+
+// Blood reports an invalid byte offset. Rust reports the start and length of
+// the malformed sequence, distinguishing a truncated final scalar.
+priv fn prompt_utf8_error(data: [u8]) -> str {
+    let i: u64 = 0
+    while i < data.len() {
+        let width = std.bytes.utf8_step(data, i) ?? { break }
+        i += width
+    }
+    if i == data.len() { return "invalid UTF-8" }
+    let b = data[i]
+    let width: u64 = if b >= 194 && b <= 223 { 2 } else if b >= 224 && b <= 239 { 3 } else if b >= 240 && b <= 244 { 4 } else { 1 }
+    let n: u64 = 1
+    while n < width {
+        if i + n >= data.len() { return "incomplete utf-8 byte sequence from index $i" }
+        let next = data[i + n]
+        if next < 128 || next > 191 { break }
+        if n == 1 && ((b == 224 && next < 160) || (b == 237 && next >= 160) ||
+            (b == 240 && next < 144) || (b == 244 && next >= 144)) { break }
+        n += 1
+    }
+    "invalid utf-8 sequence of $n bytes from index $i"
+}
+
+priv fn read_prompt_source(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { UsageError } {
+    let bytes = if path == "-" {
+        std.sys.Stdio.read_all_bytes(MAX_PROMPT_BYTES) catch {
+            std.sys.IoError { kind: .Invalid, .. } => { fail UsageError { message: "stdin prompt exceeds $MAX_PROMPT_BYTES byte limit" } }
+            std.sys.IoError { .. } => { fail UsageError { message: "read stdin prompt: input error" } }
+        }
+    } else { read_run_file(path)? }
+    bytes.to_str() catch {
+        std.Malformed { .. } => {
+            let source = if path == "-" { "stdin prompt" } else { "prompt file" }
+            fail UsageError { message: "$source is not valid UTF-8: ${prompt_utf8_error(bytes.view_of())}" }
+        }
+    }
+}
+
+priv fn run_attempts(raw: str) -> i32 fails { UsageError } {
+    let n = std.num.parse_i32(raw) ?? {
+        fail UsageError { message: "invalid --max-attempts value \"$raw\" (expected 1..=20)" }
+    }
+    if n < 1 || n > 20 { fail UsageError { message: "--max-attempts must be between 1 and 20 (got $n)" } }
+    n
+}
+
+priv fn validate_run_opts(opts: RunCliOpts) fails { UsageError } {
+    let harnesses: Vec<str> = ["agy", "claude", "codex", "omp", "direct"]
+    let tiers: Vec<str> = ["none", "worktree", "local", "docker", "ssh"]
+    if opts.harness != "auto" && !harnesses.contains(opts.harness) {
+        let valid = std.text.join(harnesses, ", ")
+        fail UsageError { message: "unsupported --harness \"${opts.harness}\" (expected auto or one of: $valid)" }
+    }
+    if !opts.sandbox_tier.is_empty() && !tiers.contains(opts.sandbox_tier) {
+        let valid = std.text.join(tiers, ", ")
+        fail UsageError { message: "unsupported --sandbox \"${opts.sandbox_tier}\" (expected one of: $valid)" }
+    }
+    if !opts.thread.is_empty() && opts.continue_latest {
+        fail UsageError { message: "cannot combine --thread with --continue" }
+    }
+}
+
+priv fn run_value(mut opts:RunCliOpts,canonical:str,args:Vec<str>,raw:str,eq:u64,mut i:u64) fails { UsageError } {
+    let value = if eq < raw.len() {
+        raw[eq + 1..raw.len()].clone()
+    } else {
+        if i == args.len() { fail UsageError { message: "flag $canonical requires a value" } }
+        i += 1
+        args[i - 1].clone()
+    }
+    match canonical {
+        "--harness" => { opts.harness = std.text.ascii_lower_str(trim_memory(value, std.u64.MAX)) }
+        "--sandbox" => { opts.sandbox_tier = std.text.ascii_lower_str(trim_memory(value, std.u64.MAX)) }
+        "--model" => { opts.model = value }
+        "--repo" => { opts.repo = value }
+        "--thread" => { opts.thread = value }
+        "--prompt-file" => { opts.prompt_file = value }
+        "--extra-arg" => { opts.extra_args.push(value) }
+        _ => { opts.max_attempts = run_attempts(value)? }
+    }
+}
+
+priv fn parse_run_args(args: Vec<str>) -> RunCliOpts needs { std.sys.Fs, std.sys.Stdio } fails { UsageError } {
+    let opts = RunCliOpts {}
+    let positional: Vec<str> = []
+    let passthrough = false
+    let i: u64 = 0
+    while i < args.len() {
+        let raw = args[i]
+        i += 1
+        if passthrough || !raw.starts_with("-") { positional.push(raw.clone()); continue }
+        if raw == "--" { passthrough = true; continue }
+        if raw == "--help" || raw == "-h" { opts.help = true; return opts }
+        let eq = raw.find("=") ?? raw.len()
+        let flag = raw[0..eq].clone()
+        let canonical = match flag {
+            "-harness" => "--harness"
+            "-model" => "--model"
+            "-sandbox" => "--sandbox"
+            "-repo" | "--root" => "--repo"
+            _ => flag
+        }
+        match canonical {
+            "--continue" | "-c" => { opts.continue_latest = true }
+            "--route" | "--no-route" => { opts.route = canonical == "--route" }
+            "--force-gates" => { opts.force_gates = true }
+            "--stream" | "--no-stream" => { opts.stream = canonical == "--stream" }
+            "--json" | "-json" => { opts.as_json = true }
+            "--dry-run" => { opts.dry_run = true }
+            "--harness" | "--model" | "--sandbox" | "--repo" | "--thread" | "--prompt-file" | "--extra-arg" | "--max-attempts" => {
+                run_value(mut opts,canonical,args,raw,eq,mut i)?
+            }
+            _ => { fail UsageError { message: "unknown flag \"$raw\"" } }
+        }
+    }
+    validate_run_opts(opts)?
+    let prompt = trim_memory(std.text.join(positional, " "), std.u64.MAX)
+    if !opts.prompt_file.is_empty() {
+        let file = trim_memory(read_prompt_source(opts.prompt_file)?, std.u64.MAX)
+        prompt = if prompt.is_empty() { file.clone() } else { "$file\n\n$prompt" }
+    }
+    if prompt.is_empty() { fail UsageError { message: "prompt is required (pass a prompt or --prompt-file)" } }
+    opts.prompt = prompt
+    opts
+}
+
+test "run parser respects aliases, repeatable extra arguments and passthrough" {
+    provide { std.sys.Host } {
+        assert parse_run_args(["-h"])?.help
+        assert parse_run_args(["--help"])?.help
+        let opts = parse_run_args(["-harness= AGY ", "--sandbox", "WORKTREE", "-model", "m", "--root=a=b", "--route", "--force-gates", "--max-attempts", "3", "--extra-arg", "--fast", "--extra-arg=x=y", "--no-stream", "-json", "--dry-run", "--", "--not-a-flag", "fix auth"])?
+        assert opts.harness == "agy" && opts.sandbox_tier == "worktree" && opts.repo == "a=b" && opts.model == "m"
+        assert opts.route && opts.force_gates && opts.max_attempts == 3
+        assert opts.extra_args.len() == 2 && opts.extra_args[0] == "--fast" && opts.extra_args[1] == "x=y"
+        assert !opts.stream && opts.as_json && opts.dry_run && opts.prompt == "--not-a-flag fix auth"
+        let defaults = parse_run_args(["hello"])?
+        assert defaults.harness == "auto" && defaults.stream && !defaults.route && defaults.max_attempts == 0
+    }
+}
+
+test "run parser rejects invalid options, ranges, conflicts and empty prompts" {
+    provide { std.sys.Host } {
+        assert (try parse_run_args(["--unknown", "hi"])).is_err()
+        assert (try parse_run_args(["--harness", "bogus", "hi"])).is_err()
+        assert (try parse_run_args(["--sandbox", "vm", "hi"])).is_err()
+        assert (try parse_run_args(["--thread", "abc", "-c", "hi"])).is_err()
+        assert (try parse_run_args(["--max-attempts", "0", "hi"])).is_err()
+        assert (try parse_run_args(["--max-attempts=21", "hi"])).is_err()
+        assert (try parse_run_args(["--max-attempts=2147483648", "hi"])).is_err()
+        assert (try parse_run_args(["--repo"])).is_err()
+        assert (try parse_run_args(["--dry-run"])).is_err()
+    }
+}
+
+test "run prompt file precedes positional text with a blank line" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.write_text("task.txt", "  first line\n")?
+            let opts = parse_run_args(["--prompt-file", "task.txt", "second", "line"])?
+            assert opts.prompt == "first line\n\nsecond line"
+            std.sys.Fs.write("bad.txt", [255])?
+            assert (try parse_run_args(["--prompt-file", "bad.txt"])).is_err()
+            std.sys.Fs.write("large.txt", Vec.filled<u8>(1048577, 65))?
+            assert (try parse_run_args(["--prompt-file", "large.txt"])).is_err()
+        }
+    }
+}
+
+test "run prompt reports invalid and incomplete UTF-8 offsets" {
+    assert prompt_utf8_error([97, 255]) == "invalid utf-8 sequence of 1 bytes from index 1"
+    assert prompt_utf8_error([97, 226, 130, 65]) == "invalid utf-8 sequence of 2 bytes from index 1"
+    assert prompt_utf8_error([97, 226, 130]) == "incomplete utf-8 byte sequence from index 1"
+}

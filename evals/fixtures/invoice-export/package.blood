@@ -1,0 +1,11 @@
+Package {
+    name: "invoice"
+    version: "1.0.0"
+    ffi: Ffi {
+        symbols: ["sqlite3_open_v2", "sqlite3_close_v2", "sqlite3_exec", "sqlite3_errmsg", "sqlite3_prepare_v2", "sqlite3_step", "sqlite3_finalize", "sqlite3_column_text", "sqlite3_column_bytes", "sqlite3_column_int64", "sqlite3_bind_text", "sqlite3_bind_int64"]
+        windows: Link { libs: ["winsqlite3"] }
+        linux: Link { libs: ["sqlite3"] }
+        macos: Link { libs: ["sqlite3"] }
+    }
+    entry: "invoice.main"
+}

@@ -1,0 +1,257 @@
+namespace dmb
+
+priv const AGENTS_FRONTEND_EXTS: Vec<str> = ["html","htm","css","scss","jsx","tsx","vue","svelte","astro"]
+priv const AGENTS_FRONTEND_SKIP: Vec<str> = [
+    "node_modules","dist","build","target","plugins","tests","__tests__","test","fixtures","evals","vendor","venv",
+]
+
+priv struct RepoAudit {
+    static_checks: Vec<str> = [],
+    test_checks: Vec<str> = [],
+    commit_hooks: Vec<str> = [],
+    runtime_verify: Vec<str> = [],
+}
+
+priv struct FrontendContext {
+    taste: Option<str> = .None,
+    design: Option<str> = .None,
+    ux_rules: Option<str> = .None,
+    has_frontend: bool = false,
+}
+
+priv fn agents_code_list(commands: Vec<str>) -> str {
+    let out = ""
+    for cmd in commands {
+        if !out.is_empty() { out.push(", ") }
+        out.push("`$cmd`")
+    }
+    out
+}
+
+priv fn agents_first_file(root: str, paths: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for path in paths {
+        if file_exists(native_join(root,path)) { return .Some(path.clone()) }
+    }
+    .None
+}
+
+priv fn agents_tool(project: str, name: str) -> bool {
+    project.contains("[tool.$name]") || project.contains("[tool.$name.")
+}
+
+priv fn agents_python_test(name: str) -> bool {
+    (name.starts_with("test_") && name.ends_with(".py")) || name.ends_with("_test.py")
+}
+
+priv fn agents_has_python_tests(root: str) -> bool needs { std.sys.Fs } {
+    for dir in ["tests","test"] {
+        for path in gate_walk_files(native_join(root,dir),["py"]) {
+            if agents_python_test(std.path.file_name(path) ?? "") { return true }
+        }
+    }
+    for entry in std.sys.Fs.list(root) ?? [] {
+        if agents_python_test(entry.name) && file_exists(native_join(root,entry.name)) { return true }
+    }
+    false
+}
+
+priv fn agents_verify_skills(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let skills: Vec<str> = []
+    for dir in [".omp/skills",".agents/skills",".claude/skills"] {
+        let base = native_join(root,dir)
+        let names: Vec<str> = []
+        for entry in std.sys.Fs.list(base) ?? [] {
+            let name = entry.name
+            if name.starts_with("verify-") && file_exists(native_join(base,"$name/SKILL.md")) {
+                names.push(name.clone())
+            }
+        }
+        names.sort()
+        for name in names {
+            if !skills.contains(name) { skills.push(name.clone()) }
+        }
+    }
+    skills
+}
+
+priv fn agents_js_fallback(root:str,mut rep:RepoAudit) needs { std.sys.Fs } {
+    if !rep.static_checks.contains("npm run typecheck") && file_exists(native_join(root,"tsconfig.json")) {
+        rep.static_checks.push("npx tsc --noEmit")
+    }
+    if !rep.static_checks.contains("npm run lint") {
+        if agents_first_file(root,["biome.json","biome.jsonc"]).is_some() { rep.static_checks.push("npx biome check .") }
+        if agents_first_file(root,[
+            ".eslintrc",".eslintrc.json",".eslintrc.js",".eslintrc.cjs",".eslintrc.yml",".eslintrc.yaml",
+            "eslint.config.js","eslint.config.mjs","eslint.config.cjs","eslint.config.ts",
+        ]).is_some() { rep.static_checks.push("npx eslint .") }
+    }
+}
+
+priv fn agents_script_available(scripts:std.json.Value,name:str) -> bool {
+    let command = (scripts.get(name) ?? .Null).as_str() ?? ""
+    !command.trim().is_empty() && (name != "test" || !std.text.ascii_lower_str(command).contains("no test specified"))
+}
+
+// Only inspect the command lists written by agents_repo_block and agents_omp_rules_block.
+// User notes, examples and commands in other working directories are outside that contract.
+priv fn agents_script_issues(name:str,text:str,scripts:std.json.Value,mut issues:Vec<str>) {
+    let (spans,nested) = agents_scan_managed_spans(text) ?? { return }
+    if spans.len() != 1 || nested != 0 { return }
+    let span = spans[0]
+    let number:u64 = 1
+    for i in 0..span.start { if text.byte(i) == 10 { number += 1 } }
+    for line in text[span.start..span.end].lines() {
+        let generated = line.starts_with("- Fast checks, after every edit:") ||
+            line.starts_with("- Checks, after every edit and before calling a part done:") ||
+            line.starts_with("- Tests, before calling a part done:") ||
+            line.starts_with("- Repo fast checks:") || line.starts_with("- Repo tests:")
+        if generated {
+            let parts = line.split("`")
+            let i:u64 = 1
+            while i+1 < parts.len() {
+                let cmd = parts[i]
+                let script = if cmd == "npm test" { "test" } else if cmd.starts_with("npm run ") { cmd[8..].clone() } else { "" }
+                if !script.is_empty() && !script.contains(" ") && !agents_script_available(scripts,script) {
+                    issues.push("$name:$number: `$cmd` has no runnable script in package.json. Restore the script or preview updated checks with `dmb gate agents build --dry-run`.")
+                }
+                i += 2
+            }
+        }
+        number += 1
+    }
+}
+
+priv fn agents_blood_checks(root:str,scripts:std.json.Value,mut rep:RepoAudit) needs { std.sys.Fs } {
+    if file_exists(native_join(root,"package.blood")) {
+        rep.static_checks.push("blood check")
+        rep.static_checks.push("blood lint")
+        rep.test_checks.push("blood test")
+    } else if file_exists(native_join(root,"native/blood/package.blood")) && agents_script_available(scripts,"test:blood") {
+        rep.test_checks.push("npm run test:blood")
+    }
+}
+
+priv fn agents_compiled_checks(root:str,mut rep:RepoAudit) needs { std.sys.Fs } {
+    if file_exists(native_join(root,"Cargo.toml")) {
+        rep.static_checks.push("cargo clippy --all-targets -- -D warnings")
+        rep.test_checks.push("cargo test")
+    }
+    if file_exists(native_join(root,"go.mod")) {
+        rep.static_checks.push("go vet ./...")
+        rep.test_checks.push("go test ./...")
+    }
+}
+
+priv fn agents_audit_repo(root: str) -> RepoAudit needs { std.sys.Fs } {
+    let rep = RepoAudit {}
+    if file_exists(native_join(root,"scripts/check.py")) { rep.static_checks.push("python scripts/check.py") }
+    let project = std.sys.Fs.read_text(native_join(root,"pyproject.toml")) ?? ""
+    if agents_first_file(root,["ruff.toml",".ruff.toml"]).is_some() || agents_tool(project,"ruff") {
+        rep.static_checks.push("ruff check .")
+    }
+    if agents_first_file(root,["mypy.ini",".mypy.ini"]).is_some() || agents_tool(project,"mypy") {
+        rep.static_checks.push("mypy .")
+    }
+    if file_exists(native_join(root,"pyrightconfig.json")) || agents_tool(project,"pyright") {
+        rep.static_checks.push("pyright")
+    }
+
+    let pkg = omp_read_json(native_join(root,"package.json"))
+    let scripts = pkg.get("scripts") ?? .Null
+    for name in ["typecheck","lint","check"] {
+        if agents_script_available(scripts,name) { rep.static_checks.push("npm run $name") }
+    }
+    agents_js_fallback(root,mut rep)
+    agents_blood_checks(root,scripts,mut rep)
+    agents_compiled_checks(root,mut rep)
+    if agents_script_available(scripts,"test") {
+        rep.test_checks.push("npm test")
+    }
+    if agents_tool(project,"pytest") || agents_first_file(root,["pytest.ini","conftest.py"]).is_some() {
+        rep.test_checks.push("pytest")
+    } else if agents_has_python_tests(root) {
+        rep.test_checks.push("python -m unittest discover")
+    }
+    rep.runtime_verify = agents_verify_skills(root)
+    rep
+}
+
+// The reference visits directories in lexical depth-first order, stopping before directory 400.
+priv fn agents_frontend_source(root: str) -> bool needs { std.sys.Fs } {
+    let stack: Vec<str> = [root.clone()]
+    for _ in 1..400 {
+        let dir = stack.pop() ?? { break }
+        let dirs: Vec<str> = []
+        for entry in std.sys.Fs.list(dir) ?? [] {
+            let name = entry.name
+            if entry.kind == .Dir {
+                if !name.starts_with(".") && !AGENTS_FRONTEND_SKIP.contains(name) {
+                    dirs.push(native_join(dir,name))
+                }
+            } else if entry.kind == .File {
+                let ext = std.text.ascii_lower_str(std.path.extension(name) ?? "")
+                if AGENTS_FRONTEND_EXTS.contains(ext) { return true }
+            }
+        }
+        dirs.sort()
+        while !dirs.is_empty() { stack.push(dirs.pop() ?? { break }) }
+    }
+    false
+}
+
+priv fn agents_detect_frontend_context(root: str) -> FrontendContext needs { std.sys.Fs } {
+    let taste = agents_first_file(root,["TASTE.md",".deepmodebot/taste.md","docs/TASTE.md"])
+    let design = agents_first_file(root,["DESIGN.md",".deepmodebot/design.md","docs/DESIGN.md"])
+    let ux_rules = agents_first_file(root,["UX_RULES.md","docs/UX_RULES.md"])
+    let has_frontend = taste.is_some() || design.is_some() || ux_rules.is_some() || agents_frontend_source(root)
+    FrontendContext { taste,design,ux_rules,has_frontend }
+}
+
+test "agents audit prefers package scripts and sorts verification skills within each harness" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/scripts")?
+        for file in ["scripts/check.py","Cargo.toml","go.mod","tsconfig.json","biome.jsonc","eslint.config.ts"] {
+            std.sys.write_text("/repo/$file","")?
+        }
+        std.sys.write_text("/repo/pyproject.toml","[tool.ruff.lint]\n[tool.mypy]\n[tool.pytest.ini_options]")?
+        std.sys.write_text("/repo/package.json","{\"scripts\":{\"lint\":\"eslint .\",\"typecheck\":\"tsc\",\"test\":\"node --test\"}}")?
+        for path in [".omp/skills/verify-z",".omp/skills/verify-b",".agents/skills/verify-z",".claude/skills/verify-a",".claude/skills/other"] {
+            std.sys.Fs.make_dir_all("/repo/$path")?
+            std.sys.write_text("/repo/$path/SKILL.md","")?
+        }
+        let audit = agents_audit_repo("/repo")
+        assert agents_code_list(audit.static_checks) == "`python scripts/check.py`, `ruff check .`, `mypy .`, `npm run typecheck`, `npm run lint`, `cargo clippy --all-targets -- -D warnings`, `go vet ./...`"
+        assert agents_code_list(audit.test_checks) == "`cargo test`, `go test ./...`, `npm test`, `pytest`"
+        assert agents_code_list(audit.runtime_verify) == "`verify-b`, `verify-z`, `verify-a`"
+    }
+}
+
+test "agents audit ignores empty tests and discovers fallback tooling and nested unittest files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/test/deep")?
+        for file in ["test/deep/api_test.py","tsconfig.json","biome.json","eslint.config.mjs"] { std.sys.write_text("/repo/$file","")? }
+        std.sys.write_text("/repo/package.json","{\"scripts\":{\"test\":\"echo No test specified\"}}")?
+        let audit = agents_audit_repo("/repo")
+        assert agents_code_list(audit.static_checks) == "`npx tsc --noEmit`, `npx biome check .`, `npx eslint .`"
+        assert agents_code_list(audit.test_checks) == "`python -m unittest discover`"
+    }
+}
+
+test "agents frontend ignores fixtures and hidden directories and prefers root taste files" {
+    provide { std.sys.MemFs } {
+        for dir in ["tests",".hidden","plugins","vendor"] {
+            std.sys.Fs.make_dir_all("/repo/$dir")?
+            std.sys.write_text("/repo/$dir/index.html","")?
+        }
+        assert !agents_detect_frontend_context("/repo").has_frontend
+        std.sys.Fs.make_dir_all("/repo/src")?
+        std.sys.write_text("/repo/src/App.TSX","")?
+        assert agents_detect_frontend_context("/repo").has_frontend
+        std.sys.Fs.make_dir_all("/docs-only/docs")?
+        for file in ["docs/TASTE.md","TASTE.md","docs/DESIGN.md","UX_RULES.md"] { std.sys.write_text("/docs-only/$file","")? }
+        let ctx = agents_detect_frontend_context("/docs-only")
+        assert ctx.has_frontend && ctx.taste == .Some("TASTE.md") && ctx.design == .Some("docs/DESIGN.md")
+        assert ctx.ux_rules == .Some("UX_RULES.md")
+    }
+}
+

@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Browser application workflows still depend on the checkout Python supervisor",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_browser.blood",
+      "native/blood/impact_browser_pipe.blood",
+      "native/blood/impact_browser_actions.blood",
+      "native/blood/impact_workflow_run.blood",
+      "native/blood/impact_cli.blood",
+      "native/blood/workflow_apps.test.mjs",
+      "native/data/workflow.html"
+    ],
+    "fixed": [
+      "browser"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "runtime",
+    "predicted": [
+      "browser"
+    ],
+    "proposal_sha256": "fff6264e02adea1159cdf2286fd6691b79391fed100dbe754b168cbc04bd30c7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Run offline Playwright through Blood driver pipes, validate disposable subject identity, observe DOM state and preserve timed replay prefixes"
+  },
+  "name": "Browser application workflows still depend on the checkout Python supervisor",
+  "opened_round": 1,
+  "problem_id": "P-7c98dd29",
+  "proposal_id": "r1-s1-fff6264e02",
+  "schema_version": 1
+}

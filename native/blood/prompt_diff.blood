@@ -1,0 +1,415 @@
+namespace dmb
+
+priv const PROMPT_CODE_EXTS: Vec<str> = [
+    "py","ts","tsx","js","jsx","mjs","cjs","rs","blood","go","java","cs","rb","php","c","cc","cpp","h","hpp","lua","luau",
+]
+priv const PROMPT_JS_EXTS: Vec<str> = ["js","jsx","ts","tsx","mjs","cjs","vue","svelte"]
+
+@derive(std.Json)
+priv struct PromptComment { path: str, line: u64, text: str, high_scent: bool }
+
+@derive(std.Json)
+priv struct PromptSmell { path: str, line: u64, kind: str, critical: bool, text: str }
+
+// Prompt upgrades and suggestions share the same changed-line analysis.
+@derive(std.Json)
+priv struct PromptDiff {
+    file_count: u64 = 0, lines_added: u64 = 0, lines_deleted: u64 = 0, sensitive_paths: Vec<str> = [],
+    toy_shortcut_count: u64 = 0, toy_shortcuts: Vec<PromptSmell> = [],
+    test_paths: Vec<str> = [], code_paths: Vec<str> = [],
+    added_comments: Vec<PromptComment> = [], workaround_smells: Vec<PromptSmell> = [],
+    measured_size: str = "none", added_comment_count: u64 = 0, workaround_smell_count: u64 = 0,
+}
+
+priv fn prompt_diff_rules() -> Map<str,Pattern> {
+    let rules = quota_rules()
+    rules.insert("test_path",compile_rule(r"(?i)(?:^|/)(?:tests?/|spec/|__tests__/|evals/)|(?:^|/)(?:test_[^/]+|[^/]+(?:_test|\.test|\.spec)\.[^/]+|(?:tests?|[^/]+(?:_tests|_spec))\.blood)$"))
+    rules.insert("luau_directive",compile_rule(r"(?i)^!(?:strict|nonstrict|nocheck|native|optimize)\b"))
+    rules.insert("comment_keep",compile_rule(r"(?i)(?:spdx-license-identifier|copyright\b|prettier-ignore|https?://\S+)"))
+    rules.insert("comment_scent",compile_rule(r"(?i)(?:eslint-disable|@ts-ignore|@ts-expect-error|\bnoqa\b|type:\s*ignore|\btodo\b|\bfixme\b|\bimportant\b|\bdo\s+not\s+remove\b|\btoo\s+risky\b|\bfine\s+for\s+now\b|\bworkaround\b|\bhack\b)"))
+    rules.insert("string_literal",compile_rule(r#""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"#))
+    rules.insert("smell_timer",compile_rule(r"\b(?:setTimeout|requestAnimationFrame|requestIdleCallback)\s*\("))
+    rules.insert("smell_effect",compile_rule(r"\buseEffect\s*\("))
+    rules.insert("smell_any",compile_rule(r"\bas\s+any\b|\bas\s+unknown\s+as\b"))
+    rules.insert("toy_not_impl",compile_rule(r#"(?i)\b(?:NotImplementedError|unimplemented!\s*\(|todo!\s*\(|throw\s+new\s+Error\s*\(\s*['"]not\s+implemented)"#))
+    rules.insert("toy_placeholder",compile_rule(r"(?i)\b(?:placeholder\s+(?:impl|implementation|stub|logic|value|return|data|code|solver|mesh|fallback)|stub\s+for\s+now|simplified\s+fallback|fake_data|mock_data|optional\s+hardcore)\b"))
+    rules.insert("toy_deferred",compile_rule(r"(?i)\b(?:TODO|FIXME)\b.{0,40}\b(?:later|hardcore|real\s+impl|future|upgrade|placeholder)\b"))
+    rules.insert("toy_comment_placeholder",compile_rule(r"(?i)\b(?:placeholder|stub|simplified\s+fallback|optional\s+hardcore)\b"))
+    rules.insert("hunk_header",compile_rule(r"\+(\d+)"))
+    rules.insert("rename_brace",compile_rule(r"\{[^{}]* => ([^{}]*)\}"))
+    rules
+}
+
+priv fn prompt_rename(rules: Map<str,Pattern>, raw: str) -> str {
+    let path = ""
+    let start: u64 = 0
+    for hit in captures(rules,"rename_brace",raw) {
+        path.push(raw[start..hit.start])
+        path.push(hit.groups[1])
+        start = hit.end
+    }
+    path.push(raw[start..raw.len()])
+    if (try path.find(" => ")) is .Ok(at) { return path[at+4..path.len()].clone() }
+    path
+}
+
+priv fn prompt_numstat(rules: Map<str,Pattern>, raw: str, mut stats: Map<str,(u64,u64)>) {
+    for line in raw.lines() {
+        let parts = line.split("\t")
+        if parts.len() < 3 { continue }
+        let name = if parts[2].contains(" => ") { prompt_rename(rules,parts[2]) } else { parts[2].clone() }
+        let path = md_trim(name.trim(),"\"").replace("\\","/")
+        if path.is_empty() || path.starts_with(".scratch/") || path.starts_with(".worktrees/") { continue }
+        let (added,deleted) = stats.get(path) ?? (0,0)
+        stats.insert(path,(added+(std.num.parse_u64(parts[0]) ?? 0),deleted+(std.num.parse_u64(parts[1]) ?? 0)))
+    }
+}
+
+priv fn prompt_untracked(root: str, raw: str, mut stats: Map<str,(u64,u64)>) needs { std.sys.Fs } {
+    for line in raw.lines() {
+        let path = line.trim().replace("\\","/")
+        if path.is_empty() || stats.get_view(path).is_some() { continue }
+        let skip = for part in path.split("/") { if GATE_SKIP_DIRS.contains(part) { break true } } else { false }
+        if !skip { stats.insert(path.clone(),(diff_untracked(root,path).added,0)) }
+    }
+}
+
+priv fn prompt_diff_stats(root: str, rules: Map<str,Pattern>, requested: Option<str>, staged: bool, head: Option<str>)
+    -> (Map<str,(u64,u64)>,Option<str>) needs { std.sys.Fs,std.sys.Process } {
+    let stats = Map.new<str,(u64,u64)>()
+    let base = requested.clone()
+    if requested is .Some(refname) {
+        let raw = quota_git(root,["diff","--relative","--numstat",refname.clone()]) ??
+            quota_git(root,["diff","--relative","--numstat","$refname...HEAD"]) ?? ""
+        prompt_numstat(rules,raw,mut stats)
+    } else if staged {
+        prompt_numstat(rules,quota_git(root,["diff","--relative","--cached","--numstat"]) ?? "",mut stats)
+    } else if head.is_some() {
+        prompt_numstat(rules,quota_git(root,["diff","--relative","--numstat","HEAD"]) ?? "",mut stats)
+    } else {
+        prompt_numstat(rules,quota_git(root,["diff","--relative","--cached","--numstat"]) ?? "",mut stats)
+        prompt_numstat(rules,quota_git(root,["diff","--relative","--numstat"]) ?? "",mut stats)
+    }
+    if !staged { prompt_untracked(root,quota_git(root,["ls-files","--others","--exclude-standard"]) ?? "",mut stats) }
+    if stats.is_empty() && requested.is_none() && !staged && head.is_some() {
+        let ancestor = quota_merge_base(root)
+        if !ancestor.is_empty() {
+            prompt_numstat(rules,quota_git(root,["diff","--relative","--numstat",ancestor.clone()]) ?? "",mut stats)
+            base = .Some(ancestor)
+        }
+    }
+    (stats,base)
+}
+
+priv fn prompt_diff_summary(rules: Map<str,Pattern>, stats: Map<str,(u64,u64)>) -> PromptDiff {
+    let paths = stats.keys()
+    paths.sort()
+    let report = PromptDiff { file_count:paths.len() }
+    for path in paths {
+        let (added,deleted) = stats.get(path) ?? { continue }
+        report.lines_added += added
+        report.lines_deleted += deleted
+        if matches(rules,"test_path",path) { report.test_paths.push(path.clone()) }
+        else if PROMPT_CODE_EXTS.contains(std.text.ascii_lower_str(std.path.extension(path) ?? "")) { report.code_paths.push(path.clone()) }
+        if matches(rules,"sensitive_path",path) { report.sensitive_paths.push(path.clone()) }
+    }
+    let lines = report.lines_added+report.lines_deleted
+    report.measured_size = if paths.is_empty() { "none" }
+        else if lines <= 30 && paths.len() <= 2 && report.sensitive_paths.is_empty() { "S" }
+        else if lines > 250 || paths.len() > 8 || report.sensitive_paths.len() >= 2 { "L" }
+        else { "M" }
+    report
+}
+
+priv fn prompt_comment_marker(ext: str) -> str {
+    match ext {
+        "py" | "rb" | "sh" | "bash" | "zsh" | "ps1" => "#"
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "rs" | "blood" | "go" | "java" | "cs" | "php" | "c" | "cc" | "cpp" | "h" | "hpp" => "//"
+        "lua" | "luau" | "sql" => "--"
+        _ => ""
+    }
+}
+
+priv fn prompt_inline(text: str, marker: str, rust: bool) -> Option<str> {
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i+marker.len() <= text.len() {
+        let b = text.byte(i)
+        if quote != 0 {
+            if b == 92 { i += 2; continue }
+            if b == quote { quote = 0 }
+        } else if b == 39 && rust {
+            if cq_single_quote(text,i,true) is .Some(end) { i = end; continue }
+        } else if b == 39 || b == 34 { quote = b }
+        else if b == marker.byte(0) && text[i..text.len()].starts_with(marker) {
+            if marker != "//" || i == 0 || text.byte(i-1) != 58 { return .Some(text[i+marker.len()..text.len()].trim().clone()) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn prompt_comment_body(rules: Map<str,Pattern>, ext: str, text: str) -> Option<str> {
+    let marker = prompt_comment_marker(ext)
+    let stripped = text.trim_start()
+    if marker.is_empty() || (marker == "#" && stripped.starts_with("#!")) { return .None }
+    if marker == "//" && stripped.starts_with("/*") && !stripped.starts_with("/**") {
+        let end = if stripped.ends_with("*/") && stripped.len() >= 4 { stripped.len()-2 } else { stripped.len() }
+        return .Some(md_trim(stripped[2..end]," *"))
+    }
+    let body = prompt_inline(text,marker,ext == "rs") ?? { return .None }
+    if (ext == "lua" || ext == "luau") && matches(rules,"luau_directive",body) { return .None }
+    .Some(body)
+}
+
+priv fn prompt_workaround(rules: Map<str,Pattern>, text: str) -> str {
+    let stripped = text.trim_start()
+    for marker in ["#","//","--","/*","*"] { if stripped.starts_with(marker) { return "" } }
+    if text.contains("re.compile(") { return "" }
+    let code = replace_matches(rules,"string_literal",text,"\"\"")
+    if matches(rules,"smell_timer",code) { return "imperative-timer" }
+    if matches(rules,"smell_effect",code) { return "raw-use-effect" }
+    if matches(rules,"smell_any",code) { return "unsafe-type-escape" }
+    ""
+}
+
+priv struct PromptScan {
+    path: str,
+    ext: str,
+    smells: bool,
+    shortcuts: bool,
+}
+
+priv fn prompt_scan_targets(paths: Vec<str>, rules: Map<str,Pattern>) -> Map<str,PromptScan> {
+    let targets = Map.new<str,PromptScan>()
+    for path in paths {
+        let ext = std.text.ascii_lower_str(std.path.extension(path) ?? "")
+        let source = !matches(rules,"test_path",path)
+        let shortcuts = source && PROMPT_CODE_EXTS.contains(ext)
+        let smells = source && PROMPT_JS_EXTS.contains(ext) && !path.starts_with("docs/assets/")
+        if smells || !prompt_comment_marker(ext).is_empty() {
+            targets.insert(path.clone(),PromptScan { path:path.clone(),ext,smells,shortcuts })
+        }
+    }
+    targets
+}
+
+priv fn grill_shortcut(rules: Map<str,Pattern>, text: str, comment: str) -> str {
+    for skip in ["re.compile(","/deep ","Hardcore Mode","hardcore-craft-depth"] {
+        if text.contains(skip) { return "" }
+    }
+    if !comment.is_empty() && matches(rules,"toy_comment_placeholder",comment) { return "comment-placeholder-shortcut" }
+    if matches(rules,"toy_not_impl",text) { return "not-implemented-stub" }
+    if matches(rules,"toy_placeholder",text) { return "placeholder-shortcut" }
+    if matches(rules,"toy_deferred",text) { return "deferred-real-impl" }
+    ""
+}
+
+priv fn grill_record(mut hits: Vec<PromptSmell>, target: PromptScan, line: u64, kind: str, critical: bool, text: str, limit: u64) {
+    if hits.len() < limit {
+        hits.push(PromptSmell { path:target.path.clone(),line,kind:kind.clone(),critical,text:first_chars(text.trim(),120) })
+    }
+}
+
+priv fn prompt_scan_line(rules: Map<str,Pattern>, target: PromptScan, line: u64, text: str, mut report: PromptDiff, limit: u64) {
+    let body = prompt_comment_body(rules,target.ext,text) ?? ""
+    if !body.is_empty() && (matches(rules,"comment_scent",body) || !matches(rules,"comment_keep",body)) {
+        if report.added_comments.len() < limit {
+            report.added_comments.push(PromptComment { path:target.path.clone(),line,text:first_chars(body,120),high_scent:matches(rules,"comment_scent",body) })
+        }
+        report.added_comment_count += 1
+    }
+    if target.shortcuts {
+        let shortcut = grill_shortcut(rules,text,body)
+        if !shortcut.is_empty() {
+            grill_record(mut report.toy_shortcuts,target,line,shortcut,true,text,limit)
+            report.toy_shortcut_count += 1
+        }
+    }
+    if !target.smells { return }
+    let kind = prompt_workaround(rules,text)
+    if !kind.is_empty() {
+        let critical = kind == "unsafe-type-escape"
+        grill_record(mut report.workaround_smells,target,line,kind,critical,text,limit)
+        report.workaround_smell_count += 1
+    }
+}
+
+priv struct PromptDiffSeen {
+    paths: Set<str> = Set.new<str>(),
+    lines: Set<str> = Set.new<str>(),
+}
+
+priv fn prompt_scan_patch(rules: Map<str,Pattern>, targets: Map<str,PromptScan>, patch: str, mut seen: PromptDiffSeen, mut report: PromptDiff, limit: u64 = 25) {
+    let path = ""
+    let line: u64 = 0
+    for raw in patch.lines() {
+        if raw.starts_with("diff --git ") { path = "" }
+        else if raw.starts_with("+++ ") {
+            path = md_trim(raw[4..raw.len()].trim(),"\"").replace("\\","/")
+            if path == "/dev/null" { path = ""; continue }
+            if path.starts_with("b/") { path = path[2..path.len()].clone() }
+            seen.paths.insert(path.clone())
+        } else if raw.starts_with("@@ ") {
+            let hits = captures(rules,"hunk_header",raw)
+            line = if hits.is_empty() { 0 } else { std.num.parse_u64(hits[0].groups[1]) ?? 0 }
+        } else if raw.starts_with("+") && !raw.starts_with("+++") {
+            let target = targets.get_view(path) ?? { continue }
+            let key = "$line:$path"
+            line += 1
+            if seen.lines.contains(key) { continue }
+            seen.lines.insert(key)
+            prompt_scan_line(rules,target,line-1,raw[1..raw.len()],mut report,limit)
+        }
+    }
+}
+
+priv fn prompt_scan_added(root: str, rules: Map<str,Pattern>, targets: Map<str,PromptScan>, base: str, staged: bool, mut report: PromptDiff, limit: u64)
+    needs { std.sys.Fs,std.sys.Process } {
+    if targets.is_empty() { return }
+    let seen = PromptDiffSeen {}
+    let files = targets.keys()
+    files.sort()
+    let prefixes: Vec<Vec<str>> = if !base.is_empty() { [["diff","--relative","-U0",base.clone()]] }
+        else if staged { [["diff","--relative","--cached","-U0"]] }
+        else { [["diff","--relative","--cached","-U0"],["diff","--relative","-U0"]] }
+    for prefix in prefixes {
+        let args = prefix.clone()
+        args.push("--")
+        for path in files { args.push(path.clone()) }
+        let patch = quota_git(root,args) ?? { continue }
+        prompt_scan_patch(rules,targets,patch,mut seen,mut report,limit)
+    }
+    if staged { return }
+    for path in files {
+        if seen.paths.contains(path) { continue }
+        let full = native_join(root,path)
+        let info = std.sys.Fs.lstat(full) ?? { continue }
+        if info.kind != .File { continue }
+        let text = std.sys.Fs.read_text(full) ?? { continue }
+        let target = targets.get_view(path) ?? { continue }
+        let line: u64 = 0
+        for raw in text.lines() {
+            line += 1
+            prompt_scan_line(rules,target,line,raw,mut report,limit)
+        }
+    }
+}
+
+priv fn grill_validate_base(raw: str) fails { DbError } {
+    if raw.trim().is_empty() { fail DbError { message:"--base cannot be empty" } }
+    if raw.trim().starts_with("-") {
+        fail DbError { message:"invalid --base ${std.json.encode(raw)}: git ref must not start with '-'" }
+    }
+}
+
+priv fn grill_inspect(root: str, requested: Option<str>, git_only: bool) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    let safe = proof_root(root)?
+    if requested is .Some(name) { grill_validate_base(name)? }
+    let git = proof_git_root(safe)
+    if !git && git_only { return .Null }
+    let rules = prompt_diff_rules()
+    let (report,_,_,_) = grill_measure(safe,rules,requested,git,false,.None,25)?
+    std.json.Value.parse(std.json.encode(report)) ?? { fail DbError { message:"cannot encode prompt diff" } }
+}
+
+priv fn prompt_diff(root: str) -> std.json.Value needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    grill_inspect(root,.None,true)?
+}
+
+priv fn grill_diff(root: str, base: Option<str>) -> std.json.Value needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    grill_report(root,base,false,.None)?
+}
+
+priv fn suggest_diff(root: str) -> std.json.Value needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    grill_inspect(root,.None,false)?
+}
+
+test "prompt diff separates Blood code and test modules and reads comments outside strings" {
+    let rules = prompt_diff_rules()
+    let stats = Map.new<str,(u64,u64)>()
+    prompt_numstat(rules,"4\t0\tnative/blood/latest.blood\n1\t0\tdb_test.blood\n1\t0\tdb_tests.blood\n",mut stats)
+    let report = prompt_diff_summary(rules,stats)
+    assert report.code_paths == ["native/blood/latest.blood"]
+    assert report.test_paths == ["db_test.blood","db_tests.blood"]
+    assert prompt_comment_body(rules,"blood","let value = \"// literal\" // context") == .Some("context")
+}
+
+test "prompt diff measures renames and sensitive paths while ignoring scratch metadata" {
+    let stats = Map.new<str,(u64,u64)>()
+    let rules = prompt_diff_rules()
+    assert prompt_diff_summary(rules,stats).measured_size == "none"
+    prompt_numstat(rules,"20\t10\tsrc/{before => after}/lib.rs\n5\t0\t.scratch/test.ts\n",mut stats)
+    assert stats.get_view("src/after/lib.rs").is_some()
+    assert prompt_diff_summary(rules,stats).measured_size == "S"
+    prompt_numstat(rules,"-\t-\told => src/auth.ts\n",mut stats)
+    assert prompt_diff_summary(rules,stats).measured_size == "M"
+    prompt_numstat(rules,"1\t0\tAGENTS.md\n3\t1\tsrc/after/lib.rs\n",mut stats)
+    let report = prompt_diff_summary(rules,stats)
+    assert report.file_count == 3 && report.lines_added == 24 && report.lines_deleted == 11
+    assert report.sensitive_paths == ["AGENTS.md","src/auth.ts"] && report.measured_size == "L"
+}
+
+test "prompt diff filters quoted examples and deduplicates staged and unstaged additions" {
+    let rules = prompt_diff_rules()
+    let targets = prompt_scan_targets(["src/app.ts","tests/app.ts","docs/assets/app.js","notes.md"],rules)
+    let report = PromptDiff {}
+    let seen = PromptDiffSeen {}
+    let patch = std.text.join([
+        "diff --git a/src/app.ts b/src/app.ts","+++ b/src/app.ts","@@ -0,0 +8,5 @@",
+        "+const sample = 'setTimeout(';", "+// SPDX-License-Identifier: MIT", "+useEffect(fn, []) // TODO",
+        "+const x = value as any","-// old","+// https://example.org",
+        "+++ b/tests/app.ts","@@ -1 +2 @@","+setTimeout(run) // reason",
+        "+++ b/docs/assets/app.js","@@ -1 +2 @@","+requestAnimationFrame(run)",
+    ],"\n")
+    prompt_scan_patch(rules,targets,patch,mut seen,mut report)
+    prompt_scan_patch(rules,targets,patch,mut seen,mut report)
+    assert report.added_comment_count == 2 && report.workaround_smell_count == 2
+    assert report.added_comments[0].line == 10 && report.added_comments[0].high_scent
+    assert report.workaround_smells[1].kind == "unsafe-type-escape" && report.workaround_smells[1].line == 11
+    assert prompt_comment_body(rules,"rs",r#"fn x<'a>() { let c = '"'; } // text"#) == .Some("text")
+    assert prompt_comment_body(rules,"py","#!/bin/python").is_none()
+    assert prompt_comment_body(rules,"luau","--!strict").is_none()
+    assert prompt_comment_body(rules,"sql","SELECT '--' -- note") == .Some("note")
+}
+
+test "prompt diff includes untracked source lines and skips generated directories" {
+    provide { std.sys.MemFs } {
+        let stats = Map.new<str,(u64,u64)>()
+        let root = "/repo"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.write_text(native_join(root,"new.py"),"# note\nprint(1)")?
+        prompt_untracked(root,"new.py\nnode_modules/lib.js\n.scratch/check.rs\n",mut stats)
+        let report = prompt_diff_summary(prompt_diff_rules(),stats)
+        assert report.file_count == 1 && report.lines_added == 2
+    }
+}
+
+test "grill diff validates base references and recognizes shortcut categories" {
+    assert (try grill_validate_base("  ")) is .Err(_)
+    assert (try grill_validate_base(" --stat")) is .Err(_)
+    grill_validate_base("origin/main")?
+    let rules = prompt_diff_rules()
+    assert grill_shortcut(rules,"todo!() // placeholder","placeholder") == "comment-placeholder-shortcut"
+    assert grill_shortcut(rules,"raise NotImplementedError","") == "not-implemented-stub"
+    assert grill_shortcut(rules,"return mock_data","") == "placeholder-shortcut"
+    assert grill_shortcut(rules,"// TODO address later","TODO address later") == "deferred-real-impl"
+    assert grill_shortcut(rules,"/deep stub for now","") == ""
+}
+
+test "grill diff caps displayed shortcuts while preserving totals and ignoring tests" {
+    let rules = prompt_diff_rules()
+    let targets = prompt_scan_targets(["src/a.ts","tests/t.ts"],rules)
+    let report = PromptDiff {}
+    let seen = PromptDiffSeen {}
+    let patch = "+++ b/tests/t.ts\n@@ -0,0 +1 @@\n+return mock_data\n+++ b/src/a.ts\n@@ -0,0 +5,28 @@\n"
+    for _ in 0..28 { patch.push("+useEffect(run) // placeholder\n") }
+    prompt_scan_patch(rules,targets,patch,mut seen,mut report)
+    assert report.toy_shortcut_count == 28 && report.toy_shortcuts.len() == 25
+    assert report.workaround_smell_count == 28 && report.workaround_smells.len() == 25
+    assert report.added_comment_count == 28 && report.added_comments.len() == 25
+    assert report.toy_shortcuts[0].critical && report.toy_shortcuts[0].line == 5
+    assert report.toy_shortcuts[24].path == "src/a.ts" && report.toy_shortcuts[24].line == 29
+}
+

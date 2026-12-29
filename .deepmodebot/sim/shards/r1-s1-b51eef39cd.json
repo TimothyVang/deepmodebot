@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Blood command surface lacks pr-agent",
+    "domain": "cli",
+    "files": [
+      "native/blood/pr_agent.blood",
+      "native/blood/pr_reviewer.blood"
+    ],
+    "fixed": [
+      "pr-agent"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "parity",
+    "predicted": [
+      "pr-agent"
+    ],
+    "proposal_sha256": "b51eef39cdcab1e367d643e987261f75b9aa7a158aeb5327a237c261e53114be",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Implement PR workflow plans, identity checks and sealed reviewer output in Blood"
+  },
+  "name": "The Blood command surface lacks pr-agent",
+  "opened_round": 1,
+  "problem_id": "P-2c88c1b9",
+  "proposal_id": "r1-s1-b51eef39cd",
+  "schema_version": 1
+}

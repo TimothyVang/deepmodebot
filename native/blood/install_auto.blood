@@ -1,0 +1,95 @@
+namespace dmb
+
+priv const INSTALL_TASK_NAME: str = "DeepmodebotAutoUpdate"
+priv const INSTALL_CRON_TAG: str = "# deepmodebot-auto-update"
+
+priv fn install_cron_with_line(crontab: str,line: Option<str>) -> str {
+    let kept = ""
+    for row in crontab.split("\n") {
+        if row.trim().is_empty() || row.contains(INSTALL_CRON_TAG) { continue }
+        kept.push("$row\n")
+    }
+    if line is .Some(command) { kept.push("$command $INSTALL_CRON_TAG\n") }
+    kept
+}
+
+priv fn install_vbs_run_script(exe: str) -> str {
+    let escaped = exe.replace("\"","\"\"")
+    "CreateObject(\"WScript.Shell\").Run \"\"\"$escaped\"\" update --quiet\", 0, False\r\n"
+}
+
+priv fn install_cron_command_line(exe: str) -> str {
+    let safe = exe.replace("'","'\\''").replace("%","\\%")
+    "17 * * * * '$safe' update --quiet"
+}
+
+priv fn install_auto_result(result: InstallCommand,success: str) -> (bool,str) {
+    if result.code == 0 { return (true,success.clone()) }
+    (false,first_chars(result.out,300))
+}
+
+priv fn install_auto_file(path: str,body: str) -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    let dir = deepmodebot_home()
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { kind,.. } => { return .Some("failed creating $dir: ${gate_map_error(kind)}") }
+    }
+    std.sys.Fs.write_atomic(path,body) catch {
+        std.sys.IoError { kind,.. } => { return .Some("failed writing $path: ${gate_map_error(kind)}") }
+    }
+    .None
+}
+
+priv fn install_update_cron(line: Option<str>) -> (bool,str) needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let current = install_command("crontab",["-l"])
+    if line.is_none() && current.code != 0 { return (false,first_chars(current.out,300)) }
+    let text = if current.code == 0 { current.stdout } else { "" }
+    let next = install_cron_with_line(text,line)
+    let path = install_state_path("crontab.${std.os.current_pid()}.tmp")
+    if install_auto_file(path,next) is .Some(message) { return (false,message) }
+    defer { std.sys.Fs.remove(path) ?? () }
+    let result = install_command("crontab",[path.clone()])
+    install_auto_result(result,if line.is_some() { "cron entry (hourly at :17)" } else { "cron entry removed" })
+}
+
+priv fn install_schedule_args(path: str) -> Vec<str> {
+    ["/Create","/F","/SC","HOURLY","/TN",INSTALL_TASK_NAME,"/TR","wscript.exe //B //Nologo \"$path\""]
+}
+
+priv fn install_enable_auto_update(exe: str) -> (bool,str) needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if std.os.target() != .Windows { return install_update_cron(.Some(install_cron_command_line(exe))) }
+    let path = install_state_path("auto-update.vbs")
+    if install_auto_file(path,install_vbs_run_script(exe)) is .Some(message) { return (false,message) }
+    let result = install_command("schtasks",install_schedule_args(path))
+    install_auto_result(result,"scheduled task $INSTALL_TASK_NAME (hourly)")
+}
+
+priv fn install_disable_auto_update() -> (bool,str) needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if std.os.target() != .Windows { return install_update_cron(.None) }
+    let result = install_command("schtasks",["/Delete","/F","/TN",INSTALL_TASK_NAME])
+    std.sys.Fs.remove(install_state_path("auto-update.vbs")) ?? ()
+    install_auto_result(result,"scheduled task $INSTALL_TASK_NAME removed")
+}
+
+test "auto update preserves unrelated cron lines and removes duplicate tagged entries" {
+    let base = "0 1 * * * backup\n"
+    let line = install_cron_command_line("/opt/my's 100% $(id)/dmb")
+    assert line == "17 * * * * '/opt/my'\\''s 100\\% $(id)/dmb' update --quiet"
+    let once = install_cron_with_line(base,.Some(line.clone()))
+    assert once == "${base}$line # deepmodebot-auto-update\n"
+    assert install_cron_with_line("${once}\nold $INSTALL_CRON_TAG\n",.Some(line)) == once
+    assert install_cron_with_line(once,.None) == base
+    assert install_cron_with_line("old $INSTALL_CRON_TAG\n",.None).is_empty()
+}
+
+test "auto update escapes Windows script paths and supplies one quoted hourly action" {
+    let body = install_vbs_run_script(r#"C:\tools\a"b\dmb.exe"#)
+    assert body == "CreateObject(\"WScript.Shell\").Run \"\"\"C:\\tools\\a\"\"b\\dmb.exe\"\" update --quiet\", 0, False\r\n"
+    let args = install_schedule_args(r"C:\test dir\auto-update.vbs")
+    assert args.len() == 8 && args[3] == "HOURLY" && args[5] == "DeepmodebotAutoUpdate"
+    assert args[7] == "wscript.exe //B //Nologo \"C:\\test dir\\auto-update.vbs\""
+    let message = ""
+    for _ in 0..300 { message.push("é") }
+    let (ok,detail) = install_auto_result(InstallCommand { code:2,out:"${message}tail" },"ignored")
+    assert !ok && detail == message
+}
+

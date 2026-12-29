@@ -1,0 +1,143 @@
+namespace dmb
+
+// Only read the fixed-time, uncompressed archive produced by outcome_snapshot.
+priv fn impact_tar_number(field:[u8]) -> u64 fails { UsageError } {
+    let n:u64 = 0
+    for b in field {
+        if b == 0 || b == 32 { break }
+        if b < 48 || b > 55 { fail UsageError { message:"invalid skill archive size" } }
+        n = n*8+(b-48).to_u64()
+    }
+    n
+}
+
+priv fn impact_tar_field(mut bytes:Vec<u8>,offset:u64,width:u64,value:u64) {
+    let n = value
+    for i in 0..width {
+        bytes[offset+width-1-i] = (48+n%8).to_u8()
+        n /= 8
+    }
+    bytes[offset+width] = 0
+}
+
+priv fn impact_tar_pad(mut out:Vec<u8>,block:u64) {
+    while out.len()%block != 0 { out.push(0) }
+}
+
+priv fn impact_tar_emit(mut out:Vec<u8>,mut header:Vec<u8>,data:[u8]) {
+    impact_tar_field(mut header,124,11,data.len())
+    for i in 148..156 { header[i] = 32 }
+    for i in 329..500 { header[i] = 0 }
+    let sum:u64 = 0
+    for b in header { sum += b.to_u64() }
+    impact_tar_field(mut header,148,6,sum)
+    out.push_bytes(header.view_of())
+    out.push_bytes(data)
+    impact_tar_pad(mut out,512)
+}
+
+priv fn impact_tar_path(mut out:Vec<u8>,mut header:Vec<u8>,name:str) {
+    let ascii:Vec<u8> = []
+    let extended = name.len() > 100
+    for c in name.chars() {
+        if c >= 128 { extended = true; ascii.push(63) } else { ascii.push(c.to_u8()) }
+    }
+    if extended {
+        let text = " path=$name\n"
+        let length = text.len()+1
+        while "$length".len()+text.len() != length { length = "$length".len()+text.len() }
+        let pax:Vec<u8> = []
+        pax.push_bytes("././@PaxHeader")
+        impact_tar_pad(mut pax,512)
+        for offset in [100u64,108,116] { impact_tar_field(mut pax,offset,7,0) }
+        impact_tar_field(mut pax,136,11,0)
+        pax[156] = 120
+        for i in 257..265 { pax[i] = header[i] }
+        impact_tar_emit(mut out,mut pax,std.bytes.of_str("$length$text"))
+    }
+    for i in 0..100 { header[i] = ascii.get(i) ?? 0 }
+}
+
+priv fn impact_tar_member(mut out:Vec<u8>,mut changes:Vec<std.json.Value>,header:[u8],data:[u8],name:str,skill:str) -> u64 {
+    let block:Vec<u8> = []
+    block.push_bytes(header)
+    impact_tar_path(mut out,mut block,name)
+    if impact_compressible(name,skill) {
+        if (try std.text.from_utf8_slice(data)) is .Ok(text) {
+            let result = impact_compact(text)
+            if result.text.len() < data.len() {
+                let after = std.bytes.of_str(result.text)
+                changes.push(cockpit_object([("path",cockpit_str(name)),
+                    ("before_sha256",cockpit_str(std.enc.hex_32(std.crypto.sha256(data)))),
+                    ("after_sha256",cockpit_str(std.enc.hex_32(std.crypto.sha256(after)))),
+                    ("before_bytes",cockpit_num(data.len())),("after_bytes",cockpit_num(after.len())),
+                    ("removed",tour_rows(result.removed)),("replacements",tour_rows(result.replacements))]))
+                impact_tar_emit(mut out,mut block,after)
+                return data.len()-after.len()
+            }
+        }
+    }
+    impact_tar_emit(mut out,mut block,data)
+    0
+}
+
+priv fn impact_tar_name(header:[u8]) -> str fails { UsageError } {
+    let i:u64 = 0
+    while i < 100 && header[i] != 0 { i += 1 }
+    let invalid = UsageError { message:"invalid skill archive name" }
+    let name = std.text.from_utf8_slice(header[0..i]) ?? { fail invalid }
+    if header[345] == 0 { return name.clone() }
+    let end:u64 = 345
+    while end < 500 && header[end] != 0 { end += 1 }
+    let prefix = std.text.from_utf8_slice(header[345..end]) ?? { fail invalid }
+    "$prefix/$name"
+}
+
+priv fn impact_compression(source:OutcomeSkills,skill:str) -> std.json.Value fails { UsageError } {
+    let data = source.archive.view_of()
+    let out:Vec<u8> = []
+    let changes:Vec<std.json.Value> = []
+    let saved:u64 = 0
+    let pos:u64 = 0
+    let found = false
+    let pending = ""
+    let seen = Set.new<str>()
+    while pos+512 <= data.len() && data[pos] != 0 {
+        let header = data[pos..pos+512]
+        pos += 512
+        let size = impact_tar_number(header[124..136])?
+        if size > data.len()-pos { fail UsageError { message:"invalid skill archive" } }
+        let payload = data[pos..pos+size]
+        pos += ((size+511)/512)*512
+        if header[156] == 120 {
+            let record = std.text.from_utf8_slice(payload) ?? { fail UsageError { message:"invalid skill archive metadata" } }
+            let path = record.find(" path=") ?? { fail UsageError { message:"unsupported skill archive metadata" } }
+            pending = record[path+6..record.len()].strip_suffix("\n") ?? { fail UsageError { message:"invalid skill archive path" } }
+            continue
+        }
+        let name = if pending.is_empty() { impact_tar_name(header)? } else { pending.clone() }
+        pending = ""
+        if header[156] != 48 && header[156] != 53 { fail UsageError { message:"unsupported archive member: $name" } }
+        let file = name.strip_suffix("/") ?? name.clone()
+        let _ = outcome_skill_member(file,"",0)?
+        if seen.contains(file) { fail UsageError { message:"duplicate archive member: $file" } }
+        seen.insert(file.clone())
+        if name == "$skill/SKILL.md" && !skill.contains("/") { found = true }
+        saved += impact_tar_member(mut out,mut changes,header,payload,name,skill)
+    }
+    if !found { fail UsageError { message:"unknown skill: $skill" } }
+    for _ in 0..1024 { out.push(0) }
+    impact_tar_pad(mut out,10240)
+    cockpit_object([("skill",cockpit_str(skill)),("files",tour_rows(changes)),("bytes_saved",cockpit_num(saved)),
+        ("source_archive_sha256",cockpit_str(std.enc.hex_32(std.crypto.sha256(data)))),
+        ("archive_sha256",cockpit_str(std.enc.hex_32(std.crypto.sha256(out.view_of()))))])
+}
+
+priv fn impact_candidate_hash(source:OutcomeSkills,skill:str) -> str fails { UsageError } {
+    if skill.is_empty() { return std.enc.hex_32(std.crypto.sha256(source.archive.view_of())) }
+    let result = impact_compression(source,skill)?
+    if (result.get("bytes_saved") ?? .Null).as_i64() == .Some(0) {
+        fail UsageError { message:"compression produced no verified reduction" }
+    }
+    board_display(result,"archive_sha256")
+}

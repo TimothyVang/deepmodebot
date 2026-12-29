@@ -1,0 +1,135 @@
+namespace dmb
+
+priv fn eval_read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let text = outcome_event_text(path,false)? ?? ""
+    std.json.Value.parse(text) catch {
+        bad => { fail UsageError { message:"$path: ${guard_json_error(text,bad)}" } }
+    }
+}
+
+priv fn eval_replace_json(path: str,value: std.json.Value) needs { std.sys.Fs } fails { UsageError } {
+    let text = workflow_local_text("${pretty_json(ordered_json(value))}\n")
+    std.sys.Fs.write_atomic(path,text) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn eval_run_lock(dir: str,name: str) -> std.os.Fd needs { std.sys.Fs } fails { UsageError } {
+    let path = workflow_inside(dir,name)?
+    let lock = std.sys.Fs.open(path,.ReadWriteCreateNoFollow) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"opening evaluator run lock: ${gate_map_error(kind)}" } }
+    }
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking) catch {
+        std.sys.IoError { kind,.. } => {
+            std.sys.Fs.close(lock) ?? ()
+            fail UsageError { message:"evaluator run lock unavailable: ${gate_map_error(kind)}" }
+        }
+    }
+    lock
+}
+
+priv struct EvalCandidate {
+    number: u64,
+    paths: EvalPaths,
+    skills: Vec<str>,
+    prompt: str,
+}
+
+priv fn eval_prepared_candidates(scratch: str,runs: str,prefix: str,key: std.json.Value) -> Vec<EvalCandidate>
+    needs { std.sys.Fs } fails { UsageError } {
+    let entries = key.get("candidates") ?? .Null
+    let names = omp_keys(entries)
+    if names.is_empty() { fail UsageError { message:"missing candidate assignments; run outcome setup first" } }
+    let candidates: Vec<EvalCandidate> = []
+    for name in names {
+        let n = std.num.parse_u64(name) ?? 0
+        if n == 0 || "$n" != name { fail UsageError { message:"invalid candidate number: $name" } }
+        let directory = workflow_inside(runs,name)?
+        for artifact in ["events.jsonl","stderr.txt","command.json","sessions"] {
+            if std.sys.Fs.exists(workflow_inside(directory,artifact)?) ?? false {
+                fail UsageError { message:"candidate outputs already exist; choose a new --run-id instead of overwriting evidence" }
+            }
+        }
+        let workspace = workflow_inside(scratch,"$prefix-$name")?
+        let info = entries.get(name) ?? .Null
+        let recorded = hook_string(info,"folder") ?? { fail UsageError { message:"candidate is missing its folder" } }
+        if !same_workspace(recorded,workspace) || !ws_is_dir(workspace) {
+            fail UsageError { message:"candidate $name does not match its prepared workspace" }
+        }
+        let raw = outcome_event_text(workflow_inside(directory,"prompt.txt")?,false)? ?? ""
+        let prompt = raw.replace("\r\n","\n").replace("\r","\n")
+        let encoded = (info.get("skills") ?? .Null).encode()
+        let skills = std.json.decode<Vec<str>>(encoded) catch {
+            bad => { fail UsageError { message:"candidate $name skills: ${guard_json_error(encoded,bad)}" } }
+        }
+        let paths = EvalPaths { name:name.clone(),directory,workspace }
+        candidates.push(EvalCandidate { number:n,paths,skills,prompt })
+    }
+    candidates.sort_by(|a,b| {
+        if a.number < b.number { .Less } else if a.number > b.number { .Greater } else { .Equal }
+    })
+    candidates
+}
+
+priv fn eval_exit_fields(value: std.json.Value,result: EvalExit) -> std.json.Value {
+    let updated = tour_put(value,"exit",std.json.Value.parse("${result.code}") ?? .Null)
+    tour_put(updated,"wall_seconds",cockpit_num(result.seconds))
+}
+
+priv fn eval_save_judge(directory: str,result: EvalExit) needs { std.sys.Fs } fails { UsageError } {
+    let path = workflow_inside(directory,"meta.json")?
+    eval_replace_json(path,eval_exit_fields(eval_read_json(path)?,result))?
+}
+
+priv fn eval_save_candidates(path: str,key: std.json.Value,results: Map<str,EvalExit>) needs { std.sys.Fs } fails { UsageError } {
+    let runtime = key.get("runtime") ?? .Null
+    let candidates = decision_fields(key.get("candidates") ?? .Null)
+    for name in results.keys() {
+        let row = candidates.get(name) ?? .Null
+        if !row.is_object() { fail UsageError { message:"invalid candidate row" } }
+        let result = results.get(name) ?? { fail UsageError { message:"missing candidate result" } }
+        let updated = eval_exit_fields(row,result)
+        for field in ["model","max_cost","max_time"] {
+            updated = tour_put(updated,field,runtime.get(field) ?? .Null)
+        }
+        candidates.insert(name.clone(),updated)
+    }
+    eval_replace_json(path,tour_put(key,"candidates",rules_obj(candidates)))?
+}
+
+priv fn eval_candidates(root: str,opts: EvalOptions,mut output: str)
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe } fails { UsageError } {
+    let prefix = eval_prefix(opts)
+    let scratch = workflow_inside(root,".scratch")?
+    let runs = workflow_inside(scratch,"$prefix-runs")?
+    let lock = eval_run_lock(runs,"live-run.lock")?
+    defer { std.sys.Fs.close(lock) ?? () }
+    let key_path = workflow_inside(runs,"key.json")?
+    let key = eval_read_json(key_path)?
+    let candidates = eval_prepared_candidates(scratch,runs,prefix,key)?
+    let workspaces: Vec<str> = []
+    for candidate in candidates { workspaces.push(candidate.paths.workspace.clone()) }
+    let runtime = eval_runtime(opts.models,workspaces)?
+    let model = opts.models[0].clone()
+    let version = eval_version(runtime,root)?
+    let ids = runtime.credentials.get(model) ?? []
+    let fields = cockpit_object([("model",cockpit_str(model)),("max_cost",outcome_judge_real(opts.max_cost)),
+        ("max_time",cockpit_str(opts.max_time)),("omp",cockpit_str(version)),("oauth_credential_ids",model_list(ids))])
+    let updated = tour_put(key,"runtime",fields)
+    let attempts: Vec<EvalAttempt> = []
+    for candidate in candidates {
+        let attempt = eval_attempt(runtime,opts,candidate.paths,model,candidate.skills,outcome_trim(candidate.prompt))?
+        outcome_write_runtime_config(attempt.directory,model)?
+        let command = workflow_local_text("${pretty_json(std.json.encode(attempt.argv))}\n")
+        workflow_write_new(workflow_inside(attempt.directory,"command.json")?,std.bytes.of_str(command))?
+        attempts.push(attempt)
+    }
+    eval_replace_json(key_path,updated)?
+    let results = Map.new<str,EvalExit>()
+    // Preserve finished attempts even if the batch stops before the remaining jobs exit.
+    let batch = try outcome_batch(runtime,attempts,.None,mut output,mut results)
+    let saved = try eval_save_candidates(key_path,updated,results)
+    if batch is .Err(error) { fail error }
+    if saved is .Err(error) { fail error }
+}
+

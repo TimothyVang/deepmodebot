@@ -1,0 +1,130 @@
+namespace dmb
+
+priv struct GhbSetupOptions {
+    name: Option<str> = .None,
+    org: Option<str> = .None,
+    port: u16 = 0,
+    timeout: u64 = 900,
+    force: bool = false,
+}
+
+priv fn ghb_setup_options(args: Vec<str>) -> GhbSetupOptions {
+    let opts = GhbSetupOptions {}
+    let i:u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--force" { opts.force = true; continue }
+        if i == args.len() { break }
+        match flag {
+            "--name" => { opts.name = .Some(args[i].clone()) }
+            "--org" => { opts.org = .Some(args[i].clone()) }
+            "--port" => { opts.port = std.num.parse_u16(args[i]) ?? 0 }
+            "--timeout" => { opts.timeout = std.num.parse_u64(args[i]) ?? 900 }
+            _ => { continue }
+        }
+        i += 1
+    }
+    opts
+}
+
+priv fn ghb_setup_login(text:str) -> bool {
+    if text.is_empty() || text.len() > 39 || text.starts_with("-") || text.ends_with("-") { return false }
+    for b in std.bytes.of_str(text) {
+        if !std.text.is_ascii_alnum(b) && b != 45 { return false }
+    }
+    true
+}
+
+priv fn ghb_setup_segment(text:str) -> bool {
+    if text.is_empty() || text.len() > 128 { return false }
+    for b in std.bytes.of_str(text) {
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 { return false }
+    }
+    true
+}
+
+priv fn ghb_setup_escape(text:str) -> str {
+    text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#x27;")
+}
+
+// The organization is a validated login and state is 16 random bytes encoded as hex.
+priv fn ghb_setup_form(brand:std.json.Value,app:str,org:str,port:u16,state:str) -> str {
+    let permissions = cockpit_object([
+        ("contents",cockpit_str("write")),("pull_requests",cockpit_str("write")),("issues",cockpit_str("write")),
+        ("actions",cockpit_str("read")),("checks",cockpit_str("read")),("metadata",cockpit_str("read")),("statuses",cockpit_str("read"))
+    ])
+    let hook = cockpit_object([("url",cockpit_str("https://example.com/polls-instead")),("active",.Bool { value:false })])
+    let events = std.json.Value.parse("[]") ?? .Null
+    let manifest = cockpit_object([
+        ("name",cockpit_str(app)),("url",cockpit_str(board_display(brand,"homepage"))),
+        ("description",cockpit_str(board_display(brand,"description"))),
+        ("redirect_url",cockpit_str("http://127.0.0.1:$port/callback")),("public",.Bool { value:false }),
+        ("default_permissions",permissions),("default_events",events),("hook_attributes",hook)
+    ])
+    let scope = if org.is_empty() { "" } else { "/organizations/$org" }
+    let target = ghb_setup_escape("https://github.com$scope/settings/apps/new?state=$state")
+    let html = "<!doctype html><title>${ghb_setup_escape(board_display(brand,"name"))} app</title>\n"
+    html.push("<form id=f action=\"$target\" method=post>\n")
+    html.push("<input type=hidden name=manifest value=\"${ghb_setup_escape(ordered_json(manifest))}\">\n")
+    html.push("<button>Create the ${ghb_setup_escape(app)} GitHub App</button></form>\n")
+    html.push("<script>document.getElementById('f').submit()</script>")
+    html
+}
+
+priv fn ghb_setup_config(value:std.json.Value,dir:str,login:str) -> GhbAppConfig fails { UsageError } {
+    let slug = board_display(value,"slug")
+    let url = board_display(value,"html_url")
+    let id = (value.get("id") ?? .Null).as_u64() ?? 0
+    let client = board_display(value,"client_id")
+    if !ghb_setup_segment(slug) || e2e_reserved(slug) || !std.text.is_ascii_alnum(slug.byte(0)) {
+        fail UsageError { message:"invalid GitHub App slug" }
+    }
+    if id == 0 || client.is_empty() || board_display(value,"pem").trim().is_empty() || !url.starts_with("https://github.com/") {
+        fail UsageError { message:"invalid GitHub App conversion response" }
+    }
+    GhbAppConfig {
+        app_id:id,client_id:client,slug:slug.clone(),html_url:url,owner:login.clone(),
+        app_owner:board_display(value.get("owner") ?? .Null,"login"),
+        private_key_path:native_join(dir,"$slug.private-key.pem"),
+    }
+}
+
+priv fn ghb_setup_save(value:std.json.Value,dir:str,login:str,force:bool) -> str
+    needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    let cfg = ghb_setup_config(value,dir,login)?
+    let path = native_join(dir,"github-app.json")
+    if cq_symlink(dir) || cq_symlink(path) || cq_symlink(cfg.private_key_path) {
+        fail UsageError { message:"refusing symlinked GitHub App configuration" }
+    }
+    if !force && (file_exists(path) || file_exists(cfg.private_key_path)) {
+        fail UsageError { message:"GitHub App configuration already exists" }
+    }
+    ghb_private_write(cfg.private_key_path,board_display(value,"pem"))?
+    ghb_private_write(path,pretty_json(std.json.encode(cfg)))?
+    ordered_json(cockpit_object([
+        ("slug",cockpit_str(cfg.slug)),("bot",cockpit_str("${cfg.slug}[bot]")),
+        ("install",cockpit_str("${cfg.html_url}/installations/new")),("config",cockpit_str(path))
+    ]))
+}
+
+priv fn ghb_setup(brand:std.json.Value,rest:Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,std.sys.Net,std.sys.Random,std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = ghb_setup_options(rest)
+    if opts.org is .Some(org) {
+        if !ghb_setup_login(org) { std.sys.Stdio.eprintln("ghapp setup: invalid --org login ${sim_debug(org)}"); return 2 }
+    }
+    let dir = ghb_config_dir(brand)
+    let path = native_join(dir,"github-app.json")
+    if file_exists(path) && !opts.force {
+        std.sys.Stdio.eprintln("$path exists; pass --force to create another app")
+        return 1
+    }
+    let (_,stdout) = install_doctor_command("gh",["api","user","-q",".login"]) ?? (1,"")
+    let login = stdout.trim()
+    let app = first_chars(opts.name ?? "${board_display(brand,"name")}-${std.text.ascii_lower_str(login)}",34)
+    let random = std.sys.Random.bytes(16) ?? { std.sys.Stdio.eprintln("ghapp setup: cannot generate callback state"); return 1 }
+    let state = std.enc.hex_str(random.view_of())
+    let request = GhbSetupSession { state,dir,login:login.clone(),force:opts.force }
+    ghb_setup_serve(mut request,brand,app,opts)?
+}

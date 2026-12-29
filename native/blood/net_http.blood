@@ -1,0 +1,193 @@
+namespace dmb
+
+priv struct NetUrl { url:str,origin:str,host:str,local:bool }
+
+priv fn net_validate_origin(host:str,port:Option<u16>,scheme:str) -> bool needs { std.sys.Env } fails { UsageError } {
+    let flag = std.text.ascii_lower_str((std.sys.Env.var("DMB_ALLOW_LOCAL_API_BASE") ?? "").trim())
+    let local = (flag == "1" || flag == "true") && (host == "localhost" || host == "127.0.0.1" || host == "::1")
+    if scheme != "https" && !(local && scheme == "http") { fail UsageError { message:"egress URL must use https:// (got \"$scheme\")" } }
+    if !local {
+        if !ci_in(["api.github.com","github.com","export.arxiv.org","arxiv.org","api.openalex.org","api.ror.org",
+            "api.crossref.org","api.semanticscholar.org","www.ebi.ac.uk","eutils.ncbi.nlm.nih.gov","api2.openreview.net",
+            "api.ies.ed.gov","clinicaltrials.gov","api.biorxiv.org","zenodo.org","api.archives-ouvertes.fr","api.datacite.org",
+            "huggingface.co","datatracker.ietf.org","registry.npmjs.org","crates.io","pypi.org","api.deps.dev","www.federalregister.gov",
+            "search.worldbank.org","hn.algolia.com","api.stackexchange.com","en.wikipedia.org","www.wikidata.org"],host) {
+            fail UsageError { message:"egress host \"$host\" is not in the allowlist (set DMB_ALLOW_LOCAL_API_BASE=1 for loopback local tests)" }
+        }
+        if port is .Some(p) && p != 443 { fail UsageError { message:"egress URL must use standard HTTPS port 443 (got $p)" } }
+    }
+    local
+}
+
+priv fn net_target(raw:str) -> NetUrl needs { std.sys.Env } fails { UsageError } {
+    let url = raw.trim()
+    if url.is_empty() { fail UsageError { message:"empty egress URL" } }
+    for c in url.chars() {
+        if c <= 32 || c == 34 || c == 92 || c == 127 { fail UsageError { message:"invalid egress URL" } }
+    }
+    let parts = std.text.splitn(url,"://",2)
+    if parts.len() != 2 { fail UsageError { message:"invalid egress URL \"$url\": relative URL without a base" } }
+    let scheme = std.text.ascii_lower_str(parts[0])
+    let rest = parts[1]
+    let pos = rest.len()
+    for mark in ["/","?","#"] {
+        let i = rest.find(mark) ?? rest.len()
+        if i < pos { pos = i }
+    }
+    let authority = std.text.ascii_lower_str(rest[0..pos].clone())
+    if authority.contains("@") { fail UsageError { message:"egress URL must not contain embedded credentials" } }
+    let (host,port) = http_split_host_port(authority)
+    let local = net_validate_origin(host,port,scheme)?
+    let name = if host == "::1" { "[::1]" } else { host.clone() }
+    let origin = "$scheme://$name"
+    if port is .Some(p) && p != (if scheme == "https" { 443 } else { 80 }) { origin.push(":$p") }
+    let path = rest[pos..rest.len()].clone()
+    if !path.starts_with("/") { path = "/$path" }
+    NetUrl { url:"$origin$path",origin,host,local }
+}
+
+priv fn net_validate_egress_url(raw:str) -> str needs { std.sys.Env } fails { UsageError } {
+    net_target(raw)?.url
+}
+
+// Dns.resolve supplies canonical literals. Pin curl to checked addresses.
+priv fn net_public_ip(ip:str) -> bool {
+    if ip.contains(":") {
+        return (ip.starts_with("2") || ip.starts_with("3")) && !ip.starts_with("2001:db8:") && !ip.starts_with("2002:")
+    }
+    let parts = ip.split(".")
+    if parts.len() != 4 { return false }
+    let octets:Vec<u8> = []
+    for part in parts { octets.push(std.num.parse_u8(part) ?? { return false }) }
+    let a = octets[0]
+    let b = octets[1]
+    let c = octets[2]
+    !(a == 0 || a == 10 || a == 127 || a >= 224 || (a == 100 && b >= 64 && b <= 127) ||
+        (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) ||
+        (a == 192 && (b == 168 || (b == 0 && (c == 0 || c == 2)))) ||
+        (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) || (a == 203 && b == 0 && c == 113))
+}
+
+priv struct NetResponse { status:u16,body:str,retry:str,redirect:str }
+
+priv fn net_json_headers(target:NetUrl,mut args:Vec<str>,mut payload:str) needs { std.sys.Env } fails { UsageError } {
+    args.push("--header")
+    args.push("Accept: application/json")
+    if target.host == "api.github.com" || target.host == "github.com" {
+        let token = std.sys.Env.var("GITHUB_TOKEN") ?? std.sys.Env.var("GH_TOKEN") ?? ""
+        if !token.trim().is_empty() {
+            for c in token.chars() {
+                if c < 33 || c > 126 || c == 34 || c == 92 { fail UsageError { message:"invalid token format" } }
+            }
+            payload.push("header = \"Authorization: Bearer $token\"\n")
+        }
+    }
+}
+
+priv fn net_pin(target:NetUrl,mut args:Vec<str>) needs { std.sys.Dns } fails { UsageError } {
+    let ips = std.sys.Dns.resolve(target.host) ?? { fail UsageError { message:"request failed: DNS resolution failed" } }
+    let pinned:Vec<str> = []
+    for ip in ips {
+        if net_public_ip(ip) { pinned.push(if ip.contains(":") { "[$ip]" } else { ip.clone() }) }
+    }
+    if pinned.is_empty() { fail UsageError { message:"request failed: no public address" } }
+    args.push("--resolve")
+    args.push("${target.host}:443:${std.text.join(pinned,",")}")
+}
+
+priv fn net_response(raw:str,max_bytes:u64) -> NetResponse fails { UsageError } {
+    let fields:Vec<str> = []
+    let end = raw.len()
+    for _ in 0..3 {
+        let index = raw[0..end].clone().rfind("\n") ?? { fail UsageError { message:"missing HTTP response status" } }
+        fields.push(raw[index+1..end].clone().trim())
+        end = index
+    }
+    if end > max_bytes { fail UsageError { message:"response body too large" } }
+    let status = std.num.parse_u16(fields[2]) ?? { fail UsageError { message:"invalid HTTP response status" } }
+    NetResponse { status,body:raw[0..end].clone(),retry:fields[1].clone(),redirect:fields[0].clone() }
+}
+
+priv fn net_transfer(target:NetUrl,max_bytes:u64,timeout_ms:u64,json:bool) -> NetResponse
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let curl = net_curl()?
+    let args:Vec<str> = ["-q","--silent","--noproxy","*","--globoff","--proto","=https,http","--max-time","${(timeout_ms+999)/1000}",
+        "--max-filesize","$max_bytes","--user-agent","deepmodebot-dmb-net/$DMB_VERSION","--config","-","--write-out","\n%{http_code}\n%header{retry-after}\n%{redirect_url}"]
+    if !target.local {
+        net_pin(target,mut args)?
+    }
+    let payload = "url = \"${target.url}\"\n"
+    if json {
+        net_json_headers(target,mut args,mut payload)?
+    }
+    let bytes = ghb_pipe(curl,args,payload,max_bytes+65536,timeout_ms+3000,"network request")?
+    let raw = bytes.to_str() ?? { fail UsageError { message:"invalid response encoding" } }
+    net_response(raw,max_bytes)?
+}
+
+priv fn net_request(url:str,max_bytes:u64,timeout_ms:u64,json:bool) -> NetResponse
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let target = net_target(url)?
+    for _ in 0..5 {
+        let resp = net_transfer(target,max_bytes,timeout_ms,json)?
+        if resp.redirect.is_empty() || resp.status < 300 || resp.status >= 400 { return resp }
+        let next = net_target(resp.redirect)?
+        if next.origin != target.origin { fail UsageError { message:"blocked cross-origin redirect from ${target.origin} to ${next.origin}" } }
+        target = move next
+    }
+    fail UsageError { message:"too many redirects" }
+}
+
+priv fn net_get(url:str,max_bytes:u64,timeout_ms:u64) -> (u16,str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let resp = net_request(url,max_bytes,timeout_ms,false)?
+    (resp.status,resp.body)
+}
+
+priv fn rh_get(url:str) -> std.json.Value needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    for i in 0..3 {
+        let resp = net_request(url,8388608,18000,true)?
+        let code = resp.status
+        if i < 2 && (code == 429 || code == 502 || code == 503 || code == 504) {
+            let delay:i64 = if i == 0 { 300 } else { 900 }
+            let secs:Option<u64> = try std.num.parse_u64(resp.retry)
+            if secs is .Some(n) { delay = if n > 3 { 3000 } else { n.to_i64()*1000 } }
+            std.sys.Clock.sleep(std.time.millis(delay))
+            continue
+        }
+        if code < 200 || code >= 300 {
+            let reason = match code {
+                400 => " Bad Request"
+                401 => " Unauthorized"
+                403 => " Forbidden"
+                404 => " Not Found"
+                429 => " Too Many Requests"
+                500 => " Internal Server Error"
+                502 => " Bad Gateway"
+                503 => " Service Unavailable"
+                504 => " Gateway Timeout"
+                _ => ""
+            }
+            fail UsageError { message:"HTTP $code$reason: ${first_chars(resp.body,180).trim()}" }
+        }
+        return std.json.Value.parse(resp.body) catch {
+            bad => { fail UsageError { message:"invalid JSON: ${guard_json_error(resp.body,bad)}" } }
+        }
+    }
+    fail UsageError { message:"request failed" }
+}
+
+test "research requests constrain hosts, schemes, ports and resolved IPs" {
+    provide { std.sys.Env.Test } {
+        for url in ["http://api.github.com","https://api.github.com:444","http://127.0.0.1","https://user@github.com","https://github.com.example"] {
+            assert (try net_target(url)) is .Err(_)
+        }
+        assert net_validate_egress_url("https://API.GITHUB.COM:443")? == "https://api.github.com/"
+        std.sys.Env.Test.set("DMB_ALLOW_LOCAL_API_BASE","1")
+        assert net_target("http://[::1]:2000")?.local
+    }
+    for ip in ["127.0.0.1","100.64.0.2","192.168.0.1","169.254.1.2","::1","::ffff:127.0.0.1","2001:db8::1"] {
+        assert !net_public_ip(ip)
+    }
+    assert net_public_ip("8.8.8.8") && net_public_ip("2606:4700:4700::1111")
+}

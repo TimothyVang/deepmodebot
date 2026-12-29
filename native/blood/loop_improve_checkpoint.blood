@@ -1,0 +1,124 @@
+namespace dmb
+
+priv const LOOP_IMPROVE_STAGES: Vec<str> = ["audit_and_build","critique_and_harden","simplify_and_prove"]
+
+priv struct LoopImproveCheckpoint {
+    audit_text: str = "",
+    completed: bool = false,
+    idx: u64 = 0,
+    cycle: u64 = 1,
+    changed: Vec<str> = [],
+    stages_done: Vec<str> = [],
+    initial_findings: u64 = 0,
+    cycle_start_files: Map<str,str> = Map.new<str,str>(),
+    ratchet_baseline: Option<std.json.Value> = .None,
+}
+
+// The ratchet gained optional fields after the first checkpoint format.
+@derive(std.Json)
+priv struct LoopBaselineFields {
+    head_sha: Option<str> = .None,
+    metrics: Option<RatchetMetrics> = .None,
+    pre_untracked: Vec<str>,
+    pre_staged: Vec<str> = [],
+    pre_staged_blobs: Map<str,Vec<str>> = Map.new<str,Vec<str>>(),
+    pre_oversized: Vec<str>,
+    pre_dirty_hex: Map<str,Option<str>> = Map.new<str,Option<str>>(),
+}
+
+priv fn loop_checkpoint_baseline(value: std.json.Value) -> Option<std.json.Value> {
+    if !value.is_object() { return .None }
+    let fields = std.json.decode<LoopBaselineFields>(value.encode()) ?? { return .None }
+    for key in fields.pre_staged_blobs.keys() {
+        if (fields.pre_staged_blobs.get(key) ?? []).len() != 2 { return .None }
+    }
+    fields.pre_untracked = loop_checkpoint_paths(fields.pre_untracked)
+    fields.pre_staged = loop_checkpoint_paths(fields.pre_staged)
+    fields.pre_oversized = loop_checkpoint_paths(fields.pre_oversized)
+    .Some(std.json.Value.parse(std.json.encode(fields)) ?? { return .None })
+}
+
+priv fn loop_checkpoint_paths(paths: Vec<str>) -> Vec<str> {
+    let seen = Set.new<str>()
+    for path in paths { seen.insert(path.clone()) }
+    slop_unique(seen)
+}
+
+priv fn loop_load_improve_checkpoint(log_dir: str) -> Option<LoopImproveCheckpoint> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(native_join(log_dir,"improve-checkpoint.json")) ?? { return .None }
+    let value = std.json.Value.parse(raw) ?? { return .None }
+    if mcp_bool(value,"completed") { return .None }
+    let idx = plan_count(value,"idx")
+    let cycle = plan_count(value,"cycle")
+    let files = decision_fields(value.get("cycle_start_files") ?? .Null)
+    let start = Map.new<str,str>()
+    for key in files.keys() {
+        if (files.get(key) ?? .Null).as_str() is .Some(hash) { start.insert(key.clone(),hash.clone()) }
+    }
+    .Some(LoopImproveCheckpoint {
+        idx:if idx > 2 { 2 } else { idx },cycle:if cycle == 0 { 1 } else { cycle },
+        changed:visual_strings(value,"changed"),stages_done:visual_strings(value,"stages_done"),
+        initial_findings:plan_count(value,"initial_findings"),cycle_start_files:start,
+        ratchet_baseline:loop_checkpoint_baseline(value.get("ratchet_baseline") ?? .Null),
+    })
+}
+
+priv fn loop_checkpoint_summary(state: LoopImproveCheckpoint) -> std.json.Value {
+    let idx: u64 = if state.idx > 2 { 2 } else { state.idx }
+    cockpit_object([("cycle",cockpit_num(state.cycle)),("stage",cockpit_str(LOOP_IMPROVE_STAGES[idx])),
+                    ("stages_done",model_list(state.stages_done)),("changed",model_list(state.changed))])
+}
+
+priv fn loop_save_improve_checkpoint(log_dir: str, root: str, skip: Set<str>, state: LoopImproveCheckpoint, completed: bool)
+    -> str needs { std.sys.Fs,std.sys.Clock } fails { DbError } {
+    std.sys.Fs.make_dir_all(log_dir) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:"create log dir failed: ${gate_map_error(kind)}" } }
+    }
+    let current = loop_snapshot_files(root,skip)
+    let payload = decision_fields(loop_checkpoint_summary(state))
+    payload.insert("schema_version",cockpit_num(1))
+    payload.insert("updated_at",cockpit_str(cq_iso()))
+    payload.insert("idx",cockpit_num(state.idx))
+    payload.insert("initial_findings",cockpit_num(state.initial_findings))
+    payload.insert("changed",model_list(loop_changed_keys(state.cycle_start_files,current)))
+    payload.insert("completed",.Bool { value:completed })
+    payload.insert("cycle_start_files",std.json.Value.parse(std.json.encode(state.cycle_start_files)) ?? .Null)
+    payload.insert("ratchet_baseline",state.ratchet_baseline.clone() ?? .Null)
+    let dest = native_join(log_dir,"improve-checkpoint.json")
+    board_atomic(log_dir,dest,"${pretty_json(sim_json(rules_obj(payload)))}\n")?
+    dest
+}
+
+test "loop checkpoints tolerate legacy fields and ignore completed or unreadable state" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/log")?
+        let dest = "/log/improve-checkpoint.json"
+        for raw in ["",r#"{"completed":true}"#] {
+            std.sys.write_text(dest,raw)?
+            assert loop_load_improve_checkpoint("/log").is_none()
+        }
+        std.sys.write_text(dest,r#"{"idx":9,"cycle":0,"changed":["src",4],"stages_done":[null,"audit_and_build"],"cycle_start_files":{"a":"sha","b":false},"ratchet_baseline":{"pre_untracked":["z","a","a"],"pre_oversized":[]}}"#)?
+        let state = loop_load_improve_checkpoint("/log") ?? LoopImproveCheckpoint {}
+        assert state.idx == 2 && state.cycle == 1 && state.changed == ["src"]
+        assert state.stages_done == ["audit_and_build"] && state.cycle_start_files.len() == 1
+        assert visual_strings(state.ratchet_baseline ?? .Null,"pre_untracked") == ["a","z"]
+        assert board_display(loop_checkpoint_summary(state),"stage") == "simplify_and_prove"
+    }
+}
+
+test "loop checkpoint persists changed paths from the current snapshot and closes the cycle" {
+    provide { std.sys.MemFs,std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/source.txt","new")?
+        let state = LoopImproveCheckpoint { idx:1,cycle:4,changed:["stale"],initial_findings:7 }
+        state.cycle_start_files.insert("gone","abc")
+        let dir = "/project/.scratch/loop/goal"
+        let path = loop_save_improve_checkpoint(dir,"/project",Set.new<str>(),state,false)?
+        assert std.sys.Fs.read_text(path)?.ends_with("\n")
+        let loaded = loop_load_improve_checkpoint(dir) ?? LoopImproveCheckpoint {}
+        assert loaded.idx == 1 && loaded.cycle == 4 && loaded.initial_findings == 7
+        assert loaded.changed == ["gone","source.txt"]
+        let _ = loop_save_improve_checkpoint(dir,"/project",Set.new<str>(),state,true)?
+        assert loop_load_improve_checkpoint(dir).is_none()
+    }
+}

@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Citation repair, gap ledger and SEO metadata processing still combine independent stages",
+    "domain": "blood",
+    "files": [
+      "native/blood/gap_citations.blood",
+      "native/blood/gap_cli.blood",
+      "native/blood/gap_ledger.blood",
+      "native/blood/seo_audit.blood"
+    ],
+    "fixed": [
+      "metadata"
+    ],
+    "missed": [],
+    "passed": 1312,
+    "policy": "runtime",
+    "predicted": [
+      "metadata"
+    ],
+    "proposal_sha256": "e038dc27ccff77dcaa12e5a02835a0bc04b5482ead314d4ec1f492d34cd27d9e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1312,
+    "what": "Separate citation ranges and repairs, CLI validation, ledger merging and metadata checks"
+  },
+  "name": "Citation repair, gap ledger and SEO metadata processing still combine independent stages",
+  "opened_round": 1,
+  "problem_id": "P-26982dd3",
+  "proposal_id": "r1-s1-e038dc27cc",
+  "schema_version": 1
+}

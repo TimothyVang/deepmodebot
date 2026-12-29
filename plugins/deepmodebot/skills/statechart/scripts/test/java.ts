@@ -46,8 +46,10 @@ if (record) {
     );
   const shown = (text: string) =>
     wantsPlainText ? [...plainText(readMessages(text))].join("") : text;
-  process.stdout.write(shown(r.stdout));
-  process.stderr.write(shown(r.stderr));
+  await Promise.all([
+    new Promise<void>(resolve => process.stdout.write(shown(r.stdout), () => resolve())),
+    new Promise<void>(resolve => process.stderr.write(shown(r.stderr), () => resolve())),
+  ]);
   process.exit(r.status ?? 1);
 }
 
@@ -60,4 +62,5 @@ const tag = fs.existsSync("ChartRun.tla")
   : undefined;
 const saved = fs.readFileSync(file(".out"), "utf8");
 process.stdout.write(tag ? saved.replace(/(<<\s*)"chart"(?=,)/g, `$1${tag}`) : saved);
-process.exit(fs.existsSync(file(".exit")) ? Number(fs.readFileSync(file(".exit"), "utf8")) : 0);
+// Let Node flush the entire recording when the checker captures stdout through a pipe.
+process.exitCode = fs.existsSync(file(".exit")) ? Number(fs.readFileSync(file(".exit"), "utf8")) : 0;

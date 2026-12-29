@@ -1,0 +1,59 @@
+namespace dmb
+
+test "replay uses a pinned local image and passes test filenames as individual arguments" {
+    let image = "sha256:${std.text.repeat("b",64)}"
+    let request = ReplayRequest { project:"<candidate>",oracle:"<oracle>",image:image.clone(),timeout:600,
+        tests:["test one.js",".acceptance/test.js"] }
+    replay_request_check(request)?
+    let args = replay_docker_args(request.project,request.oracle,"<fresh>",request)
+    assert args.len() == 34 && args[0] == "create" && args[2] == "<fresh>"
+    assert args[4] == "dmb.replay.project=aaaefb65facc31d49290d0210bf8c51f2535c54055dd981facc7aa99f6033c06"
+    assert args[5] == "--pull=never" && args[6] == "--network=none" && args[7] == "--read-only"
+    assert args[8] == "--cap-drop=ALL" && args[9] == "--security-opt=no-new-privileges"
+    assert args[10] == "--user=65534:65534" && args[11] == "--pids-limit=64"
+    assert args[12] == "--memory=512m" && args[13] == "--memory-swap=512m" && args[14] == "--cpus=1"
+    assert args[15] == "--log-driver=none" && args[16] == "--ulimit=nofile=256:256" && args[17] == "--ulimit=core=0"
+    assert args[18] == "--tmpfs=/work:rw,nosuid,nodev,size=128m,mode=1777"
+    assert args[19] == "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"
+    assert args[21] == "type=bind,source=<candidate>,target=/base,readonly"
+    assert args[23] == "type=bind,source=<oracle>,target=/work/.acceptance,readonly"
+    assert args[24] == "--workdir=/work" && args[25] == "--env=HOME=/tmp" && args[26] == "--env=NODE_OPTIONS="
+    assert args[27] == "--entrypoint=/bin/sh" && args[28] == image
+    assert args[29] == "-c" && args[30].ends_with(r#"-- "$@""#) && args[31] == "replay"
+    assert args[32] == "test one.js" && args[33] == ".acceptance/test.js"
+    request.timeout = 601
+    assert (try replay_request_check(request)).is_err()
+    request.timeout = 1
+    request.tests = []
+    assert (try replay_request_check(request)) is .Err(UsageError { message:"explicit test files are required" })
+}
+
+test "replay checks candidate and acceptance files on separate trees" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.Fs.make_dir_all("/oracle")?
+        std.sys.write_text("/project/visible.js","")?
+        std.sys.write_text("/oracle/check.js","")?
+        replay_test_files("/project","/oracle",["visible.js",".acceptance/check.js"])?
+        assert (try replay_test_files("/project","/oracle",["check.js"])).is_err()
+        assert (try replay_test_files("/project","/oracle",[".acceptance/-x"])).is_err()
+        assert (try replay_mount_check("/path,with,comma")).is_err()
+    }
+}
+
+test "replay requires a matching exited state without OOM or runtime errors" {
+    let state = std.json.Value.parse(r#"{"Status":"exited","ExitCode":1,"Error":"","OOMKilled":false}"#)?
+    replay_docker_state(state,1,"test failed")?
+    assert (try replay_docker_state(state,0,"")).is_err()
+    assert (try replay_docker_state(tour_put(state,"OOMKilled",.Bool { value:true }),1,"")).is_err()
+    assert (try replay_docker_state(tour_put(state,"Status",cockpit_str("running")),1,"")).is_err()
+    assert (try replay_docker_state(tour_put(state,"Error",cockpit_str("unexpected")),1,"")).is_err()
+}
+
+test "replay allows exactly four MiB per pipe" {
+    let stream = std.bytes.Bytes.new()
+    let block = Vec.filled<u8>(65536,120)
+    for _ in 0..64 { replay_docker_chunk(mut stream,block.view_of())? }
+    assert stream.len() == 4194304
+    assert (try replay_docker_chunk(mut stream,"x")) is .Err(UsageError { message:"isolated output exceeds replay limit" })
+}

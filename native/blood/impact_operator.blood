@@ -1,0 +1,177 @@
+namespace dmb
+
+priv fn impact_task_files(files:std.json.Value) fails { UsageError } {
+    if !files.is_object() || omp_keys(files).is_empty() { fail UsageError { message:"task must supply files" } }
+    for path in omp_keys(files) {
+        for part in path.split("/") {
+            if part.is_empty() || part.byte(0) >= 128 || !token_ident(part.byte(0)) {
+                fail UsageError { message:"unsafe task path: $path" }
+            }
+            for ch in part.chars() {
+                if !word_char(ch) && ch != 45 && ch != 46 { fail UsageError { message:"unsafe task path: $path" } }
+            }
+        }
+        if hook_string(files,path).is_none() { fail UsageError { message:"expected UTF-8 text for $path" } }
+    }
+}
+
+priv fn impact_case_identity(row:std.json.Value) -> (str,str,str) fails { UsageError } {
+    let id = hook_string(row,"id") ?? ""
+    if !outcome_slug(id) || id.len() > 80 { fail UsageError { message:"invalid identifier: $id" } }
+    let prompt = http_catalog_lower(worker_norm(hook_string(row,"prompt") ?? "")).replace("ß","ss").replace("ς","σ")
+    let oracle = outcome_trim(hook_string(row,"oracle") ?? "")
+    if prompt.is_empty() || oracle.is_empty() { fail UsageError { message:"empty prompt or oracle" } }
+    (id,prompt,oracle)
+}
+
+priv fn impact_cases(tasks:std.json.Value,excluded:Vec<std.json.Value> = []) -> std.json.Value fails { UsageError } {
+    let rows = impact_summary_array(tasks,"expected an array of impact tasks")?
+    let lanes = ["bugfix","feature","review","ui","workflow"]
+    let counts = Map.new<str,u64>()
+    let cases = Map.new<str,std.json.Value>()
+    let prompts = Map.new<str,bool>()
+    let oracles = Map.new<str,bool>()
+    let blocked = Set.new<str>()
+    for item in excluded {
+        let (id,prompt,oracle) = impact_case_identity(item)?
+        blocked.insert(id)
+        prompts.insert(prompt,true)
+        oracles.insert(oracle,true)
+    }
+    for row in rows {
+        let lane = board_display(row,"lane")
+        counts.insert(lane.clone(),(counts.get(lane) ?? 0)+1)
+        impact_task_files(row.get("files") ?? .Null)?
+        impact_task_files(row.get("reference") ?? .Null)?
+        let (id,prompt,oracle) = impact_case_identity(row)?
+        if blocked.contains(id) || cases.contains(id) || prompts.contains(prompt) || oracles.contains(oracle) {
+            fail UsageError { message:"duplicate or development overlap: $id" }
+        }
+        prompts.insert(prompt,true)
+        oracles.insert(oracle,true)
+        cases.insert(id,cockpit_str(impact_canonical(row)))
+    }
+    for lane in lanes {
+        if rows.len() != 30 || (counts.get(lane) ?? 0) != 6 { fail UsageError { message:"require six tasks in each of the five lanes" } }
+    }
+    rules_obj(cases)
+}
+
+priv const IMPACT_FIELDS:Vec<str> = ["active_seconds","review_seconds","rework_seconds","correction_turns","interventions"]
+
+priv fn impact_options(args:Vec<str>) -> Map<str,str> fails { UsageError } {
+    let options = Map.new<str,str>()
+    let allowed:Vec<str> = if args[0] == "inspect" || args[0] == "preview" { ["--ref","--skill"] } else { ["--id"] }
+    if args[0] == "effort" {
+        allowed.push("--attempt")
+        for key in IMPACT_FIELDS { allowed.push("--${key.replace("_","-")}") }
+    }
+    let i:u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        let end = arg.find("=") ?? arg.len()
+        let flag = arg[0..end].clone()
+        if !allowed.contains(flag) { fail UsageError { message:"unrecognized argument: $arg" } }
+        i += 1
+        if end < arg.len() { options.insert(flag,arg[end+1..arg.len()].clone()); continue }
+        if i == args.len() || args[i].starts_with("--") { fail UsageError { message:"expected value for $flag" } }
+        options.insert(flag,args[i].clone())
+        i += 1
+    }
+    for flag in allowed {
+        if (flag != "--skill" || args[0] == "preview") && !options.contains(flag) { fail UsageError { message:"required argument: $flag" } }
+    }
+    options
+}
+
+priv fn impact_measurements(options:Map<str,str>) -> std.json.Value fails { UsageError } {
+    let fields = Map.new<str,std.json.Value>()
+    for key in IMPACT_FIELDS {
+        let value = options.get("--${key.replace("_","-")}") ?? ""
+        if key.ends_with("_seconds") {
+            let n = std.num.parse_f64(value) ?? -1.0
+            if !std.f64.is_finite(n) || n < 0.0 { fail UsageError { message:"invalid measurement: $key" } }
+            fields.insert(key.clone(),outcome_judge_real(n))
+        } else {
+            let count = std.num.parse_u64(value) ?? { fail UsageError { message:"invalid measurement: $key" } }
+            fields.insert(key.clone(),cockpit_num(count))
+        }
+    }
+    rules_obj(fields)
+}
+
+priv fn impact_operator(root:str,args:Vec<str>) -> std.json.Value needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    let options = impact_options(args)?
+    let id = options.get("--id") ?? ""
+    let frozen = impact_frozen(root,id)?
+    if args[0] == "report" { return isum_frozen_report(root,frozen)? }
+    let expected = cockpit_str(impact_canonical(frozen.plan))
+    let note = impact_measurements(options)?
+    let packet = cockpit_object([("run_id",cockpit_str(id)),("attempt",cockpit_str(options.get("--attempt") ?? "")),("expected_plan_json",expected)])
+    isum_write_effort(root,packet,note)?
+    note
+}
+
+priv fn impact_operator_usage(args:Vec<str>) -> str {
+    let usage = "impact ${args[0]} --id ID"
+    if args[0] == "strategy" && args[1] == "shadow" { usage = "impact strategy shadow --dispatch ID --campaign ID --allow-model MODEL [--allow-model MODEL ...]" }
+    else if args[0] == "strategy" { usage = "impact strategy rank --run ID [--run ID ...] --arm baseline|candidate [--lane LANE]" }
+    if args[0] == "skills" { usage = "impact skills inspect --ref REF [--skill NAME]\nimpact skills preview --ref REF --skill NAME" }
+    if args[0] == "effort" {
+        usage.push(" --attempt ATTEMPT")
+        for key in IMPACT_FIELDS { usage.push(" --${key.replace("_","-")} VALUE") }
+    }
+    usage
+}
+
+priv fn impact_operator_run(root:str,id:str,args:Vec<str>) -> (i32,str,str,Vec<str>) needs { std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,std.sys.Net,std.sys.Random,std.sys.Env,Sqlite,std.Unsafe,CiVolumes } {
+    let cmd:Vec<str> = ["dmb","verify-control","run","--root",root.clone(),"--id",id.clone(),"impact","--"]
+    for arg in args { cmd.push(arg.clone()) }
+    if args[0] == "fuzz" { return app_cli(ws_real(root),args,cmd) }
+    if args[0] == "contracts" { return contract_cli(ws_real(root),args,cmd) }
+    if args[0] == "recovery" { return impact_recover_cli(ws_real(root),args,cmd) }
+    if args[0] == "scheduler" { return scheduler_cli(ws_real(root),args,cmd) }
+    if ci_in(["holdout","campaign"],args[0]) { return campaign_cli(ws_real(root),args,cmd) }
+    if ci_in(["plan","preflight","run"],args[0]) { return impact_controls_cli(ws_real(root),args,cmd) }
+    if args[0] == "strategy" && args[1] == "dispatch" { return impact_dispatch_cli(ws_real(root),args,cmd) }
+    if args[0] == "failures" { return failure_cli(ws_real(root),args,cmd) }
+    if args[0] == "transfer" { return transfer_cli(ws_real(root),args,cmd) }
+    if args[0] == "dashboard" { return impact_dashboard_run(ws_real(root),args,cmd) }
+    if args.contains("--help") || args.contains("-h") {
+        let usage = impact_operator_usage(args)
+        return (0,"$usage\n","",cmd)
+    }
+    let result = try {
+        match args[0] {
+            "skills" => impact_inspect(ws_real(root),args)?
+            "strategy" => if args[1] == "shadow" { strategy_shadow(ws_real(root),args)? } else { strategy_rank(ws_real(root),args)? }
+            _ => impact_operator(ws_real(root),args)?
+        }
+    } catch {
+        UsageError { message } => { return (2,"","impact ${args[0]}: $message\n",cmd) }
+    }
+    let status:i32 = if (result.get("complete") ?? .Null).as_bool() == .Some(false) { 1 } else { 0 }
+    (status,"${pretty_json(result.encode())}\n","",cmd)
+}
+
+test "impact operator limits options to the selected action and validates effort" {
+    assert (try impact_options(["report","--id","x","--attempt","a001"])) is .Err(_)
+    assert (try impact_options(["report","--id"])) is .Err(_)
+    let values = impact_options(["effort","--attempt=a001","--id","pilot","--active-seconds","0.125",
+        "--review-seconds","0","--rework-seconds","0","--interventions","2","--correction-turns","0"])?
+    assert isum_note(impact_measurements(values)?)?.active == 0.125
+    values.insert("--interventions","1.5")
+    assert (try impact_measurements(values)) is .Err(_)
+    values.insert("--interventions","1")
+    values.insert("--review-seconds","-1")
+    assert (try impact_measurements(values)) is .Err(_)
+}
+
+test "impact task files require text and safe relative components" {
+    impact_task_files(cockpit_object([("src/main.js",cockpit_str("code"))]))?
+    for path in ["","../escape","a//b","/absolute","src/.env","a/./b","file:name"] {
+        assert (try impact_task_files(cockpit_object([(path.clone(),cockpit_str("text"))]))) is .Err(_)
+    }
+    assert (try impact_task_files(cockpit_object([("file",cockpit_num(1))]))) is .Err(_)
+    assert (try impact_cases(std.json.Value.parse("[]")?)) is .Err(_)
+}

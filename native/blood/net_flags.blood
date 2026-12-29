@@ -1,0 +1,56 @@
+namespace dmb
+
+priv fn net_value(args:Vec<str>,name:str,values:Vec<str>,switches:Vec<str>,mut i:u64,mut opts:Map<str,str>) fails { UsageError } {
+    let error = "flag needs an argument: --$name"
+    let next = args.get(i) ?? { fail UsageError { message: error } }
+    if next == "-h" { fail UsageError { message: error } }
+    if next.starts_with("--") {
+        let key = next[2..next.len()].clone().split("=")[0]
+        if key == "help" || values.contains(key) || switches.contains(key) {
+            fail UsageError { message: error }
+        }
+    }
+    opts.insert(name.clone(), move next)
+    i += 1
+}
+
+priv fn net_flags(args: Vec<str>, values: Vec<str>, switches: Vec<str>) -> Map<str, str> fails { UsageError } {
+    let opts = Map.new<str, str>()
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--" { break }
+        if arg == "-h" || arg == "-help" || arg == "--help" {
+            opts.insert("help", "true")
+            continue
+        }
+        if !arg.starts_with("-") { fail UsageError { message: "unexpected positional argument: ${std.json.encode(arg)}" } }
+        let start = if arg.starts_with("--") { 2 } else { 1 }
+        let parts = std.text.splitn(arg[start..arg.len()].clone(), "=", 2)
+        let name = parts[0]
+        if switches.contains(name) {
+            let raw = parts.get(1) ?? "true"
+            let value = match std.text.ascii_lower_str(raw) {
+                "1" | "true" | "t" => "true"
+                "0" | "false" | "f" => "false"
+                _ => { fail UsageError { message: "invalid boolean value ${std.json.encode(raw)} for flag --$name" } }
+            }
+            opts.insert(name.clone(), move value)
+        } else if values.contains(name) {
+            if parts.len() > 1 {
+                opts.insert(name.clone(), parts[1].clone())
+                continue
+            }
+            net_value(args,name,values,switches,mut i,mut opts)?
+        } else { fail UsageError { message: "flag provided but not defined: --$name" } }
+    }
+    opts
+}
+
+test "network flags accept both spellings, inline values and explicit false" {
+    let opts = net_flags(["-limit", "10", "--query=x=y", "--json", "-json=F", "--", "extra"], ["query", "limit"], ["json"])?
+    assert option_value(opts, "query") == "x=y"
+    assert option_value(opts, "limit") == "10"
+    assert option_value(opts, "json") == "false"
+}

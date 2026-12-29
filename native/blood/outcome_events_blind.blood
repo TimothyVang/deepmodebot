@@ -1,0 +1,123 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct BlindedTranscript { reply: str,actions: str }
+
+priv fn outcome_escape_pattern(text: str) -> str {
+    let escaped = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let next = i+std.text.decode_char(text,i).len
+        let ch = text[i..next]
+        if r"\.^$|?*+()[]{}".contains(ch) { escaped.push("\\") }
+        escaped.push(ch)
+        i = next
+    }
+    escaped
+}
+
+priv fn outcome_blinding(folder: str,task: str) -> Map<str,Pattern> fails { UsageError } {
+    if folder.is_empty() || !outcome_slug(task) { fail UsageError { message:"expected a project directory and task slug" } }
+    let unc = folder.starts_with("\\\\") || folder.starts_with("//")
+    let path = outcome_escape_pattern(folder)
+    if unc || (folder.len() > 1 && folder.byte(1) == 58) {
+        let parts: Vec<str> = []
+        for part in folder.replace("\\","/").split("/") {
+            if !part.is_empty() { parts.push(outcome_escape_pattern(part)) }
+        }
+        let prefix = if unc { r"[/\\]{2,}" } else { "" }
+        path = "$prefix${std.text.join(parts,r"[/\\]+")}"
+    }
+    let rules = Map.new<str,Pattern>()
+    rules.insert("paths",compile_rule("(?i)$path"))
+    rules.insert("candidate",compile_rule("(?i)\\b${outcome_escape_pattern(task)}-\\d+\\b"))
+    rules.insert("panel",compile_rule(r"(?i)light[ -]?panel[ -]?"))
+    rules.insert("mode",compile_rule(r"(?i)deep[ -]?mode"))
+    rules.insert("book",compile_rule(r"(?i)\bplaybook(s?)\b"))
+    rules.insert("skill",compile_rule(r#"(?i)(?:\.omp[/\\]+(?:\.[/\\]+)*skills|skill://)[^\s"'`<>]*"#))
+    rules
+}
+
+priv fn outcome_hint(rules: Map<str,Pattern>,value: std.json.Value) -> bool {
+    if value is .Str { value:text } { return matches(rules,"skill",text) }
+    if value is .List { items } {
+        for i in 0..items.len() { if outcome_hint(rules,items[i]) { return true } }
+    }
+    if value is .Object { keys,values } {
+        for i in 0..keys.len() {
+            if matches(rules,"skill",keys[i]) || outcome_hint(rules,values[i]) { return true }
+        }
+    }
+    false
+}
+
+priv fn outcome_scrub(rules: Map<str,Pattern>,raw: str) -> str {
+    let text = replace_matches(rules,"paths",raw,"<project>")
+    text = replace_matches(rules,"candidate",text,"<project>")
+    text = replace_matches(rules,"panel",text,"")
+    text = replace_matches(rules,"mode",text,"the workflow")
+    let out = ""
+    let start: u64 = 0
+    for hit in captures(rules,"book",text) {
+        out.push(text[start..hit.start])
+        out.push("checklist${hit.groups[1]}")
+        start = hit.end
+    }
+    out.push(text[start..text.len()])
+    out
+}
+
+priv fn outcome_render(rules: Map<str,Pattern>,trace: OutcomeTrace) -> BlindedTranscript {
+    let actions = ""
+    for call in trace.calls {
+        let args = call.get("args") ?? .Null
+        let name = hook_string(call,"name") ?? "None"
+        if matches(rules,"skill",name) || outcome_hint(rules,args) { continue }
+        let main = args.clone()
+        for key in ["command","path","pattern","input"] {
+            let value = args.get(key) ?? .Null
+            if sim_truthy(value) { main = value; break }
+        }
+        let raw = main.as_str() ?? impact_canonical(main)
+        if (try call.get("helper")) is .Ok(_) { actions.push("[helper] ") }
+        actions.push(outcome_scrub(rules,name).replace("\r"," ").replace("\n"," "))
+        actions.push(": ")
+        actions.push(first_chars(outcome_scrub(rules,raw),400).replace("\r"," ").replace("\n"," "))
+        actions.push("\n")
+    }
+    if actions.is_empty() { actions = "\n" }
+    let redacted = replace_matches(rules,"skill",trace.reply,"<skill>")
+    BlindedTranscript { reply:"${outcome_scrub(rules,redacted)}\n",actions }
+}
+
+priv fn outcome_collection_trace(folder: str,candidate: str,task: str) -> (OutcomeTrace,BlindedTranscript)
+    needs { std.sys.Fs } fails { UsageError } {
+    if !ws_is_dir(folder) { fail UsageError { message:"missing run directory: $folder" } }
+    let trace = outcome_read_trace(folder,false)?
+    let transcript = outcome_render(outcome_blinding(candidate,task)?,trace)
+    (trace,transcript)
+}
+
+priv fn outcome_read_run(root: str,args: Vec<str>) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    if args.len() != 1 && args.len() != 3 { fail UsageError { message:"expected RUN_DIRECTORY [CANDIDATE_DIRECTORY TASK]" } }
+    let folder = real_path(native_join(root,args[0])) ?? ""
+    if !ws_is_dir(folder) || !(inside(folder,root) ?? false) { fail UsageError { message:"run directory must be within the repository" } }
+    let trace = outcome_read_trace(folder,false)?
+    let packet = outcome_trace_packet(trace)
+    if args.len() == 3 {
+        let transcript = outcome_render(outcome_blinding(args[1],args[2])?,trace)
+        packet.push(cockpit_object([("reply",cockpit_str(transcript.reply)),("actions",cockpit_str(transcript.actions))]))
+    }
+    tour_rows(packet)
+}
+
+test "blinding removes nested skill hints and scrubs project aliases and workflow names" {
+    let rules = outcome_blinding(r"C:\Repo (one)\task-1","task")?
+    let trace = OutcomeTrace { reply:"task-99 Light-panel DeepMode playbooks skill://notes/demo",
+        calls:[std.json.Value.parse(r#"{"name":"Read","args":{"nested":[{"path":".omp/./skills/x"}]}}"#)?,
+               std.json.Value.parse(r#"{"name":"Run","helper":"x","args":{"command":"c:/repo (ONE)//task-1/z\ny"}} "#)?] }
+    let transcript = outcome_render(rules,trace)
+    assert transcript.reply == "<project> the workflow checklists <skill>\n"
+    assert transcript.actions == "[helper] Run: <project>/z y\n"
+    assert outcome_scrub(outcome_blinding(r"\\host\share","demo")?,"//HOST/share") == "<project>"
+}

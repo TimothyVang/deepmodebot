@@ -1,0 +1,185 @@
+namespace dmb
+
+priv const STUDIO_REPO_LIMIT: u64 = 1048576
+
+// Resolve each fixed path component, including missing destinations. Reject
+// dangling links and links to a directory outside the selected repository.
+priv fn http_repo_path(repo: str, relative: str) -> str needs { std.sys.Fs } fails { DbError } {
+    let path = repo.clone()
+    for part in relative.split("/") {
+        let next = native_join(path,part)
+        let info = std.sys.Fs.lstat(next) catch {
+            std.sys.IoError { kind: .NotFound, .. } => { path = next; continue }
+            _ => { fail DbError { message: "cannot inspect workspace path" } }
+        }
+        if info.kind == .Symlink && (try std.sys.Fs.resolve(next)) is .Err(_) {
+            fail DbError { message: "dangling symlink rejected" }
+        }
+        path = real_path(next) ?? { fail DbError { message: "cannot resolve workspace path" } }
+        if !(inside(path,repo) ?? false) { fail DbError { message: "path escapes workspace via symlink" } }
+    }
+    path
+}
+
+priv fn http_repo_file(repo: str, path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat(path) ?? { return .None }
+    if info.kind != .File || info.len > STUDIO_REPO_LIMIT || !(inside(path,repo) ?? false) { return .None }
+    let fd = std.sys.Fs.open(path,.Read) ?? { return .None }
+    defer { std.sys.Fs.close(fd) ?? () }
+    let opened = std.sys.Fs.stat_fd(fd) ?? { return .None }
+    if opened.kind != .File || opened.len > STUDIO_REPO_LIMIT || opened.inode != info.inode ||
+        opened.inode_hi != info.inode_hi || opened.dev != info.dev || !(inside(path,repo) ?? false) { return .None }
+    let data = std.bytes.Bytes.new()
+    while data.len() <= STUDIO_REPO_LIMIT {
+        let n = std.sys.Fs.read_some_max(fd,mut data,STUDIO_REPO_LIMIT+1-data.len()) ?? { return .None }
+        if n == 0 { return .Some(data) }
+    }
+    .None
+}
+
+priv fn http_repo_content(data: std.bytes.Bytes, text_fallback: bool) -> str {
+    if (try std.text.from_utf8_slice(data.view_of())) is .Ok(raw) {
+        if (try std.json.Value.parse(raw)) is .Ok(value) { return ordered_json(value) }
+    }
+    if text_fallback { std.json.encode(std.text.from_utf8_lossy(data.view_of())) } else { "null" }
+}
+
+priv fn http_repo_sim(repo: str, dir: str) -> HttpResponse needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? {
+        return http_json(200,"{\"dir\":${std.json.encode(dir)},\"exists\":false,\"files\":[]}")
+    }
+    let files: Vec<str> = []
+    for entry in entries {
+        let full = std.sys.Fs.resolve(native_join(dir,entry.name)) ?? { continue }
+        if http_repo_file(repo,full) is .Some(data) {
+            files.push("{\"content\":${http_repo_content(data,true)},\"name\":${std.json.encode(entry.name)}}")
+        }
+    }
+    http_json(200,"{\"dir\":${std.json.encode(dir)},\"exists\":true,\"files\":[${std.text.join(files,",")}]}")
+}
+
+priv fn http_repo_rules(repo: str, path: str) -> HttpResponse needs { std.sys.Fs } {
+    let ledger = http_repo_file(repo,path)
+    let content = if ledger is .Some(data) { http_repo_content(data,false) } else { "null" }
+    http_json(200,"{\"exists\":${ledger.is_some()},\"ledger\":$content,\"path\":${std.json.encode(path)}}")
+}
+
+@derive(std.Json)
+priv struct RepoMemoryRow {
+    content: str, id: i64, key: str, kind: str, priority: i64, source: str, tags: str, updated_at: str,
+}
+
+@derive(std.Json)
+priv struct RepoAuditRow { categories: str, created_at: str, key: str }
+
+priv fn http_memory_rows(db: u64, search: str) -> str needs { Sqlite, std.Unsafe } fails { DbError } {
+    let sql = "SELECT id,key,kind,content,priority,COALESCE(tags,''),COALESCE(source,''),updated_at FROM memories"
+    let args: Vec<Param> = []
+    if !search.is_empty() {
+        sql.push(" WHERE content LIKE ?1 OR key LIKE ?1 OR tags LIKE ?1")
+        args.push(.Text("%$search%"))
+    }
+    sql.push(" ORDER BY updated_at DESC LIMIT 80")
+    let stmt = prepare_bound(db,sql,args)?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let rows: Vec<str> = []
+    while next_row(db,stmt)? {
+        rows.push(std.json.encode(RepoMemoryRow {
+            id: Sqlite.number(stmt,0), key: column_text(stmt,1), kind: column_text(stmt,2),
+            content: column_text(stmt,3), priority: Sqlite.number(stmt,4), tags: column_text(stmt,5),
+            source: column_text(stmt,6), updated_at: column_text(stmt,7),
+        }))
+    }
+    "[${std.text.join(rows,",")}]"
+}
+
+priv fn http_memory_audits(db: u64) -> str needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare(db,"SELECT key,categories,created_at FROM memory_audit ORDER BY created_at DESC LIMIT 40")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let rows: Vec<str> = []
+    while next_row(db,stmt)? {
+        rows.push(std.json.encode(RepoAuditRow { key: column_text(stmt,0), categories: column_text(stmt,1), created_at: column_text(stmt,2) }))
+    }
+    "[${std.text.join(rows,",")}]"
+}
+
+priv fn http_repo_memory(path: str, req: HttpRequest) -> HttpResponse needs { std.sys.Fs, Sqlite, std.Unsafe } fails { DbError } {
+    let encoded = std.json.encode(path)
+    if !(try { std.sys.Fs.stat(path)?.kind == .File } catch { std.sys.IoError { .. } => false }) {
+        return http_json(200,"{\"audits\":[],\"db_path\":$encoded,\"exists\":false,\"records\":[]}")
+    }
+    let db = open_db(path,true)?
+    defer { let _ = Sqlite.close(db) }
+    let search = (req.query.get("q") ?? "").trim()
+    let rows = http_memory_rows(db,search) ?? "[]"
+    let audits = http_memory_audits(db) ?? "[]"
+    http_json(200,"{\"audits\":$audits,\"db_path\":$encoded,\"exists\":true,\"records\":$rows}")
+}
+
+priv fn http_repo(server: StudioMcp, req: HttpRequest) -> Option<HttpResponse> needs { std.sys.Fs, Sqlite, std.Unsafe } fails { DbError } {
+    let relative = match req.path {
+        "/api/studio/memory" | "/api/memory" => ".scratch/deepmode-memory.db"
+        "/api/studio/sim" => ".deepmodebot/sim"
+        "/api/studio/rules" | "/api/rules" => ".deepmodebot/rules/ledger.json"
+        _ => { return .None }
+    }
+    if req.method != "GET" && req.method != "HEAD" { return .Some(HttpResponse { status: 405, content_type: "" }) }
+    let repo = http_thread_repo(server.cfg,req.query.get("repo") ?? "") catch {
+        DbError { message } => { return .Some(http_error(403,message)) }
+    }
+    if repo.is_empty() { return .Some(http_error(403,"no repo_root configured on server")) }
+    let path = http_repo_path(repo,relative) catch {
+        DbError { message } => { return .Some(http_error(403,message)) }
+    }
+    match req.path {
+        "/api/studio/memory" | "/api/memory" => .Some(http_repo_memory(path,req)?)
+        "/api/studio/sim" => .Some(http_repo_sim(repo,path))
+        _ => .Some(http_repo_rules(repo,path))
+    }
+}
+
+test "HTTP repo memory filters content, keys and tags independently of audit limits" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,"CREATE TABLE memories(id INTEGER,key TEXT,kind TEXT,content TEXT,priority INTEGER,tags TEXT,source TEXT,updated_at TEXT); CREATE TABLE memory_audit(key TEXT,categories TEXT,created_at TEXT)")?
+        execute(db,"WITH RECURSIVE seq(i) AS (VALUES(100) UNION ALL SELECT i+1 FROM seq WHERE i<200) INSERT INTO memories SELECT i,'key'||i,'note','text'||i,7,'tag'||i,NULL,i FROM seq; INSERT INTO memory_audit SELECT key,'category',updated_at FROM memories")?
+        let rows = std.json.decode<Vec<RepoMemoryRow>>(http_memory_rows(db,"")?)?
+        assert rows.len() == 80 && rows[0].id == 200 && rows[79].id == 121 && rows[0].source == ""
+        let audits = std.json.decode<Vec<RepoAuditRow>>(http_memory_audits(db)?)?
+        assert audits.len() == 40 && audits[39].key == "key161"
+        for term in ["tag115","key115","text115"] {
+            let matched = std.json.decode<Vec<RepoMemoryRow>>(http_memory_rows(db,term)?)?
+            assert matched.len() == 1 && matched[0].id == 115
+        }
+        assert http_memory_rows(db,"' OR 1=1 --")? == "[]"
+    }
+}
+
+test "HTTP repo serves aliases, rejects escaping links and skips oversized SIM files" {
+    provide { std.sys.MemFs, Sqlite, std.Unsafe } {
+        let server = StudioMcp { cfg: StudioConfig { repo_root: "/repo" } }
+        std.sys.Fs.make_dir_all("/repo/.deepmodebot/sim")?
+        std.sys.Fs.make_dir_all("/repo/.deepmodebot/rules")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.write_text("/outside/data","hidden")?
+        std.sys.Fs.symlink("/outside/data","/repo/.deepmodebot/sim/escape")?
+        std.sys.write_text("/repo/.deepmodebot/sim/item","{\"a\":2}")?
+        std.sys.write_text("/repo/.deepmodebot/sim/note","not JSON")?
+        let huge = Vec.filled<u8>(1048577,65)
+        std.sys.Fs.write("/repo/.deepmodebot/sim/huge",huge)?
+        let sim = http_repo(server,HttpRequest { path: "/api/studio/sim" })? ?? HttpResponse {}
+        assert sim.body.contains("\"content\":{\"a\":2}") && sim.body.contains("\"content\":\"not JSON\"")
+        assert !sim.body.contains("escape") && !sim.body.contains("huge")
+        for path in ["/api/memory","/api/studio/memory","/api/rules","/api/studio/rules"] {
+            let absent = http_repo(server,HttpRequest { path: path.clone() })? ?? HttpResponse {}
+            assert absent.body.contains("\"exists\":false")
+        }
+        std.sys.write_text("/repo/.deepmodebot/rules/ledger.json","malformed")?
+        let bad = http_repo(server,HttpRequest { path: "/api/rules" })? ?? HttpResponse {}
+        assert bad.body.contains("\"exists\":true,\"ledger\":null")
+        std.sys.Fs.symlink("/outside","/repo/.scratch")?
+        let blocked = http_repo(server,HttpRequest { path: "/api/memory" })? ?? HttpResponse {}
+        assert blocked.status == 403
+    }
+}

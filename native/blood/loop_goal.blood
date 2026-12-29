@@ -1,0 +1,290 @@
+namespace dmb
+
+priv struct LoopGoal {
+    fields: Map<str,str>,
+    frontmatter_sha256: str,
+    body: str,
+}
+
+priv fn loop_normcase_key(raw: str) -> str {
+    let path = raw.replace("\\","/")
+    if std.os.target() == .Windows { return std.text.ascii_lower_str(path) }
+    path
+}
+
+priv fn loop_relative(candidate: str, root: str) -> Option<str> {
+    let parent = ws_display(root)
+    let prefix = if parent.ends_with("/") { parent.clone() } else { "$parent/" }
+    let raw = ws_display(candidate)
+    if !loop_normcase_key(raw).starts_with(loop_normcase_key(prefix)) { return .None }
+    let rel = raw[prefix.len()..raw.len()]
+    if rel.is_empty() || rel == "." || rel.starts_with("..") { return .None }
+    .Some(rel.clone())
+}
+
+priv fn loop_rel_inside_root(candidate: str, root: str) -> Option<str> needs { std.sys.Fs } {
+    let path = ws_absolute(candidate)
+    let dir = ws_absolute(root)
+    let rel = loop_relative(path,dir)
+    if rel.is_some() { return rel }
+    loop_relative(ws_real(path),ws_real(dir))
+}
+
+priv fn loop_at_or_inside(path: str, root: str) -> bool needs { std.sys.Fs } {
+    let p = loop_normcase_key(real_path(path) ?? { return false })
+    let r = loop_normcase_key(real_path(root) ?? { return false })
+    p == r || p.starts_with(if r.ends_with("/") { r } else { "$r/" })
+}
+
+priv fn loop_project_root(path: str) -> str needs { std.sys.Fs,std.sys.Process } fails { DbError } {
+    let probe = ws_absolute(path)
+    while !ws_is_dir(probe) {
+        let parent = std.path.parent_in(std.path.host_flavor(),probe) ?? { break }
+        if parent == probe { break }
+        probe = parent.clone()
+    }
+    coverage_git_root(probe) ?? {
+        fail DbError { message:"the goal file must live inside a git repo (deepmodebot: Contain the work)" }
+    }
+}
+
+priv fn loop_read_text(path: str, context: str) -> str needs { std.sys.Fs } fails { DbError } {
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => { fail DbError { message:"$context: stream did not contain valid UTF-8" } }
+        std.sys.IoError { kind, .. } => { fail DbError { message:"$context: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn loop_parse_bool_field(fields: Map<str,str>, key: str, default_value: bool, label: str) -> bool fails { DbError } {
+    let raw = fields.get(key) ?? ""
+    if raw.is_empty() { return default_value }
+    match std.text.ascii_lower_str(raw.trim()) {
+        "true" | "yes" | "1" => true,
+        "false" | "no" | "0" => false,
+        _ => { fail DbError { message:"$label: $key must be true or false" } },
+    }
+}
+
+// Unlike command validation, goal arguments retain an unquoted trailing backslash.
+priv fn loop_escape(raw: str, quote: u32, mut i: u64, mut token: str) -> bool fails { DbError } {
+    if i == raw.len() {
+        if quote == 34 { fail DbError { message:"unterminated escape in double-quoted string" } }
+    } else {
+        let next = std.text.decode_char(raw,i)
+        let n = next.c
+        if quote == 0 || n == 34 || n == 92 || n == 36 || n == 96 || n == 10 {
+            if quote != 0 || n != 10 { std.text.push_char(mut token,n) }
+            i += next.len
+            return true
+        }
+    }
+    false
+}
+
+priv fn loop_shlex_split(raw: str) -> Vec<str> fails { DbError } {
+    let words: Vec<str> = []
+    let token = ""
+    let active = false
+    let quote: u32 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let ch = std.text.decode_char(raw,i)
+        i += ch.len
+        let c = ch.c
+        if quote == 0 && std.text.is_whitespace(c) {
+            if active { words.push(token); token = ""; active = false }
+            continue
+        }
+        active = true
+        if shell_quote(c,mut quote) { continue }
+        if c == 92 && quote != 39 {
+            if loop_escape(raw,quote,mut i,mut token)? { continue }
+        }
+        std.text.push_char(mut token,c)
+    }
+    if quote != 0 { fail DbError { message:"unclosed quote in command string" } }
+    if active { words.push(token) }
+    words
+}
+
+priv fn loop_component(value: str) -> bool {
+    value != "." && value != ".." && find_rule(compile_rule(r"^[a-zA-Z0-9_.-]+$"),value,0).is_some()
+}
+
+priv fn loop_branch(value: str) -> bool {
+    if value.is_empty() || value.starts_with("refs/") || value.starts_with("-") ||
+        value.starts_with("/") || value.ends_with("/") || value.ends_with(".") || value.contains("..") { return false }
+    for part in value.split("/") {
+        if !loop_component(part) || part.starts_with(".") || part.ends_with(".lock") { return false }
+    }
+    true
+}
+
+priv fn loop_delivery_fields(fields: Map<str,str>, label: str) fails { DbError } {
+    let keys = ["delivery_repo","delivery_head","delivery_base","delivery_workflow"]
+    let any = for key in keys { if fields.get_view(key).is_some() { break true } } else { false }
+    if !any { return }
+    for key in keys {
+        let s = fields.get(key) ?? ""
+        if s.is_empty() || s.trim() != s { fail DbError { message:"$label: delivery: all four delivery fields are required" } }
+    }
+    let pair = (fields.get("delivery_repo") ?? "").split("/")
+    if pair.len() != 2 || !loop_component(pair[0]) || !loop_component(pair[1]) {
+        fail DbError { message:"$label: delivery: repository must be owner/repo" }
+    }
+    let head = fields.get("delivery_head") ?? ""
+    let base = fields.get("delivery_base") ?? ""
+    if head == base || !loop_branch(head) || !loop_branch(base) {
+        fail DbError { message:"$label: delivery: head and base must be distinct branch names" }
+    }
+    let workflow = fields.get("delivery_workflow") ?? ""
+    if !loop_component(workflow) || workflow.starts_with(".") || !(workflow.ends_with(".yml") || workflow.ends_with(".yaml")) {
+        fail DbError { message:"$label: delivery: workflow must be a .yml or .yaml basename" }
+    }
+}
+
+priv fn loop_positive(fields: Map<str,str>, key: str, label: str) fails { DbError } {
+    let raw = fields.get(key) ?? { return }
+    if !gap_digits(raw) || (std.num.parse_u64(raw) ?? 0) == 0 {
+        fail DbError { message:"$label: $key must be a positive integer" }
+    }
+}
+
+priv fn loop_number(fields: Map<str,str>, key: str) -> f64 {
+    let raw = fields.get(key) ?? "1"
+    if raw.trim() != raw { return -1.0 }
+    let n = std.num.parse_f64(raw) ?? -1.0
+    if std.f64.is_finite(n) { n } else { -1.0 }
+}
+
+priv fn loop_goal_limits(fields: Map<str,str>, label: str) fails { DbError } {
+    for key in ["max_iterations","stall_after"] { loop_positive(fields,key,label)? }
+    for key in ["iteration_minutes","check_minutes","fast_check_minutes"] {
+        if loop_number(fields,key) <= 0.0 { fail DbError { message:"$label: $key must be a positive finite number" } }
+    }
+    let cost = fields.get("max_cost_usd") ?? ""
+    if !cost.trim().is_empty() { let _ = loop_parse_positive_cost_usd(cost,"$label: max_cost_usd")? }
+    for key in ["forbid_slop","forbid_reward_hacks","protect_configs","revert_on_fail"] {
+        let _ = loop_parse_bool_field(fields,key,key != "revert_on_fail",label)?
+    }
+    if !gap_digits(fields.get("rate_limit_retries") ?? "2") {
+        fail DbError { message:"$label: rate_limit_retries must be a non-negative integer" }
+    }
+    if loop_number(fields,"cooldown_seconds") < 0.0 {
+        fail DbError { message:"$label: cooldown_seconds must be a non-negative finite number" }
+    }
+    if loop_number(fields,"rate_limit_backoff_seconds") <= 0.0 {
+        fail DbError { message:"$label: rate_limit_backoff_seconds must be a positive finite number" }
+    }
+    let retries = fields.get("harness_retries") ?? "0"
+    let digits = retries.strip_prefix("+") ?? retries
+    if !gap_digits(digits) || (std.num.parse_u64(digits) ?? 4294967296) > 4294967295 {
+        fail DbError { message:"$label: harness_retries must be a non-negative integer" }
+    }
+    for key in ["harness_retry_backoff_seconds","quota_wait_minutes"] {
+        let n = loop_number(fields,key)
+        if n < 0.0 || n > 10080.0 { fail DbError { message:"$label: $key must be a number from 0 to 10080" } }
+    }
+}
+
+priv fn loop_goal_options(fields: Map<str,str>, label: str) fails { DbError } {
+    for key in ["harness_args","escalate_harness_args","fallback_harness_args","reward_artifacts","reward_references","reward_producers"] {
+        let raw = fields.get(key) ?? { continue }
+        let _ = loop_shlex_split(raw) catch {
+            DbError { message } => { fail DbError { message:"$label: $key has invalid shell quoting: $message" } }
+        }
+    }
+    if fields.get_view("escalate_after").is_some() {
+        loop_positive(fields,"escalate_after",label)?
+        if (fields.get("escalate_harness_args") ?? "").trim().is_empty() {
+            fail DbError { message:"$label: escalate_after requires escalate_harness_args" }
+        }
+    } else if fields.get_view("escalate_harness_args").is_some() {
+        fail DbError { message:"$label: escalate_harness_args requires escalate_after" }
+    }
+    if (fields.get("fallback_harness_args") ?? "ok").trim().is_empty() {
+        fail DbError { message:"$label: fallback_harness_args must not be empty" }
+    }
+    for key in ["checkpoint_every","active_sprint"] { loop_positive(fields,key,label)? }
+    let mode = std.text.ascii_lower_str((fields.get("mode") ?? "repair").trim())
+    if mode != "repair" && mode != "improve" { fail DbError { message:"$label: mode must be repair or improve" } }
+    loop_positive(fields,"cycles",label)?
+    if (fields.get("reward_artifacts") ?? "").trim().is_empty() {
+        for key in ["reward_references","reward_producers"] {
+            if !(fields.get(key) ?? "").trim().is_empty() {
+                fail DbError { message:"$label: reward_references and reward_producers require reward_artifacts" }
+            }
+        }
+    }
+}
+
+priv fn loop_goal_fields(raw: str, label: str) -> Map<str,str> fails { DbError } {
+    let fields = Map.new<str,str>()
+    for line in raw.lines() {
+        if line.trim().starts_with("#") { continue }
+        let colon = line.find(":") ?? { continue }
+        let key = line[0..colon].trim().clone()
+        if fields.get_view(key).is_some() { fail DbError { message:"$label: duplicate frontmatter key '$key'" } }
+        let value = line[colon+1..line.len()].trim().clone()
+        if value.len() >= 2 && (value.byte(0) == 34 || value.byte(0) == 39) && value.byte(value.len()-1) == value.byte(0) {
+            value = value[1..value.len()-1].clone()
+        }
+        fields.insert(key,value)
+    }
+    loop_delivery_fields(fields,label)?
+    let missing: Vec<str> = []
+    for key in ["goal","check","protect"] {
+        if (fields.get(key) ?? "").is_empty() { missing.push(key.clone()) }
+    }
+    if !missing.is_empty() { fail DbError { message:"$label: frontmatter needs ${std.text.join(missing,", ")}" } }
+    loop_goal_limits(fields,label)?
+    loop_goal_options(fields,label)?
+    fields
+}
+
+priv fn loop_parse_goal_text(text: str, label: str) -> LoopGoal fails { DbError } {
+    let start: u64 = if text.starts_with("---\r\n") { 5 } else if text.starts_with("---\n") { 4 } else { 0 }
+    if start == 0 { fail DbError { message:"$label: missing frontmatter" } }
+    let i = start
+    while i+5 <= text.len() {
+        if text.byte(i) == 10 && text.byte(i+1) == 45 && text.byte(i+2) == 45 && text.byte(i+3) == 45 {
+            let end = i+4
+            if text.byte(end) == 13 { end += 1 }
+            if end < text.len() && text.byte(end) == 10 {
+                let last = if i > start && text.byte(i-1) == 13 { i-1 } else { i }
+                let raw = text[start..last].clone()
+                let fields = loop_goal_fields(raw,label)?
+                return LoopGoal { fields,frontmatter_sha256:std.enc.hex_32(std.crypto.sha256(raw)),body:text[end+1..text.len()].clone() }
+            }
+        }
+        i += 1
+    }
+    fail DbError { message:"$label: missing frontmatter" }
+}
+
+priv fn loop_parse_goal(path: str) -> LoopGoal needs { std.sys.Fs } fails { DbError } {
+    loop_parse_goal_text(loop_read_text(path,"$path: failed to read goal file")?,path)?
+}
+
+test "loop frontmatter hashes raw CRLF bytes and retains body and quoted fields" {
+    let raw = "goal: 'ship: one'\r\ncheck: verify\r\n # comment\r\nprotect: a\r\nmax_iterations: 2\r\nforbid_slop: YES"
+    let goal = loop_parse_goal_text("---\r\n$raw\r\n---\r\nnotes\r\n","goal")?
+    assert goal.body == "notes\r\n"
+    assert goal.frontmatter_sha256 == std.enc.hex_32(std.crypto.sha256(raw))
+    assert goal.fields.get("goal")? == "ship: one"
+    assert loop_parse_bool_field(goal.fields,"forbid_slop",false,"goal")?
+    for invalid in ["goal: duplicate","stall_after: 0","cooldown_seconds: -1","check_minutes: NaN",
+        "quota_wait_minutes: 10081","escalate_after: 2","delivery_head: topic","mode: unsafe",
+        "reward_references: note","harness_args: 'unclosed","harness_retries: 4294967296"] {
+        assert (try loop_parse_goal_text("---\n$raw\n$invalid\n---\n","goal")) is .Err(_)
+    }
+}
+
+test "loop argument quoting, delivery branch and workflow validation" {
+    let words = loop_shlex_split("a '' 'x y' \"c\\d\" tail\\")?
+    assert words == ["a","","x y","c\\d","tail\\"]
+    let raw = "---\ngoal: test\ncheck: run\nprotect: cfg\nmax_iterations: 1\ndelivery_repo: app/tool\ndelivery_head: feat/new\ndelivery_base: main\ndelivery_workflow: ci.yml\n---\n"
+    let _ = loop_parse_goal_text(raw,"goal")?
+    assert (try loop_parse_goal_text(raw.replace("feat/new","main"),"goal")) is .Err(_)
+    assert (try loop_parse_goal_text(raw.replace("ci.yml","../ci.yml"),"goal")) is .Err(_)
+}

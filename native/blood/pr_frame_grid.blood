@@ -1,0 +1,123 @@
+namespace dmb
+
+@derive(Copy)
+priv struct PtCell {
+    ch: std.text.Char,
+    fg: u64 = 3,
+    bg: u64 = 0,
+}
+
+priv struct PtGrid {
+    w: u64,
+    h: u64,
+    mode: PtMode,
+    cells: Vec<PtCell>,
+}
+
+priv fn pt_grid(width: u64,height: u64,mode: PtMode) -> PtGrid {
+    PtGrid {w:width,h:height,mode,cells:Vec.filled<PtCell>(width*height,PtCell {ch:std.text.Char(32)})}
+}
+
+priv fn pt_text(mut grid: PtGrid,x: u64,y: u64,s: str,fg: u64 = 3) {
+    if y >= grid.h { return }
+    let column = x
+    for ch in s.chars() {
+        if column >= grid.w { break }
+        grid.cells[y*grid.w+column] = PtCell {ch,fg}
+        column += 1
+    }
+}
+
+priv fn pt_right(mut grid: PtGrid,end: u64,y: u64,s: str,fg: u64 = 2) {
+    let len = std.text.char_count(s)
+    if len <= end { pt_text(mut grid,end-len,y,s,fg); return }
+    let prefix = first_chars(s,len-end)
+    pt_text(mut grid,0,y,s[prefix.len()..],fg)
+}
+
+priv fn pt_shade(top: u64,bot: u64,ascii: bool) -> str {
+    if top >= 2 && bot >= 2 {
+        if ascii { return "#" }
+        if top == 3 && bot == 3 { return "█" }
+        return "▓"
+    }
+    if top >= 2 { return if ascii { "\"" } else { "▀" } }
+    if bot >= 2 { return if ascii { "_" } else { "▄" } }
+    if top > 0 || bot > 0 { return if ascii { ":" } else { "░" } }
+    " "
+}
+
+priv fn pt_pixels(mut grid: PtGrid,x: u64,y: u64,top: u64,bot: u64) {
+    if x >= grid.w || y >= grid.h { return }
+    let cell = PtCell {ch:std.text.Char(32)}
+    if pt_colored(grid.mode) {
+        if top == bot { cell.bg = top }
+        else { cell = PtCell {ch:std.text.Char(0x2580),fg:top,bg:bot} }
+    } else {
+        let shade = pt_shade(top,bot,grid.mode == .Ascii)
+        cell.ch = std.text.decode_char(shade,0).c
+    }
+    grid.cells[y*grid.w+x] = cell
+}
+
+priv fn pt_sprite(mut grid: PtGrid,x: u64,y: u64,kind: str,scale: u64) {
+    let rows = pt_sprite_rows(kind)
+    for r in 0..8*scale {
+        let top = rows[(2*r)/scale].clone()
+        let bot = rows[(2*r+1)/scale].clone()
+        for c in 0..16*scale {
+            let a = top.byte(c/scale).to_u64()
+            let b = bot.byte(c/scale).to_u64()
+            if a == 46 && b == 46 { continue }
+            pt_pixels(mut grid,x+c,y+r,if a == 46 { 0 } else { a-48 },if b == 46 { 0 } else { b-48 })
+        }
+    }
+}
+
+priv fn pt_platform(mut grid: PtGrid,cx: u64,y: u64,half: u64) {
+    for x in cx-half..cx+half {
+        if x == cx-half || x+1 == cx+half { pt_pixels(mut grid,x,y,0,1) }
+        else { pt_pixels(mut grid,x,y,1,0) }
+    }
+}
+
+priv fn pt_dialog_box(mut grid: PtGrid,y: u64,height: u64) {
+    let ascii = grid.mode == .Ascii
+    let h = std.text.repeat(if ascii { "=" } else { "═" },grid.w-2)
+    let middle = std.text.repeat(" ",grid.w-2)
+    let mid = if ascii { "|$middle|" } else { "║$middle║" }
+    pt_text(mut grid,0,y,if ascii { "+$h+" } else { "╔${h}╗" })
+    for i in 1..height-1 { pt_text(mut grid,0,y+i,mid) }
+    pt_text(mut grid,0,y+height-1,if ascii { "+$h+" } else { "╚${h}╝" })
+}
+
+priv fn pt_emit(grid: PtGrid) -> Vec<str> {
+    let lines: Vec<str> = []
+    let colored = pt_colored(grid.mode)
+    for y in 0..grid.h {
+        let line = ""
+        let last: u64 = 16
+        for x in 0..grid.w {
+            let cell = grid.cells[y*grid.w+x]
+            let pair = 4*cell.fg+cell.bg
+            if colored && last != pair {
+                line.push(pt_sgr(cell.fg,cell.bg,grid.mode))
+                last = pair
+            }
+            std.text.push_char(mut line,cell.ch)
+        }
+        if colored { line.push("\u{1b}[0m") }
+        lines.push(line)
+    }
+    lines
+}
+
+test "PR frame grid emits paired pixels and resets each colored row" {
+    let grid = pt_grid(3,1,.Xterm256)
+    pt_pixels(mut grid,0,0,1,2)
+    pt_pixels(mut grid,1,0,1,2)
+    pt_pixels(mut grid,2,0,3,3)
+    assert pt_emit(grid)[0] == "\u{1b}[38;5;150;48;5;65m▀▀\u{1b}[38;5;235;48;5;235m \u{1b}[0m"
+    assert pt_shade(3,3,false) == "█" && pt_shade(0,2,true) == "_"
+    assert pt_sgr(3,0,.TrueColor) == "\u{1b}[38;2;29;51;36;48;2;224;239;196m"
+}

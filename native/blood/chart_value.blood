@@ -1,0 +1,212 @@
+namespace dmb
+
+priv fn chart_space(c:u32) -> bool {
+    c == 65279 || (c != 133 && std.text.is_whitespace(std.text.Char(c)))
+}
+
+priv fn chart_unreadable(text:str,pos:u64) -> UsageError {
+    let sample = first_chars(text[pos..text.len()],20)
+    UsageError {message:"cannot read TLA+ value at \"$sample\""}
+}
+
+priv fn chart_quoted_end(text:str,start:u64) -> Option<u64> {
+    let i = start+1
+    while i < text.len() {
+        let b = text.byte(i)
+        i += 1
+        if b == 34 { return .Some(i) }
+        if b != 92 { continue }
+        if i == text.len() { return .None }
+        let next = std.text.decode_char(text,i)
+        if next.c == 10 || next.c == 13 || next.c == 8232 || next.c == 8233 { return .None }
+        i += next.len
+    }
+    .None
+}
+
+priv fn chart_digit(b:u8) -> bool { b >= 48 && b <= 57 }
+
+priv fn chart_token_end(text:str,pos:u64) -> Option<u64> {
+    if pos >= text.len() { return .None }
+    let b = text.byte(pos)
+    if b == 34 { return chart_quoted_end(text,pos) }
+    let punct = match b {
+        60 => "<<"
+        62 => ">>"
+        124 => "|->"
+        58 => ":>"
+        64 => "@@"
+        46 => ".."
+        _ => ""
+    }
+    if !punct.is_empty() {
+        if text[pos..text.len()].starts_with(punct) { return .Some(pos+punct.len()) }
+        return .None
+    }
+    let end = pos+1
+    if b == 45 || chart_digit(b) {
+        while end < text.len() && chart_digit(text.byte(end)) { end += 1 }
+        if b == 45 && end == pos+1 { return .None }
+    } else if reward_word(b) {
+        while end < text.len() && reward_word(text.byte(end)) { end += 1 }
+    } else {
+        match b {
+            40 | 41 | 44 | 91 | 93 | 123 | 125 => {}
+            _ => { return .None }
+        }
+    }
+    .Some(end)
+}
+
+priv struct ChartValueParser {
+    source:str,
+    tokens:Vec<str> = [],
+    offsets:Vec<u64> = [],
+    index:u64 = 0,
+}
+
+priv fn chart_value_error(p:ChartValueParser) -> UsageError {
+    let pos = if p.index >= p.offsets.len() { p.source.len() }
+        else if p.index == 0 { p.offsets[0] } else { p.offsets[p.index-1] }
+    chart_unreadable(p.source,pos)
+}
+
+priv fn chart_take_value(mut p:ChartValueParser) -> str fails { UsageError } {
+    if p.index == p.tokens.len() { fail chart_value_error(p) }
+    p.index += 1
+    p.tokens[p.index-1].clone()
+}
+
+priv fn chart_value_name(token:str) -> bool {
+    let alpha = false
+    for i in 0..token.len() {
+        if !reward_word(token.byte(i)) { return false }
+        if hook_alpha(token.byte(i)) { alpha = true }
+    }
+    alpha
+}
+
+priv fn chart_composite_key(mut p:ChartValueParser,style:str,index:u64) -> std.json.Value fails { UsageError } {
+    if style == "tuple" { return cockpit_num(index+1) }
+    if style == "record" {
+        let name = chart_take_value(mut p)?
+        if !chart_value_name(name) { fail chart_value_error(p) }
+        if chart_take_value(mut p)? != "|->" { fail chart_value_error(p) }
+        return cockpit_str(name)
+    }
+    let key = chart_value_item(mut p)?
+    if chart_take_value(mut p)? != ":>" { fail chart_value_error(p) }
+    key
+}
+
+priv fn chart_composite(mut p:ChartValueParser,open:str) -> std.json.Value fails { UsageError } {
+    let (close,style) = match open {
+        "{" => ("}","set")
+        "<<" => (">>","tuple")
+        "[" => ("]","record")
+        _ => (")","pairs")
+    }
+    let keys:Vec<std.json.Value> = []
+    let values:Vec<std.json.Value> = []
+    if style != "pairs" && p.index < p.tokens.len() && p.tokens[p.index] == close {
+        p.index += 1
+    } else {
+        loop {
+            if style != "set" { keys.push(chart_composite_key(mut p,style,values.len())?) }
+            values.push(chart_value_item(mut p)?)
+            let delimiter = chart_take_value(mut p)?
+            if delimiter == close { break }
+            let expected = if style == "pairs" { "@@" } else { "," }
+            if delimiter != expected { fail chart_value_error(p) }
+        }
+    }
+    if style == "set" {
+        return cockpit_object([("kind",cockpit_str("set")),("members",tour_rows(values))])
+    }
+    cockpit_object([("kind",cockpit_str("function")),("printedAs",cockpit_str(style)),
+        ("keys",tour_rows(keys)),("values",tour_rows(values))])
+}
+
+priv fn chart_value_string(token:str,p:ChartValueParser) -> str fails { UsageError } {
+    let out = ""
+    let i:u64 = 1
+    while i+1 < token.len() {
+        let ch = std.text.decode_char(token,i)
+        i += ch.len
+        if ch.c != 92 { std.text.push_char(mut out,ch.c); continue }
+        match token.byte(i) {
+            34 => out.push("\"")
+            92 => out.push("\\")
+            110 => out.push("\n")
+            116 => out.push("\t")
+            114 => out.push("\r")
+            102 => out.push("\u{c}")
+            _ => { fail chart_value_error(p) }
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn chart_value_number(token:str) -> Option<std.json.Value> {
+    let negative = token.starts_with("-")
+    let i:u64 = if negative { 1 } else { 0 }
+    if i >= token.len() || !chart_digit(token.byte(i)) { return .None }
+    while i+1 < token.len() && token.byte(i) == 48 { i += 1 }
+    let digits = token[i..token.len()]
+    let number = if negative { "-$digits" } else { digits.clone() }
+    .Some(std.json.Value.parse(number) ?? { return .None })
+}
+
+priv fn chart_value_item(mut p:ChartValueParser) -> std.json.Value fails { UsageError } {
+    let t = chart_take_value(mut p)?
+    match t {
+        "TRUE" => { return std.json.Value.parse("true") ?? .Null }
+        "FALSE" => { return std.json.Value.parse("false") ?? .Null }
+        "{" | "<<" | "[" | "(" => { return chart_composite(mut p,t)? }
+        _ => {}
+    }
+    if t.starts_with("\"") { return cockpit_str(chart_value_string(t,p)?) }
+    if chart_value_number(t) is .Some(lo) {
+        if p.index >= p.tokens.len() || p.tokens[p.index] != ".." { return lo }
+        p.index += 1
+        let hi = chart_value_number(chart_take_value(mut p)?) ?? { fail chart_value_error(p) }
+        return cockpit_object([("kind",cockpit_str("interval")),("lo",lo),("hi",hi)])
+    }
+    if !chart_value_name(t) { fail chart_value_error(p) }
+    cockpit_object([("kind",cockpit_str("model")),("name",cockpit_str(t))])
+}
+
+priv fn chart_parse_value(text:str) -> std.json.Value fails { UsageError } {
+    let p = ChartValueParser {source:text.clone()}
+    let pos:u64 = 0
+    while pos < text.len() {
+        let ch = std.text.decode_char(text,pos)
+        if chart_space(ch.c) { pos += ch.len; continue }
+        let end = chart_token_end(text,pos) ?? { fail chart_unreadable(text,pos) }
+        p.tokens.push(text[pos..end].clone())
+        p.offsets.push(pos)
+        pos = end
+    }
+    let value = chart_value_item(mut p)?
+    if p.index < p.tokens.len() { p.index += 1; fail chart_value_error(p) }
+    value
+}
+
+test "statechart TLC values preserve models, tuples, sets, records and pairs" {
+    let value = chart_parse_value("<< [ok |-> TRUE], {r1, -2}, (r1 :> \"say \\\"hi\\\"\" @@ r2 :> FALSE), -1..2 >>")?
+    assert ((value.get("printedAs") ?? .Null).as_str() ?? "") == "tuple"
+    let values = rules_rows(value,"values")
+    assert values.len() == 4
+    assert (rules_rows(values[0],"keys")[0].as_str() ?? "") == "ok"
+    assert ((rules_rows(values[1],"members")[0].get("kind") ?? .Null).as_str() ?? "") == "model"
+    assert (rules_rows(values[2],"values")[0].as_str() ?? "") == "say \"hi\""
+    assert sim_json(values[3].get("lo") ?? .Null) == "-1"
+}
+
+test "statechart TLC rejects incomplete or ambiguous values" {
+    for text in ["<<1, 2","<<1 2>>","{1,}","[1 |-> 2]","[a |-> 1,]","[,]","(1 :> 2","1..",
+        "1..x","\"\\q\"","x y","","SUBSET {1}","[S -> T]"] {
+        assert (try chart_parse_value(text)).is_err()
+    }
+}

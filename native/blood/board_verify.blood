@@ -1,0 +1,157 @@
+namespace dmb
+
+priv struct BoardProof {
+    passed: bool, score: i64, detail: str, receipt: str = "", result: str, now: f64,
+}
+
+priv fn board_demote(row: BoardSpec, reason: str) -> BoardProof needs { std.sys.Clock } {
+    let score: i64 = if row.score < 100 { std.num.min(row.score,75) } else { 50 }
+    let detail = first_chars(reason,200)
+    let result = "{\"exit_code\":1,\"id\":${std.json.encode(row.id)},\"output_tail\":${std.json.encode(detail)},\"passed\":false,\"score\":$score}"
+    BoardProof { passed:false,score,detail,result,now:board_now() }
+}
+
+priv fn proof_tail(output: str) -> str {
+    if output.is_empty() { return "(no output)" }
+    let i = output.len()
+    let n: u64 = 0
+    while i > 0 && n < 600 {
+        i -= 1
+        if (output.byte(i) & 192) != 128 { n += 1 }
+    }
+    output[i..output.len()].clone()
+}
+
+priv fn board_run_proof(root: str, row: BoardSpec, timeout: u64, evidence: str, cache: BoardCache) -> BoardProof
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError } {
+    let now = board_now()
+    let _ = board_validate_cmd(row.proof_cmd)?
+    let (rc,output) = board_evidence(root,row.proof_kind,row.proof_cmd,timeout,cache)
+    if rc == 0 && !cache.cached && board_tree(root) != row.verified_tree_sha {
+        return board_demote(row,"proof command failed (exit 1): tree changed during proof execution")
+    }
+    let tail = proof_tail(output)
+    if rc != 0 { return board_demote(row,"proof command failed (exit $rc): $tail") }
+    let digest = std.enc.hex_32(std.crypto.sha256(output))
+    let receipt = "{\"cmd\":${std.json.encode(row.proof_cmd)},\"exit_code\":0,\"kind\":${std.json.encode(row.proof_kind)},\"output_sha256\":\"$digest\",\"output_tail\":${std.json.encode(tail)},\"subchecks\":$evidence,\"verified_at\":$now}"
+    let result = "{\"exit_code\":0,\"id\":${std.json.encode(row.id)},\"output_tail\":${std.json.encode(tail)},\"passed\":true,\"score\":100}"
+    BoardProof { passed:true,score:100,detail:digest[0..16].clone(),receipt,result,now }
+}
+
+priv fn board_artifact_proof(root: str, row: BoardSpec, args: Vec<str>, evidence: str) -> BoardProof
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError } {
+    let now = board_now()
+    if board_tree(root) != row.verified_tree_sha { fail DbError { message:"tree changed during proof execution" } }
+    let kind = row.proof_kind
+    let artifact = board_option(args,"--artifact") ?? ""
+    if kind == "artifact" && !artifact.trim().is_empty() {
+        fail DbError { message:"refusing --artifact override for locked artifact spec ${std.json.encode(row.id)} (locked target: ${std.json.encode(row.proof_cmd)})" }
+    }
+    let target = if artifact.trim().is_empty() { row.proof_cmd.clone() } else { artifact.clone() }
+    let path = board_contained(root,target)?
+    let missing = "artifact ${std.json.encode(target)} does not exist or is empty"
+    let info = std.sys.Fs.stat(path) ?? { fail DbError { message:missing } }
+    if info.kind != .File || info.len == 0 { fail DbError { message:missing } }
+    if std.text.ascii_lower_str((board_option(args,"--critic-verdict") ?? "").trim()) != "approve" {
+        fail DbError { message:"$kind proof requires --critic-verdict approve from a fresh verifier" }
+    }
+    let notes = (board_option(args,"--critic-notes") ?? "").trim()
+    if notes.len() < 20 { fail DbError { message:"$kind proof requires --critic-notes of at least 20 chars" } }
+    let digest = board_digest(path)
+    if digest.len() != 64 { fail DbError { message:missing } }
+    let relative = board_normalize_target(root,path)
+    let receipt = "{\"artifact\":${std.json.encode(relative)},\"artifact_sha256\":\"$digest\",\"critic_notes\":${std.json.encode(notes)},\"critic_verdict\":\"approve\",\"kind\":${std.json.encode(kind)},\"subchecks\":$evidence,\"verified_at\":$now}"
+    let result = "{\"artifact_sha256\":\"$digest\",\"id\":${std.json.encode(row.id)},\"passed\":true,\"score\":100}"
+    BoardProof { passed:true,score:100,detail:digest[0..16].clone(),receipt,result,now }
+}
+
+priv fn board_prove_row(root: str, row: BoardSpec, args: Vec<str>, mut checks: Vec<BoardCheck>, cache: BoardCache = BoardCache { cached:false }) -> BoardProof
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError } {
+    let timeout = std.num.parse_u64(board_option(args,"--timeout") ?? "") ?? 1800
+    let evidence = board_subchecks(root,row,mut checks,timeout,cache) catch {
+        DbError { message } => { return board_demote(row,message) }
+    }
+    if row.proof_kind == "cmd" || row.proof_kind == "test" { return board_run_proof(root,row,timeout,evidence,cache)? }
+    board_artifact_proof(root,row,args,evidence)?
+}
+
+priv fn board_store_proof(db: u64, slug: str, row: BoardSpec, checks: Vec<BoardCheck>, proof: BoardProof)
+    needs { Sqlite, std.Unsafe } fails { DbError } {
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    let action = if proof.passed { "verify-pass" } else { "verify-fail" }
+    let status = if proof.passed { "verified" } else { "open" }
+    let gap = if proof.passed { "" } else { proof.detail.clone() }
+    let next = if proof.passed { "" } else { "Fix failing proof for ${row.id} and re-run verify" }
+    let hash = if proof.passed { board_receipt_digest(slug,row,proof.receipt) } else { "" }
+    let tree = if proof.passed { row.verified_tree_sha.clone() } else { "" }
+    let sql = "UPDATE specs SET score=?1,status=?2,gap_to_100=?3,next_action=?4,proof_receipt=?5,receipt_sha256=?6,verified_tree_sha=?7,rounds=rounds+1,subchecks_json=?8,updated_at=?9 WHERE id=?10 AND proof_kind=?11 AND proof_cmd=?12 AND rounds=?13"
+    execute_bound(db,sql,[.Integer(proof.score),.Text(status),.Text(gap),.Text(next),.Text(proof.receipt.clone()),.Text(hash),.Text(tree),
+        .Text(std.json.encode(checks)),.Real(proof.now),.Text(row.id.clone()),.Text(row.proof_kind.clone()),.Text(row.proof_cmd.clone()),.Integer(row.rounds)])?
+    if Sqlite.changes(db) != 1 { fail DbError { message:"spec changed during proof execution" } }
+    execute_bound(db,"INSERT INTO events (spec_id,action,score,detail,created_at) VALUES (?1,?2,?3,?4,?5)",
+        [.Text(row.id.clone()),.Text(action),.Integer(proof.score),.Text(proof.detail.clone()),.Real(proof.now)])?
+    execute_bound(db,"UPDATE boards SET updated_at=?1 WHERE slug=?2",[.Real(proof.now),.Text(slug.clone())])?
+    execute(db,"COMMIT")?
+}
+
+priv fn board_lock(root: str, wait: u64) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let dir = board_existing_dir(root) ?? { fail DbError { message:"missing spec-rubric directory" } }
+    let path = native_join(dir,"verification.lock")
+    let canonical = board_contained(root,path) ?? ""
+    if canonical != path { fail DbError { message:"verification lock identity changed; restore the canonical lock path" } }
+    let fd = std.sys.Fs.open(path,.ReadWriteCreateNoFollow) catch {
+        std.sys.IoError { kind, .. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+    errdefer { std.sys.Fs.close(fd) ?? () }
+    let start = std.sys.Clock.now()
+    loop {
+        match try std.sys.Fs.lock(fd,.ExclusiveNonBlocking) {
+            .Ok(_) => { return fd }
+            .Err(err) => {
+                let elapsed = (std.sys.Clock.now()-start)/1000000
+                if err.kind != .WouldBlock || elapsed >= wait*1000 {
+                    fail DbError { message:"verification already active or lock unavailable: ${gate_map_error(err.kind)}" }
+                }
+                std.sys.Clock.sleep(std.time.millis(std.num.min<u64>(250,wait*1000-elapsed).to_i64()))
+            }
+        }
+    }
+}
+
+priv fn board_verify(root: str, args: Vec<str>) -> (u8,str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe } fails { DbError } {
+    let slug = board_target(root,args)?
+    let id = board_option(args,"--id") ?? { fail DbError { message:"--id is required" } }
+    let fd = board_lock(root,0)?
+    defer { std.sys.Fs.close(fd) ?? () }
+    let state = board_evaluate(root,slug,false)?
+    if !state.lock_ok { fail DbError { message:"spec lock hash mismatch (specs were altered outside CLI)" } }
+    for spec in state.specs {
+        if spec.id != id { continue }
+        let row = spec.clone()
+        row.verified_tree_sha = state.current_tree_sha.clone()
+        let checks = std.json.decode<Vec<BoardCheck>>(row.subchecks.encode()) ?? { fail DbError { message:"invalid subchecks for $id" } }
+        let proof = board_prove_row(root,row,args,mut checks)?
+        {
+            let db = board_open(root,slug)?
+            defer { let _ = Sqlite.close(db) }
+            board_store_proof(db,slug,row,checks,proof)?
+        }
+        let result = board_json(board_sync(root,slug)?)?
+        let text = if args.contains("--json") {
+            pretty_json("{\"board\":${ordered_json(result)},\"ok\":${proof.passed},\"verify\":${proof.result}}")
+        } else { board_markdown(result) }
+        return (if proof.passed { 0 } else { 1 },text)
+    }
+    fail DbError { message:"unknown spec id ${std.json.encode(id)} in board ${std.json.encode(slug)}" }
+}
+
+test "proof tails use the last six hundred Unicode characters" {
+    let suffix = ""
+    for _ in 0..600 { suffix.push("é") }
+    assert proof_tail("old$suffix") == suffix
+    assert proof_tail("") == "(no output)"
+}
+
+

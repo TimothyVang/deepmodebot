@@ -1,0 +1,202 @@
+namespace dmb
+
+priv const LOOP_INVENTORY_STATUSES: Vec<str> = ["included","duplicate","non_target","blocked","pending"]
+priv const LOOP_SEED_STATUSES: Vec<str> = ["adopted","superseded","reference_only"]
+priv const LOOP_SME_GATE_VALUES: Vec<str> = ["none","required","cleared"]
+
+priv fn loop_load_manifest(arg: str, root: str, label: str) -> (str,std.json.Value)
+needs { std.sys.Fs } fails { DbError } {
+    let full = ws_absolute(native_join(root,arg))
+    let context = "$label: manifest path ${sim_debug(arg)}"
+    let rel = loop_rel_inside_root(full,root) ?? { fail DbError { message:"$context must live inside the project root" } }
+    if !file_exists(full) { fail DbError { message:"$context does not exist" } }
+    if !loop_at_or_inside(full,root) { fail DbError { message:"$context must live inside the project root" } }
+    let raw = loop_read_text(full,"$label: cannot read manifest ${sim_debug(rel)}")?
+    let data = std.json.Value.parse(raw) catch {
+        bad => { fail DbError { message:"$label: invalid JSON in manifest ${sim_debug(rel)}: ${guard_json_error(raw,bad)}" } }
+    }
+    loop_validate_manifest_value(data,label)?
+    (rel,data)
+}
+
+priv fn loop_trim(item: std.json.Value, key: str) -> str { board_display(item,key).trim().clone() }
+
+priv fn loop_validate_seed_ledger(ledger: std.json.Value, slices: Set<str>, label: str) fails { DbError } {
+    if loop_trim(ledger,"underlying_job").is_empty() {
+        fail DbError { message:"$label: manifest 'seed_ledger' requires a non-empty 'underlying_job' string" }
+    }
+    if !((ledger.get("candidates") ?? .Null) is .List { .. }) {
+        fail DbError { message:"$label: seed_ledger requires a 'candidates' array" }
+    }
+    let rows = rules_rows(ledger,"candidates")
+    let seen = Set.new<str>()
+    for i in 0..rows.len() {
+        let item = rows[i]
+        let id = loop_trim(item,"id")
+        let context = "$label: seed_ledger candidate #${i+1}"
+        if id.is_empty() || loop_trim(item,"ref").is_empty() {
+            fail DbError { message:"$context requires non-empty 'id' and 'ref' strings" }
+        }
+        if !LOOP_SEED_STATUSES.contains(loop_trim(item,"status")) {
+            fail DbError { message:"$context ($id) 'status' must be one of ${std.text.join(LOOP_SEED_STATUSES,", ")}" }
+        }
+        if item.get_view("pinned").is_some() && (item.get("pinned") ?? .Null).as_bool().is_none() {
+            fail DbError { message:"$context ($id) 'pinned' must be a boolean" }
+        }
+        if !seen.insert(id.clone()) { fail DbError { message:"$label: duplicate seed_ledger candidate id ${sim_debug(id)}" } }
+    }
+    for item in rows {
+        if loop_trim(item,"status") != "superseded" { continue }
+        let id = loop_trim(item,"id")
+        let quoted = sim_debug(id)
+        if (item.get("pinned") ?? .Null).as_bool() ?? false {
+            fail DbError { message:"$label: seed_ledger candidate $quoted is pinned by the user and cannot be 'superseded'" }
+        }
+        let target = loop_trim(item,"replaced_by")
+        let context = "$label: superseded seed_ledger candidate $quoted"
+        if target == id || !(seen.contains(target) || slices.contains(target)) {
+            fail DbError { message:"$context requires 'replaced_by' naming another candidate or slice id" }
+        }
+        if loop_trim(item,"evidence").is_empty() { fail DbError { message:"$context requires non-empty 'evidence'" } }
+    }
+}
+
+priv fn loop_attempts(value: std.json.Value) -> bool {
+    if value is .Null { return true }
+    if value is .List { items } {
+        for i in 0..items.len() {
+            if (items[i].as_str() ?? "").trim().is_empty() { return false }
+        }
+        return true
+    }
+    eval_integer(value) && (value.as_i64() ?? -1) >= 0
+}
+
+priv fn loop_blocked_fields(item:std.json.Value,context:str) fails { DbError } {
+    for key in ["evidence","unblock"] {
+        if loop_trim(item,key).is_empty() { fail DbError { message:"$context status 'blocked' requires '$key'" } }
+    }
+    if !loop_attempts(item.get("attempts") ?? .Null) {
+        fail DbError { message:"$context 'attempts' must be a non-negative integer or list of non-empty strings" }
+    }
+}
+
+priv fn loop_inventory_link(item: std.json.Value, id: str, context: str, slices: Set<str>, seen: Set<str>) fails { DbError } {
+    match board_display(item,"status") {
+        "duplicate" => {
+            let target = loop_trim(item,"duplicate_of")
+            if target.is_empty() { fail DbError { message:"$context status 'duplicate' requires 'duplicate_of'" } }
+            if target == id { fail DbError { message:"$context cannot be a duplicate of itself" } }
+            if !slices.contains(target) && !seen.contains(target) {
+                fail DbError { message:"$context 'duplicate_of' ${sim_debug(target)} must match a slice or inventory id" }
+            }
+        }
+        "non_target" => {
+            if loop_trim(item,"reason").is_empty() {
+                fail DbError { message:"$context status 'non_target' requires a non-empty 'reason'" }
+            }
+        }
+        "blocked" => {
+            loop_blocked_fields(item,context)?
+        }
+        "included" => {
+            if !((item.get("slice") ?? .Null) is .Null) {
+                let link = loop_trim(item,"slice")
+                if link.is_empty() { fail DbError { message:"$context 'slice' must be a non-empty string" } }
+                if !slices.contains(link) { fail DbError { message:"$context 'slice' ${sim_debug(link)} must match a slice id" } }
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn loop_validate_inventory(data: std.json.Value, slices: Set<str>, label: str) fails { DbError } {
+    if !((data.get("inventory") ?? .Null) is .List { .. }) {
+        fail DbError { message:"$label: manifest 'inventory' must be an array" }
+    }
+    let rows = rules_rows(data,"inventory")
+    let seen = Set.new<str>()
+    for i in 0..rows.len() {
+        let item = rows[i]
+        let context = "$label: inventory item #${i+1}"
+        if !(item is .Object { .. }) { fail DbError { message:"$context must be an object" } }
+        let id = loop_trim(item,"id")
+        if id.is_empty() { fail DbError { message:"$context requires a non-empty 'id' string" } }
+        if !seen.insert(id.clone()) { fail DbError { message:"$label: duplicate inventory id ${sim_debug(id)}" } }
+        if !LOOP_INVENTORY_STATUSES.contains(board_display(item,"status")) {
+            fail DbError { message:"$context ($id) 'status' must be one of ${std.text.join(LOOP_INVENTORY_STATUSES,", ")}" }
+        }
+    }
+    for i in 0..rows.len() {
+        let id = loop_trim(rows[i],"id")
+        loop_inventory_link(rows[i],id,"$label: inventory item #${i+1} ($id)",slices,seen)?
+    }
+}
+
+priv fn loop_validate_sme(data: std.json.Value, context: str) fails { DbError } {
+    if data.get_view("sme_gate").is_some() && !LOOP_SME_GATE_VALUES.contains(board_display(data,"sme_gate")) {
+        fail DbError { message:"$context 'sme_gate' must be one of ${std.text.join(LOOP_SME_GATE_VALUES,", ")}" }
+    }
+}
+
+priv fn loop_validate_manifest_value(data: std.json.Value, label: str) fails { DbError } {
+    if !(data is .Object { .. }) { fail DbError { message:"$label: manifest must be a JSON object" } }
+    if loop_trim(data,"product").is_empty() { fail DbError { message:"$label: manifest requires a non-empty 'product' string" } }
+    loop_validate_sme(data,"$label: manifest")?
+    let slices = rules_rows(data,"slices")
+    if slices.is_empty() { fail DbError { message:"$label: manifest requires a non-empty 'slices' array" } }
+    let seen = Set.new<str>()
+    for i in 0..slices.len() {
+        let item = slices[i]
+        let context = "$label: slice #${i+1}"
+        if !(item is .Object { .. }) { fail DbError { message:"$context must be an object" } }
+        for key in ["id","title","check"] {
+            if loop_trim(item,key).is_empty() { fail DbError { message:"$context requires a non-empty '$key' string" } }
+        }
+        let id = loop_trim(item,"id")
+        if !seen.insert(id.clone()) { fail DbError { message:"$label: duplicate slice id ${sim_debug(id)}" } }
+        if item.get_view("sprint").is_some() && ((item.get("sprint") ?? .Null).as_i64() ?? 0) < 1 {
+            fail DbError { message:"$context ($id) 'sprint' must be a positive integer" }
+        }
+        loop_validate_sme(item,"$context ($id)")?
+    }
+    if (try data.get("seed_ledger")) is .Ok(ledger) { loop_validate_seed_ledger(ledger,seen,label)? }
+    if data.get_view("inventory").is_some() { loop_validate_inventory(data,seen,label)? }
+}
+
+test "loop manifests resolve forward references and preserve pinned seed choices" {
+    let raw = r#"{"product":"P","slices":[{"id":"s","title":"Ship","check":"run","sprint":1}],"seed_ledger":{"underlying_job":"work","candidates":[{"id":"a","ref":"doc","status":"superseded","replaced_by":"b","evidence":"review","pinned":false},{"id":"b","ref":"doc2","status":"adopted"}]},"inventory":[{"id":"i","status":"duplicate","duplicate_of":"j"},{"id":"j","status":"included","slice":"s"}]}"#
+    loop_validate_manifest_value(std.json.Value.parse(raw)?,"manifest")?
+    for (before,after) in [("false","true"),("review"," "),("adopted","unknown"),
+        ("\"sprint\":1","\"sprint\":true"),("\"slice\":\"s\"","\"slice\":\"missing\""),
+        ("\"duplicate_of\":\"j\"","\"duplicate_of\":\"i\"")] {
+        let invalid = std.json.Value.parse(raw.replace(before,after))?
+        assert (try loop_validate_manifest_value(invalid,"manifest")) is .Err(_)
+    }
+}
+
+test "loop blocked inventory needs evidence, an unblock step and valid attempts" {
+    let raw = r#"{"product":"P","sme_gate":"required","slices":[{"id":"s","title":"Ship","check":"run"}],"inventory":[{"id":"i","status":"blocked","evidence":"offline","unblock":"connect","attempts":["retry"]}]}"#
+    loop_validate_manifest_value(std.json.Value.parse(raw)?,"manifest")?
+    for attempt in ["false","-1","[1]","[\"  \"]","2.5"] {
+        let invalid = std.json.Value.parse(raw.replace("[\"retry\"]",attempt))?
+        assert (try loop_validate_manifest_value(invalid,"manifest")) is .Err(_)
+    }
+    for key in ["evidence","unblock","required"] {
+        assert (try loop_validate_manifest_value(std.json.Value.parse(raw.replace(key,""))?,"manifest")) is .Err(_)
+    }
+}
+
+test "loop manifest paths stay beneath the repository" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        let root = std.sys.Fs.resolve("/project")?
+        let raw = r#"{"product":"X","slices":[{"id":"first","title":"Build","check":"verify"}]}"#
+        std.sys.write_text(native_join(root,"scope.json"),raw)?
+        let (path,data) = loop_load_manifest("scope.json",root,"goal")?
+        assert path == "scope.json" && board_display(data,"product") == "X"
+        assert loop_rel_inside_root(root,root).is_none()
+        assert loop_rel_inside_root(native_join(root,"../sibling/file"),root).is_none()
+        assert (try loop_load_manifest("../scope.json",root,"goal")) is .Err(_)
+    }
+}

@@ -2,14 +2,14 @@
 
 Use when executing `/research` (`references/techniques/research.md`), prior-art sweeps (`references/techniques/prior-art.md`), or any literature, university, clinical, regulatory, security, or cross-domain evidence hunt.
 
-Machine-readable catalog (**161 verified primary sources across 12 domains, 34 live zero-key Rust adapters, 12 presets**): `assets/research-sources.json` (queried via `dmb research sources` / `dmb net sources`).
+Machine-readable catalog (**161 verified primary sources across 12 domains, 34 live zero-key Blood adapters, 12 presets**): `assets/research-sources.json` (queried via `dmb research sources` / `dmb net sources`).
 
-## 1. Live concurrent Rust engine (`dmb research search` & `dmb research sources`)
+## 1. Live concurrent Blood engine (`dmb research search` & `dmb research sources`)
 
 Always start by selecting sources from the catalog and running a concurrent multi-source sweep (zero API keys, HTTPS-allowlisted, DOI-deduplicated, per-source error isolation):
 
 ```bash
-# Discover curated sources by domain, university support, or live Rust adapters
+# Discover curated sources by domain, university support, or live Blood adapters
 dmb research sources --domain university-repo --json
 dmb research sources --query "clinical trial" --json
 dmb research sources --live-only --json
@@ -18,7 +18,7 @@ dmb research sources --live-only --json
 dmb research search --preset university --university "MIT,Stanford,ETH Zurich" --peer-reviewed --since 2024 --query "agent memory" --json
 
 # Sweep all 13 live academic/university/clinical/education/dataset adapters at once
-dmb research search --preset all-academic --query "ontology constrained reasoning" --limit 5 --json
+dmb research search --preset all-academic --query "ontology constrained reasoning" --json
 
 # Domain presets (academic|university|biomed|cs-ai|econ-edu|security|standards|packages|practitioner|gov-policy|datasets|all-academic)
 dmb research search --preset biomed --query "clinical decision support llm" --json
@@ -30,6 +30,8 @@ dmb research search --sources openalex,pubmed,clinicaltrials,openreview,nvd,hn -
 ```
 
 `dmb net fetch-papers` also accepts `--sources`, `--preset`, `--university`, `--peer-reviewed`, and `--since` while preserving exact `--ids` arXiv behavior.
+
+Blood searches request 125 records per source by default. Use `--limit N` for a different depth. For deep research, screen more than 100 distinct relevant results when available; deduplicate across sources, broaden queries if coverage is thin, and report any shortfall. Record the actual count screened, not the requested count. Keep raw results in the project and pass only the evidence needed for each claim to the model.
 
 ## 2. University & Peer-Reviewed Study Protocol
 
@@ -44,7 +46,7 @@ Never rely solely on arXiv preprints or vendor blogs when university or peer-rev
 
 ## 3. 12-Domain Source Routing Table (161 Curated Sources)
 
-| Domain (`--domain`) | Count | Live Rust Adapters (`--sources`) | Key Additional Sources (`assets/research-sources.json`) |
+| Domain (`--domain`) | Count | Live Blood Adapters (`--sources`) | Key Additional Sources (`assets/research-sources.json`) |
 |---|---|---|---|
 | `academic-graph` | 15 | `openalex`, `ror`, `crossref`, `semanticscholar`, `datacite` | CORE, OpenAIRE, Unpaywall, BASE (400M OAI-PMH), DOAJ, Lens.org, ORCID, SciELO, OATD theses, Retraction Watch |
 | `university-repo` | 28 | Use `openalex --university "..."` + `ror` + `hal` | MIT DSpace/CSAIL, Stanford SDR/HAI, Harvard DASH/Dataverse, Berkeley eScholarship/BAIR, CMU KiltHub/SEI, Oxford ORA, Cambridge Apollo, ETH, Caltech, Princeton, Cornell, Columbia, UChicago, Yale, Toronto, Imperial, UCL, EPFL, TUM, NUS, UMich, UT Austin, UW |

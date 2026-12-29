@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "An unnecessary vector copy was introduced in the campaign fixture",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_promotion_tests.blood"
+    ],
+    "fixed": [
+      "fixture"
+    ],
+    "missed": [],
+    "passed": 1335,
+    "policy": "preserve",
+    "predicted": [
+      "fixture"
+    ],
+    "proposal_sha256": "19d8384c6a726a2fb94ac231fa9df8650b790720943abb65f4ced30a61427bb3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1335,
+    "what": "Pass the assignments vector directly to the borrowing Blood fixture helper to clear the compiler lint"
+  },
+  "name": "An unnecessary vector copy was introduced in the campaign fixture",
+  "opened_round": 1,
+  "problem_id": "P-ea47eebd",
+  "proposal_id": "r1-s1-19d8384c6a",
+  "schema_version": 1
+}

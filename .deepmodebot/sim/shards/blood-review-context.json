@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "GitHub review context tests still rely on a Node runner and a C fixture launcher.",
+    "domain": "cli",
+    "files": [
+      "test/cli/main.blood",
+      "test/cli/review_context.blood",
+      "native/blood/review_context.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "review"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "review"
+    ],
+    "proposal_sha256": "873dda245651ebdbcbfd324400bde7294db9eb04f924c8dfddd7b4d272ad77f6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Build a temporary Git history with Blood and check both CLIs against its committed source blobs."
+  },
+  "name": "GitHub review context tests still rely on a Node runner and a C fixture launcher.",
+  "opened_round": 1,
+  "problem_id": "P-74b77069",
+  "proposal_id": "blood-review-context",
+  "schema_version": 1
+}

@@ -1,0 +1,130 @@
+namespace dmb
+
+test "impact eval partial and abandoned trials retain denominators and confidence coverage" {
+    let t = campaign_trial_fixture("p/agent")?
+    let rows:Vec<std.json.Value> = []
+    for item in t.rows {
+        if !ci_in(["29-2","29-5"],board_display(item,"attempt")) { rows.push(item.clone()) }
+    }
+    rows[0] = tour_put(rows[0],"status",cockpit_str("abandoned"))
+    let result = isum_report(t.frozen.plan,rows,t.notes,t.frozen.digest)?
+    assert !mcp_bool(result,"complete") && result.get("paired")? is .Null
+    let base = result.get("arms")?.get("baseline")?
+    let statuses = base.get("statuses")?
+    assert isum_count(statuses,"passed")? == 88 && isum_count(statuses,"missing")? == 1
+    assert isum_count(statuses,"abandoned")? == 1
+    assert isum_number(base,"pass_rate")? == 88.0/90.0
+    assert base.get("accepted_per_worker_hour")? is .Null
+    assert base.get("effort")?.get("accepted_per_operator_hour")? is .Null
+    assert base.get_view("calibration").is_none()
+    let plan = tour_put(t.frozen.plan,"settings",tour_put(t.settings,"confidence_protocol",cockpit_num(1)))
+    let pin = review_score_digest(plan)
+    let row = tour_put(tour_put(t.rows[0],"manifest",cockpit_str(pin)),"confidence",dl_real(0.5))
+    let calibrated = isum_report(plan,[row],t.notes,pin)?.get("arms")?
+    let observed = calibrated.get("baseline")?.get("calibration")?
+    assert isum_count(observed,"covered")? == 1 && isum_count(observed,"assigned")? == 90
+    assert isum_number(observed,"brier")? == 0.25
+    let missing = calibrated.get("candidate")?.get("calibration")?
+    assert isum_count(missing,"covered")? == 0 && isum_count(missing,"assigned")? == 90
+    assert missing.get("brier")? is .Null
+}
+
+test "impact eval operator effort and worker costs include errors and paired reliability" {
+    let t = campaign_trial_fixture("p/agent")?
+    let note = std.json.Value.parse(r#"{"active_seconds":10,"review_seconds":20,"rework_seconds":10,"correction_turns":1,"interventions":2}"#)?
+    for i in 0..t.rows.len() {
+        let row = t.rows[i].clone()
+        t.notes.insert(board_display(row,"attempt"),note.clone())
+        let error = board_display(row,"arm") == "baseline" && row.get("trial")? == cockpit_num(2)
+        row = tour_put(row,"started",cockpit_num(10))
+        row = tour_put(row,"ended",cockpit_num(if error {18} else {12}))
+        if error {
+            row = tour_put(row,"status",cockpit_str("error"))
+            row = tour_put(row,"exit",cockpit_num(9))
+            row = tour_put(row,"wall_seconds",cockpit_num(8))
+            row = tour_put(row,"retries",cockpit_num(2))
+        }
+        t.rows[i] = row
+    }
+    let plan = tour_put(t.frozen.plan,"seed",cockpit_num(8))
+    let pin = review_score_digest(plan)
+    for i in 0..t.rows.len() { t.rows[i] = tour_put(t.rows[i],"manifest",cockpit_str(pin)) }
+    let report = isum_report(plan,t.rows,t.notes,pin)?
+    let base = report.get("arms")?.get("baseline")?
+    assert isum_number(base,"first_run")? == 1.0 && isum_number(base,"all_three")? == 0.0
+    assert isum_number(base,"p95_seconds")? == 8.0 && isum_number(base,"worker_seconds")? == 360.0
+    assert isum_number(base,"accepted_per_worker_hour")? == 600.0 && isum_count(base,"retries")? == 60
+    let effort = base.get("effort")?
+    assert isum_number(effort,"accepted_per_operator_hour")? == 60.0 && isum_count(effort,"correction_turns")? == 90
+    assert isum_number(report,"elapsed_seconds")? == 8.0
+    let bounds = rules_rows(report.get("paired")?,"task_bootstrap_95")
+    assert bounds.len() == 2 && bounds[0].as_f64() == .Some(1.0/3.0) && bounds[1] == bounds[0]
+    t.notes.insert("0-0",tour_put(note,"active_seconds",dl_real(-1.0)))
+    let .Err(UsageError { message }) = try isum_report(plan,t.rows,t.notes,pin) else { assert false; return }
+    assert message.contains("active_seconds")
+}
+
+test "impact eval rejects mismatched, tainted, unmeasured and duplicate attempts" {
+    let t = campaign_trial_fixture("p/agent")?
+    let mutations = std.json.Value.parse(r#"{"oracle_passed":false,"contaminated":true,"exit":1,"models":["other"],"arm":"foreign","wall_seconds":1e999,"manifest":"stale"}"#)?
+    for key in omp_keys(mutations) {
+        let row = tour_put(t.rows[0],key,mutations.get(key)?)
+        assert (try isum_report(t.frozen.plan,[row],t.notes,t.frozen.digest)).is_err()
+    }
+    t.rows.push(t.rows[0].clone())
+    let .Err(UsageError { message }) = try isum_report(t.frozen.plan,t.rows,t.notes,t.frozen.digest) else { assert false; return }
+    assert message.contains("duplicate")
+}
+
+test "impact eval failed attempts cost tokens and unknown corrections stay unknown" {
+    let t = campaign_trial_fixture("p/agent")?
+    let notes = Map.new<str,std.json.Value>()
+    let note = std.json.Value.parse(r#"{"active_seconds":1,"review_seconds":1,"rework_seconds":1,"correction_turns":1,"interventions":1}"#)?
+    let rows:Vec<std.json.Value> = []
+    for item in t.rows {
+        if board_display(item,"arm") != "baseline" { continue }
+        let row = tour_put(item,"tokens",cockpit_num(200))
+        notes.insert(board_display(item,"attempt"),note.clone())
+        rows.push(tour_put(row,"verification_seconds",dl_real(0.5)))
+    }
+    rows[0] = tour_put(rows[0],"status",cockpit_str("failed"))
+    let arm = isum_arm(rows,notes)?
+    assert isum_number(arm,"tokens_per_verified")? == 18000.0/89.0
+    assert isum_number(arm.get("effort")?,"corrections_per_verified")? == 90.0/89.0
+    assert isum_number(arm,"verification_seconds")? == 45.0
+    let _ = notes.remove(board_display(rows[0],"attempt"))
+    let fields = decision_fields(rows[0])
+    let _ = fields.remove("tokens")
+    rows[0] = rules_obj(fields)
+    let partial = isum_arm(rows,notes)?
+    assert partial.get("tokens_per_verified")? is .Null
+    assert partial.get("effort")?.get("corrections_per_verified")? is .Null
+    rows[0] = tour_put(rows[0],"tokens",dl_real(-1.0))
+    let .Err(UsageError { message }) = try isum_arm(rows,notes) else { assert false; return }
+    assert message.contains("tokens")
+}
+
+test "impact eval dashboard completion still reports all failed and contaminated attempts" {
+    let t = campaign_trial_fixture("p/agent")?
+    let rows:Vec<std.json.Value> = []
+    for item in t.rows {
+        let status = if item.get("trial")? == cockpit_num(3) { "contaminated" } else { "error" }
+        let row = tour_put(item,"status",cockpit_str(status))
+        row = tour_put(row,"tokens",cockpit_num(10))
+        row = tour_put(row,"cost",dl_real(0.25))
+        rows.push(tour_put(row,"verification_seconds",dl_real(0.5)))
+    }
+    let plan = tour_put(t.frozen.plan,"seed",cockpit_num(7))
+    let pin = review_score_digest(plan)
+    for i in 0..rows.len() { rows[i] = tour_put(rows[i],"manifest",cockpit_str(pin)) }
+    let report = impact_public_report(isum_report(plan,rows,t.notes,pin)?)
+    assert mcp_bool(report,"complete")
+    for name in ["baseline","candidate"] {
+        let arm = report.get("arms")?.get(name)?
+        assert isum_number(arm,"pass_rate")? == 0.0
+        let counts = arm.get("statuses")?
+        assert isum_count(counts,"error")? == 60 && isum_count(counts,"contaminated")? == 30
+        assert isum_number(arm,"cost_estimate")? == 22.5 && isum_count(arm,"tokens")? == 900
+        assert isum_number(arm,"verification_seconds")? == 45.0 && arm.get("tokens_per_verified")? is .Null
+    }
+}

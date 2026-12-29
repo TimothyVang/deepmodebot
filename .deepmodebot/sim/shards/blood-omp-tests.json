@@ -1,0 +1,42 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The OMP MCP protocol suite requires a JavaScript driver even though the local tool is already Blood.",
+    "domain": "cli",
+    "files": [
+      "test/cli/main.blood",
+      "test/cli/omp.blood",
+      "test/cli/board_helpers.blood",
+      "test/fixtures/live.blood",
+      "test/fixtures/main.blood",
+      "native/blood/omp.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "protocol",
+      "discovery",
+      "execution"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "blood",
+    "predicted": [
+      "protocol",
+      "discovery",
+      "execution"
+    ],
+    "proposal_sha256": "87e4b9874a380ddfa588c7cf1a83e83167b9949291c92ea07c337a2da4047149",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Exercise both CLI processes directly from Blood and compare every response by ID."
+  },
+  "name": "The OMP MCP protocol suite requires a JavaScript driver even though the local tool is already Blood.",
+  "opened_round": 1,
+  "problem_id": "P-d4864664",
+  "proposal_id": "blood-omp-tests",
+  "schema_version": 1
+}

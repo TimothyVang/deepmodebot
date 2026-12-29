@@ -1,0 +1,117 @@
+namespace dmb
+
+priv struct ScheduleWindow {
+    folder:str, deadline:u64, free:u64,
+}
+
+priv fn schedule_free(path:str) -> u64 needs { CiVolumes,std.Unsafe } fails { UsageError } {
+    if std.os.target() == .Windows {
+        let available:Vec<u64> = [0]
+        if CiVolumes.disk_free(ci_wide(path),mut available,0,0) == 0 { fail UsageError { message:"cannot inspect schedule volume" } }
+        return available[0]/1048576
+    }
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? { fail UsageError { message:"invalid schedule directory" } }
+        let data = Vec.filled<u64>(32,0)
+        if CiVolumes.statvfs(name,mut data) != 0 || data[1] == 0 { fail UsageError { message:"cannot inspect schedule volume" } }
+        // 64-bit statvfs: f_frsize and f_bavail (blocks available to this user).
+        if data[4] > std.u64.MAX/data[1] { fail UsageError { message:"invalid schedule volume size" } }
+        data[4]*data[1]/1048576
+    }
+}
+
+priv fn schedule_window(folder:str,plan:std.json.Value) -> ScheduleWindow needs { std.sys.Clock } fails { UsageError } {
+    let end = impact_limit(plan,"deadline",1)?
+    let now = std.sys.Clock.wall().ns
+    if now < 0 || end > std.u64.MAX/1000000000 || end*1000000000 <= now.to_u64() { fail UsageError { message:"wall deadline exceeded" } }
+    let remaining = end*1000000000-now.to_u64()
+    if remaining > 604800000000000 { fail UsageError { message:"schedule exceeds seven days" } }
+    ScheduleWindow { folder:folder.clone(),deadline:std.sys.Clock.now()+remaining,free:impact_limit(plan,"min_free_mib",1)? }
+}
+
+priv fn schedule_check(window:ScheduleWindow) needs { std.sys.Clock,std.sys.Fs,CiVolumes,std.Unsafe } fails { UsageError } {
+    if std.sys.Clock.now() >= window.deadline { fail UsageError { message:"wall deadline exceeded" } }
+    match try std.sys.Fs.lstat(native_join(window.folder,"cancel")) {
+        .Err(err) => { if err.kind != .NotFound { fail UsageError { message:"cannot check cancellation" } } }
+        .Ok(_) => { fail UsageError { message:"schedule cancelled" } }
+    }
+    if schedule_free(window.folder)? < window.free { fail UsageError { message:"insufficient free storage" } }
+}
+
+priv fn schedule_monitor(mut child:std.sys.IoChild,window:ScheduleWindow)
+    needs { std.sys.Clock,std.sys.Fs,CiVolumes,std.Unsafe } fails { UsageError } {
+    loop {
+        schedule_check(window)?
+        let status = std.sys.IoChild.wait_within(mut child,200000000) ?? { fail UsageError { message:"cannot monitor experiment" } }
+        if status.is_some() { break }
+    }
+    schedule_check(window)?
+}
+
+priv fn schedule_execute(root:str,window:ScheduleWindow,id:str,approval:str,allow:bool,job:std.json.Value) -> std.json.Value
+    needs { std.sys.Process,std.sys.Clock,std.sys.Fs,CiVolumes,std.Unsafe } fails { UsageError } {
+    let due = impact_limit(job,"due",0)?
+    let name = board_display(job,"id")
+    loop {
+        schedule_check(window)?
+        let (now,_) = impact_schedule_time()?
+        if now >= due { break }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    let (_,started) = impact_schedule_time()?
+    impact_publish_marker(window.folder,"$name.started.json",cockpit_object([("started",dl_real(started)),("plan",cockpit_str(approval))]))?
+    let exe = std.sys.Process.self_path() ?? { fail UsageError { message:"cannot locate experiment worker" } }
+    let cmd = std.sys.command(exe)
+    cmd.cwd = root.clone()
+    cmd.args = ["verify-control","impact-schedule-worker","--root",root.clone(),id.clone(),name.clone(),approval.clone()]
+    if allow { cmd.args.push("--allow-model-runs") }
+    let options = std.sys.SpawnOptions { stdin:.Null,stdout:.Null,stderr:.Null,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,options) ?? { fail UsageError { message:"cannot start experiment" } }
+    if (try schedule_monitor(mut child,window)) is .Err(err) {
+        std.sys.IoChild.abort(move child)
+        fail err
+    }
+    let .Ok(.Code { code:0 }) = try std.sys.IoChild.close_exit(move child) else {
+        fail UsageError { message:"experiment failed; remaining dispatch stopped" }
+    }
+    let result = schedule_result(window.folder,"$name.result.json")?
+    let (_,ended) = impact_schedule_time()?
+    cockpit_object([("id",cockpit_str(name)),("ended",dl_real(ended)),("result_sha256",cockpit_str(review_score_digest(result)))])
+}
+
+priv fn schedule_launch(root:str,args:Vec<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Process,CiVolumes,std.Unsafe } fails { UsageError } {
+    let rest:Vec<str> = []
+    for arg in args {
+        if arg == "--authorize" { fail UsageError { message:"unexpected --authorize" } }
+        if arg != "--allow-model-runs" { rest.push(arg.clone()) }
+    }
+    let allow = args.contains("--allow-model-runs")
+    let flags = impact_store_flags("run",rest,["id","approve"],[])?
+    let id = flags.get("id") ?? ""
+    if !impact_valid_id(id) { fail UsageError { message:"invalid schedule ID" } }
+    let (folder,data) = impact_schedule_plan(root,id)?
+    let plan = impact_schedule_json(data)?
+    let approval = flags.get("approve") ?? ""
+    if board_display(plan,"id") != id || review_score_digest(plan) != approval { fail UsageError { message:"approval is not bound to this schedule" } }
+    let window = schedule_window(folder,plan)?
+    schedule_check(window)?
+    let jobs = rules_rows(plan,"jobs")
+    if jobs.is_empty() || jobs.len() > 100 { fail UsageError { message:"invalid schedule size" } }
+    impact_claim(root,cockpit_object([("id",cockpit_str(id)),("approval",cockpit_str(approval)),
+        ("snapshot",cockpit_str(std.enc.hex_32(std.crypto.sha256(data)))),("allow_model_runs",.Bool { value:allow })]))?
+    let completed:Vec<std.json.Value> = []
+    for job in jobs {
+        let item = schedule_execute(root,window,id,approval,allow,job) catch {
+            UsageError { message } => {
+                let stopped = cockpit_object([("reason",cockpit_str("ValueError")),("completed",tour_rows(completed))])
+                impact_publish_marker(folder,"stopped.json",stopped)?
+                fail UsageError { message }
+            }
+        }
+        completed.push(item)
+    }
+    let result = tour_rows(completed)
+    impact_publish_marker(folder,"completed.json",result)?
+    cockpit_object([("id",cockpit_str(id)),("completed",result)])
+}

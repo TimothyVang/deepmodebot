@@ -1,0 +1,166 @@
+namespace dmb
+
+// Only Studio-owned OAuth rows carry a refresh snapshot. OMP remains read-only.
+priv struct PvAccount {
+    credential:PvCredential, expires:i64=0, row:i64=0, snapshot:str="",
+}
+
+priv fn pv_due(account:PvAccount,now:i64) -> bool {
+    account.credential.oauth && !account.snapshot.is_empty() && account.expires > 0 && account.expires < pv_total(now,60000)
+}
+
+priv fn pv_stored(db:u64,id:str,local:bool,now:i64) -> Vec<PvAccount> needs { Sqlite,std.Unsafe } fails { DbError } {
+    let table = if local { "local_credentials" } else { "auth_credentials" }
+    let data = if local { "c.data_json" } else { "c.data" }
+    let blocked = if !local && has_block_table(db)? {
+        " AND NOT EXISTS (SELECT 1 FROM auth_credential_blocks WHERE credential_id=c.id AND blocked_until_ms>?2)"
+    } else { "" }
+    let snapshot = if local {
+        "CASE WHEN credential_type='oauth' AND length(json_extract(c.data_json,'$.refresh'))>0 THEN c.data_json ELSE '' END"
+    } else { "''" }
+    let sql = "SELECT credential_type,coalesce(nullif(json_extract($data,'$.access'),''),json_extract($data,'$.key')),coalesce(json_extract($data,'$.expires'),0),c.id,$snapshot FROM $table c WHERE c.provider=?1 AND coalesce(c.disabled_cause,'')='' AND json_valid($data)$blocked ORDER BY c.id"
+    let values:Vec<Param> = [.Text(id.clone())]
+    if !blocked.is_empty() { values.push(.Integer(now)) }
+    let stmt = prepare_bound(db,sql,values)?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let accounts:Vec<PvAccount> = []
+    while next_row(db,stmt)? {
+        let credential = PvCredential { token:column_text(stmt,1),oauth:column_text(stmt,0) == "oauth" }
+        let account = PvAccount { credential,expires:Sqlite.number(stmt,2),row:Sqlite.number(stmt,3),snapshot:column_text(stmt,4) }
+        if pv_due(account,now) || (!account.credential.token.is_empty() && (account.expires <= 0 || account.expires > now)) {
+            accounts.push(account)
+        }
+    }
+    accounts
+}
+
+// A single autocommit statement advances each provider's cursor across Studio processes.
+priv fn pv_start(db:u64,id:str,count:u64) -> u64 needs { Sqlite,std.Unsafe } fails { DbError } {
+    if count < 2 { return 0 }
+    execute(db,"CREATE TABLE IF NOT EXISTS provider_rotation(provider TEXT PRIMARY KEY, cursor INTEGER NOT NULL)")?
+    let sql = "INSERT INTO provider_rotation VALUES(?1,1) ON CONFLICT(provider) DO UPDATE SET cursor=(cursor % ?2)+1 RETURNING cursor-1"
+    let stmt = prepare_bound(db,sql,[.Text(id.clone()),.Integer(count.to_i64())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if next_row(db,stmt)? { return Sqlite.number(stmt,0).to_u64() }
+    0
+}
+
+// Take a bounded lease only if the account is still enabled and unchanged.
+// No statement or transaction remains open while the provider is contacted.
+priv fn pv_lease(db:u64,id:str,a:PvAccount,owner:str,now:i64) -> bool needs { Sqlite,std.Unsafe } fails { DbError } {
+    execute(db,"CREATE TABLE IF NOT EXISTS provider_refresh(row_id INTEGER PRIMARY KEY,owner TEXT NOT NULL,until_ms INTEGER NOT NULL)")?
+    let sql = "INSERT INTO provider_refresh SELECT id,?4,?5 FROM local_credentials WHERE id=?1 AND provider=?2 AND data_json=?3 AND credential_type='oauth' AND disabled_cause='' ON CONFLICT(row_id) DO UPDATE SET owner=excluded.owner,until_ms=excluded.until_ms WHERE until_ms<=?6 RETURNING row_id"
+    let stmt = prepare_bound(db,sql,[.Integer(a.row),.Text(id.clone()),.Text(a.snapshot.clone()),.Text(owner.clone()),.Integer(pv_total(now,60000)),.Integer(now)])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    next_row(db,stmt)?
+}
+
+priv fn pv_save_refresh(db:u64,id:str,a:PvAccount,owner:str,data:std.json.Value) -> bool
+    needs { Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
+    let sql = "UPDATE local_credentials SET data_json=?4,updated_at=?5 WHERE id=?1 AND provider=?2 AND data_json=?3 AND disabled_cause='' AND credential_type='oauth' AND EXISTS(SELECT 1 FROM provider_refresh WHERE row_id=?1 AND owner=?6) RETURNING id"
+    let stmt = prepare_bound(db,sql,[.Integer(a.row),.Text(id.clone()),.Text(a.snapshot.clone()),.Text(ordered_json(data)),.Text(live_stamp()),.Text(owner.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    next_row(db,stmt)?
+}
+
+priv fn pv_refresh_account(db:u64,id:str,a:PvAccount) needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
+    let rule = oauth_rule(id)?
+    let owner = live_id(db)?
+    let now = std.sys.Clock.wall().ns/1000000
+    if !pv_lease(db,id,a,owner,now)? { return }
+    // Expired rows retain the lease as a short cooldown on failure.
+    let release = a.expires > now
+    defer {
+        if release {
+            let _ = try execute_bound(db,"DELETE FROM provider_refresh WHERE row_id=?1 AND owner=?2",[.Integer(a.row),.Text(owner.clone())])
+        }
+    }
+    let data = oauth_refresh(rule,std.json.Value.parse(a.snapshot) ?? .Null)?
+    let token = (data.get("access") ?? .Null).as_str() ?? ""
+    let expires = (data.get("expires") ?? .Null).as_i64() ?? 0
+    if token.is_empty() || (expires > 0 && expires <= std.sys.Clock.wall().ns/1000000) { return }
+    release = pv_save_refresh(db,id,a,owner,data)?
+}
+
+priv fn pv_pick(db:u64,id:str,accounts:Vec<PvAccount>) -> Option<PvCredential>
+    needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    let start = pv_start(db,id,accounts.len()) ?? 0
+    for i in 0..accounts.len() {
+        let account = accounts[(start+i)%accounts.len()]
+        let now = std.sys.Clock.wall().ns/1000000
+        if pv_due(account,now) {
+            if (try pv_refresh_account(db,id,account)) is .Err(_) && account.expires <= now { continue }
+            // Re-read after either winning or losing the lease. A concurrent
+            // disable, removal or refresh must supersede the original snapshot.
+            let current = std.sys.Clock.wall().ns/1000000
+            for row in (pv_stored(db,id,true,current) ?? []) {
+                if row.row == account.row && !row.credential.token.is_empty() && (row.expires <= 0 || row.expires > current) {
+                    return .Some(row.credential.clone())
+                }
+            }
+        } else if account.expires <= 0 || account.expires > now {
+            return .Some(account.credential.clone())
+        }
+    }
+    .None
+}
+
+test "Studio rotates eligible accounts and respects the proactive refresh boundary" {
+    provide { Sqlite,std.Unsafe,std.sys.Clock.Fixed } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        migrate_studio_db(db)?
+        for raw in [r#"{"access":"a","refresh":"r","expires":90000}"#,r#"{"access":"b","expires":30000}"#,r#"{"access":"c"}"#] {
+            oauth_persist(db,"demo","oauth",std.json.Value.parse(raw)?)?
+        }
+        execute(db,"UPDATE local_credentials SET disabled_cause='off' WHERE id=3")?
+        let accounts = pv_stored(db,"demo",true,30000)?
+        assert accounts.len() == 1
+        assert !pv_due(accounts[0],30000)
+        assert pv_due(accounts[0],30001)
+        assert pv_due(accounts[0],90000)
+        assert pv_start(db,"demo",2)? == 0
+        assert pv_start(db,"demo",2)? == 1
+        assert pv_start(db,"other",2)? == 0
+        assert pv_start(db,"demo",2)? == 0
+    }
+}
+
+test "Studio refresh leases recover after expiry and reject stale or disabled writes" {
+    provide { Sqlite,std.Unsafe,std.sys.Clock.Fixed } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        migrate_studio_db(db)?
+        oauth_persist(db,"demo","oauth",std.json.Value.parse(r#"{"access":"a","refresh":"r","expires":1}"#)?)?
+        let a = pv_stored(db,"demo",true,100)?[0]
+        assert pv_lease(db,"demo",a,"first",100)?
+        assert !pv_lease(db,"demo",a,"next",60099)?
+        assert pv_lease(db,"demo",a,"next",60100)?
+        let data = std.json.Value.parse(r#"{"access":"b","refresh":"r2","expires":200000}"#)?
+        assert !pv_save_refresh(db,"demo",a,"first",data)?
+        assert pv_save_refresh(db,"demo",a,"next",data)?
+        assert !pv_lease(db,"demo",a,"stale",200000)?
+        let updated = pv_stored(db,"demo",true,130000)?[0]
+        assert updated.credential.token == "b"
+        assert pv_lease(db,"demo",updated,"owner",150000)?
+        execute(db,"UPDATE local_credentials SET disabled_cause='off'")?
+        assert !pv_save_refresh(db,"demo",updated,"owner",data)?
+        assert pv_stored(db,"demo",true,150000)?.is_empty()
+    }
+}
+
+test "OMP account projection omits refresh data and skips blocked or expired rows" {
+    provide { Sqlite,std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,"CREATE TABLE auth_credentials(id INTEGER,provider TEXT,credential_type TEXT,data TEXT,disabled_cause TEXT)")?
+        execute(db,"CREATE TABLE auth_credential_blocks(credential_id INTEGER,blocked_until_ms INTEGER)")?
+        execute(db,"INSERT INTO auth_credential_blocks VALUES (2,500)")?
+        for n in 1..4 {
+            execute_bound(db,"INSERT INTO auth_credentials VALUES(?1,'demo','oauth',?2,'')",[.Integer(n.to_i64()),.Text(r#"{"access":"a","refresh":"r","expires":400}"#)])?
+        }
+        let rows = pv_stored(db,"demo",false,300)?
+        assert rows.len() == 2 && rows[0].snapshot.is_empty() && rows[1].row == 3
+        assert pv_stored(db,"demo",false,400)?.is_empty()
+    }
+}

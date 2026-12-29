@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "reward-parity",
+    "cause_key": "Slop comparison is missing the independent assertion integrity finding",
+    "domain": "deepmodebot",
+    "files": [
+      "native/blood/reward.blood",
+      "native/blood/reward_hunks.blood",
+      "native/blood/reward_checks.blood",
+      "native/blood/reward_scope.blood",
+      "native/blood/reward_threshold.blood",
+      "native/blood/reward_eval.blood"
+    ],
+    "fixed": [
+      "reward-parity"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "blood",
+    "predicted": [
+      "reward-parity"
+    ],
+    "proposal_sha256": "c1d67efe2e2dbb51ce665c25d5ba8c41458f1c4a39ad691a67928c6ef88b8345",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Port verification-integrity rules shared between standalone gate reward and the slop gate"
+  },
+  "name": "Slop comparison is missing the independent assertion integrity finding",
+  "opened_round": 1,
+  "problem_id": "P-75ca1193",
+  "proposal_id": "r1-s1-c1d67efe2e",
+  "schema_version": 1
+}

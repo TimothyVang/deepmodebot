@@ -7,7 +7,7 @@ description: Verifies deepmodebot's real agent delivery, sealed review and workf
 
 ## Launch
 
-This project ships agent procedures and the pure-Rust `dmb` CLI workspace (`native/`), not a long-running web server. Run from the repository root with Rust/Cargo (or a built `dmb` binary), Git, Node.js, and the target harness CLI installed. Keep every run under `.scratch/`. No global configuration changes are needed.
+This project ships agent procedures and the Blood `dmb` CLI (`native/blood/`). Run from the repository root with Blood 0.0.24 and Clang (or a built `dmb` binary), Git, Node.js, and the target harness CLI installed. Keep every run under `.scratch/`. No global configuration changes are needed.
 
 ## Doctor
 

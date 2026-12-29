@@ -5,12 +5,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      stage:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,28 +26,143 @@ jobs:
         include:
           - os: windows-latest
             binary: dmb.exe
+            target: win32-x64
           - os: ubuntu-latest
             binary: dmb
+            target: linux-x64
           - os: macos-15
             binary: dmb
+            target: darwin-arm64
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: ./.github/actions/setup-blood
+        with:
+          target: ${{ matrix.target }}
+      - name: Run the workspace CLI directly with Blood
+        run: |
+          blood --version | grep -E '^blood 0[.]0[.]24([[:space:]]|$)'
+          test "$(blood run dmb.main -- --runtime | tr -d '\r')" = deepmodebot-runtime:blood
+          blood run dmb.main -- check --root .
+          blood run dmb.main -- prebuilt cache .scratch/source-cache
+          cached=".scratch/source-cache/release/${{ matrix.binary }}"
+          test "$("$cached" --runtime | tr -d '\r')" = deepmodebot-runtime:blood
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
+      - name: Check, test and build Blood
+        run: |
+          mkdir -p .scratch/blood-release
+          binary="$PWD/.scratch/blood-release/${{ matrix.binary }}"
+          (
+            cd native/blood
+            blood check
+            blood lint
+            blood test
+            blood build -o "$binary"
+          )
+          test "$("$binary" --runtime | tr -d '\r')" = deepmodebot-runtime:blood
+          test "$("$binary" --version | tr -d '\r')" = "$("$binary" prebuilt version | tr -d '\r')"
+          "$binary" check --root .
+      - name: Check managed agent instructions and npm scripts
+        run: .scratch/blood-release/${{ matrix.binary }} gate agents check --root . --json
+      - name: Check native cache publication and launcher reuse
+        run: |
+          export DMB_BIN="$PWD/.scratch/blood-release/${{ matrix.binary }}"
+          node --test-name-pattern='Blood publishes|alternate Blood build|resolves its own binary' test/rust-cli.test.mjs
+      - name: Exercise native evaluation fixtures
+        run: |
+          (cd evals/fixtures/invoice-export && blood check && blood lint && blood test)
+          (cd native/data/regression && blood check && blood lint)
+      - name: Run Docker-backed Blood evaluation tests
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          docker pull node:24-slim
+          export DMB_SCHEDULER_BIN="$PWD/.scratch/blood-release/dmb"
+          export DMB_REPLAY_DOCKER=1 DMB_IMPACT_DOCKER=1
+          cd native/blood
+          blood test outcome_replay_parity_docker_tests.blood --timeout 150
+          blood test impact_eval_sandbox_tests.blood --timeout 150
+          blood test impact_scheduler_parity_tests.blood --timeout 150
+      - name: Verify offline installation of the Blood package
+        run: npm run test:package -- "$PWD/.scratch/blood-release/${{ matrix.binary }}"
+      - name: Check Blood statecharts with TLC 1.7.4
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          export TLA2TOOLS="$PWD/.scratch/tla2tools.jar"
+          curl --fail --location --retry 3 --output "$TLA2TOOLS" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $TLA2TOOLS" | sha256sum --check -
+          node native/blood/statechart.native.mjs "$PWD/.scratch/blood-release/dmb"
+          node native/blood/statechart.live.mjs "$PWD/.scratch/blood-release/dmb"
+      - name: Verify Blood statechart argument handling and cancellation
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          export DMB_BIN="$PWD/.scratch/blood-release/dmb"
+          node --test-name-pattern='unknown option|second spec|config that does not exist|folder of the user|broken link|out that is a file|SIGINT|SIGTERM|appears in|empty --out' \
+            plugins/deepmodebot/skills/statechart/scripts/test/cli.test.ts
+      - name: Check out the historical CLI for regression tests only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4e49037ba49a3ebbce0ee60b91e8623e303bba34
+          path: .scratch/rust-reference
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust workspace tests
+        working-directory: .scratch/rust-reference
         run: cargo test --manifest-path native/Cargo.toml --locked --workspace --no-fail-fast
-      - name: Release binary checks
+      - name: Rust reference binary checks
+        working-directory: .scratch/rust-reference
         run: |
-          cargo build --release --manifest-path native/Cargo.toml --locked --bin dmb
+          cargo build --release --manifest-path native/Cargo.toml --locked --bin dmb --bin dmb-gate
           binary="native/target/release/${{ matrix.binary }}"
-          test "$("$binary" --version | tr -d '\r')" = "$(node -p "require('./package.json').version" | tr -d '\r')"
+          test "$("$binary" --version | tr -d '\r')" = "$("../blood-release/${{ matrix.binary }}" prebuilt version | tr -d '\r')"
           "$binary" check --root .
-      - name: Node tests against the release binary
+      - name: Static Linux reference checks
+        if: inputs.stage && matrix.target == 'linux-x64'
+        working-directory: .scratch/rust-reference
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --manifest-path native/Cargo.toml --locked --bin dmb --target x86_64-unknown-linux-musl
+          binary=native/target/x86_64-unknown-linux-musl/release/dmb
+          test "$("$binary" --version)" = "$(../blood-release/dmb prebuilt version)"
+          "$binary" check --root .
+      - name: Check the Blood CLI comparison suite
+        working-directory: test/cli
+        run: blood check && blood lint && blood test
+      - name: Build and test the offline Blood tools
+        working-directory: test/fixtures
+        run: |
+          blood check
+          blood lint
+          blood test main.blood gh.blood
+          blood build -o "../../.scratch/offline-${{ matrix.binary }}"
+      - name: Compare Blood with the reference implementations
+        run: |
+          candidate="$PWD/.scratch/blood-release/${{ matrix.binary }}"
+          reference="$PWD/.scratch/rust-reference/native/target/release/${{ matrix.binary }}"
+          blood run parity.main -- "$candidate" "$reference"
+          export DMB_TEST_FIXTURE_BIN="$PWD/.scratch/offline-${{ matrix.binary }}"
+          for suite in native/blood/*.test.mjs; do
+            node "$suite" "$candidate" "$reference"
+          done
+      - name: Node tests against the Rust reference
         if: matrix.os == 'ubuntu-latest'
+        working-directory: .scratch/rust-reference
         run: DMB_BIN="$PWD/native/target/release/dmb" npm test
+      - name: Node tests against Blood
+        if: matrix.os == 'ubuntu-latest'
+        run: DMB_BIN="$PWD/.scratch/blood-release/dmb" npm test
+      - name: Stage the tested Blood executable for signing and packaging
+        if: inputs.stage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: blood-${{ matrix.target }}
+          path: .scratch/blood-release/${{ matrix.binary }}
+          include-hidden-files: true
+          if-no-files-found: error

@@ -1,0 +1,116 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct A2uiGrillFinding {
+    category: str, detail: str, location: str, severity: str,
+}
+
+@derive(std.Json)
+priv struct A2uiGrillMetric {
+    label: str, tone: str = "neutral", value: std.json.Value,
+}
+
+@derive(std.Json)
+priv struct A2uiGrillSpec {
+    findings: Vec<A2uiGrillFinding>,
+    metrics: Vec<A2uiGrillMetric>,
+    mode_badge: str = "A2UI 1.0 \u{b7} self-grill",
+    subtitle: str,
+    title: str,
+}
+
+priv fn a2ui_grill_default(custom: std.json.Value, root: str, name: str) -> std.json.Value {
+    if !custom.is_object() { return custom.clone() }
+    let fields = decision_fields(custom)
+    if fields.get_view("title").is_none() {
+        fields.insert("title",.Str { value:"Decision & Plan Grill Cockpit ($name)" })
+    }
+    if fields.get_view("subtitle").is_none() { fields.insert("subtitle",.Str { value:root.clone() }) }
+    if fields.get_view("mode_badge").is_none() { fields.insert("mode_badge",.Str { value:"A2UI 1.0 \u{b7} grill" }) }
+    rules_obj(fields)
+}
+
+priv fn a2ui_grill_count(label: str, count: u64) -> A2uiGrillMetric {
+    let tone = if count > 0 { "warn" } else { "ok" }
+    A2uiGrillMetric { label:label.clone(),tone,value:std.json.Value.parse("$count") ?? .Null }
+}
+
+priv fn a2ui_grill_diff(root: str, name: str, diff: std.json.Value) -> std.json.Value {
+    let findings: Vec<A2uiGrillFinding> = []
+    let sensitive = rules_rows(diff,"sensitive_paths")
+    for path in sensitive {
+        findings.push(A2uiGrillFinding {
+            severity:"P0",category:"sensitive-path",location:path.as_str() ?? "",
+            detail:"Touches trust, auth, secret, or harness boundary",
+        })
+    }
+    for key in ["toy_shortcuts","workaround_smells","added_comments"] {
+        let items = rules_rows(diff,key)
+        for i in 0..items.len() {
+            if key == "added_comments" && i >= 15 { break }
+            let row = items[i]
+            let (severity,category) = match key {
+                "toy_shortcuts" => (if mcp_bool(row,"critical") { "P0" } else { "P1" },board_display(row,"kind","shortcut"))
+                "workaround_smells" => ("P1",board_display(row,"kind","smell"))
+                _ => ("P2","added-comment")
+            }
+            findings.push(A2uiGrillFinding {
+                severity,category,location:suggest_ref(row,"path"),detail:board_display(row,"text"),
+            })
+        }
+    }
+    let added = (diff.get("lines_added") ?? .Null).encode()
+    let deleted = (diff.get("lines_deleted") ?? .Null).encode()
+    let metrics: Vec<A2uiGrillMetric> = [
+        A2uiGrillMetric { label:"Measured size",value:diff.get("measured_size") ?? .Null },
+        A2uiGrillMetric { label:"Changed files",value:diff.get("file_count") ?? .Null },
+        A2uiGrillMetric { label:"Lines +/-",value:.Str { value:"+$added/-$deleted" } },
+        a2ui_grill_count("Sensitive paths",sensitive.len()),
+        a2ui_grill_count("Toy shortcuts",(diff.get("toy_shortcut_count") ?? .Null).as_u64() ?? 0),
+        a2ui_grill_count("Added comments",(diff.get("added_comment_count") ?? .Null).as_u64() ?? 0),
+    ]
+    let spec = A2uiGrillSpec {
+        findings,metrics,subtitle:root.clone(),title:"Self-Grill & Prosecutor Diff Cockpit ($name)",
+    }
+    std.json.Value.parse(std.json.encode(spec)) ?? .Null
+}
+
+priv fn a2ui_grill_spec(root: str, base: Option<str>, custom: Option<std.json.Value>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    let name = std.path.file_name_in(std.path.host_flavor(),root) ?? "repo"
+    if custom is .Some(spec) { return a2ui_grill_default(spec,root,name) }
+    a2ui_grill_diff(root,name,grill_diff(root,base)?)
+}
+
+test "grill custom surfaces preserve explicit nulls and fill only absent metadata" {
+    let value = std.json.Value.parse(r#"{"title":null,"subtitle":"","custom":true}"#)?
+    let custom = a2ui_grill_default(value,"/repo","repo")
+    assert custom.get("title")? is .Null && board_display(custom,"subtitle") == ""
+    assert board_display(custom,"mode_badge") == "A2UI 1.0 \u{b7} grill" && mcp_bool(custom,"custom")
+    let blank = a2ui_grill_default(std.json.Value.parse("{}")?,"/project","project")
+    assert board_display(blank,"title") == "Decision & Plan Grill Cockpit (project)"
+    assert board_display(blank,"subtitle") == "/project"
+    assert a2ui_grill_default(.Null,"/repo","repo") is .Null
+}
+
+test "grill diff findings retain priority order and limit comment previews to fifteen" {
+    let comments: Vec<str> = []
+    for i in 1..18 { comments.push("{\"path\":\"main.rs\",\"line\":$i,\"text\":\"note\"}") }
+    let fields = decision_fields(std.json.Value.parse(r#"{"sensitive_paths":["auth.rs"],"toy_shortcuts":[{"kind":"stub","critical":true,"path":"src.rs","line":4,"text":"example"},{}],"workaround_smells":[{}],"added_comment_count":17,"lines_added":19,"lines_deleted":2,"file_count":3,"measured_size":"M","toy_shortcut_count":2}"#)?)
+    fields.insert("added_comments",std.json.Value.parse("[${std.text.join(comments,",")}]")?)
+    let spec = a2ui_grill_diff("/project","project",rules_obj(fields))
+    let rows = rules_rows(spec,"findings")
+    assert rows.len() == 19 && board_display(rows[0],"category") == "sensitive-path"
+    assert board_display(rows[1],"location") == "src.rs:4" && board_display(rows[1],"severity") == "P0"
+    assert board_display(rows[2],"category") == "shortcut" && board_display(rows[2],"severity") == "P1"
+    assert board_display(rows[3],"category") == "smell" && board_display(rows[3],"location") == ":null"
+    assert board_display(rows[18],"location") == "main.rs:15" && board_display(rows[18],"severity") == "P2"
+    let metrics = rules_rows(spec,"metrics")
+    assert metrics.len() == 6 && board_display(metrics[2],"value") == "+19/-2"
+    assert board_display(metrics[0],"tone") == "neutral" && board_display(metrics[3],"tone") == "warn"
+    assert metrics[5].get("value")?.as_u64() == .Some(17)
+    let empty = a2ui_grill_diff("/project","project",.Null)
+    assert rules_rows(empty,"findings").is_empty()
+    assert board_display(rules_rows(empty,"metrics")[5],"tone") == "ok"
+}
+

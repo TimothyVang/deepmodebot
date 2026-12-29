@@ -1,0 +1,208 @@
+namespace dmb
+
+priv struct PrWorkflow {
+    repo:str, number:u64, command:str, question:Option<str> = .None, diff:Option<str> = .None,
+    model:Option<str> = .None, dry_run:bool = false, json:bool = false,
+}
+
+priv fn pr_parse_url(raw:str) -> Option<(str,u64)> {
+    let re = compile_rule(r"^https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)(?:[/?#].*)?$")
+    let hit = find_rule(re,raw.trim(),0) ?? { return .None }
+    let number = std.num.parse_u64(hit.groups[2]) ?? { return .None }
+    .Some((hit.groups[1].clone(),number))
+}
+
+priv fn pr_workflow_args(args:Vec<str>) -> PrWorkflow fails { UsageError } {
+    let positional:Vec<str> = []
+    let seen = Set.new<str>()
+    let diff:Option<str> = .None
+    let model:Option<str> = .None
+    let dry_run = false
+    let json = false
+    let i:u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !arg.starts_with("-") { positional.push(arg); continue }
+        if !seen.insert(arg.clone()) { fail UsageError { message:"duplicate pr-agent flag" } }
+        if (arg == "--diff" || arg == "--model") && i < args.len() {
+            if arg == "--diff" { diff = .Some(args[i].clone()) } else { model = .Some(args[i].clone()) }
+            i += 1
+        } else if arg == "--json" { json = true }
+        else if arg == "--dry-run" { dry_run = true }
+        else { fail UsageError { message:"unknown pr-agent flag or missing flag value" } }
+    }
+    if positional.is_empty() { fail UsageError { message:"pr-agent: missing <pr-url>" } }
+    let (repo,number) = pr_parse_url(positional[0]) ?? { fail UsageError { message:"pr-agent: invalid GitHub PR URL" } }
+    let command = positional.get(1) ?? "review"
+    let question:Option<str> = .None
+    if positional.len() > 2 { question = .Some(std.text.join(positional.slice(2,positional.len())," ")) }
+    if !ci_in(["review","describe","improve","ask"],command) ||
+        (command != "ask" && question.is_some()) || (command == "ask" && (question ?? "").trim().is_empty()) ||
+        (diff ?? "").starts_with("-") || (model ?? "").starts_with("-") || model == .Some("") {
+        fail UsageError { message:"expected review, describe, improve, or ask QUESTION and valid flag values" }
+    }
+    PrWorkflow { repo,number,command,question,diff,model,dry_run,json }
+}
+
+priv fn pr_workflow_improvements(plan:DiffPlan) -> str {
+    let out = "${plan.loc_summary.badge}\n\n"
+    let sensitive = false
+    let tests = false
+    for file in plan.reviewable {
+        if file.rule_group == "auth_security" { sensitive = true }
+        if file.rule_group == "tests" { tests = true }
+    }
+    if sensitive {
+        out.push("- **Security boundary touched:** verify auth/permission checks and negative tests for every modified security file.\n")
+    }
+    if !tests && plan.loc_summary.meaningful_lines > 0 {
+        out.push("- **Missing tests:** meaningful code changed without accompanying test file edits.\n")
+    }
+    for file in plan.reviewable {
+        if file.added+file.deleted > 300 {
+            out.push("- **Large diff in `${file.path}`** (+${file.added} -${file.deleted}): consider splitting cohesive helpers to simplify review.\n")
+        }
+    }
+    if !sensitive && (tests || plan.loc_summary.meaningful_lines == 0) {
+        out.push("- Diff is well-scoped across thematic batches; no structural improvement warnings.\n")
+    }
+    out
+}
+
+priv fn pr_workflow_markdown(opts:PrWorkflow,title:str,plan:DiffPlan) -> str {
+    let heading = match opts.command {
+        "describe" => "Description"
+        "improve" => "Improvement Suggestions"
+        "ask" => "Q&A"
+        _ => "Reviewer Guide"
+    }
+    let out = "## PR $heading — `${opts.repo}#${opts.number}`\n\n"
+    let badge = plan.loc_summary.badge
+    match opts.command {
+        "describe" => {
+            if !title.is_empty() { out.push("**Title:** $title\n\n") }
+            out.push("**Scope:** $badge\n\n### Thematic Breakdown\n\n")
+            for b in plan.batches {
+                out.push("- **${b.guide_title}** (${b.files.len()} file(s), ${b.changed_lines} lines): ${std.text.join(b.files,", ")}\n")
+            }
+            if !plan.excluded.is_empty() {
+                out.push("\n### Excluded Files\n\n")
+                for ex in plan.excluded { out.push("- `${ex.path}` (${ex.reason})\n") }
+            }
+        }
+        "improve" => out.push(pr_workflow_improvements(plan))
+        "ask" => {
+            if opts.question is .Some(q) { out.push("**Question:** $q\n\n") }
+            out.push("Analyzed ${plan.total_changed} changed file(s) (${plan.reviewable_count} reviewable, ${plan.excluded_count} excluded). $badge\n")
+        }
+        _ => {
+            if !title.is_empty() { out.push("**PR:** $title\n\n") }
+            out.push("- **Diff summary:** ${plan.reviewable_count} reviewable, ${plan.excluded_count} excluded — $badge\n\n### Recommended focus areas\n\n")
+            for b in plan.batches {
+                out.push("- **${b.guide_title}** (guide ${b.guide_step}, ${b.changed_lines} lines): ${std.text.join(b.files,", ")}\n")
+            }
+        }
+    }
+    out
+}
+
+priv fn pr_workflow_gh(exe:str,opts:PrWorkflow,action:str,body:str="") -> str
+    needs { std.sys.Env,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let argv:Vec<str> = ["pr",action.clone(),"${opts.number}","-R",opts.repo.clone()]
+    if action == "view" { argv.push("--json"); argv.push("title,headRefOid,baseRefName") }
+    if action == "comment" { argv.push("--body-file"); argv.push("-") }
+    let cmd = omp_command(exe,argv)?
+    let env:Vec<str> = []
+    let clean = pr_scrubbed_env(true)
+    for key in clean.keys() { env.push("$key=${clean.get(key) ?? ""}") }
+    cmd.env = .Some(env)
+    let settings = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,settings) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    let output = std.bytes.Bytes.new()
+    let errors = std.bytes.Bytes.new()
+    route_pump(mut child,body,std.sys.Clock.now()+120000000000,mut output,mut errors) catch {
+        std.sys.IoError { kind,.. } => {
+            std.sys.IoChild.abort(move child)
+            fail UsageError { message:gate_map_error(kind) }
+        }
+    }
+    let status = std.sys.IoChild.close_exit(move child) ?? { fail UsageError { message:"cannot wait for gh" } }
+    if status != (.Code { code:0 }) && action != "view" {
+        fail UsageError { message:std.text.from_utf8_lossy(errors.view_of()).trim().clone() }
+    }
+    std.text.from_utf8_lossy(output.view_of())
+}
+
+priv fn pr_workflow_output(opts:PrWorkflow,plan:DiffPlan,markdown:str) -> str {
+    let result = cockpit_object([("repo",cockpit_str(opts.repo)),("pr",cockpit_num(opts.number)),
+        ("command",cockpit_str(opts.command)),("model",std.json.Value.parse(std.json.encode(opts.model)) ?? .Null),
+        ("dry_run",.Bool { value:opts.dry_run }),("plan",std.json.Value.parse(std.json.encode(plan)) ?? .Null),
+        ("markdown",cockpit_str(markdown))])
+    pretty_json(ordered_json(result))
+}
+
+priv fn pr_workflow(args:Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = pr_workflow_args(args) catch {
+        UsageError { message } => {
+            std.sys.Stdio.write_out("{\"error\":${std.json.encode(message)},\"ok\":false}\n")?
+            return 2
+        }
+    }
+    let title = "PR #${opts.number}"
+    let exe = ""
+    let text = if opts.diff is .Some(path) {
+        std.sys.Fs.read_text(path) ?? { std.sys.Stdio.eprintln("pr-agent: cannot read diff $path"); return 1 }
+    } else {
+        exe = doctor_tool("gh") ?? {
+            std.sys.Stdio.eprintln("pr-agent: `gh` is not on PATH (or pass --diff FILE for offline analysis)")
+            return 1
+        }
+        let meta = pr_workflow_gh(exe,opts,"view") ?? ""
+        title = board_display(std.json.Value.parse(meta) ?? .Null,"title",title)
+        pr_workflow_gh(exe,opts,"diff") catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("pr-agent: gh pr diff failed: $message"); return 1 }
+        }
+    }
+    let plan = diff_plan(opts.repo,diff_patch(text),DiffOptions {})
+    let markdown = pr_workflow_markdown(opts,title,plan)
+    if opts.json { std.sys.Stdio.write_out("${pr_workflow_output(opts,plan,markdown)}\n")?; return 0 }
+    if opts.dry_run || opts.diff.is_some() { std.sys.Stdio.write_out(markdown)?; return 0 }
+    let _ = pr_workflow_gh(exe,opts,"comment",markdown) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("pr-agent: gh pr comment failed: $message"); return 1 }
+    }
+    std.sys.Stdio.write_out("pr-agent: posted ${opts.command} comment to ${opts.repo}#${opts.number}\n")?
+    0
+}
+
+test "PR workflow validates GitHub pull URLs and enforces command argument boundaries" {
+    let url = "https://github.com/org-a/re.po/pull/12/files?tab=1"
+    let opts = pr_workflow_args([url.clone(),"ask","what","changed?","--json"])?
+    assert opts.repo == "org-a/re.po" && opts.number == 12 && opts.question == .Some("what changed?") && opts.json
+    assert (try pr_workflow_args([url.clone(),"ask"," "])) is .Err(_)
+    assert (try pr_workflow_args([url.clone(),"review","extra"])) is .Err(_)
+    assert (try pr_workflow_args([url.clone(),"--dry-run","--dry-run"])) is .Err(_)
+    assert (try pr_workflow_args([url.clone(),"--model","--json"])) is .Err(_)
+    assert pr_parse_url("https://github.com/org/repo/issues/1").is_none()
+    assert pr_parse_url("https://github.com/org/repo/pull/1x").is_none()
+}
+
+test "PR workflow formats review, description, improvement and question outputs from an offline plan" {
+    let opts = pr_workflow_args(["https://github.com/org/repo/pull/42","--diff","sample.patch"])?
+    let patch = "diff --git a/src/main.rs b/src/main.rs\n@@ -1 +1 @@\n-old\n+new\ndiff --git a/yarn.lock b/yarn.lock\n@@ -1 +1 @@\n-a\n+b\n"
+    let plan = diff_plan(opts.repo,diff_patch(patch),DiffOptions {})
+    let review = pr_workflow_markdown(opts,"PR #42",plan)
+    assert review.starts_with("## PR Reviewer Guide — `org/repo#42`\n") && review.contains("src/main.rs")
+    let data = std.json.Value.parse(pr_workflow_output(opts,plan,review))?
+    assert data.get("model")? is .Null && board_display(data,"markdown") == review
+    opts.command = "describe"
+    assert pr_workflow_markdown(opts,"PR #42",plan).contains("`yarn.lock` (lockfile)")
+    opts.command = "improve"
+    assert pr_workflow_markdown(opts,"",plan).contains("Missing tests")
+    opts.command = "ask"
+    opts.question = .Some("Scope?")
+    assert pr_workflow_markdown(opts,"",plan).contains("Analyzed 2 changed file(s) (1 reviewable, 1 excluded).")
+}

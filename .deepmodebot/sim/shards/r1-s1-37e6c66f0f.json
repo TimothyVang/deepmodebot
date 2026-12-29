@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Only quota plan currently routes to the Blood implementation",
+    "domain": "cli",
+    "files": [
+      "native/blood/quota_dispatch.blood",
+      "native/blood/trace_audit.blood"
+    ],
+    "fixed": [
+      "quota-cli"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "quota-cli"
+    ],
+    "proposal_sha256": "37e6c66f0f8bd2bb82e5e85f9ade9603d97edfa75d16e1bc116ffc72d352b0f0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Complete quota command coverage for transcript analysis, provider ledgers and checkpoints in Blood"
+  },
+  "name": "Only quota plan currently routes to the Blood implementation",
+  "opened_round": 1,
+  "problem_id": "P-4e85be0f",
+  "proposal_id": "r1-s1-37e6c66f0f",
+  "schema_version": 1
+}

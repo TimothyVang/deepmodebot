@@ -1,0 +1,303 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct LoopDelivery {
+    repo: str,
+    head: str,
+    base: str,
+    workflow: str,
+}
+
+priv fn loop_delivery_target(fields: Map<str,str>) -> Option<LoopDelivery> fails { DbError } {
+    loop_delivery_fields(fields,"") catch {
+        DbError { message } => { fail DbError { message:(message.strip_prefix(": ") ?? message).clone() } }
+    }
+    let repo = fields.get("delivery_repo") ?? { return .None }
+    .Some(LoopDelivery { repo,head:fields.get("delivery_head") ?? "",base:fields.get("delivery_base") ?? "",
+        workflow:fields.get("delivery_workflow") ?? "" })
+}
+
+priv fn loop_delivery_status(fields: Map<str,str>) -> std.json.Value {
+    let .Some(target) = loop_delivery_target(fields) ?? .None else { return .Null }
+    std.json.Value.parse(std.json.encode(target)) ?? .Null
+}
+
+priv fn loop_delivery_guidance(fields: Map<str,str>) -> str {
+    let .Some(t) = loop_delivery_target(fields) ?? .None else { return "" }
+    "Delivery: push branch ${t.head} to ${t.repo}, open a pull request into ${t.base}, address review and CI, merge through the normal process, and wait for ${t.workflow} to pass on the merge commit."
+}
+
+priv fn loop_delivery_remote(remote: str, repo: str) -> bool {
+    let path = remote.strip_prefix("git@github.com:") ?? {
+        let sep = remote.find("://") ?? { return false }
+        let scheme = std.text.ascii_lower_str(remote[0..sep].clone())
+        if !ci_in(["https","ssh"],scheme) || remote.contains("?") || remote.contains("#") || remote.contains("\\") { return false }
+        let tail = remote[sep+3..remote.len()]
+        let slash = tail.find("/") ?? { return false }
+        let authority = tail[0..slash].clone().split("@")
+        let host = std.text.ascii_lower_str(authority[authority.len()-1])
+        if host != "github.com" && !(scheme == "https" && host == "github.com:443") { return false }
+        let start = slash
+        while start < tail.len() && tail.byte(start) == 47 { start += 1 }
+        tail[start..tail.len()].clone()
+    }
+    std.text.ascii_lower_str(path.strip_suffix(".git") ?? path) == std.text.ascii_lower_str(repo)
+}
+
+priv fn loop_delivery_sha(raw: str) -> bool {
+    if raw.len() != 40 { return false }
+    for i in 0..40 { if std.enc.hex_nibble(raw.byte(i)).is_none() { return false } }
+    true
+}
+
+priv fn loop_delivery_matches(t: LoopDelivery, pull: std.json.Value, local: str) -> bool {
+    let head = pull.get("head") ?? .Null
+    let base = pull.get("base") ?? .Null
+    if board_display(head,"ref") != t.head || board_display(base,"ref") != t.base || board_display(head,"sha") != local { return false }
+    for side in [head,base] {
+        let repo = board_display(side.get("repo") ?? .Null,"full_name")
+        if std.text.ascii_lower_str(repo) != std.text.ascii_lower_str(t.repo) { return false }
+    }
+    true
+}
+
+priv fn loop_delivery_pull(t: LoopDelivery, response: std.json.Value, local: str) -> u64 fails { DbError } {
+    let .List { items } = response else { fail DbError { message:"delivery: invalid pull request list" } }
+    if items.len() >= 100 { fail DbError { message:"delivery: pull request list is incomplete or ambiguous" } }
+    let found = false
+    let number: u64 = 0
+    for i in 0..items.len() {
+        if !loop_delivery_matches(t,items[i],local) { continue }
+        if found { fail DbError { message:"delivery: multiple matching pull requests require resolution" } }
+        found = true
+        number = (items[i].get("number") ?? .Null).as_u64() ?? 0
+    }
+    if !found { fail DbError { message:"delivery: push the exact head and open a same-repository pull request" } }
+    if number == 0 { fail DbError { message:"delivery: invalid pull request number" } }
+    number
+}
+
+priv fn loop_delivery_merge(t: LoopDelivery, detail: std.json.Value, number: u64, local: str) -> str fails { DbError } {
+    if (detail.get("number") ?? .Null).as_u64() != .Some(number) || !loop_delivery_matches(t,detail,local) {
+        fail DbError { message:"delivery: pull request head or repository changed; refresh delivery" }
+    }
+    if (detail.get("merged") ?? .Null).as_bool() != .Some(true) || board_display(detail,"state") != "closed" ||
+        board_display(detail,"merged_at").is_empty() {
+        fail DbError { message:"delivery: pull request is not merged; address review and CI and merge normally" }
+    }
+    let sha = board_display(detail,"merge_commit_sha")
+    if !loop_delivery_sha(sha) { fail DbError { message:"delivery: merged pull request has no valid merge commit" } }
+    sha
+}
+
+priv fn loop_delivery_runs(t: LoopDelivery, response: std.json.Value, sha: str) -> u64 fails { DbError } {
+    let .List { items } = response.get("workflow_runs") ?? .Null else { fail DbError { message:"delivery: invalid workflow response" } }
+    if items.len() >= 100 { fail DbError { message:"delivery: workflow run list is incomplete or ambiguous" } }
+    let seen = Set.new<u64>()
+    let latest: u64 = 0
+    let status = ""
+    let conclusion = ""
+    for i in 0..items.len() {
+        let run = items[i]
+        if board_display(run,"event") != "push" || board_display(run,"head_branch") != t.base ||
+            board_display(run,"head_sha") != sha || board_display(run,"path") != ".github/workflows/${t.workflow}" { continue }
+        let id = (run.get("id") ?? .Null).as_u64() ?? 0
+        if id == 0 { fail DbError { message:"delivery: invalid workflow run identity" } }
+        if !seen.insert(id) { fail DbError { message:"delivery: duplicate workflow run identity" } }
+        if id > latest {
+            latest = id
+            status = board_display(run,"status")
+            conclusion = board_display(run,"conclusion")
+        }
+    }
+    if latest == 0 { fail DbError { message:"delivery: wait for the post-merge push workflow" } }
+    if status != "completed" { fail DbError { message:"delivery: post-merge workflow run $latest is pending" } }
+    if conclusion != "success" { fail DbError { message:"delivery: post-merge workflow run $latest did not succeed" } }
+    latest
+}
+
+// Capture stdout alone. Diagnostics from Git and gh must never become evidence.
+priv fn loop_delivery_read(mut child: std.sys.IoChild) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now()+30000000000
+    let data = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail std.sys.IoError { kind:.TimedOut,path:"" } }
+        if std.sys.IoChild.read_stdout_within(mut child,mut data,deadline-now)? == 0 { break }
+    }
+    let after = std.sys.Clock.now()
+    if after >= deadline || std.sys.IoChild.wait_within(mut child,deadline-after)?.is_none() {
+        fail std.sys.IoError { kind:.TimedOut,path:"" }
+    }
+    std.text.from_utf8_lossy(data.view_of())
+}
+
+priv fn loop_delivery_command(root: str, program: str, args: Vec<str>) -> str
+needs { std.sys.Process,std.sys.Clock } fails { DbError } {
+    let cmd = std.sys.command(program)
+    cmd.cwd = root.clone()
+    cmd.args = args.clone()
+    let opts = std.sys.SpawnOptions { stdin:.Null,stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,opts) ?? { fail DbError { message:"delivery: command unavailable" } }
+    let reason = "delivery: command failed or timed out"
+    let output = loop_delivery_read(mut child) catch {
+        std.sys.IoError { .. } => { std.sys.IoChild.abort(move child); fail DbError { message:reason } }
+    }
+    let status = std.sys.IoChild.close_exit(move child) ?? { fail DbError { message:reason } }
+    if status != (.Code { code:0 }) { fail DbError { message:reason } }
+    output
+}
+
+priv fn loop_delivery_api(root: str, endpoint: str, filter: Vec<str>) -> std.json.Value
+needs { std.sys.Process,std.sys.Clock } fails { DbError } {
+    let args: Vec<str> = ["api","--hostname","github.com","--method","GET",endpoint.clone()]
+    for field in filter { args.push("-f"); args.push(field.clone()) }
+    let raw = loop_delivery_command(root,"gh",args)?
+    std.json.Value.parse(raw) ?? { fail DbError { message:"delivery: invalid GitHub response" } }
+}
+
+priv fn loop_delivery_checkout(t: LoopDelivery, root: str) -> str needs { std.sys.Process,std.sys.Clock } fails { DbError } {
+    for push in [false,true] {
+        let args: Vec<str> = ["remote","get-url"]
+        if push { args.push("--push") }
+        args.push("--all")
+        args.push("origin")
+        let remotes = loop_delivery_command(root,"git",args) ?? { fail DbError { message:"delivery: cannot resolve origin" } }
+        let mismatch = "delivery: origin does not match the delivery repository"
+        if remotes.is_empty() { fail DbError { message:mismatch } }
+        for remote in remotes.lines() {
+            if !loop_delivery_remote(remote.trim(),t.repo) { fail DbError { message:mismatch } }
+        }
+    }
+    let branch = "refs/heads/${t.head}^{commit}"
+    let raw = loop_delivery_command(root,"git",["rev-parse","--verify",branch]) ?? {
+        fail DbError { message:"delivery: local head branch is missing" }
+    }
+    let local = raw.trim().clone()
+    if !loop_delivery_sha(local) { fail DbError { message:"delivery: invalid local head commit" } }
+    let head = loop_delivery_command(root,"git",["rev-parse","--verify","HEAD^{commit}"]) ?? {
+        fail DbError { message:"delivery: cannot resolve checkout HEAD" }
+    }
+    if head.trim() != local { fail DbError { message:"delivery: checkout HEAD does not match the delivery head" } }
+    let status = loop_delivery_command(root,"git",["status","--porcelain","--untracked-files=normal"]) ?? {
+        fail DbError { message:"delivery: cannot inspect working tree" }
+    }
+    if !status.is_empty() { fail DbError { message:"delivery: working tree is not clean" } }
+    local
+}
+
+priv fn loop_delivery_check(t: LoopDelivery, root: str) -> str needs { std.sys.Process,std.sys.Clock } fails { DbError } {
+    let local = loop_delivery_checkout(t,root)?
+    let owner = t.repo.split("/")[0]
+    let endpoint = "repos/${t.repo}"
+    let pulls = loop_delivery_api(root,"$endpoint/pulls",["state=all","head=$owner:${t.head}","base=${t.base}","per_page=100"])?
+    let number = loop_delivery_pull(t,pulls,local)?
+    let detail = loop_delivery_api(root,"$endpoint/pulls/$number",[])?
+    let sha = loop_delivery_merge(t,detail,number,local)?
+    let workflow = "$endpoint/actions/workflows/${t.workflow}"
+    let definition = loop_delivery_api(root,workflow,[])?
+    if board_display(definition,"path") != ".github/workflows/${t.workflow}" {
+        fail DbError { message:"delivery: configured workflow path does not match" }
+    }
+    let runs = loop_delivery_api(root,"$workflow/runs",["event=push","branch=${t.base}","head_sha=$sha","per_page=100"])?
+    let id = loop_delivery_runs(t,runs,sha)?
+    "delivery: merged pull request #$number; post-merge workflow run $id succeeded at $sha"
+}
+
+priv fn loop_verify_delivery(gate: LoopGate, root: str, fields: Map<str,str>) -> LoopGate needs { std.sys.Process,std.sys.Clock } {
+    let target = loop_delivery_target(fields) catch {
+        DbError { message } => {
+            return LoopGate { exit_code:.Some(4),stage:"invalid_feedback",output:message,manifest_summary:gate.manifest_summary.clone() }
+        }
+    }
+    let .Some(t) = target else { return gate.clone() }
+    let result = gate.clone()
+    let proof = loop_delivery_check(t,root) catch {
+        DbError { message } => {
+            result.exit_code = .Some(1)
+            result.stage = "delivery"
+            result.output.push("\n[PR delivery incomplete] $message\n")
+            return result
+        }
+    }
+    result.output.push("\n$proof\n")
+    result
+}
+
+priv fn loop_stop_reason(stage: str) -> Option<(str,u8)> {
+    match stage {
+        "invalid_feedback" | "tampered_holdout" => .Some((stage.clone(),4)),
+        "sme_gate" => .Some(("sme_gate_required",6)),
+        _ => .None,
+    }
+}
+
+priv fn loop_first_stop_reason(gate: LoopGate, iteration: u64) -> Option<(str,u8)> {
+    let reason = loop_stop_reason(gate.stage)
+    if reason.is_none() && gate.exit_code.is_none() && iteration == 0 { return .Some(("check_timeout",5)) }
+    reason
+}
+
+test "loop delivery validates repository names and contract fields" {
+    for remote in ["git@github.com:Acme/tool.git","https://github.com/acme/tool","ssh://git@github.com/acme/tool.git"] {
+        assert loop_delivery_remote(remote,"acme/tool")
+    }
+    for remote in ["https://github.com.invalid/acme/tool","git@github.com:other/tool.git","https://github.com/acme/tool?x"] {
+        assert !loop_delivery_remote(remote,"acme/tool")
+    }
+    let fields = Map.new<str,str>()
+    assert loop_delivery_status(fields) is .Null
+    fields.insert("delivery_repo","acme/tool")
+    assert (try loop_delivery_target(fields)) is .Err(_)
+    fields.insert("delivery_head","topic")
+    fields.insert("delivery_base","main")
+    fields.insert("delivery_workflow","ci.yml")
+    assert board_display(loop_delivery_status(fields),"head") == "topic"
+    assert loop_delivery_guidance(fields).contains("wait for ci.yml")
+}
+
+test "loop delivery matches exactly one pull and rechecks the authoritative merge" {
+    let target = LoopDelivery { repo:"acme/tool",head:"topic",base:"main",workflow:"ci.yml" }
+    let local = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let raw = r#"{"number":42,"head":{"ref":"topic","repo":{"full_name":"ACME/tool"},"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base":{"ref":"main","repo":{"full_name":"acme/tool"}},"merged":true,"merged_at":"2026-01-01","state":"closed","merge_commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#
+    let pulls = std.json.Value.parse("[$raw]")?
+    assert loop_delivery_pull(target,pulls,local)? == 42
+    assert (try loop_delivery_pull(target,pulls,"wrong")) is .Err(_)
+    let duplicate = std.json.Value.parse("[$raw,$raw]")?
+    assert (try loop_delivery_pull(target,duplicate,local)) is .Err(_)
+    let fork = std.json.Value.parse("[$raw]".replace("ACME/tool","fork/tool"))?
+    assert (try loop_delivery_pull(target,fork,local)) is .Err(_)
+    let detail = std.json.Value.parse(raw)?
+    assert loop_delivery_merge(target,detail,42,local)? == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    for (before,after) in [("closed","open"),("true","false"),("42","43"),("merge_commit_sha","missing")] {
+        let stale = std.json.Value.parse(raw.replace(before,after))?
+        assert (try loop_delivery_merge(target,stale,42,local)) is .Err(_)
+    }
+}
+
+test "loop delivery requires latest successful exact push and rejects duplicate run ids" {
+    let target = LoopDelivery { repo:"acme/tool",head:"topic",base:"main",workflow:"ci.yml" }
+    let run = r#"{"id":10,"event":"push","head_branch":"main","head_sha":"merged","path":".github/workflows/ci.yml","status":"completed","conclusion":"success"}"#
+    let good = std.json.Value.parse("{\"workflow_runs\":[$run]}")?
+    assert loop_delivery_runs(target,good,"merged")? == 10
+    assert (try loop_delivery_runs(target,good,"other")) is .Err(_)
+    for (before,after) in [("push","pull_request"),("main","other"),("ci.yml","other.yml")] {
+        let changed = run.replace(before,after)
+        let data = std.json.Value.parse("{\"workflow_runs\":[$changed]}")?
+        assert (try loop_delivery_runs(target,data,"merged")) is .Err(_)
+    }
+    for newer in [run.clone(),run.replace("10","11").replace("completed","pending"),run.replace("10","11").replace("success","failure")] {
+        let data = std.json.Value.parse("{\"workflow_runs\":[$newer,$run]}")?
+        assert (try loop_delivery_runs(target,data,"merged")) is .Err(_)
+    }
+}
+
+test "loop first timeout stops only before iteration one and preserves explicit gate reasons" {
+    let gate = LoopGate { exit_code:.None,stage:"check",output:"" }
+    assert loop_first_stop_reason(gate,0) == .Some(("check_timeout",5))
+    assert loop_first_stop_reason(gate,1).is_none()
+    gate.stage = "sme_gate"
+    assert loop_first_stop_reason(gate,0) == .Some(("sme_gate_required",6))
+    assert loop_stop_reason("tampered_holdout") == .Some(("tampered_holdout",4))
+    assert loop_stop_reason("delivery").is_none()
+}

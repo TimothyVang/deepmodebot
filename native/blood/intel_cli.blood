@@ -1,0 +1,42 @@
+namespace dmb
+
+priv struct IntelArgs {
+    task: str, root: str, depth: u64, limit: u64, json: bool,
+}
+
+priv fn intel_args(options: WsOpts) -> IntelArgs fails { DbError } {
+    let positional = options.positionals
+    let depth = options.depth
+    let limit = options.max_bytes
+    let json = options.as_json
+    let task = positional.get(0) ?? { fail DbError { message: "intel requires <task> [path]" } }
+    if positional.len() > 2 { fail DbError { message: "intel accepts <task> [path]" } }
+    if task.trim().is_empty() { fail DbError { message: "intel requires a nonempty task" } }
+    if limit == 0 || limit > 65536 { fail DbError { message: "intel --max-bytes must be 1..65536" } }
+    if depth > 16 { fail DbError { message: "intel --depth must be 0..16" } }
+    IntelArgs { task, root: positional.get(1) ?? ".", depth, limit, json }
+}
+
+priv fn intel_cli(args: WsOpts) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = intel_args(args) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("workspace-map: $message"); return 1 }
+    }
+    let result = build_intel(opts.root, opts.task, opts.limit, opts.depth) catch {
+        std.sys.IoError { kind: .Invalid, .. } => { std.sys.Stdio.eprintln("workspace-map: intel requires a git repository"); return 1 }
+        std.sys.IoError { kind, path } => { fail std.sys.IoError { kind, path } }
+    }
+    if opts.json {
+        let raw = std.json.encode(result)
+        std.sys.Stdio.write_out("${std.json.format_pretty(raw) ?? raw}\n")?
+    } else {
+        std.sys.Stdio.write_out("Predicted risk: ${result.risk_score} / 100; reasoning effort: ${result.reasoning_effort}\n${result.context}Coverage: ${std.json.encode(result.coverage)}\n")?
+    }
+    0
+}
+
+test "workspace intel accepts options before command and rejects extra paths" {
+    let opts = ws_parse(["--json","--max-bytes=64","intel","task","."])?
+    assert opts.as_json && opts.max_bytes == 64 && opts.positionals.len() == 2
+    assert (try intel_args(WsOpts { positionals: ["task",".","extra"] })).is_err()
+}
+

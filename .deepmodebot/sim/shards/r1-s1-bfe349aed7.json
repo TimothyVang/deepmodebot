@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood was treated as undifferentiated text by the reward and structural test gates, and JS regex literals confused bracket pairing",
+    "domain": "cli",
+    "files": [
+      "native/blood/*.blood"
+    ],
+    "fixed": [
+      "scope"
+    ],
+    "missed": [],
+    "passed": 1278,
+    "policy": "Keep every enforcement threshold and detection rule and exercise real positive and negative fixtures",
+    "predicted": [
+      "scope"
+    ],
+    "proposal_sha256": "bfe349aed7fe89607e58c4ff20d68fd032385aae4cb148bde25c5266cd0f9848",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1278,
+    "what": "Parse native Blood test scopes, assertion literals and scanner inputs while retaining detection of real production gate overrides and test manipulation"
+  },
+  "name": "Blood was treated as undifferentiated text by the reward and structural test gates, and JS regex literals confused bracket pairing",
+  "opened_round": 1,
+  "problem_id": "P-880cb378",
+  "proposal_id": "r1-s1-bfe349aed7",
+  "schema_version": 1
+}

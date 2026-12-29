@@ -1,0 +1,185 @@
+namespace dmb
+
+priv fn loop_existing_success(manifest: Option<std.json.Value>, sprint: Option<i64>) -> str {
+    let deferred = visual_strings(manifest ?? .Null,"deferred_slices")
+    if deferred.is_empty() { return "check already passes; nothing to do" }
+    let label = if sprint is .Some(number) { "Some($number)" } else { "None" }
+    "sprint $label check already passes; nothing to do (total scope incomplete; deferred: ${std.text.join(deferred,", ")})"
+}
+
+priv fn loop_run_command(goal: str, sprint: Option<i64>, improve: bool) -> str {
+    let action = if improve { "improve" } else { "run" }
+    let command = "dmb loop $action $goal"
+    if sprint is .Some(number) { "$command --sprint $number" } else { command }
+}
+
+priv fn loop_guidance(state: str, action: str, command: str) -> std.json.Value {
+    cockpit_object([("state",cockpit_str(state)),("next_action",cockpit_str(action)),("resume_command",cockpit_str(command))])
+}
+
+priv fn loop_unstarted(goal: str, command: str, delivery: bool) -> std.json.Value {
+    let state = if delivery { "not_started_delivery_goal" } else { "not_started" }
+    loop_guidance(state,"Run `dmb loop check $goal` for preflight, then launch `$command`.",command)
+}
+
+priv fn loop_recorded_sprint(summary: std.json.Value) -> Option<i64> {
+    let value = summary.get("active_sprint") ?? .Null
+    if eval_integer(value) && value.as_i64().is_some() { return value.as_i64() }
+    let nested = (summary.get("scope") ?? .Null).get("active_sprint") ?? .Null
+    if eval_integer(nested) { nested.as_i64() } else { .None }
+}
+
+priv fn loop_summary_stage(summary: std.json.Value) -> str {
+    let stage = board_display(summary,"stage")
+    if stage == "delivery" {
+        match board_display(summary,"exit_reason") {
+            "quota_exhausted" | "harness_failure" | "harness_timeout" | "rate_limit_exhausted" => { return "harness" }
+            _ => {}
+        }
+    }
+    stage
+}
+
+priv fn loop_classify_status(code: i64, stage: str, deferred: bool, trail: str, cmd: str) -> std.json.Value {
+    if code == 4 {
+        return loop_guidance("integrity_violation","Protected file or goal frontmatter changed; restore protected paths and recheck `$cmd`.",cmd)
+    }
+    if code == 0 && deferred {
+        return loop_guidance("sprint_complete_deferred_remaining","Active sprint passed; review deferred slices and advance with `$cmd`.",cmd)
+    }
+    if code == 0 { return loop_guidance("complete","Goal predicate met; re-verify anytime with `$cmd`.",cmd) }
+    if stage == "delivery" {
+        return loop_guidance("delivery_pending","Local checks pass; push verified head, pass PR review + 3-seat panel + CI, merge, and recheck `$cmd`.",cmd)
+    }
+    if code == 6 {
+        return loop_guidance("paused_checkpoint","Checkpoint pause reached; inspect `$trail` and resume with `$cmd`.",cmd)
+    }
+    if code == 2 || code == 3 {
+        return loop_guidance("stalled_or_capped","Loop stopped on cap or stall; inspect `$trail`, record a pivot, then rerun `$cmd`.",cmd)
+    }
+    loop_guidance("incomplete","Inspect `$trail` and last check output, then rerun `$cmd`.",cmd)
+}
+
+priv fn loop_build_status_guidance(goal: str, trail: str, summary: Option<std.json.Value>, scope: std.json.Value,
+    improve: bool, delivery: bool, sprint: Option<i64>) -> std.json.Value {
+    let run = loop_run_command(goal,sprint,improve)
+    if mcp_bool(scope,"sme_gate_blocked") {
+        return loop_guidance("paused_sme_gate","Clear sme_gate via sme-review, then run `$run`.",run)
+    }
+    let sum = summary ?? { return loop_unstarted(goal,run,delivery) }
+    let recorded = loop_recorded_sprint(sum)
+    if sprint.is_some() && recorded.is_some() && sprint != recorded { return loop_unstarted(goal,run,delivery) }
+    let active = if sprint.is_some() { sprint } else { recorded }
+    let exit = sum.get("exit_code") ?? .Null
+    let code: i64 = if eval_integer(exit) { exit.as_i64() ?? -1 } else { -1 }
+    let stage = loop_summary_stage(sum)
+    let current = if scope.is_object() { scope.clone() } else { sum.get("scope") ?? .Null }
+    let deferred = !rules_rows(current,"deferred_slices").is_empty()
+    let command = if code == 0 && deferred {
+        let prev = active ?? 1
+        let next: i64 = if prev == 9223372036854775807 { -9223372036854775807-1 } else { prev+1 }
+        loop_run_command(goal,.Some(next),improve)
+    } else if code == 4 || code == 0 || stage == "delivery" {
+        "dmb loop check $goal --json"
+    } else { loop_run_command(goal,active,improve) }
+    loop_classify_status(code,stage,deferred,trail,command)
+}
+
+priv fn loop_status_text(payload: std.json.Value) -> str {
+    let guidance = payload.get("guidance") ?? .Null
+    let lines: Vec<str> = ["goal status: ${board_display(payload,"goal")}","  state: ${board_display(guidance,"state","unknown")}"]
+    let last = payload.get("latest_summary") ?? .Null
+    if last.is_object() {
+        let code = sim_json(last.get("exit_code") ?? cockpit_str("?"))
+        lines.push("  last run: exit_code=$code reason=${board_display(last,"exit_reason","?")} stage=${board_display(last,"stage","?")}")
+    } else { lines.push("  no runs recorded yet") }
+    let d = payload.get("delivery") ?? .Null
+    if d.is_object() {
+        lines.push("  delivery: ${board_display(d,"repo")}:${board_display(d,"head")} -> ${board_display(d,"base")} (${board_display(d,"workflow")})")
+    }
+    lines.push("  next: ${board_display(guidance,"next_action")}")
+    lines.push("  resume: ${board_display(payload,"resume_command")}")
+    lines.push("")
+    std.text.join(lines,"\n")
+}
+
+priv fn loop_latest_summary(log_dir: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(native_join(log_dir,"latest-summary.json")) ?? { return .None }
+    .Some(std.json.Value.parse(raw) ?? { return .None })
+}
+
+priv fn loop_status(ctx: LoopContext) -> str needs { std.sys.Fs } {
+    let summary = loop_latest_summary(ctx.log_dir)
+    let recorded = loop_recorded_sprint(summary ?? .Null)
+    let sprint = if ctx.active_sprint.is_some() { ctx.active_sprint } else { recorded }
+    let source = ctx.sprint_source.clone()
+    if source.is_none() && recorded.is_some() { source = .Some("latest_summary") }
+    let scope: std.json.Value = .Null
+    if ctx.manifest_data is .Some(data) {
+        scope = loop_build_scope_summary(ctx.manifest_rel,data,sprint,.None,source)
+    }
+    let checkpoint: std.json.Value = .Null
+    if loop_load_improve_checkpoint(ctx.log_dir) is .Some(state) { checkpoint = loop_checkpoint_summary(state) }
+    let delivery = loop_delivery_status(ctx.goal.fields)
+    let run: std.json.Value = .Null
+    let guidance = if loop_state_load(ctx.log_dir) is .Some(state) {
+        run = loop_state_json(state)
+        loop_state_guidance(state,"dmb loop status ${ctx.goal_rel}",goal_active(ctx.log_dir))
+    } else {
+        loop_build_status_guidance(ctx.goal_rel,ctx.trail_rel,summary,scope,checkpoint.is_object(),delivery.is_object(),ctx.active_sprint)
+    }
+    let resume = board_display(guidance,"resume_command")
+    let payload = cockpit_object([("goal",cockpit_str(ctx.goal.fields.get("goal") ?? "")),("goal_file",cockpit_str(ctx.goal_rel)),
+        ("latest_summary",summary ?? .Null),("run_state",run),("scope",scope),("delivery",delivery),
+        ("improve_checkpoint",checkpoint),("guidance",guidance),("resume_command",cockpit_str(resume)),("trail",cockpit_str(ctx.trail_rel))])
+    if ctx.opts.as_json { "${pretty_json(sim_json(payload))}\n" } else { loop_status_text(payload) }
+}
+
+test "loop status distinguishes blocked, unstarted, completed and stale sprint summaries" {
+    let summary = std.json.Value.parse(r#"{"scope":{"active_sprint":2,"deferred_slices":["polish"]},"exit_code":0}"#)?
+    let result = loop_build_status_guidance("goal.md","trail",.Some(summary.clone()),.Null,true,false,.None)
+    assert board_display(result,"state") == "sprint_complete_deferred_remaining"
+    assert board_display(result,"resume_command") == "dmb loop improve goal.md --sprint 3"
+    let stale = loop_build_status_guidance("goal.md","trail",.Some(summary.clone()),.Null,false,true,.Some(5))
+    assert board_display(stale,"state") == "not_started_delivery_goal"
+    assert board_display(stale,"resume_command") == "dmb loop run goal.md --sprint 5"
+    let blocked = std.json.Value.parse(r#"{"sme_gate_blocked":true}"#)?
+    let paused = loop_build_status_guidance("goal.md","trail",.None,blocked,false,true,.Some(1))
+    assert board_display(paused,"state") == "paused_sme_gate"
+    let current = std.json.Value.parse(r#"{"deferred_slices":[]}"#)?
+    let complete = loop_build_status_guidance("goal.md","trail",.Some(summary),current,false,false,.Some(2))
+    assert board_display(complete,"state") == "complete"
+    assert board_display(complete,"resume_command") == "dmb loop check goal.md --json"
+}
+
+test "loop guidance routes quota failures during delivery to the harness" {
+    let raw = r#"{"exit_code":2,"stage":"delivery","exit_reason":"quota_exhausted"}"#
+    let retry = loop_build_status_guidance("g","t",.Some(std.json.Value.parse(raw)?),.Null,false,false,.None)
+    assert board_display(retry,"state") == "stalled_or_capped"
+    assert board_display(retry,"resume_command") == "dmb loop run g"
+    let pending = std.json.Value.parse(raw.replace("quota_exhausted","delivery_blocked"))?
+    let result = loop_build_status_guidance("g","t",.Some(pending),.Null,false,false,.None)
+    assert board_display(result,"state") == "delivery_pending"
+    assert board_display(result,"resume_command") == "dmb loop check g --json"
+    assert board_display(loop_classify_status(4,"delivery",false,"t","c"),"state") == "integrity_violation"
+    assert board_display(loop_classify_status(6,"harness",false,"t","c"),"state") == "paused_checkpoint"
+}
+
+test "loop status prefers interrupted run state to an older successful summary" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/log")?
+        let goal = loop_parse_goal_text("---\ngoal: ship\ncheck: test\nprotect: src\nmax_iterations: 3\n---\n","g")?
+        let ctx = LoopContext { goal,goal_rel:"g",goal_label:"g",root:"/",protect:["src"],manifest_rel:"",
+            manifest_data:.None,active_sprint:.None,sprint_source:.None,log_dir:"/log",trail_rel:"log/trail.tsv",
+            opts:LoopCliOpts {},forbid_slop:true,forbid_reward_hacks:true,protect_configs:true }
+        let text = loop_status(ctx)
+        assert text.starts_with("goal status: ship\n  state: not_started\n  no runs recorded yet\n")
+        std.sys.write_text("/log/latest-summary.json",r#"{"exit_code":0,"exit_reason":"passed","stage":"checks"}"#)?
+        assert loop_status(ctx).contains("  state: complete\n  last run: exit_code=0 reason=passed stage=checks\n")
+        std.sys.write_text("/log/run-state.json",std.json.encode(GoalProgress { iteration:1,limit:3 }))?
+        ctx.opts.as_json = true
+        let payload = std.json.Value.parse(loop_status(ctx))?
+        assert board_display(payload,"resume_command") == "dmb loop resume"
+        assert board_display(payload.get("guidance")?,"state") == "interrupted"
+    }
+}

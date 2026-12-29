@@ -1,0 +1,137 @@
+namespace dmb
+
+priv fn chart_label_step_key(step:std.json.Value) -> str {
+    model_list([board_display(step,"from"),board_display(step,"to"),board_display(step,"action")]).encode()
+}
+
+priv fn chart_label_index(index:std.json.Value,id:str) -> u64 fails { UsageError } {
+    let value = (index.get(id) ?? .Null).as_i64() ?? -1
+    if value < 0 { fail UsageError { message:"The chart lost track of ${std.json.encode(id)}." } }
+    value.to_u64()
+}
+
+priv fn chart_seq_of(bug:std.json.Value,index:std.json.Value) -> Vec<u64> fails { UsageError } {
+    let seq:Vec<u64> = [chart_label_index(index,board_display(bug,"start"))?]
+    for p in rules_rows(bug,"path") {
+        seq.push(chart_label_index(index,board_display(p,"state"))?)
+    }
+    seq
+}
+
+priv fn chart_loop_of(bug:std.json.Value,index:std.json.Value) -> Vec<u64> fails { UsageError } {
+    let result:Vec<u64> = []
+    let .Some(at) = (bug.get("loop") ?? .Null).as_i64() else { return result }
+    let seq = chart_seq_of(bug,index)?
+    let seen = Set.new<u64>()
+    let first = if at < 0 { std.num.max<i64>(0,seq.len().to_i64()+at).to_u64() } else { at.to_u64() }
+    for i in first..seq.len() {
+        if !seen.contains(seq[i]) {
+            let _ = seen.insert(seq[i])
+            result.push(seq[i])
+        }
+    }
+    result
+}
+
+priv fn chart_unlabeled(step:std.json.Value,bug:std.json.Value,states:std.json.Value) -> str {
+    let before = (states.get(board_display(step,"from")) ?? .Null).get("vars") ?? .Null
+    let after = (states.get(board_display(step,"to")) ?? .Null).get("vars") ?? .Null
+    let changed:Vec<str> = []
+    if after is .Object { keys,values } {
+        for i in 0..keys.len() {
+            if chart_value_key(before.get(keys[i]) ?? .Null) != chart_value_key(values[i]) {
+                changed.push(keys[i].clone())
+            }
+        }
+    }
+    let what = if changed.is_empty() { "nothing" } else { std.text.join(changed,", ") }
+    let suffix = if (bug.get("loop") ?? .Null).as_i64().is_some() { " or leaves its loop" } else { "" }
+    let rule = board_display(bug.get("rule") ?? .Null,"name")
+    let action = board_display(step,"action")
+    "The view's step() returned null for the step $action that changes $what. It is on the path to the $rule bug$suffix, so label it."
+}
+
+priv struct ChartPathIndex {
+    positions:Map<str,u64> = Map.new<str,u64>(),
+    entries:Vec<std.json.Value> = [],
+    marked:Vec<u64> = [],
+}
+
+priv fn chart_path_index(steps:Vec<std.json.Value>,found:Vec<std.json.Value>) -> ChartPathIndex {
+    let result = ChartPathIndex {}
+    let on_path = Set.new<str>()
+    for bug in found {
+        for p in rules_rows(bug,"path") { let _ = on_path.insert(chart_label_step_key(p.get("step") ?? .Null)) }
+    }
+    for j in 0..steps.len() {
+        let key = chart_label_step_key(steps[j])
+        // A serialized path has no JS object identity. BFS selects the first identical edge.
+        if on_path.contains(key) && !result.positions.contains(key) {
+            result.positions.insert(key.clone(),j)
+            result.marked.push(1)
+            result.entries.push(tour_rows([steps[j].clone(),cockpit_num(j)]))
+        } else { result.marked.push(0) }
+    }
+    result
+}
+
+priv fn chart_label_check(graph:std.json.Value,walked:std.json.Value,labels:Vec<std.json.Value>,
+    found:Vec<std.json.Value>,positions:Map<str,u64>) fails { UsageError } {
+    let states = graph.get("states") ?? .Null
+    let steps = rules_rows(graph,"steps")
+    let sources = rules_rows(walked,"from")
+    let targets = rules_rows(walked,"to")
+    for bug in found {
+        for p in rules_rows(bug,"path") {
+            let step = p.get("step") ?? .Null
+            let j = positions.get(chart_label_step_key(step)) ?? {
+                fail UsageError { message:"The chart lost track of ${std.json.encode(step)}." }
+            }
+            if labels[j] is .Null { fail UsageError { message:chart_unlabeled(step,bug,states) } }
+        }
+        let members = chart_loop_of(bug,walked.get("index") ?? .Null)?
+        if members.is_empty() { continue }
+        let in_loop = Set.new<u64>()
+        for i in members { let _ = in_loop.insert(i) }
+        for j in 0..labels.len() {
+            if !(labels[j] is .Null) { continue }
+            let source = (sources[j].as_i64() ?? 0).to_u64()
+            let target = (targets[j].as_i64() ?? 0).to_u64()
+            if in_loop.contains(source) && !in_loop.contains(target) {
+                fail UsageError { message:chart_unlabeled(steps[j],bug,states) }
+            }
+        }
+    }
+}
+
+priv fn chart_stories(graph:std.json.Value,found:std.json.Value,walked:std.json.Value,labels:std.json.Value)
+    -> std.json.Value fails { UsageError } {
+    let shapes = rules_rows(labels,"shapes")
+    let drawn = rules_rows(labels,"drawnLabels")
+    let positions = Map.new<str,u64>()
+    for pair in rules_rows(labels,"pathStepIndex") {
+        if pair is .List { items } && items.len() == 2 {
+            positions.insert(chart_label_step_key(items[0]),(items[1].as_i64() ?? 0).to_u64())
+        }
+    }
+    let stories:Vec<std.json.Value> = []
+    let index = walked.get("index") ?? .Null
+    if found is .List { items } {
+        for i in 0..items.len() {
+            let bug = items[i]
+            let seq = chart_seq_of(bug,index)?
+            let path = rules_rows(bug,"path")
+            let story:Vec<std.json.Value> = [cockpit_object([("state",shapes[seq[0]].clone())])]
+            for k in 0..path.len() {
+                let step = path[k].get("step") ?? .Null
+                let j = positions.get(chart_label_step_key(step)) ?? {
+                    fail UsageError { message:"The chart lost track of ${std.json.encode(step)}." }
+                }
+                if drawn[j] is .Null { fail UsageError { message:chart_unlabeled(step,bug,graph.get("states") ?? .Null) } }
+                story.push(cockpit_object([("step",drawn[j].clone()),("state",shapes[seq[k+1]].clone())]))
+            }
+            stories.push(tour_rows(story))
+        }
+    }
+    tour_rows(stories)
+}

@@ -1,0 +1,169 @@
+namespace dmb
+
+priv fn ci_workflow(root: str, run: bool) -> CiWorkflow needs { std.sys.Fs } fails { UsageError } {
+    let path = native_join(root,".deepmodebot/ci.yml")
+    let text = std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => {
+            if run { fail UsageError { message:"cannot read workflow: stream did not contain valid UTF-8" } }
+            fail UsageError { message:"missing ${native_join(root,".deepmodebot")}/ci.yml" }
+        }
+        std.sys.IoError { kind, .. } => {
+            if run { fail UsageError { message:"cannot read workflow: ${gate_map_error(kind)}" } }
+            fail UsageError { message:"missing ${native_join(root,".deepmodebot")}/ci.yml" }
+        }
+    }
+    let wf = ci_parse(text)
+    ci_validate(wf)?
+    let _ = ci_waves(wf.jobs)?
+    wf
+}
+
+priv fn ci_subset(wf: CiWorkflow, requested: Set<str>) -> CiWorkflow fails { UsageError } {
+    if requested.len() == 0 { return wf.clone() }
+    let stack = slop_unique(requested)
+    let missing: Vec<str> = []
+    for id in stack { if !wf.jobs.contains(id) { missing.push(id.clone()) } }
+    if !missing.is_empty() { fail UsageError { message:"unknown --jobs entry: ${std.text.join(missing,", ")}" } }
+    let selected = Map.new<str,CiJob>()
+    while !stack.is_empty() {
+        let id = stack.pop() ?? { break }
+        if selected.contains(id) { continue }
+        let job = wf.jobs.get(id) ?? { fail UsageError { message:"unknown job $id" } }
+        for dep in job.needs { stack.push(dep.clone()) }
+        selected.insert(id,job)
+    }
+    CiWorkflow { name:wf.name.clone(), jobs:selected, allow_soft_fail:wf.allow_soft_fail }
+}
+
+priv fn ci_duration(seconds: f64, json: bool) -> str {
+    let factor: u64 = if json { 1000 } else { 100 }
+    let scaled = std.f64.round(seconds*factor.to_f64()).to_u64()
+    let tail = "${factor+scaled%factor}"
+    "${scaled/factor}.${tail[1..tail.len()]}"
+}
+
+priv fn ci_results(name: str, results: Vec<CiResult>, elapsed: f64, ok: bool, json: bool) needs { std.sys.Stdio } {
+    if json {
+        let rows: Vec<str> = []
+        for r in results {
+            rows.push("{\"id\":${std.json.encode(r.id)},\"status\":${std.json.encode(r.status)},\"seconds\":${ci_duration(r.seconds,true)},\"tail\":${std.json.encode(r.tail)}}")
+        }
+        rules_print("{\"ok\":$ok,\"engine\":\"rust-adaptive\",\"workflow\":${std.json.encode(name)},\"seconds\":${ci_duration(elapsed,true)},\"jobs\":[${std.text.join(rows,",")}]}")
+        return
+    }
+    let state = if ok { "OK" } else { "FAIL" }
+    rules_print("dmb-gate ci [$name]: $state (${ci_duration(elapsed,false)}s)")
+    for row in results {
+        rules_print("  - ${row.id}: ${row.status} (${ci_duration(row.seconds,false)}s)")
+        if !row.tail.is_empty() {
+            for line in row.tail.lines() { rules_print("      $line") }
+        }
+    }
+}
+
+priv fn ci_cached(root: str, all: CiWorkflow, wf: CiWorkflow, waves: Vec<Vec<str>>, opts: CiOptions, pool: Option<CiPool>) -> Vec<CiResult>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,CiMemory,CiVolumes,std.Unsafe } {
+    let path = native_join(root,".scratch/dmb-ci-cache.kv")
+    let shared = ci_shared_open(root,wf,waves)
+    let cache = ci_load_cache(path)
+    if shared is .Some(session) { ci_shared_load(session,mut cache) }
+    let hashes = ci_hashes(root,all,waves,shared)
+    let results = ci_dispatch(root,wf,hashes,cache,opts,pool)
+    let after = ci_hashes(root,all,waves,shared)
+    ci_cache_update(mut cache,results,after)
+    if (move shared) is .Some(session) { ci_shared_finish(move session,root,cache) }
+    ci_save_cache(path,cache)
+    results
+}
+
+priv fn ci_print_waves(waves: Vec<Vec<str>>, json: bool) needs { std.sys.Stdio } {
+    if json { rules_print("{\"ok\":true,\"waves\":${std.json.encode(waves)}}") }
+    else { for i in 0..waves.len() { rules_print("wave ${i+1}: ${std.text.join(waves[i],", ")}") } }
+}
+
+priv fn ci_worktree(root: str, opts: CiOptions, pool: Option<CiPool>) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,CiMemory,CiVolumes,std.Unsafe } fails { UsageError } {
+    let all = ci_workflow(root,false)?
+    let wf = ci_subset(all,opts.jobs) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate ci: $message"); return 2 }
+    }
+    let waves = ci_waves(wf.jobs)?
+    if opts.action == "validate" {
+        rules_print(if opts.json { "{\"ok\":true}" } else { "ok" })
+        return 0
+    }
+    if opts.action == "plan" {
+        ci_print_waves(waves,opts.json)
+        return 0
+    }
+    let before = ""
+    if opts.full {
+        if !opts.rerun && ci_current(root,wf) {
+            rules_print(if opts.json { "{\"ok\":true,\"reused\":true}" } else { "full CI already passed for this exact tree; reusing its receipt (--rerun to run again)" })
+            return 0
+        }
+        ci_invalidate(root)?
+        before = ci_fingerprint(root,wf)?
+    }
+    let start = std.sys.Clock.now()
+    let results = if opts.cached { ci_cached(root,all,wf,waves,opts,pool) }
+        else { ci_dispatch(root,wf,Map.new<str,str>(),Map.new<str,str>(),opts,pool) }
+    let passed = for result in results { if result.status == "failed" { break false } } else { true }
+    if passed && opts.full {
+        ci_record(root,wf,before) catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate ci: $message"); passed = false }
+        }
+    }
+    ci_results(wf.name,results,(std.sys.Clock.now()-start).to_f64()/1000000000.0,passed,opts.json)
+    if passed { 0 } else { 1 }
+}
+
+priv fn ci_run(opts: CiOptions) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.sys.Net,std.tasks.Tasks,CiMemory,CiVolumes,std.Unsafe } fails { UsageError } {
+    let root = real_path(opts.root) ?? opts.root.clone()
+    if opts.action != "run" { return ci_worktree(root,opts,.None)? }
+    let dirs: Vec<str> = []
+    dirs.push(root.clone())
+    if opts.build_worktree is .Some(path) {
+        let other = real_path(path) ?? path.clone()
+        if root == other { std.sys.Stdio.eprintln("dmb-gate ci: --build-worktree must name a different worktree"); return 2 }
+        dirs.push(other)
+    }
+    for dir in dirs {
+        if opts.full && opts.rerun { ci_invalidate(dir)? }
+        let _ = ci_workflow(dir,true)?
+    }
+    let pool = ci_pool_start(root,opts.build_worktree)?
+    defer { if pool is .Some(worker) { ci_pool_stop(worker) } }
+    let code: u8 = 0
+    for dir in dirs {
+        let result = ci_worktree(dir,opts,pool) catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate ci: $message"); 1 }
+        }
+        if result != 0 { code = result }
+    }
+    code
+}
+
+priv fn ci_cli(args: Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.sys.Net,std.tasks.Tasks,CiMemory,CiVolumes,std.Unsafe } {
+    let opts = ci_options(args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate ci: $message\n$CI_HELP"); return 2 }
+    }
+    let .Some(parsed) = opts else { std.sys.Stdio.write_out(CI_HELP) ?? (); return 0 }
+    ci_run(parsed) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate ci: $message"); 1 }
+    }
+}
+
+test "CI selection preserves prerequisites and excludes unrelated jobs" {
+    let wf = ci_parse("jobs:\n  a:\n  b:\n    needs: a\n  c:\n    needs: b\n  d:")
+    let ids = Set.new<str>()
+    let _ = ids.insert("c")
+    let selected = ci_subset(wf,ids)?
+    assert selected.jobs.len() == 3 && selected.jobs.contains("a") && !selected.jobs.contains("d")
+    let _ = ids.insert("absent")
+    assert (try ci_subset(wf,ids)) is .Err(_)
+    assert ci_duration(1.007,true) == "1.007"
+    assert ci_duration(1.999,false) == "2.00"
+}

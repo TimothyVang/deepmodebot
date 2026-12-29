@@ -1,0 +1,163 @@
+namespace dmb
+
+priv fn board_locked_proof(command: str, checks: Vec<BoardCheck>) -> str {
+    if checks.is_empty() { return command.clone() }
+    let definitions: Vec<str> = []
+    for check in checks {
+        definitions.push("[${std.json.encode(check.id)},${std.json.encode(check.label)},${std.json.encode(check.proof_kind)},${std.json.encode(check.proof_cmd)}]")
+    }
+    "$command\nSUBCHECKS:[${std.text.join(definitions,",")}]"
+}
+
+priv fn board_receipt_digest(slug: str, row: BoardSpec, receipt: str) -> str {
+    let payload = "dmb-spec-v1|$slug|${row.id}|${row.proof_kind}|${row.proof_cmd}|$receipt|${row.verified_tree_sha}"
+    std.enc.hex_32(std.crypto.sha256(payload))
+}
+
+priv fn board_receipt_evidence(raw: std.json.Value, receipt: str) -> bool {
+    let checks = std.json.decode<Vec<BoardCheck>>(raw.encode()) ?? { return false }
+    if checks.is_empty() { return true }
+    let doc = std.json.Value.parse(receipt) ?? { return false }
+    let .List { items } = doc.get("subchecks") ?? .Null else { return false }
+    if checks.len() != items.len() { return false }
+    for i in 0..checks.len() {
+        let check = checks[i]
+        if !check.passed { return false }
+        let id = (items[i].get("id") ?? .Null).as_str() ?? { return false }
+        let kind = (items[i].get("kind") ?? .Null).as_str() ?? { return false }
+        let cmd = (items[i].get("cmd") ?? .Null).as_str() ?? { return false }
+        let digest = (items[i].get("output_sha256") ?? .Null).as_str() ?? { return false }
+        if id != check.id || kind != check.proof_kind || cmd != check.proof_cmd || digest.len() != 64 { return false }
+    }
+    true
+}
+
+priv fn board_receipt_matches(slug: str, row: BoardSpec, receipt: str, hash: str) -> bool {
+    row.score == 100 && row.status == "verified" && !receipt.is_empty() &&
+        hash == board_receipt_digest(slug,row,receipt) && board_receipt_evidence(row.subchecks,receipt)
+}
+
+priv fn board_real(path: str) -> str needs { std.sys.Fs } fails { DbError } {
+    real_path(path) catch {
+        std.sys.IoError { kind, .. } => { fail DbError { message: gate_map_error(kind) } }
+    }
+}
+
+priv fn board_check_link(path: str, label: str) needs { std.sys.Fs } fails { DbError } {
+    let meta = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => { return }
+        std.sys.IoError { kind, .. } => { fail DbError { message: gate_map_error(kind) } }
+    }
+    if meta.kind == .Symlink { fail DbError { message: "refusing symlink $label: $path" } }
+}
+
+priv fn board_contained(root: str, raw: str) -> str needs { std.sys.Fs } fails { DbError } {
+    let candidate = if std.path.OsPath.from_str(raw).is_absolute() || raw.starts_with("/") { raw.clone() } else { native_join(root,raw) }
+    board_check_link(candidate,"target")?
+    let path = board_real(candidate)?
+    let base = board_real(root)?
+    let prefix = if base.ends_with("/") || (std.os.target() == .Windows && base.ends_with("\\")) { base.len() } else { base.len()+1 }
+    if path == base { return path }
+    if !path.starts_with(base) || path.len() < prefix ||
+        (path.byte(prefix-1) != 47 && !(std.os.target() == .Windows && path.byte(prefix-1) == 92)) {
+        fail DbError { message: "path ${std.json.encode(raw)} escapes project root $root" }
+    }
+    let tail = path[prefix..path.len()].clone()
+    let relative = if std.os.target() == .Windows { tail.replace("\\","/") } else { tail }
+    let probe = base.clone()
+    for part in relative.split("/") {
+        probe = native_join(probe,part)
+        board_check_link(probe,"component inside root")?
+    }
+    path
+}
+
+priv fn board_normalize_target(root: str, raw: str) -> str needs { std.sys.Fs } {
+    if (try board_contained(root,raw)) is .Ok(path) {
+        if (try board_real(root)) is .Ok(base) {
+            if fence_relative(base,path) is .Some(rel) { return rel }
+        }
+    }
+    let fallback = raw.trim().replace("\\","/")
+    let i: u64 = 0
+    while i+2 <= fallback.len() && fallback.byte(i) == 46 && fallback.byte(i+1) == 47 { i += 2 }
+    fallback[i..fallback.len()].clone()
+}
+
+priv fn board_proof_status(root: str, slug: str, row: BoardSpec, receipt: str, hash: str, tree: str) -> str needs { std.sys.Fs } {
+    if row.status != "verified" && row.score != 100 {
+        if row.status != "blocked" { return "open" }
+        if row.block_evidence.trim().is_empty() || row.block_unblock.trim().is_empty() { return "tampered" }
+        return "blocked"
+    }
+    if !board_receipt_matches(slug,row,receipt,hash) { return "tampered" }
+    if row.proof_kind == "artifact" || row.proof_kind == "critic" {
+        let doc = std.json.Value.parse(receipt) ?? { return "tampered" }
+        let target = board_display(doc,"artifact")
+        let digest = board_display(doc,"artifact_sha256")
+        if target.is_empty() || digest.is_empty() { return "tampered" }
+        if row.proof_kind == "artifact" && target != board_normalize_target(root,row.proof_cmd) { return "tampered" }
+        let path = board_contained(root,target) ?? { return "stale" }
+        let meta = std.sys.Fs.stat(path) ?? { return "stale" }
+        if meta.kind != .File || board_digest(path) != digest { return "stale" }
+    }
+    if row.verified_tree_sha == tree { "fresh" } else { "stale" }
+}
+
+test "board proof verifies artifact receipts against the original tree and current file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/result.txt","abc")?
+        let row = BoardSpec { id: "S1", title: "report", proof_kind: "artifact", proof_cmd: "./result.txt",
+            status: "verified", score: 100, verified_tree_sha: "tree", subchecks: std.json.Value.parse("[]")?,
+            gap_to_100: "", next_action: "", block_evidence: "", block_unblock: "", rounds: 1 }
+        let receipt = r#"{"artifact":"result.txt","artifact_sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}"#
+        let hash = "b5c203515c31c9f13c27f0dd1147866c9c0cc52eec332dfbb58b170a2be42064"
+        assert board_proof_status("/repo","demo",row,receipt,hash,"tree") == "fresh"
+        assert board_proof_status("/repo","demo",row,receipt,hash,"changed") == "stale"
+        assert board_proof_status("/repo","other",row,receipt,hash,"tree") == "tampered"
+        std.sys.write_text("/repo/result.txt","updated")?
+        assert board_proof_status("/repo","demo",row,receipt,hash,"tree") == "stale"
+        row.proof_cmd = "different.txt"
+        let changed = board_receipt_digest("demo",row,receipt)
+        assert board_proof_status("/repo","demo",row,receipt,changed,"tree") == "tampered"
+        row.score = 0
+        row.status = "open"
+        assert board_proof_status("/repo","demo",row,"","","tree") == "open"
+        row.status = "blocked"
+        row.block_evidence = "not available"
+        assert board_proof_status("/repo","demo",row,"","","tree") == "tampered"
+        row.block_unblock = "restore fixture"
+        assert board_proof_status("/repo","demo",row,"","","tree") == "blocked"
+    }
+}
+
+test "board proof locks subcheck definitions and requires matching evidence" {
+    let raw = std.json.Value.parse(r#"[{"id":"1","label":"quote \"a\"","passed":true,"proof_kind":"cmd","proof_cmd":"build"}]"#)?
+    let checks = std.json.decode<Vec<BoardCheck>>(raw.encode())?
+    let lock = "run\nSUBCHECKS:[[\"1\",\"quote \\\"a\\\"\",\"cmd\",\"build\"]]"
+    assert board_locked_proof("run",checks) == lock
+    assert board_locked_proof("run",[]) == "run"
+    let receipt = r#"{"subchecks":[{"id":"1","kind":"cmd","cmd":"build","output_sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}"#
+    assert board_receipt_evidence(raw,receipt)
+    assert !board_receipt_evidence(raw,"{}")
+    assert !board_receipt_evidence(raw,receipt.replace("build","other"))
+    assert !board_receipt_evidence(raw,receipt.replace("ba78",""))
+    checks[0].passed = false
+    assert board_locked_proof("run",checks) == lock
+    assert !board_receipt_evidence(std.json.Value.parse(std.json.encode(checks))?,receipt)
+}
+
+test "board proof rejects symlink targets and resolved escapes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.make_dir_all("/repo-other")?
+        std.sys.write_text("/repo/report","ok")?
+        std.sys.Fs.symlink("/repo/report","/repo/alias")?
+        std.sys.Fs.symlink("/repo-other","/repo/link")?
+        assert (board_contained("/repo","alias") ?? "").is_empty()
+        assert (board_contained("/repo","link/file") ?? "").is_empty()
+        assert (board_contained("/repo","../repo-other/file") ?? "").is_empty()
+        assert board_normalize_target("/repo","././report") == "report"
+    }
+}

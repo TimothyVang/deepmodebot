@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Only the Git policy command currently receives hook payloads",
+    "domain": "cli",
+    "files": [
+      "native/blood/hook_cli.blood",
+      "native/blood/main.blood"
+    ],
+    "fixed": [
+      "lifecycle"
+    ],
+    "missed": [],
+    "passed": 12,
+    "policy": "parity",
+    "predicted": [
+      "lifecycle"
+    ],
+    "proposal_sha256": "4e0f178d67e9c492e45944b32ee4b9346bbdc52240d3f462171d68dc70ae4f16",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 12,
+    "what": "Handle active and inactive lifecycle events and workspace verification gates in Blood"
+  },
+  "name": "Only the Git policy command currently receives hook payloads",
+  "opened_round": 1,
+  "problem_id": "P-b60620ed",
+  "proposal_id": "r1-s1-4e0f178d67",
+  "schema_version": 1
+}

@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Blood port lacks the local document quality gate",
+    "domain": "gate",
+    "files": [
+      "native/blood/gate_cli.blood",
+      "native/blood/docs.blood",
+      "native/blood/docs_xml.blood",
+      "native/blood/docs_zip.blood",
+      "native/blood/docs_rels.blood",
+      "native/blood/docs_xlsx.blood",
+      "native/blood/docs_office.blood",
+      "native/blood/docs.test.mjs"
+    ],
+    "fixed": [
+      "docs-parity"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "blood-port",
+    "predicted": [
+      "docs-parity"
+    ],
+    "proposal_sha256": "e08bed5cf7cc6f9fb8459ecb3a254b3f77ab19cfa2c7e9ffb75a3857f6670f1f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Port local PDF and Office document validation with bounded native archive reads to Blood"
+  },
+  "name": "The Blood port lacks the local document quality gate",
+  "opened_round": 1,
+  "problem_id": "P-7d334430",
+  "proposal_id": "r1-s1-e08bed5cf7",
+  "schema_version": 1
+}

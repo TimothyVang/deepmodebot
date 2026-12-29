@@ -1,0 +1,12 @@
+{
+  "regions": [
+    {
+      "name": "",
+      "path": "x",
+      "modulo": 2,
+      "labels": {
+        "1": "odd"
+      }
+    }
+  ]
+}

@@ -1,0 +1,131 @@
+namespace dmb
+
+priv fn local_repo_root(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !root.is_empty() { return real_path(root)? }
+    let roots = project_roots(".")?
+    roots[0].clone()
+}
+
+priv fn doctor_tool(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if std.os.EXE_SUFFIX == ".exe" {
+        for entry in (std.sys.Env.var("PATH") ?? "").split(";") {
+            let dir = entry.replace("\"", "")
+            if dir.is_empty() { continue }
+            for suffix in [".exe", ".cmd", ".bat", ".com", ""] {
+                let path = native_join(dir, "$name$suffix")
+                let target = std.sys.Fs.resolve(path) ?? { continue }
+                let info = std.sys.Fs.stat(target) ?? { continue }
+                if info.kind == .File { return .Some(path) }
+            }
+        }
+    } else {
+        let found = std.sys.which(name, .AllowScripts)
+        if !found.is_none() { return found }
+    }
+    if name == "dmb" {
+        let bytes = std.os.argv0_bytes() ?? { return .None }
+        let path = std.text.from_utf8_lossy(bytes.view_of())
+        let parts = path.replace("\\", "/").split("/")
+        let base = std.text.ascii_lower_str(parts[parts.len() - 1].clone())
+        if base == "dmb${std.os.EXE_SUFFIX}" || base == "deepmodebot${std.os.EXE_SUFFIX}" {
+            return .Some(std.sys.Fs.resolve(path) ?? path)
+        }
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct DoctorReport {
+    auth: str = "checked by the model runner before any model call",
+    engine: str,
+    missing_required: Vec<str>,
+    ready: bool,
+    root: str,
+    tools: Map<str, Option<str>>,
+}
+
+priv fn blood_package_dirs(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    if file_exists(native_join(root,"package.blood")) { dirs.push("") }
+    if file_exists(native_join(root,"native/blood/package.blood")) { dirs.push("native/blood") }
+    dirs
+}
+
+priv fn doctor_node_project(root: str) -> bool needs { std.sys.Fs } {
+    if file_exists(native_join(root,"package.json")) || file_exists(native_join(root,"tsconfig.json")) { return true }
+    for dir in [root.clone(),native_join(root,"test"),native_join(root,"tests")] {
+        for name in omp_entries(dir) {
+            for suffix in [".js",".mjs",".cjs",".ts",".mts",".cts",".jsx",".tsx"] {
+                if name.ends_with(suffix) && file_exists(native_join(dir,name)) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn doctor_required(root:str) -> Vec<str> needs { std.sys.Fs } {
+    let tools:Vec<str> = ["dmb","git"]
+    let packages = blood_package_dirs(root)
+    if packages.is_empty() || doctor_node_project(root) ||
+        (packages.contains("native/blood") && doctor_node_project(native_join(root,"native/blood"))) {
+        tools.push("node")
+    }
+    if !packages.is_empty() { tools.push("blood") }
+    if file_exists(native_join(root,"Cargo.toml")) { tools.push("cargo") }
+    tools
+}
+
+priv fn doctor_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let root = args.get(1) ?? ""
+    if !args.is_empty() && (args.len() != 2 || args[0] != "--root" || root.is_empty() || root.starts_with("-")) {
+        std.sys.Stdio.eprintln("verify-control doctor: expected [--root DIR]")
+        return 2
+    }
+    let tools = Map.new<str, Option<str>>()
+    let missing: Vec<str> = []
+    let project = local_repo_root(root)?
+    for name in ["blood", "cargo", "dmb", "gh", "git", "node", "omp"] {
+        let path = doctor_tool(name)
+        tools.insert(name.clone(), move path)
+    }
+    for required in doctor_required(project) {
+        if (tools.get(required) ?? .None).is_none() { missing.push(required.clone()) }
+    }
+    let ready = missing.is_empty()
+    let data = DoctorReport { engine: "dmb-tools $DMB_VERSION", root: project, missing_required: move missing, ready, tools: move tools }
+    let report = std.json.encode(data)
+    let output = std.json.format_pretty(report) ?? report
+    std.sys.Stdio.write_out("$output\n")?
+    if ready { 0 } else { 1 }
+}
+
+test "doctor requires toolchains only for the checked project's manifests" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/native/blood")?
+        assert std.text.join(doctor_required("/repo"),",") == "dmb,git,node"
+        std.sys.write_text("/repo/native/blood/parity.test.mjs","")?
+        std.sys.write_text("/repo/native/blood/package.blood","")?
+        assert std.text.join(doctor_required("/repo"),",") == "dmb,git,node,blood"
+        assert std.text.join(doctor_required("/repo/native/blood"),",") == "dmb,git,node,blood"
+        std.sys.write_text("/repo/Cargo.toml","")?
+        assert std.text.join(doctor_required("/repo"),",") == "dmb,git,node,blood,cargo"
+        std.sys.Fs.make_dir_all("/rust")?
+        std.sys.write_text("/rust/Cargo.toml","")?
+        assert std.text.join(doctor_required("/rust"),",") == "dmb,git,node,cargo"
+    }
+}
+
+test "standalone and embedded Blood packages need Node only for JavaScript tooling" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/native/blood")?
+        std.sys.write_text("/app/native/blood/package.blood","")?
+        for root in ["/app","/app/native/blood"] {
+            assert std.text.join(doctor_required(root),",") == "dmb,git,blood"
+        }
+        std.sys.write_text("/app/package.json","{}")?
+        assert std.text.join(doctor_required("/app"),",") == "dmb,git,node,blood"
+        std.sys.Fs.make_dir_all("/app/native/blood/test")?
+        std.sys.write_text("/app/native/blood/test/cli.js","")?
+        assert doctor_required("/app/native/blood").contains("node")
+    }
+}

@@ -1,0 +1,169 @@
+namespace dmb
+
+priv struct RouteGroup {
+    domain: str,
+    strong: Vec<str>,
+    medium: Vec<str>,
+    weak: Vec<str>,
+}
+
+priv fn route_groups() -> Vec<RouteGroup> {
+    [
+        RouteGroup {
+            domain: "security",
+            strong: ["cve", "ghsa", "ssrf", "rce", "zero day", "prompt injection", "vulnerability", "exploit", "malware", "ransomware", "security advisory"],
+            medium: ["security", "cybersecurity", "attack", "threat", "patch"],
+            weak: ["risk", "defense", "breach", "incident"],
+        },
+        RouteGroup {
+            domain: "standards",
+            strong: ["rfc", "ietf", "internet draft"],
+            medium: ["protocol", "standard", "specification"],
+            weak: ["interoperability", "draft", "wire"],
+        },
+        RouteGroup {
+            domain: "packages",
+            strong: ["rust", "cargo", "crate", "npm", "node", "typescript", "javascript", "python", "pypi", "pip", "package manager"],
+            medium: ["package", "dependency", "library", "ecosystem"],
+            weak: ["install", "version", "registry", "module"],
+        },
+        RouteGroup {
+            domain: "oss",
+            strong: ["github", "open source", "gitlab"],
+            medium: ["repository", "repo", "issue", "pull request"],
+            weak: ["maintainer", "contributor", "commit", "license"],
+        },
+        RouteGroup {
+            domain: "biomed",
+            strong: ["clinical trial", "pubmed", "patient", "biomedical", "disease", "cancer"],
+            medium: ["medical", "treatment", "drug", "therapy", "health"],
+            weak: ["hospital", "diagnosis", "cohort", "mortality"],
+        },
+        RouteGroup {
+            domain: "cs-ai",
+            strong: ["machine learning", "deep learning", "artificial intelligence", "neural network", "large language model", "llm", "transformer", "reinforcement learning", "ppo", "grpo", "rlhf", "arxiv", "agentic", "diffusion"],
+            medium: ["algorithm", "model", "dataset", "computer vision", "robotics", "ai"],
+            weak: ["training", "inference", "benchmark", "optimization"],
+        },
+        RouteGroup {
+            domain: "econ-edu",
+            strong: ["economics", "econometrics", "education", "educational", "school", "learning outcomes"],
+            medium: ["economic", "student", "teacher", "curriculum", "finance"],
+            weak: ["income", "employment", "classroom", "literacy"],
+        },
+        RouteGroup {
+            domain: "gov-policy",
+            strong: ["federal register", "government policy", "public policy", "legislation", "regulation"],
+            medium: ["government", "policy", "federal", "governance"],
+            weak: ["public", "agency", "law", "administration"],
+        },
+    ]
+}
+
+@derive(std.Json)
+priv struct MatchedTerm { domain: str, tier: str, term: str }
+
+@derive(std.Json)
+priv struct RoutePlan {
+    query: str,
+    domains: Vec<str> = [],
+    sources: Vec<str> = [],
+    matched_terms: Vec<MatchedTerm> = [],
+    reason: str = "",
+}
+
+priv fn route_hit(term: str, query: str) -> bool {
+    let phrase = term.replace(" ", "[ -]+")
+    let last = term.split(" ")
+    let word = last[last.len() - 1]
+    let n = phrase.len()
+    let stem = if word.len() >= 3 && word.ends_with("y") && !"aeiou".contains(phrase[n-2..n-1]) {
+        "${phrase[0..n-1]}(?:y|ies)"
+    } else { "${phrase}(?:s|es)?" }
+    let pattern = compile_rule("(?i)\\b${stem}(?:[-.]?\\d+[a-z]?)?\\b")
+    find_rule(pattern, query, 0).is_some()
+}
+
+priv fn route_sources(domain: str, hits: Vec<str>) -> Vec<str> {
+    match domain {
+        "security" => ["nvd", "osv", "cisa-kev", "github-advisories"]
+        "standards" => ["ietf"]
+        "packages" => {
+            let sources: Vec<str> = []
+            if hits.contains("rust") || hits.contains("cargo") || hits.contains("crate") { sources.push("crates") }
+            if hits.contains("npm") || hits.contains("node") || hits.contains("typescript") || hits.contains("javascript") { sources.push("npm") }
+            if hits.contains("python") || hits.contains("pypi") || hits.contains("pip") { sources.push("pypi") }
+            sources.push("deps-dev")
+            sources.push("github-repos")
+            sources.push("github-issues")
+            sources
+        }
+        "oss" => ["github-repos", "github-issues"]
+        "biomed" => ["pubmed", "europepmc", "clinicaltrials", "openalex"]
+        "cs-ai" => ["arxiv", "openalex", "openreview", "hf-papers"]
+        "econ-edu" => ["openalex", "crossref", "eric", "worldbank"]
+        "academic" => ["openalex", "crossref", "arxiv"]
+        _ => ["federalregister", "worldbank", "openalex"]
+    }
+}
+
+priv fn collect_tier(query: str, domain: str, tier: str, terms: Vec<str>, mut hits: Vec<str>, mut details: Vec<MatchedTerm>) -> u64 {
+    let before = hits.len()
+    for term in terms {
+        if !route_hit(term, query) { continue }
+        hits.push(term.clone())
+        details.push(MatchedTerm { domain: domain.clone(), tier: tier.clone(), term: term.clone() })
+    }
+    hits.len() - before
+}
+
+priv fn route_query(query: str, cat: ResearchCatalog) -> RoutePlan {
+    let valid: Vec<str> = []
+    for src in cat.sources {
+        if src.adapter is .Some(adapter) { valid.push(adapter.clone()) }
+    }
+    let plan = RoutePlan { query: query.clone() }
+    for group in route_groups() {
+        let hits: Vec<str> = []
+        let details: Vec<MatchedTerm> = []
+        let strong = collect_tier(query, group.domain, "strong", group.strong, mut hits, mut details)
+        let medium = collect_tier(query, group.domain, "medium", group.medium, mut hits, mut details)
+        let weak = collect_tier(query, group.domain, "weak", group.weak, mut hits, mut details)
+        if strong == 0 && medium < 2 && !(medium >= 1 && weak >= 1) && weak < 3 { continue }
+        plan.domains.push(group.domain.clone())
+        for hit in details { plan.matched_terms.push(hit.clone()) }
+        for source in route_sources(group.domain, hits) {
+            if valid.contains(source) && !plan.sources.contains(source) && plan.sources.len() < 8 { plan.sources.push(source.clone()) }
+        }
+    }
+    if plan.domains.is_empty() {
+        plan.domains.push("academic")
+        for source in route_sources("academic", []) {
+            if valid.contains(source) { plan.sources.push(source.clone()) }
+        }
+    }
+    plan.reason = "Matched domains: ${std.text.join(plan.domains, ", ")}"
+    plan
+}
+
+priv fn route_output(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { UsageError } {
+    let opts = net_flags(args, ["query"], ["json"])?
+    if option_value(opts, "help") == "true" { return "Usage: dmb-net route --query TERMS [--json]\n" }
+    let query = option_value(opts, "query").trim()
+    if query.is_empty() { fail UsageError { message: "provide --query" } }
+    let plan = route_query(query, load_catalog()?)
+    if option_value(opts, "json") == "true" {
+        let raw = std.json.encode(plan)
+        let pretty = std.json.format_pretty(raw) ?? raw
+        return "$pretty\n"
+    }
+    let sources = std.text.join(plan.sources, ", ")
+    "${plan.reason}\nSources: $sources\n"
+}
+
+test "route terms match plurals, hyphenated phrases and numbered standards at word boundaries" {
+    assert route_hit("library", "libraries")
+    assert route_hit("open source", "Open-Source")
+    assert route_hit("rfc", "RFC-9110")
+    assert !route_hit("rust", "trust")
+}

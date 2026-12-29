@@ -1,0 +1,133 @@
+namespace dmb
+
+priv struct ContractCase {
+    input:std.json.Value, expected:std.json.Value = .Null, repeat:bool = false,
+}
+
+priv fn contract_fields(row:std.json.Value,fields:Vec<str>) fails { UsageError } {
+    let keys = omp_keys(row)
+    if !row.is_object() || keys.len() != fields.len() { fail UsageError { message:"expected fields: ${std.text.join(fields,", ")}" } }
+    for key in fields {
+        if !keys.contains(key) { fail UsageError { message:"missing contract field $key" } }
+    }
+}
+
+priv fn contract_rows(row:std.json.Value,key:str) -> Vec<std.json.Value> fails { UsageError } {
+    impact_summary_array(row.get(key) ?? .Null,"$key must be an array")?
+}
+
+priv fn contract_integer(value:std.json.Value) -> i64 fails { UsageError } {
+    if !eval_integer(value) { fail UsageError { message:"expected integer boundary" } }
+    value.as_i64() ?? { fail UsageError { message:"integer boundary out of range" } }
+}
+
+priv fn contract_range(prop:std.json.Value,mut cases:Vec<ContractCase>) fails { UsageError } {
+    contract_fields(prop,["kind","min","max","invalid"])?
+    let low = contract_integer(prop.get("min") ?? .Null)?
+    let high = contract_integer(prop.get("max") ?? .Null)?
+    if low > high || low == std.i64.MIN || high == std.i64.MAX { fail UsageError { message:"invalid integer range" } }
+    if low <= std.i64.MAX-252 && high > low+252 { fail UsageError { message:"integer range exceeds probe budget" } }
+    let n = low-1
+    loop {
+        if cases.len() >= 256 { fail UsageError { message:"integer range exceeds probe budget" } }
+        let input = std.json.Value.parse("$n") ?? { fail UsageError { message:"invalid range" } }
+        cases.push(ContractCase { input,expected:.Bool { value:n>=low && n<=high } })
+        if n == high+1 { break }
+        n += 1
+    }
+    for value in contract_rows(prop,"invalid")? {
+        if (try contract_integer(value)) is .Ok(number) {
+            if low <= number && number <= high { fail UsageError { message:"invalid inputs overlap integer range" } }
+        }
+        if cases.len() >= 256 { fail UsageError { message:"invalid inputs exceed probe budget" } }
+        cases.push(ContractCase { input:value.clone(),expected:.Bool { value:false } })
+    }
+}
+
+priv fn contract_examples(spec:std.json.Value) -> Vec<ContractCase> fails { UsageError } {
+    let cases:Vec<ContractCase> = []
+    for key in ["examples","assumptions"] {
+        for item in contract_rows(spec,key)? {
+            contract_fields(item,["input","output"])?
+            if cases.len() >= 256 { fail UsageError { message:"examples exceed probe budget" } }
+            cases.push(ContractCase { input:item.get("input") ?? .Null,expected:item.get("output") ?? .Null })
+        }
+    }
+    cases
+}
+
+priv fn contract_cases(spec:std.json.Value) -> (Vec<str>,Vec<ContractCase>) fails { UsageError } {
+    contract_fields(spec,["command","examples","assumptions","properties"])?
+    let argv = outcome_judge_strings(spec,"command")?
+    if argv.is_empty() { fail UsageError { message:"command must be a nonempty argv array" } }
+    for arg in argv {
+        if arg.is_empty() || arg.contains("\u{0}") { fail UsageError { message:"invalid program argument" } }
+    }
+    let cases = contract_examples(spec)?
+    let extra:u64 = 0
+    for prop in contract_rows(spec,"properties")? {
+        match board_display(prop,"kind") {
+            "integer_range" => contract_range(prop,mut cases)?
+            "idempotent" => {
+                contract_fields(prop,["kind","inputs"])?
+                let inputs = contract_rows(prop,"inputs")?
+                if inputs.is_empty() || inputs.len() > 128 { fail UsageError { message:"idempotent requires 1..128 inputs" } }
+                extra += inputs.len()
+                for input in inputs { cases.push(ContractCase { input:input.clone(),repeat:true }) }
+            }
+            _ => { fail UsageError { message:"unknown property kind" } }
+        }
+        if cases.len()+extra > 256 { fail UsageError { message:"properties exceed probe budget" } }
+    }
+    if cases.is_empty() { fail UsageError { message:"probe budget must be between 1 and 256 invocations" } }
+    (argv,cases)
+}
+
+priv fn contract_observe(root:str,argv:Vec<str>,input:std.json.Value) -> std.json.Value
+    needs { std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let cmd = std.sys.command(argv[0])
+    cmd.args = argv.slice(1,argv.len())
+    cmd.cwd = root.clone()
+    let options = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,options) ?? { fail UsageError { message:"program could not produce an observation" } }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let raw = impact_canonical(input,false,true)
+    if (try route_pump(mut child,raw,std.sys.Clock.now()+5000000000,mut out,mut err,true)).is_err() {
+        std.sys.IoChild.abort(move child)
+        fail UsageError { message:"program could not produce an observation" }
+    }
+    let .Ok(.Code { code:0 }) = try std.sys.IoChild.close_exit(move child) else {
+        fail UsageError { message:"program failed: ${mutation_tail(std.text.from_utf8_lossy(err.view_of()))}" }
+    }
+    std.json.Value.parse(out.to_str() ?? "") ?? { fail UsageError { message:"invalid JSON observation" } }
+}
+
+priv fn contract_probe(root:str,args:Vec<str>) needs { std.sys.Process,std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    if args.len() != 3 || args[0] != "--trust-programs" { fail UsageError { message:"expected --trust-programs SPEC MARKER" } }
+    let (argv,cases) = contract_cases(impact_read_corpus(args[1])?)?
+    for item in cases {
+        let (actual,expected) = try {
+            let first = contract_observe(root,argv,item.input)?
+            if item.repeat { (contract_observe(root,argv,first)?,first) } else { (first,item.expected.clone()) }
+        } catch {
+            UsageError { message } => {
+                if !file_exists(args[2]) { workflow_write_new(args[2],message)? }
+                fail UsageError { message }
+            }
+        }
+        if impact_canonical(actual) != impact_canonical(expected) {
+            fail UsageError { message:if item.repeat { "idempotence violated" } else { "unexpected observation" } }
+        }
+    }
+}
+
+test "contract probes bound invocations and reject overlapping invalid cases" {
+    let spec = std.json.Value.parse(r#"{"command":["local"],"examples":[{"input":null,"output":false}],"assumptions":[],"properties":[{"kind":"integer_range","min":1,"max":3,"invalid":[true,"2"]},{"kind":"idempotent","inputs":[1]}]}"#)?
+    let (_,cases) = contract_cases(spec)?
+    assert cases.len() == 9 && cases[8].repeat
+    assert cases[1].expected.as_bool() == .Some(false) && cases[2].expected.as_bool() == .Some(true)
+    for bad in [r#"{"kind":"integer_range","min":0,"max":999,"invalid":[]}"#,r#"{"kind":"integer_range","min":0,"max":2,"invalid":[1]}"#,r#"{"kind":"idempotent","inputs":[]}"#] {
+        assert (try contract_cases(tour_put(spec,"properties",tour_rows([std.json.Value.parse(bad)?])))).is_err()
+    }
+}

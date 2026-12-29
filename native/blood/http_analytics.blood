@@ -1,0 +1,100 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct StudioPerf {
+    model_key: str,
+    samples: f64,
+    output_tokens: f64,
+    gen_ms: f64,
+    tok_per_sec: f64,
+    avg_ttft_ms: f64,
+}
+
+@derive(std.Json)
+priv struct StudioQuotaWindow {
+    provider: str,
+    @std.Json(omit_empty)
+    email: str,
+    label: str,
+    @std.Json(omit_empty)
+    window_label: str,
+    used_fraction: f64,
+    @std.Json(omit_empty)
+    status: str,
+    @std.Json(omit_empty)
+    resets_at: str,
+    @std.Json(omit_empty)
+    recorded_at: str,
+}
+
+@derive(std.Json)
+priv struct StudioAnalytics {
+    omp_db_connected: bool = false,
+    model_perf: Vec<StudioPerf> = [],
+    quota_windows: Vec<StudioQuotaWindow> = [],
+}
+
+priv fn analytics_stamp(value: i64) -> str {
+    let seconds = if value > 1000000000000 { value/1000 } else { value }
+    if seconds <= 0 || seconds > 9223372036 { return "" }
+    std.time.format_rfc3339(std.time.Timestamp { ns: seconds*1000000000 })
+}
+
+priv fn analytics_perf(db: u64) -> Vec<StudioPerf> needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare(db,"SELECT model_key,samples,output_tokens,gen_ms,ttft_samples,ttft_ms FROM model_perf WHERE samples>0 ORDER BY output_tokens DESC LIMIT 40")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let rows: Vec<StudioPerf> = []
+    while next_row(db,stmt)? {
+        let tokens = Sqlite.real(stmt,2)
+        let ms = Sqlite.real(stmt,3)
+        let first = Sqlite.real(stmt,4)
+        rows.push(StudioPerf {
+            model_key:column_text(stmt,0),samples:Sqlite.real(stmt,1),output_tokens:tokens,gen_ms:ms,
+            tok_per_sec:if ms > 0.0 { tokens/ms*1000.0 } else { 0.0 },
+            avg_ttft_ms:if first > 0.0 { Sqlite.real(stmt,5)/first } else { 0.0 },
+        })
+    }
+    rows
+}
+
+priv fn analytics_windows(db: u64) -> Vec<StudioQuotaWindow> needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare(db,"SELECT provider,COALESCE(email,''),label,COALESCE(window_label,''),COALESCE(used_fraction,0),COALESCE(status,''),COALESCE(resets_at,0),recorded_at FROM usage_history WHERE id IN (SELECT MAX(id) FROM usage_history GROUP BY provider,account_key,limit_id) ORDER BY recorded_at DESC LIMIT 40")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let rows: Vec<StudioQuotaWindow> = []
+    while next_row(db,stmt)? {
+        rows.push(StudioQuotaWindow {
+            provider:column_text(stmt,0),email:column_text(stmt,1),label:column_text(stmt,2),
+            window_label:column_text(stmt,3),used_fraction:Sqlite.real(stmt,4),status:column_text(stmt,5),
+            resets_at:analytics_stamp(Sqlite.number(stmt,6)),recorded_at:analytics_stamp(Sqlite.number(stmt,7)),
+        })
+    }
+    rows
+}
+
+priv fn http_analytics(cfg: StudioConfig) -> StudioAnalytics needs { Sqlite, std.Unsafe, std.sys.Fs } {
+    let omp = cfg.omp_agent_dir ?? ""
+    let path = native_join(omp,"agent.db")
+    if omp.is_empty() || !file_exists(path) { return StudioAnalytics {} }
+    let data = StudioAnalytics { omp_db_connected:true }
+    let db = open_db(path,true) ?? { return data }
+    defer { let _ = Sqlite.close(db) }
+    // Older versions of agent.db can have just one of the two tables.
+    data.model_perf = analytics_perf(db) ?? []
+    data.quota_windows = analytics_windows(db) ?? []
+    data
+}
+
+test "Studio analytics supports seconds, milliseconds and independent tables" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,"CREATE TABLE model_perf(model_key,samples,output_tokens,gen_ms,ttft_samples,ttft_ms); INSERT INTO model_perf VALUES ('a',1,500,2000,2,60),('b',1,4,0,0,10),('c',0,999,1,0,0)")?
+        let rows = analytics_perf(db)?
+        assert rows.len() == 2 && rows[0].tok_per_sec == 250.0 && rows[0].avg_ttft_ms == 30.0
+        assert rows[1].tok_per_sec == 0.0 && rows[1].avg_ttft_ms == 0.0
+        assert (try analytics_windows(db)).is_err()
+        assert analytics_stamp(1700000000900) == "2023-11-14T22:13:20Z"
+        assert analytics_stamp(1700000000) == analytics_stamp(1700000000900)
+        assert analytics_stamp(0).is_empty()
+    }
+}

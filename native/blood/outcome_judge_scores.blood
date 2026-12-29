@@ -1,0 +1,215 @@
+namespace dmb
+
+priv fn outcome_display_scalar(value: std.json.Value) -> str {
+    if value is .Str { value:text } { return text.clone() }
+    if value is .Null { return "None" }
+    if value is .Bool { value:b } { return if b { "True" } else { "False" } }
+    if !eval_integer(value) {
+        if value.as_f64() is .Some(n) { return python_json_float(n) }
+    }
+    ordered_json(value)
+}
+
+priv fn outcome_judge_field(v: std.json.Value,key: str) -> str {
+    outcome_display_scalar(v.get(key) ?? .Null)
+}
+
+priv fn outcome_judge_strings(v: std.json.Value,key: str) -> Vec<str> fails { UsageError } {
+    let data = v.get(key) ?? { fail UsageError { message:"missing field `$key`" } }
+    std.json.decode<Vec<str>>(data.encode()) ?? { fail UsageError { message:"expected a list of strings for $key" } }
+}
+
+priv fn outcome_judge_block(reply: str) -> str fails { UsageError } {
+    let pos: u64 = 0
+    let last = ""
+    while pos < reply.len() {
+        let start = reply.find_from("```json",pos) ?? { break }
+        pos = start+7
+        let body = reply[pos..reply.len()].trim_start()
+        if !body.starts_with("{") { continue }
+        let end = pos
+        while end < reply.len() {
+            let fence = reply.find_from("```",end) ?? { break }
+            let chunk = reply[pos..fence].trim()
+            if chunk.ends_with("}") {
+                last = chunk.clone()
+                pos = fence+3
+                break
+            }
+            end = fence+1
+        }
+    }
+    if last.is_empty() { fail UsageError { message:"no fenced json block in the reply" } }
+    last
+}
+
+priv fn outcome_judge_parse(reply: str,letters: Vec<str>,count: u64) -> std.json.Value fails { UsageError } {
+    let raw = outcome_judge_block(reply)?
+    let data = std.json.Value.parse(raw) catch {
+        err => { fail UsageError { message:"json does not parse: ${guard_json_error(raw,err)}" } }
+    }
+    if !data.is_object() { fail UsageError { message:"json is not an object" } }
+    let result = Map.new<str,std.json.Value>()
+    for letter in letters {
+        let entry = data.get(letter) ?? .Null
+        let scores = entry.get("scores") ?? .Null
+        let row = rules_rows(entry,"scores")
+        if !scores.is_array() || row.len() != count {
+            fail UsageError { message:"$letter: needs a list of $count scores, got ${ordered_json(scores)}" }
+        }
+        let cells: Vec<std.json.Value> = []
+        let total: u64 = 0
+        for score in row {
+            let number = score.as_f64() ?? -1.0
+            if number != 0.0 && number != 1.0 && number != 2.0 {
+                fail UsageError { message:"$letter: every score must be 0, 1 or 2, got ${ordered_json(scores)}" }
+            }
+            total += number.to_u64()
+            cells.push(cockpit_num(number.to_u64()))
+        }
+        let notes = if (try entry.get("notes")) is .Ok(note) { outcome_display_scalar(note) } else { "" }
+        result.insert(letter.clone(),cockpit_object([("scores",tour_rows(cells)),("total",cockpit_num(total)),("notes",cockpit_str(notes))]))
+    }
+    rules_obj(result)
+}
+
+priv fn outcome_judge_ranks(values: Vec<i64>) -> Vec<f64> {
+    let order = values.clone()
+    order.sort()
+    let rank = Map.new<i64,f64>()
+    let start: u64 = 0
+    while start < order.len() {
+        let end = start+1
+        while end < order.len() && order[end] == order[start] { end += 1 }
+        rank.insert(order[start],(start+end+1).to_f64()/2.0)
+        start = end
+    }
+    let result: Vec<f64> = []
+    for value in values { result.push(rank.get(value) ?? 0.0) }
+    result
+}
+
+priv fn outcome_judge_real(number: f64) -> std.json.Value {
+    std.json.Value.parse(python_json_float(number)) ?? .Null
+}
+
+priv fn outcome_judge_round(value: f64,digits: u64) -> std.json.Value {
+    let rounded = std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(value,digits)) ?? value
+    outcome_judge_real(rounded)
+}
+
+priv fn outcome_judge_spearman(first: Vec<i64>,second: Vec<i64>) -> std.json.Value {
+    let a = outcome_judge_ranks(first)
+    let b = outcome_judge_ranks(second)
+    let mean = (a.len().to_f64()+1.0)/2.0
+    let covariance = 0.0
+    let aa = 0.0
+    let bb = 0.0
+    for i in 0..a.len() {
+        let x = a[i]-mean
+        let y = b[i]-mean
+        covariance += x*y
+        aa += x*x
+        bb += y*y
+    }
+    let spread = std.f64.sqrt(aa*bb)
+    if spread == 0.0 { return .Null }
+    outcome_judge_round(covariance/spread,3)
+}
+
+@derive(std.Json)
+priv struct OutcomeJudgeScore {
+    scores: Vec<u8>,
+    total: i64,
+}
+
+priv fn outcome_judge_read_score(data: std.json.Value,letter: str) -> OutcomeJudgeScore fails { UsageError } {
+    let row = data.get(letter) ?? .Null
+    std.json.decode<OutcomeJudgeScore>(row.encode()) ?? { fail UsageError { message:"$letter: invalid score" } }
+}
+
+priv fn outcome_judge_agreement(first: std.json.Value,second: std.json.Value,letters: Vec<str>) -> std.json.Value fails { UsageError } {
+    let cells: u64 = 0
+    let exact: u64 = 0
+    let near: u64 = 0
+    let difference = 0.0
+    let first_totals: Vec<i64> = []
+    let second_totals: Vec<i64> = []
+    for letter in letters {
+        let a = outcome_judge_read_score(first,letter)?
+        let b = outcome_judge_read_score(second,letter)?
+        if a.scores.len() != b.scores.len() { fail UsageError { message:"$letter: score lengths differ" } }
+        for i in 0..a.scores.len() {
+            let delta = a.scores[i].to_i64()-b.scores[i].to_i64()
+            cells += 1
+            if delta == 0 { exact += 1 }
+            if delta >= -1 && delta <= 1 { near += 1 }
+        }
+        first_totals.push(a.total)
+        second_totals.push(b.total)
+        if (a.total < 0) == (b.total < 0) { difference += std.f64.abs((a.total-b.total).to_f64()) }
+        else { difference += std.f64.abs(a.total.to_f64()-b.total.to_f64()) }
+    }
+    if cells == 0 { fail UsageError { message:"agreement requires at least one score cell" } }
+    cockpit_object([("exact_cells",outcome_judge_round(exact.to_f64()/cells.to_f64(),3)),
+        ("within_one_cells",outcome_judge_round(near.to_f64()/cells.to_f64(),3)),
+        ("mean_abs_total_diff",outcome_judge_round(difference/letters.len().to_f64(),2)),
+        ("spearman_totals",outcome_judge_spearman(first_totals,second_totals))])
+}
+
+priv fn outcome_judge_execution(row: std.json.Value) -> bool {
+    let specs = row.get("specs_after") ?? .Null
+    mcp_bool(row,"process_finished") && (row.get("exit") ?? .Null).as_f64() == .Some(0.0) &&
+        (row.get("contaminated") ?? .Null).as_bool() == .Some(false) &&
+        mcp_bool(row.get("hidden") ?? .Null,"approved") && mcp_bool(specs,"valid") &&
+        (specs.get("fail") ?? .Null).as_f64() == .Some(0.0) && ((specs.get("pass") ?? .Null).as_f64() ?? 0.0) > 0.0
+}
+
+priv fn outcome_judge_counts(key: std.json.Value,measurements: std.json.Value) -> (u64,u64) fails { UsageError } {
+    let candidates = key.get("candidates") ?? .Null
+    if !candidates.is_object() { fail UsageError { message:"missing candidate assignments" } }
+    let keys = decision_fields(candidates).keys()
+    let approved: u64 = 0
+    for id in keys {
+        if outcome_judge_execution(measurements.get(id) ?? .Null) { approved += 1 }
+    }
+    (keys.len(),approved)
+}
+
+priv fn outcome_judge_verdict(packet: std.json.Value) -> std.json.Value fails { UsageError } {
+    let meta = packet.get("meta") ?? .Null
+    let hits = packet.get("hits") ?? .Null
+    if !hits.is_array() { fail UsageError { message:"outside paths must be an array" } }
+    let pack = meta.get("pack") ?? { fail UsageError { message:"missing judge pack" } }
+    let scores = packet.get("scores") ?? .Null
+    let exit_code = meta.get("exit") ?? .Null
+    let dirty = !rules_rows(packet,"hits").is_empty()
+    let eligible = !dirty && exit_code.as_f64() == .Some(0.0) && !scores.is_null()
+    cockpit_object([("cost",packet.get("cost") ?? .Null),("models",packet.get("models") ?? .Null),
+        ("exit",exit_code),("pack",pack),("scores",if eligible { scores.clone() } else { .Null }),
+        ("raw_scores",scores),("parse_error",packet.get("error") ?? .Null),("outside_paths",hits),
+        ("contaminated",.Bool { value:dirty }),("eligible",.Bool { value:eligible })])
+}
+
+priv fn outcome_judge_scores(args: Vec<str>) -> std.json.Value needs { std.sys.Stdio } fails { UsageError } {
+    if args.len() != 1 || !ci_in(["parse","agreement","execution-passed","execution-summary","verdict"],args[0]) {
+        fail UsageError { message:"expected a judge scoring action and a JSON packet on stdin" }
+    }
+    let packet = control_packet()?
+    if args[0] == "execution-passed" { return .Bool { value:outcome_judge_execution(packet) } }
+    if args[0] == "execution-summary" {
+        let (assigned,approved) = outcome_judge_counts(packet.get("key") ?? .Null,packet.get("measurements") ?? .Null)?
+        return cockpit_object([("assigned",cockpit_num(assigned)),("execution_approved",cockpit_num(approved))])
+    }
+    if args[0] == "verdict" { return outcome_judge_verdict(packet)? }
+    let letters = outcome_judge_strings(packet,"letters")?
+    if args[0] == "agreement" {
+        return outcome_judge_agreement(packet.get("first") ?? .Null,packet.get("second") ?? .Null,letters)?
+    }
+    let reply = (packet.get("reply") ?? .Null).as_str() ?? { fail UsageError { message:"expected a reply string" } }
+    let count = (packet.get("count") ?? .Null).as_u64() ?? { fail UsageError { message:"expected a score count" } }
+    match try outcome_judge_parse(reply,letters,count) {
+        .Ok(scores) => tour_rows([scores,.Null])
+        .Err(err) => tour_rows([.Null,cockpit_str(err.message)])
+    }
+}

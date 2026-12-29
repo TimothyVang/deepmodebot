@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The old check omits a snapshot entirely, and does not check matching snapshots with invalid job or request fields.",
+    "domain": "evaluation",
+    "files": [
+      "native/blood/impact_parity_tests.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 34,
+    "policy": "blood",
+    "predicted": [],
+    "proposal_sha256": "98d13e2c992f431dbabd9c204415f63a3923b79c15aae95281d04537eb50e812",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 34,
+    "what": "Port invalid native plan and stale byte-snapshot schedule tests; require no claim is ever published after refusal."
+  },
+  "name": "The old check omits a snapshot entirely, and does not check matching snapshots with invalid job or request fields.",
+  "opened_round": 1,
+  "problem_id": "P-07fd27c4",
+  "proposal_id": "r1-s1-98d13e2c99",
+  "schema_version": 1
+}

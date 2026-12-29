@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The old Python evaluation tests exercise obsolete implementations instead of the native Blood decision path.",
+    "domain": "evaluation",
+    "files": [
+      "native/blood/impact_promotion_tests.blood",
+      "native/blood/impact_parity_tests.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 15,
+    "policy": "blood",
+    "predicted": [],
+    "proposal_sha256": "3bee03699cc47e4d0a43b61dd9b5b27a93613e05035bf508bd2b18faaf9c697c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 15,
+    "what": "Translate Python promotion, scheduler authorization, and skill preservation cases to test-only Blood assertions against production APIs."
+  },
+  "name": "The old Python evaluation tests exercise obsolete implementations instead of the native Blood decision path.",
+  "opened_round": 1,
+  "problem_id": "P-6e074f88",
+  "proposal_id": "r1-s1-3bee03699c",
+  "schema_version": 1
+}

@@ -1,0 +1,240 @@
+namespace dmb
+
+priv const RULE_CHECK_STORE: str = ".deepmodebot/rules"
+
+@derive(std.Json)
+priv struct RuleFinding {
+    severity: str, rule: str, file: str, line: u64 = 1, message: str, fix: str,
+}
+
+@derive(Copy)
+priv enum RuleSeverity { P0, P1, P2 }
+
+priv fn rules_finding(rule: str, level: RuleSeverity, file: str, message: str, fix: str) -> RuleFinding {
+    let severity = match level { .P0 => "P0", .P1 => "P1", .P2 => "P2" }
+    RuleFinding { severity:severity, rule:rule.clone(), file:rules_clean(file), message:rules_clean(message), fix:fix.clone() }
+}
+
+priv fn rules_memory_error(message: str) -> RuleFinding {
+    rules_finding("rules-memory-db-error",.P1,".scratch/deepmode-memory.db",message,
+        "Retry after the memory database lock clears or inspect `.scratch/deepmode-memory.db`.")
+}
+
+priv fn rules_check_end(root: str, enabled: bool, findings: Vec<RuleFinding>) -> std.json.Value {
+    let ok = for row in findings {
+        if row.severity == "P0" || row.severity == "P1" { break false }
+    } else { true }
+    std.json.Value.parse("{\"enabled\":$enabled,\"ok\":$ok,\"root\":${std.json.encode(root)},\"findings\":${std.json.encode(findings)}}") ?? .Null
+}
+
+priv fn rules_change_finding(ch: std.json.Value) -> RuleFinding {
+    let id = ws_state_text(ch,"id")
+    let kind = ws_state_text(ch,"kind")
+    let added = (ch.get("added") ?? .Null).as_u64() ?? 0
+    let removed = (ch.get("removed") ?? .Null).as_u64() ?? 0
+    let summary = ws_state_text(ch,"summary")
+    let item = ws_state_text(ch,"item")
+    let label = "[$id] ($kind, +$added -$removed) \"$summary\""
+    let review = "Owner: `deepmodebot rules review`, then `deepmodebot rules approve <id>` or `reject <id>`."
+    if kind == "proposal" {
+        return rules_finding("rules-proposal-pending",.P2,item,"Rule proposal $label waits for the owner.",review)
+    }
+    if item.starts_with("memory:") {
+        return rules_finding("rules-memory-pending",.P2,item,"Unapproved memory convention $label is hidden from recall.",review)
+    }
+    rules_finding("rules-unapproved",.P1,item,"Unapproved rule change $label",
+        "$review Agents never edit rule files; they run `dmb rules propose`.")
+}
+
+priv fn rules_check(start: str, staged: bool, base: Option<str>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, Sqlite, std.Unsafe } {
+    let root = rules_root(start)
+    let findings: Vec<RuleFinding> = []
+    let bases: Vec<str> = []
+    if base is .Some(b) {
+        if !rules_git_resolves(root,b) {
+            findings.push(rules_finding("rules-base-missing",.P0,LEDGER_PATH,
+                "The base `$b` does not resolve, so the ledger cannot be checked against it.",
+                "Fetch the base branch (`git fetch origin`) or pass a commit that exists."))
+        }
+        bases.push(b.clone())
+    } else { bases = trust_bases(root) }
+    let .Some(raw) = rules_read(root,staged,LEDGER_PATH) else {
+        for label in bases {
+            if rules_committed(root,label).is_some() {
+                findings.push(rules_finding("rules-ledger-removed",.P0,LEDGER_PATH,
+                    "The rule ledger exists at ${first_chars(label,12)} but is gone now.",
+                    "Restore it: `git checkout $label -- $RULE_CHECK_STORE`."))
+                break
+            }
+        }
+        return rules_check_end(root,!findings.is_empty(),findings)
+    }
+    let restore = "Restore it: `git checkout HEAD -- $RULE_CHECK_STORE`."
+    let _ = rules_safe_target(root,RULES_BLOBS,false) catch {
+        UsageError { message } => {
+            findings.push(rules_finding("rules-store-symlink",.P0,RULE_CHECK_STORE,message,restore))
+            return rules_check_end(root,true,findings)
+        }
+    }
+    let ledger = rules_parse(raw) catch {
+        UsageError { message } => {
+            findings.push(rules_finding("rules-ledger-malformed",.P0,LEDGER_PATH,message,restore))
+            return rules_check_end(root,true,findings)
+        }
+    }
+    for label in bases {
+        if rules_problem(ledger,rules_committed(root,label),first_chars(label,12)) is .Some(problem) {
+            let (rule,msg) = problem
+            findings.push(rules_finding(rule,.P0,LEDGER_PATH,msg,restore))
+            break
+        }
+    }
+    let state = rules_state(root,staged,ledger,false) catch {
+        UsageError { message } => {
+            findings.push(rules_memory_error(message))
+            return rules_check_end(root,true,findings)
+        }
+    }
+    let approved = rules_approved(ledger)
+    let items = approved.keys()
+    items.sort()
+    for item in items {
+        if item.starts_with("memory:") || state.kept.contains(item) { continue }
+        let sha = approved.get(item) ?? ""
+        findings.push(rules_finding("rules-snapshot-missing",.P0,"$RULES_BLOBS/$sha",
+            "The approved copy of `$item` is missing or altered.",restore))
+    }
+    let links = rules_untracked(root,staged)
+    let paths = links.keys()
+    paths.sort()
+    for rel in paths {
+        let target = links.get(rel) ?? ""
+        findings.push(rules_finding("rules-symlink-untracked",.P1,rel,
+            "`$rel` links to `$target`, which is not a rule path, so its content is never approved.",
+            "Replace the link with the real file, or link it to a rule path."))
+    }
+    let changes = rules_pending(root,staged,ledger,!staged,!staged) catch {
+        UsageError { message } => {
+            findings.push(rules_memory_error(message))
+            return rules_check_end(root,true,findings)
+        }
+    }
+    for change in changes { findings.push(rules_change_finding(change)) }
+    rules_check_end(root,true,findings)
+}
+
+priv fn rules_approved_times(ledger: std.json.Value) -> Map<str,str> {
+    let last = Map.new<str,str>()
+    let .List { items: history } = ledger.get("history") ?? .Null else { return last }
+    for i in 0..history.len() {
+        let entry = history[i]
+        let at = ws_state_text(entry,"at")
+        match ws_state_text(entry,"action") {
+            "approve" => {
+                if (entry.get("item") ?? .Null).as_str() is .Some(item) { last.insert(item,at) }
+            }
+            "init" | "reset" => {
+                if (entry.get("items") ?? .Null) is .List { items } {
+                    for j in 0..items.len() {
+                        if items[j].as_str() is .Some(item) { last.insert(item,at.clone()) }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    last
+}
+
+@derive(std.Json)
+priv struct RuleStatusRow {
+    item: str, state: str = "approved", pending: u64 = 0, approved_at: str, ids: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct RuleStatus {
+    enabled: bool = true, root: str, problem: str, items: Vec<RuleStatusRow> = [],
+    pending: u64 = 0, proposals: Vec<std.json.Value> = [],
+}
+
+priv fn rules_status_rows(ledger: std.json.Value, changes: Vec<std.json.Value>, mut report: RuleStatus) {
+    let last = rules_approved_times(ledger)
+    let rows = Map.new<str,RuleStatusRow>()
+    for item in rules_approved(ledger).keys() {
+        rows.insert(item.clone(),RuleStatusRow { item:item.clone(), approved_at:last.get(item) ?? "" })
+    }
+    report.pending = changes.len()
+    for change in changes {
+        let kind = ws_state_text(change,"kind")
+        if kind == "proposal" { report.proposals.push(change.clone()); continue }
+        let .Some(item) = (change.get("item") ?? .Null).as_str() else { continue }
+        let row = rows.get(item) ?? RuleStatusRow { item:item.clone(), approved_at:last.get(item) ?? "" }
+        if row.pending == 0 {
+            row.state = if kind == "new" || kind == "removed" { kind.clone() } else { "changed" }
+        }
+        row.pending += 1
+        if (change.get("id") ?? .Null).as_str() is .Some(id) { row.ids.push(id) }
+        rows.insert(item,row)
+    }
+    let keys = rows.keys()
+    keys.sort()
+    for key in keys {
+        if (try rows.get(key)) is .Ok(row) { report.items.push(row) }
+    }
+}
+
+priv fn rules_status(start: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, Sqlite, std.Unsafe } fails { UsageError } {
+    let root = if rules_user(start) { rules_home() } else { rules_root(start) }
+    let .Some(raw) = rules_read(root,false,LEDGER_PATH) else {
+        for label in trust_bases(root) {
+            if rules_committed(root,label).is_some() {
+                let removed = RuleStatus { root:root.clone(), problem:"the committed rule ledger was deleted from the working tree" }
+                return std.json.Value.parse(std.json.encode(removed)) ?? .Null
+            }
+        }
+        let files = rules_files(root,false)
+        return std.json.Value.parse("{\"enabled\":false,\"root\":${std.json.encode(root)},\"rule_files\":${std.json.encode(files)}}") ?? .Null
+    }
+    let ledger = rules_parse(raw)?
+    let report = RuleStatus { root:root.clone(), problem:rules_warning(root,ledger) }
+    if report.problem.is_empty() {
+        let links = rules_untracked(root,false)
+        let paths = links.keys()
+        paths.sort()
+        let listed: Vec<str> = []
+        for path in paths {
+            let target = links.get(path) ?? ""
+            listed.push("$path -> $target")
+        }
+        if !listed.is_empty() { report.problem = "rule symlinks point outside the rule paths: ${std.text.join(listed,", ")}" }
+    }
+    let changes = rules_pending(root,false,ledger,true,true)?
+    rules_status_rows(ledger,changes,mut report)
+    std.json.Value.parse(std.json.encode(report)) ?? .Null
+}
+
+test "rules check proposals and memory changes are advisory while rule drift blocks" {
+    let rows: Vec<RuleFinding> = []
+    rows.push(rules_change_finding(std.json.Value.parse(r#"{"kind":"proposal","item":"AGENTS.md"}"#)?))
+    rows.push(rules_change_finding(std.json.Value.parse(r#"{"kind":"new","item":"memory:a"}"#)?))
+    assert rows[0].rule == "rules-proposal-pending" && rows[1].rule == "rules-memory-pending"
+    assert rules_check_end(".",true,rows).get("ok")?.as_bool() == .Some(true)
+    rows.push(rules_change_finding(std.json.Value.parse(r#"{"kind":"edit","item":"AGENTS.md","added":2,"removed":1,"id":"abc","summary":"fix"}"#)?))
+    assert rows[2].message == "Unapproved rule change [abc] (edit, +2 -1) \"fix\""
+    assert rules_check_end(".",true,rows).get("ok")?.as_bool() == .Some(false)
+}
+
+test "rules status orders items, tracks latest approvals and separates proposals" {
+    let ledger = std.json.Value.parse(r#"{"approved":{"b":"hash","c":"hash"},"history":[{"action":"init","at":"1","items":["b","c"]},{"action":"approve","at":"2","item":"b"}]}"#)?
+    let .List { items } = std.json.Value.parse(r#"[{"kind":"edit","item":"b","id":"x"},{"kind":"new","item":"a","id":"y"},{"kind":"proposal","item":"z"},{"kind":"edit","item":"b","id":"w"}]"#)? else { assert false; return }
+    let report = RuleStatus { root:".", problem:"" }
+    let changes: Vec<std.json.Value> = []
+    for i in 0..items.len() { changes.push(items[i].clone()) }
+    rules_status_rows(ledger,changes,mut report)
+    assert report.items.len() == 3 && report.pending == 4 && report.proposals.len() == 1
+    assert report.items[0].state == "new" && report.items[0].item == "a"
+    assert report.items[1].approved_at == "2" && report.items[1].pending == 2 && report.items[1].ids[1] == "w"
+    assert report.items[2].approved_at == "1" && report.items[2].state == "approved"
+}

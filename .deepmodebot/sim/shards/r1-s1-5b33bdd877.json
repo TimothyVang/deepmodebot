@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Dispatch with local guidance still requires Python.",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_transfer.blood",
+      "native/blood/impact_dispatch.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_operator.blood",
+      "native/blood/impact_regression.blood"
+    ],
+    "fixed": [
+      "transfer",
+      "dispatch"
+    ],
+    "missed": [],
+    "passed": 17,
+    "policy": "runtime",
+    "predicted": [
+      "transfer",
+      "dispatch"
+    ],
+    "proposal_sha256": "5b33bdd877570354166705853fe1ca08381443bb5f4a62caf5cdc911be96a028",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 17,
+    "what": "Implement cross-project transfer of verified local engineering guidance and consume approved recommendations in Blood dispatch."
+  },
+  "name": "Dispatch with local guidance still requires Python.",
+  "opened_round": 1,
+  "problem_id": "P-99af5af5",
+  "proposal_id": "r1-s1-5b33bdd877",
+  "schema_version": 1
+}

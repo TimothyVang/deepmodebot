@@ -1,0 +1,95 @@
+namespace dmb
+
+priv fn guard_target(v: std.json.Value) -> Option<str> {
+    for key in ["file_path","path","Path","TargetFile"] {
+        let value = (v.get(key) ?? .Null).as_str() ?? ""
+        if !value.is_empty() { return .Some(value) }
+    }
+    for key in ["tool_input","arguments","input"] {
+        let child = v.get(key) ?? { continue }
+        if guard_target(child) is .Some(path) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn guard_allowed(root: str, path: str) -> bool needs { std.sys.Fs } {
+    let target = real_path(native_join(root,path)) ?? { return false }
+    if inside(target,root) ?? false { return true }
+    let raw = std.sys.Fs.read_text(native_join(root,".deepmodebot.json")) ?? { return false }
+    let settings = std.json.Value.parse(raw) ?? { return false }
+    let .List { items } = settings.get("extraWriteRoots") ?? .Null else { return false }
+    for i in 0..items.len() {
+        let name = (items[i].as_str() ?? "").trim()
+        if !name.is_empty() && (inside(target,native_join(root,name)) ?? false) { return true }
+    }
+    false
+}
+
+priv fn guard_json_error(raw: str, bad: std.json.Bad) -> str {
+    let eof = bad.found == .End
+    let end = if eof { raw.len() } else { bad.at }
+    let line: u64 = 1
+    let column: u64 = 0
+    for i in 0..end {
+        if raw.byte(i) == 10 { line += 1; column = 0 } else { column += 1 }
+    }
+    if !eof { column += 1 }
+    let prefix = raw[0..end].trim()
+    let reason = if eof {
+        if prefix.ends_with("{") { "EOF while parsing an object" }
+        else if prefix.ends_with("[") { "EOF while parsing a list" }
+        else if bad.at < raw.len() && raw.byte(bad.at) == 34 { "EOF while parsing a string" }
+        else { "EOF while parsing a value" }
+    } else if prefix.ends_with("{") { "key must be a string" }
+    else { "expected value" }
+    "$reason at line $line column $column"
+}
+
+priv fn gate_guard(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let project = "."
+    let target = ""
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--root" { project = args[i+1].clone() } else { target = args[i+1].clone() }
+        i += 2
+    }
+    let root = real_path(project) ?? { std.sys.Stdio.eprintln("dmb-gate guard [BLOCKED]: cannot resolve project root"); return 2 }
+    if target.is_empty() {
+        let bytes = std.sys.Stdio.read_all_bytes(16777216) ?? {
+            std.sys.Stdio.eprintln("dmb-gate guard [BLOCKED]: cannot read stdin or input exceeds 16 MiB")
+            return 2
+        }
+        let raw = bytes.to_str() ?? { std.sys.Stdio.eprintln("dmb-gate guard [BLOCKED]: invalid UTF-8"); return 2 }
+        if raw.trim().is_empty() { return 0 }
+        let value = match try std.json.Value.parse(raw) {
+            .Ok(doc) => doc
+            .Err(err) => {
+                std.sys.Stdio.eprintln("dmb-gate guard [BLOCKED]: malformed stdin JSON: ${guard_json_error(raw,err)}")
+                return 2
+            }
+        }
+        target = guard_target(value) ?? { return 0 }
+    }
+    if guard_allowed(root,target) { return 0 }
+    std.sys.Stdio.eprintln("dmb-gate guard [BLOCKED]: write to `$target` is outside project root `$root` (add to extraWriteRoots in .deepmodebot.json if intentional)")
+    2
+}
+
+test "guard checks direct keys first and descends into nested tool arguments" {
+    assert guard_target(std.json.Value.parse(r#"{"input":{"path":"b"},"TargetFile":"a"}"#)?) == .Some("a")
+    assert guard_target(std.json.Value.parse(r#"{"tool_input":{"arguments":{"Path":"../a"}}}"#)?) == .Some("../a")
+    assert guard_target(std.json.Value.parse(r#"{"input":{"path":42}}"#)?).is_none()
+}
+
+test "write guard resolves paths including missing files and dangling links" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.Fs.symlink("/other/new","/repo/link")?
+        assert inside("/repo/new","/repo")?
+        assert !inside("/repo/link","/repo")?
+        assert !inside("/repo/missing/../../other/file","/repo")?
+        assert !inside("/repo-shadow/file","/repo")?
+    }
+}
+

@@ -23,21 +23,24 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
+      - uses: ./.github/actions/setup-blood
+        with:
+          target: linux-x64
       - id: version
         shell: bash
         run: |
-          v=$(node -p "require('./package.json').version")
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          versions=$(npm view deepmodebot versions --json)
-          published=$(node -e 'const versions = JSON.parse(process.argv[1]); if (!Array.isArray(versions)) throw Error("invalid metadata"); process.stdout.write(versions.includes(process.argv[2]) ? "yes" : "no")' "$versions" "$v")
-          if [ "$published" = yes ]; then
-            echo 'publish=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'publish=true' >> "$GITHUB_OUTPUT"
-          fi
+          npm view deepmodebot versions --json > .scratch/npm-versions.json
+          blood run dmb.main -- prebuilt release-plan .scratch/npm-versions.json >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
+    if: needs.version.outputs.publish == 'true'
+    uses: ./.github/workflows/test.yml
+    with:
+      stage: true
+
+  package:
+    needs: [version, build]
     if: needs.version.outputs.publish == 'true'
     permissions:
       contents: read
@@ -64,28 +67,17 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Install the static Linux toolchain
-        if: matrix.target == 'linux-x64'
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
+        with:
+          name: blood-${{ matrix.target }}
+          path: artifacts/${{ matrix.target }}
+      - name: Verify tested Blood executable
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
-          rustup target add x86_64-unknown-linux-musl
-      - name: Build and check release binary
-        run: |
-          cargo test --manifest-path native/Cargo.toml --locked --workspace
-          target=()
-          output=native/target/release
-          if [ "${{ matrix.target }}" = linux-x64 ]; then
-            target=(--target x86_64-unknown-linux-musl)
-            output=native/target/x86_64-unknown-linux-musl/release
-          fi
-          cargo build --release --manifest-path native/Cargo.toml --locked --bin dmb "${target[@]}"
-          binary="$output/${{ matrix.binary }}"
-          test "$("$binary" --version | tr -d '\r')" = "$(node -p "require('./package.json').version" | tr -d '\r')"
+          binary="artifacts/${{ matrix.target }}/${{ matrix.binary }}"
+          chmod +x "$binary"
+          test "$("$binary" --runtime | tr -d '\r')" = deepmodebot-runtime:blood
+          test "$("$binary" --version | tr -d '\r')" = "$("$binary" prebuilt version | tr -d '\r')"
           "$binary" check --root .
-          mkdir -p "artifacts/${{ matrix.target }}"
-          cp "$binary" "artifacts/${{ matrix.target }}/${{ matrix.binary }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: upload
         with:
@@ -118,6 +110,7 @@ jobs:
           if ($sig.Status -ne 'Valid') { throw "dmb.exe signature status: $($sig.Status)" }
           $expected = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ((& $exe --version).Trim() -ne $expected) { throw 'signed dmb.exe version mismatch' }
+          if ((& $exe --runtime).Trim() -ne 'deepmodebot-runtime:blood') { throw 'signed dmb.exe runtime mismatch' }
           Copy-Item $exe 'artifacts/win32-x64/dmb.exe' -Force
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.sign.outcome == 'success'
@@ -131,7 +124,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    needs: [version, build]
+    needs: [version, package]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -145,9 +138,10 @@ jobs:
           path: artifacts
       - name: Stage and verify binaries
         run: |
-          node bin/prebuilt.mjs stage artifacts
-          node bin/prebuilt.mjs verify
           chmod +x artifacts/linux-x64/dmb
+          artifacts/linux-x64/dmb prebuilt stage artifacts
+          artifacts/linux-x64/dmb prebuilt verify
           DMB_BIN="$PWD/artifacts/linux-x64/dmb" npm test
+          DMB_BIN="$PWD/artifacts/linux-x64/dmb" npm run test:package -- --staged --keep
       - name: Publish
-        run: npm publish --provenance --access public
+        run: npm publish .scratch/deepmodebot-release.tgz --provenance --access public

@@ -1,0 +1,131 @@
+namespace dmb
+
+priv fn hook_rule_deny_reason(cwd: str, paths: Vec<str>, command: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if !command.trim().is_empty() {
+        if hook_session_shell_deny_reason(cwd,[],.Some(command.clone())) is .Some(reason) {
+            return .Some("$reason External shell/eval effects are unspecified, so use read tools while verification runs.")
+        }
+    }
+    for path in paths {
+        if hook_verification_write_deny_reason(native_join(cwd,path)) is .Some(reason) {
+            return .Some(reason)
+        }
+    }
+    if rules_guard_check(cwd,paths,command) is .Some(reason) {
+        rules_notify_blocked(reason,cwd)
+        return .Some(reason)
+    }
+    .None
+}
+
+priv fn hook_eval_rule_deny_reason(cwd: str, code: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if code.trim().is_empty() { return .None }
+    if hook_rule_deny_reason(cwd,[],code) is .Some(reason) { return .Some(reason) }
+    let delim = "DMB_EVAL_EOF"
+    let index: u64 = 0
+    while code.contains(delim) {
+        index += 1
+        delim = "DMB_EVAL_EOF_$index"
+    }
+    let wrapped = "python <<'$delim'\n$code\n$delim"
+    if hook_rule_deny_reason(cwd,[],wrapped) is .Some(reason) { return .Some(reason) }
+    for inner in hook_extract_eval_shell_snippets(code) {
+        if hook_rule_deny_reason(cwd,[],inner) is .Some(reason) { return .Some(reason) }
+    }
+    .None
+}
+
+priv fn hook_try_read_sh_call(code: str, i: u64) -> Option<(str,u64)> {
+    if i+2 >= code.len() || code.byte(i) != 115 || code.byte(i+1) != 104 { return .None }
+    if i > 0 {
+        let prev = code.byte(i-1)
+        if std.text.is_ascii_alnum(prev) || prev == 95 || prev == 46 { return .None }
+    }
+    let next = code.byte(i+2)
+    if next == 96 { return hook_read_quoted_literal(code,i+2,next) }
+    if next != 40 { return .None }
+    let j = i+3
+    while j < code.len() && reward_ascii_space(code.byte(j)) { j += 1 }
+    if j == code.len() { return .None }
+    let quote = code.byte(j)
+    if quote != 34 && quote != 39 && quote != 96 { return .None }
+    hook_read_quoted_literal(code,j,quote)
+}
+
+priv fn hook_extract_eval_shell_snippets(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    // Only the ASCII 's' can start a match, so byte scanning preserves UTF-8 boundaries.
+    while i < code.len() {
+        if hook_try_read_sh_call(code,i) is .Some(pair) {
+            let (text,next) = pair
+            out.push(text)
+            i = next
+        } else { i += 1 }
+    }
+    out
+}
+
+priv fn hook_read_quoted_literal(s: str, start: u64, quote: u8) -> Option<(str,u64)> {
+    let i = start+1
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == quote { return .Some((s[start+1..i].clone(),i+1)) }
+        if b == 92 && quote != 39 { i += 1 }
+        i += 1
+    }
+    .None
+}
+
+priv fn hook_build_workspace_overview(cwd: str, only_if_db_exists: bool) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe, std.tasks.Tasks } {
+    let .Some(repo) = ws_repo(cwd) else { return .None }
+    let path = ws_db_path(.None,false,.Some(repo.clone()))
+    if only_if_db_exists {
+        let info = std.sys.Fs.stat(path) ?? { return .None }
+        if info.kind != .File { return .None }
+    }
+    let opts = WsOpts { fast:true,offline:true,no_orca:true,max_bytes:1200 }
+    let report = ws_overview(repo,path,opts) ?? { return .None }
+    let text = report.overview_text.trim()
+    if text.is_empty() { return .None }
+    .Some(text)
+}
+
+priv fn hook_slice_deny_reason(root: str, target: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let worker = std.sys.Env.var("DEEPMODEBOT_WORKER_ID") ?? ""
+    if worker.is_empty() { return .None }
+    let base = real_path(root) ?? root.clone()
+    let manifest = worker_slice_path(base,worker) ?? { return .Some("deepmodebot: invalid worker ID") }
+    if !target.is_empty() && (hook_is_worker_slices_path(target) || hook_is_worker_slices_path(real_path(target) ?? target.clone())) {
+        return .Some(HOOK_WORKER_SLICE_ANTI_TAMPER_REASON)
+    }
+    if !(std.sys.Fs.exists(manifest) ?? false) { return .None }
+    let issue = worker_check_write_issue(base,worker,target) catch {
+        UsageError { message } => { return .Some("deepmodebot cannot check the owned slice for $worker: $message") }
+    }
+    if issue is .Some(reason) { return .Some("deepmodebot: $reason") }
+    .None
+}
+
+priv fn hook_worker_slice_shell_deny_reason(cmd: str) -> Option<str> needs { std.sys.Env } {
+    let worker = std.sys.Env.var("DEEPMODEBOT_WORKER_ID") ?? ""
+    if worker.is_empty() { return .None }
+    if std.text.ascii_lower_str(cmd.replace("\\","/")).contains(".scratch/slices") {
+        return .Some(HOOK_WORKER_SLICE_ANTI_TAMPER_REASON)
+    }
+    .None
+}
+
+test "hook eval reads standalone literal shell calls and keeps quoted bytes" {
+    let code = "é sh( \n'git status'); sh`git diff`; sh(\"echo \\\"notes\\\"\")"
+    assert hook_extract_eval_shell_snippets(code) == ["git status","git diff","echo \\\"notes\\\""]
+    assert hook_extract_eval_shell_snippets("sh(`αβ`); sh('')") == ["αβ",""]
+}
+
+test "hook eval ignores namespaced, computed and incomplete shell calls" {
+    let code = "obj.sh('a'); finish('b'); _sh('c'); sh(variable); sh('unterminated"
+    assert hook_extract_eval_shell_snippets(code).is_empty()
+}

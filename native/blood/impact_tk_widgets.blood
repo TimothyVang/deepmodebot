@@ -1,0 +1,85 @@
+namespace dmb
+
+// Tk's command interface stays on private pipes. Replay text travels only as
+// UTF-8 data in a base64 word, never as an interpolated widget command.
+priv fn tk_setup() -> str {
+    std.text.join([
+        "fconfigure stdout -translation lf -buffering line",
+        "package require Tk 8.6",
+        "wm withdraw .",
+        "entry .input",
+        "set rows {}",
+        "listbox .rows -listvariable rows -exportselection 0",
+        "label .count -text 0",
+        "button .add -text Add",
+        "button .delete -text Delete",
+        "button .toggle -text Complete",
+        "button .clear -text Clear",
+        "button .undo -text Undo -state disabled",
+        "pack .input .add .rows .count .toggle .delete .clear .undo",
+        r#"proc wire {value} {binary encode base64 -maxlen 0 [encoding convertto utf-8 $value]}"#
+    ],"\n")
+}
+
+priv fn tk_invoke(action:std.json.Value,mut depth:u64) -> str {
+    let op = board_display(action,"op")
+    if !ci_in(["add","toggle","delete","clear","undo"],op) { return "error {invalid action}" }
+    if op == "undo" {
+        if depth == 0 { return ".undo invoke" }
+        depth -= 1
+        return ".undo configure -command {set rows [set history($depth)]\nunset history($depth)}\n.undo invoke"
+    }
+    let setup = ""
+    let update = ""
+    if op == "add" {
+        let text = hook_string(action,"text") ?? ""
+        let data = std.enc.base64_str(std.bytes.of_str(text),.Standard)
+        setup = ".input insert 0 [encoding convertfrom utf-8 [binary decode base64 {$data}]]\n"
+        if outcome_trim(text).is_empty() {
+            return "${setup}.add configure -command {.input delete 0 end}\n.add invoke"
+        }
+        update = r#".rows insert end [string cat {[ ] } [string trim [.input get]]]"#
+        update.push("\n.input delete 0 end")
+    } else if op == "clear" {
+        update = ".rows delete 0 end"
+    } else {
+        let i = (action.get("index") ?? .Null).as_u64() ?? 0
+        setup = ".rows selection clear 0 end\n.rows selection set $i\n"
+        update = ".rows delete [.rows curselection]"
+        if op == "toggle" {
+            update = std.text.join(["set i [.rows curselection]",r#"set item [.rows get $i]"#,
+                r#"set mark [expr {[string index $item 1] eq "x" ? " " : "x"}]"#,
+                r#".rows delete $i"#,r#".rows insert $i [string replace $item 1 1 $mark]"#],"\n")
+        }
+    }
+    let save = "set history($depth) [set rows]"
+    depth += 1
+    "${setup}.$op configure -command {$save\n$update}\n.$op invoke"
+}
+
+priv fn tk_observe(depth:u64) -> str {
+    let mode = if depth == 0 { "disabled" } else { "normal" }
+    let read = r#"puts "O|[.count cget -text]|[.undo cget -state]|[wire [.input get]]|[wire [join [.rows get 0 end] \n]]""#
+    ".count configure -text [.rows size]\n.undo configure -state $mode\nupdate idletasks\n$read"
+}
+
+priv fn tk_commands(actions:Vec<std.json.Value>) -> str {
+    let depth:u64 = 0
+    let input = "if {[catch {\n${tk_setup()}\n${tk_observe(0)}\n"
+    for action in actions {
+        let command = tk_invoke(action,mut depth)
+        input.push("puts D\n$command\n${tk_observe(depth)}\n")
+    }
+    input.push("destroy .\n} message]} {\n")
+    input.push(r#"puts stderr $message"#)
+    input.push("\nexit 1\n}\nputs P\nexit 0\n")
+    input
+}
+
+test "Tk entry data remains separate from the widget command stream" {
+    let text = r#"}[literal] $sample"#
+    let command = tk_commands([cockpit_object([("op",cockpit_str("add")),("text",cockpit_str(text))])])
+    assert !command.contains(text)
+    assert command.contains(std.enc.base64_str(std.bytes.of_str(text),.Standard))
+    assert command.contains("wm withdraw .")
+}

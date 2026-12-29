@@ -1,0 +1,69 @@
+namespace dmb
+
+priv fn grill_board_section(slug: str, result: BoardHookResult) -> (str,std.json.Value) {
+    let fresh = result.verified_fresh ?? 0
+    let total = result.total ?? 0
+    let meta = "{\"slug\":${std.json.encode(slug)},\"total\":$total,\"verdict\":${std.json.encode(result.status)},\"verified_fresh\":$fresh}"
+    let md = "\n## Spec-to-100 Scoreboard Under Prosecution\nChallenge EVERY claimed 100/100 spec below: verify its proof command is non-tautological, covers edge cases, and matches the current diff with zero regressions.\n\n- Board slug: `$slug` | status: `${result.status}` | verified_fresh: `$fresh/$total`\n"
+    (md,std.json.Value.parse(meta) ?? .Null)
+}
+
+priv fn grill_scoreboard(root: str, slug: Option<str>) -> (str,std.json.Value)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,Sqlite,std.Unsafe } {
+    let .Some(resolved) = board_resolve(root,slug,.None) else { return ("",.Null) }
+    let result = board_hook_finish(root,.Some(resolved.clone()),"",true,false) ?? BoardHookResult {}
+    grill_board_section(resolved,result)
+}
+
+@derive(std.Json)
+priv struct GrillQualityMeta {
+    acks_count: u64, acks_tampered: bool, added_outliers: u64, blocking_outliers: u64, blocking_worse: u64,
+    headline: str, new_trivial_wrappers: u64, significant_worse: u64, trivial_wrappers_after: u64,
+}
+
+priv fn grill_quality_section(diff: CqDiffReport, acks: Map<str,CqAckEntry>, tampered: bool) -> (str,std.json.Value) {
+    let summary = cq_brief(diff,acks,true)
+    if summary.is_empty() { return ("",.Null) }
+    let count: u64 = 0
+    for key in acks.keys_view() {
+        let .Some(item) = acks.get_view(key) else { continue }
+        if diff.files_compared.contains(item.file) { count += 1 }
+    }
+    let meta = GrillQualityMeta {
+        acks_count:count, acks_tampered:tampered, added_outliers:diff.added_outliers.len(),
+        blocking_outliers:diff.blocking_outliers.len(), blocking_worse:diff.blocking_worse.len(),
+        headline:diff.headline.clone(), new_trivial_wrappers:diff.new_trivial_wrappers.len(),
+        significant_worse:diff.significant_worse.len(), trivial_wrappers_after:diff.erosion_after.trivial_wrappers_count,
+    }
+    ("\n## Code Quality Backpressure\n$summary",std.json.Value.parse(std.json.encode(meta)) ?? .Null)
+}
+
+priv fn grill_quality(root: str, base: Option<str>, files: Option<Vec<str>>) -> (str,std.json.Value)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if !cq_enabled(root) { return ("",.Null) }
+    let diff = cq_diff(root,base,false,files ?? [],false)
+    let (acks,tampered) = cq_acks(root)
+    grill_quality_section(diff,acks,tampered)
+}
+
+test "self grill scoreboard uses stop verdict and defaults missing counts to zero" {
+    let (md,meta) = grill_board_section("task",BoardHookResult { status:"paused",total:.Some(2) })
+    assert md.ends_with("- Board slug: `task` | status: `paused` | verified_fresh: `0/2`\n")
+    assert board_display(meta,"verdict") == "paused" && (meta.get("verified_fresh") ?? .Null).as_u64() == .Some(0)
+}
+
+test "self grill quality section only counts acknowledgements on compared files" {
+    let diff = cq_compare([],[])
+    let acks = Map.new<str,CqAckEntry>()
+    let (empty,none) = grill_quality_section(diff,acks,false)
+    assert empty.is_empty() && none is .Null
+    diff.files_compared.push("a.rs")
+    for name in ["a.rs","b.rs"] {
+        acks.insert(name.clone(),CqAckEntry { fn_key:"$name::main", file:name.clone(), name:"main", line:1,
+            metrics:CqDiffMetricValues { cognitive:4,cyclomatic:3,nesting:2,npath:1,exits:1 },
+            reason:"tradeoff for $name",acked_utc:"",ack_sha256:"" })
+    }
+    let (md,meta) = grill_quality_section(diff,acks,true)
+    assert md.contains("tradeoff for a.rs") && !md.contains("tradeoff for b.rs")
+    assert (meta.get("acks_count") ?? .Null).as_u64() == .Some(1) && mcp_bool(meta,"acks_tampered")
+}

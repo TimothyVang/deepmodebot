@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Experiment setup is portable but candidate execution still depends on Rust",
+    "domain": "cli",
+    "files": [
+      "native/blood/outcome_live.blood",
+      "native/blood/outcome_batch.blood",
+      "native/blood/outcome_candidates.blood",
+      "native/blood/impact_delivery.blood",
+      "native/blood/pr_auth.blood"
+    ],
+    "fixed": [
+      "live-eval"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "live-eval"
+    ],
+    "proposal_sha256": "889ac03530052ccc8e77ce8cbe2faf920d24793d16cae8b9639e1b8977ebe9e5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Port supervised opt-in evaluation processes and delivery controls to Blood"
+  },
+  "name": "Experiment setup is portable but candidate execution still depends on Rust",
+  "opened_round": 1,
+  "problem_id": "P-a9d5b3d5",
+  "proposal_id": "r1-s1-889ac03530",
+  "schema_version": 1
+}

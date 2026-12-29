@@ -1,0 +1,59 @@
+namespace dmb
+
+test "paper requests preserve existing query pairs, remove fragments and batch IDs before search" {
+    let url = fp_url("https://export.arxiv.org/api/query?sortBy=submittedDate#section","2106.06981","",5)
+    assert url == "https://export.arxiv.org/api/query?sortBy=submittedDate&id_list=2106.06981&max_results=5"
+    let urls = fp_urls(DEFAULT_ARXIV_API,"1, 2,3,4, 5,6,7,8,9,10,11, ","  title:one & two  ",10)?
+    assert urls.len() == 3
+    assert urls[0] == "$DEFAULT_ARXIV_API?id_list=1%2C2%2C3%2C4%2C5%2C6%2C7%2C8%2C9%2C10&max_results=10"
+    assert urls[1] == "$DEFAULT_ARXIV_API?id_list=11&max_results=10"
+    assert urls[2] == "$DEFAULT_ARXIV_API?search_query=title%3Aone+%26+two&max_results=10"
+    assert (try fp_urls(DEFAULT_ARXIV_API," , ","  ",1)).is_err()
+}
+
+test "paper parser extracts namespaced Atom fields, categories and repository links" {
+    let feed = r#"<?xml version="1.0"?>
+    <a:feed xmlns:a="urn:atom" xmlns:arxiv="urn:arxiv">
+      <a:entry>
+        <id>http://arxiv.org/abs/2106.06981v3</id><published> 2024-09-02T17:00:00Z </published>
+        <title>  One &amp;
+             Two &#x2605; </title>
+        <author><name> Alice </name></author><author><name>  </name></author>
+        <author><name>Bob</name></author><author><name>Chris</name></author><author><name>Dan</name></author>
+        <summary>Models <!-- hidden --> <![CDATA[A < B]]> https://github.com/team/project.git.</summary>
+        <arxiv:comment>code: https://github.com/team/project/tree/main https://github.com/lab/demo)</arxiv:comment>
+        <category term="Math"/><category term='Math'/><category term="CS"/>
+        <category term="AI"/><category term="ML"/><category term="Stats"/>
+        <link type="APPLICATION/PDF" href="https://example.org/paper?a=1&amp;b=2"/>
+      </a:entry>
+      <entry><id>v1</id><arxiv:primary_category term="Fallback"/></entry>
+    </a:feed>"#
+    let papers = fp_parse(feed)?
+    assert papers.len() == 2
+    let paper = papers[0]
+    assert paper.id == "2106.06981" && paper.date == "2024-09-02" && paper.title == "One & Two ★"
+    assert paper.authors == ["Alice","Bob","Chris"]
+    assert paper.categories == ["Math","CS","AI","ML"]
+    assert paper.pdf_url == "https://example.org/paper?a=1&b=2"
+    assert paper.summary == "Models A < B https://github.com/team/project.git."
+    assert paper.code_urls == ["https://github.com/team/project","https://github.com/lab/demo"]
+    assert papers[1].categories == ["Fallback"] && papers[1].pdf_url == "https://arxiv.org/pdf/v1.pdf"
+    let hit = fp_hit(paper)
+    assert board_display(hit,"id") == "arxiv:2106.06981" && hit.get("year")? == cockpit_num(2024)
+    assert hit.get("peer_reviewed")? == (.Bool { value:false })
+    let rendered = std.json.Value.parse(fp_render(papers,true))?
+    assert board_display(rendered,"engine") == "blood" && rules_rows(rendered,"papers").len() == 2
+    assert fp_render(papers,false).contains("[2106.06981] (2024-09-02) One & Two ★ — Alice, Bob, Chris")
+}
+
+test "paper parser rejects malformed XML and clips only after collecting full code links" {
+    for bad in ["<html/>","<feed><entry>","<feed><!--","<feed><![CDATA[","<feed><entry name='oops>","<feed><entry / bad/>"] {
+        assert (try fp_parse(bad)).is_err()
+    }
+    let text = std.text.repeat("界",220)
+    let rows = fp_parse("<feed><entry><summary>$text more https://github.com/lab/tool</summary></entry></feed>")?
+    assert rows[0].summary == "$text..."
+    assert rows[0].code_urls == ["https://github.com/lab/tool"]
+    assert omp_keys(fp_json(ArxivPaper {})) == ["authors","date","id","summary","title"]
+}
+

@@ -1,0 +1,93 @@
+namespace dmb
+
+// Hooks permit only these metrics and require unambiguous abbreviated floors.
+priv fn hook_min_flag_floor(tok: str) -> Option<f64> {
+    let name = std.text.ascii_lower_str(tok).replace("_","-")
+    if name.is_empty() { return .Some(0.50) }
+    if name == "cov-fail-under" { return .Some(50.0) }
+    if name == "p" || name == "k" || name == "port" || name == "ports" { return .None }
+    let floor: Option<f64> = .None
+    for key in [
+        "iou","ssim","dice","f1","auc","accuracy","acc","precision","recall","fidelity","similarity",
+        "coverage","pass-rate","win-rate","clip","clip-score","ap","map","bleu","rouge","psnr",
+        "protrusion","score","confidence","symmetry",
+    ] {
+        if !key.starts_with(name) { continue }
+        let candidate = metric_min_floor(key,false)
+        if key == name { return candidate }
+        if floor.is_some() && candidate != floor { return .None }
+        floor = candidate
+    }
+    floor
+}
+
+priv fn hook_parse_guard_float(raw: str) -> f64 {
+    let token = std.text.ascii_lower_str(raw.trim().replace("_",""))
+    match token {
+        "inf" | "+inf" | "infinity" | "+infinity" => std.f64.INFINITY
+        "-inf" | "-infinity" => std.f64.NEG_INFINITY
+        "nan" | "-nan" | "+nan" => std.f64.NAN
+        _ => std.num.parse_f64(token) ?? std.f64.NAN
+    }
+}
+
+priv fn hook_cmd_delim_after(line: str, end: u64) -> bool {
+    if end >= line.len() { return true }
+    let ch = std.text.decode_char(line,end).c
+    std.text.is_whitespace(ch) || ch == 59 || ch == 38 || ch == 124 || ch == 41
+}
+
+priv fn hook_bounded_flag(re: Pattern, line: str, check_floor: bool) -> Option<str> {
+    let offset: u64 = 0
+    while offset < line.len() {
+        let .Some(hit) = find_rule(re,line,offset) else { break }
+        let index: u64 = if hit.groups.len() > 1 && !hit.groups[1].is_empty() { 1 } else { 0 }
+        let flag = hit.groups[index]
+        let end = hit.offsets[index] + flag.len()
+        if !hook_cmd_delim_after(line,end) {
+            offset = hit.start + std.text.decode_char(line,hit.start).len
+            continue
+        }
+        if !check_floor { return .Some(flag.trim().clone()) }
+        offset = end
+        let metric = if hit.groups[3].is_empty() { hit.groups[2] } else { hit.groups[3] }
+        let .Some(floor) = hook_min_flag_floor(metric) else { continue }
+        let value = hook_parse_guard_float(hit.groups[4])
+        if !std.f64.is_finite(value) || value < floor { return .Some(flag.trim().clone()) }
+    }
+    .None
+}
+
+priv fn hook_find_bounded_match(re: Pattern, line: str) -> Option<str> {
+    hook_bounded_flag(re,line,false)
+}
+
+priv fn hook_find_sub_floor_min_flag(line: str) -> Option<str> {
+    if !line.contains("--") { return .None }
+    let re = compile_rule(r#"(?i)(?:^|[\s;&|(])(['"]?--(?:(?:gate-)?mi(?:n(?:-([a-z0-9_-]*))?)?|(cov-fail-under))['"]?(?:\s+|=)['"]?\s*([-+]?(?:inf(?:inity)?|nan|(?:\d[\d_]*\.?[\d_]*|\.[\d_]+)(?:e[-+]?[\d_]+)?))\s*['"]?)"#)
+    hook_bounded_flag(re,line,true)
+}
+
+test "hook metric abbreviations require agreement and keep coverage scales separate" {
+    assert hook_min_flag_floor("cov") == .Some(0.5)
+    assert hook_min_flag_floor("COV_FAIL_UNDER") == .Some(50.0)
+    assert hook_min_flag_floor("i") == .Some(0.5)
+    assert hook_min_flag_floor("cli") == .Some(0.15)
+    for invalid in ["c","p","port","cov-fail","ndcg","s"] {
+        assert hook_min_flag_floor(invalid).is_none()
+    }
+}
+
+test "hook minimum flags reject nonfinite values and honor shell boundaries" {
+    for line in ["--min-iou=-inf","--mi +infinity","--min-acc NaN","--min 0.0_1","--gate-min-psnr 9",
+        "--min-cov 0.10","--cov-fail-under 20","--min-clip=.14","--min-iou=-1e999"] {
+        assert hook_find_sub_floor_min_flag(line) == .Some(line.clone())
+    }
+    for line in ["--min-cov 0.90","--min-iou 50e-2","--min-c=0","--min 0.1suffix","--cov-fail-under 50"] {
+        assert hook_find_sub_floor_min_flag(line).is_none()
+    }
+    assert hook_find_sub_floor_min_flag("α --min-iou=0.1β; --min-score=0.01)") == .Some("--min-score=0.01")
+    let re = compile_rule(r"(?:^|\s)(--skip)")
+    assert hook_find_bounded_match(re,"α --skipped --skip|next") == .Some("--skip")
+    assert hook_find_bounded_match(re,"--skip-me").is_none()
+}

@@ -1,0 +1,96 @@
+namespace dmb
+
+priv fn hook_string(obj: std.json.Value,key: str) -> Option<str> {
+    let value = obj.get(key) ?? { return .None }
+    if value is .Str { value:s } { return .Some(s.clone()) }
+    .None
+}
+
+priv fn hook_cwd(obj: std.json.Value,default_dir: str,key: str = "cwd") -> str {
+    let raw = (hook_string(obj,key) ?? "").trim()
+    if raw.is_empty() { default_dir.clone() } else { raw.clone() }
+}
+
+priv fn hook_git_extract(obj: std.json.Value,base: str) -> (Option<str>,str) {
+    let cwd = hook_cwd(obj,hook_cwd(obj.get("ctx") ?? .Null,base))
+    let tool = obj.get("tool_input") ?? .Null
+    cwd = hook_cwd(tool,cwd)
+    if hook_string(tool,"command") is .Some(cmd) { return (.Some(cmd),cwd) }
+    let nested = obj.get("event") ?? .Null
+    let event = if nested is .Object { .. } { nested } else { obj.clone() }
+    let input = event.get("input") ?? .Null
+    let name = hook_string(event,"toolName") ?? (hook_string(event,"tool_name") ?? "")
+    if !name.is_empty() && input is .Object { .. } {
+        cwd = hook_cwd(input,cwd)
+        let cmd: Option<str> = match name {
+            "bash" | "sh" | "omp_sh" | "omp_bash" => hook_string(input,"command")
+            "eval" | "omp_eval" => hook_string(input,"code")
+            _ => .None
+        }
+        return (cmd,cwd)
+    }
+    let args = (obj.get("toolCall") ?? .Null).get("args") ?? .Null
+    cwd = hook_cwd(args,hook_cwd(args,cwd),"Cwd")
+    for key in ["CommandLine","command","cmd"] {
+        if hook_string(args,key) is .Some(cmd) { return (.Some(cmd),cwd) }
+    }
+    (hook_string(obj,"command"),cwd)
+}
+
+priv fn hook_git_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio } fails { std.sys.IoError } {
+    let command: Option<str> = .None
+    let cwd = ws_absolute(".")
+    let json = false
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if ci_in(["--command","--check","-c","--cwd"],flag) && i < args.len() {
+            if flag == "--cwd" { cwd = args[i].clone() } else { command = .Some(args[i].clone()) }
+            i += 1
+        } else if flag == "--json" { json = true }
+        else if flag.starts_with("--cwd=") { cwd = flag[6..flag.len()].clone() }
+        else if flag.starts_with("--command=") { command = .Some(flag[10..flag.len()].clone()) }
+        else if flag.starts_with("--check=") { command = .Some(flag[8..flag.len()].clone()) }
+    }
+    let payload: std.json.Value = .Null
+    if command.is_none() {
+        let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+        let raw = bytes.to_str() ?? ""
+        if (try std.json.Value.parse(raw.trim())) is .Ok(obj) {
+            let (cmd,dir) = hook_git_extract(obj,cwd)
+            command = cmd
+            cwd = dir
+            payload = obj
+        } else if !raw.trim().is_empty() { command = .Some(raw.clone()) }
+    }
+    let blocked: Option<str> = if command is .Some(cmd) { hook_git_event(cmd,cwd,payload) } else { .None }
+    if blocked is .Some(reason) {
+        if !json { std.sys.Stdio.eprintln(reason); return 2 }
+        std.sys.Stdio.write_out("{\"block\":true,\"reason\":${std.json.encode(reason)}}\n")?
+    } else if json { std.sys.Stdio.write_out("{}\n")? }
+    0
+}
+
+priv fn hook_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
+    let at: u64 = if (args.get(0) ?? "") == "hook" { 1 } else { 0 }
+    let sub = args.get(at) ?? ""
+    match sub {
+        "" | "--help" | "-h" | "help" => {
+            std.sys.Stdio.write_out("dmb hook — native Blood lifecycle hooks\nUsage:\ndmb hook agy [enforce]\ndmb hook claude [enforce | if-active <data-dir> | activate <data-dir> | session-notice | stop <data-dir>]\ndmb hook codex [auto | session-start | activate | if-active | enforce | stop] [data-dir | --data-dir <dir>]\ndmb hook omp <session-start | before-agent-start | before-subagent-spawn | tool-call | session-stop>\ndmb hook git [--command <cmd> | --check <cmd>] [--cwd <dir>] [--json]\n")?
+            if sub.is_empty() { 1 } else { 0 }
+        }
+        "git" | "git-guard" => hook_git_cli(args.slice(at+1,args.len()))?
+        "agy" | "antigravity" | "claude" | "claude-code" | "codex" | "omp" => {
+            let rest = args.slice(at+1,args.len())
+            let raw = (std.sys.Stdio.read_all_bytes(std.u64.MAX)?).to_str() ?? ""
+            match sub {
+                "agy" | "antigravity" => hook_agy_cli(rest,raw)?
+                "claude" | "claude-code" => hook_claude_cli(rest,raw)?
+                "codex" => hook_codex_cli(rest,raw)?
+                _ => hook_omp_cli(rest,raw)?
+            }
+        }
+        _ => { std.sys.Stdio.eprintln("dmb hook: unknown harness ${sim_debug(sub)} (expected agy, claude, codex, omp, git)"); 1 }
+    }
+}

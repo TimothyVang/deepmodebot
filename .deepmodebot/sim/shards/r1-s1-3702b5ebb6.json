@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The installed launcher checks version only and the installed test uses Node in place of the Blood executable",
+    "domain": "blood",
+    "files": [
+      "bin/deepmodebot.mjs",
+      "bin/prebuilt.mjs",
+      "test/prebuilt.test.mjs",
+      "test/pack-blood.mjs",
+      ".github/workflows/test.yml",
+      ".github/workflows/publish-npm.yml",
+      "package.json"
+    ],
+    "fixed": [
+      "package"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "preserve",
+    "predicted": [
+      "package"
+    ],
+    "proposal_sha256": "3702b5ebb60a59aa2836052c0f53391f09498d8961cf3e4f3129e41a9ba9beda",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Check that installed launchers execute Blood and run offline npm tarball smoke tests on each release platform"
+  },
+  "name": "The installed launcher checks version only and the installed test uses Node in place of the Blood executable",
+  "opened_round": 1,
+  "problem_id": "P-101f3be6",
+  "proposal_id": "r1-s1-3702b5ebb6",
+  "schema_version": 1
+}

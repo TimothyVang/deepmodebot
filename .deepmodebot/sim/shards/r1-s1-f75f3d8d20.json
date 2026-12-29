@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The new checker adds one child process between the plugin and Java",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/statechart.ts",
+      ".github/workflows/test.yml"
+    ],
+    "fixed": [
+      "chart-interrupt"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "chart-interrupt"
+    ],
+    "proposal_sha256": "f75f3d8d202ff3fcca9a82aa8e4b55d11efa5adba080ee4cccba51ac6e915f78",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Preserve signal handling while the worker waits on the native checker and verify its CLI on CI"
+  },
+  "name": "The new checker adds one child process between the plugin and Java",
+  "opened_round": 1,
+  "problem_id": "P-473cfdeb",
+  "proposal_id": "r1-s1-f75f3d8d20",
+  "schema_version": 1
+}

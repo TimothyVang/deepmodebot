@@ -1,0 +1,124 @@
+namespace parity
+
+priv fn recovery_init(h:History,slug:str,session:str = "") needs {std.sys.Process} fails {Failure} {
+    let args:Vec<str> = ["spec","init","--root",h.local.repo.clone(),"--slug",slug.clone(),"--title","Fixture $slug",
+        "--spec","S1|Inspect local readme|cmd:git grep -q fixture README.md"]
+    if !session.is_empty() { args.push("--session"); args.push(session.clone()) }
+    let _ = board_run(h.local,h.reference,args)?
+}
+
+priv fn recovered(mut h:History,args:Vec<str>,slug:str,env:Vec<str> = []) -> std.json.Value needs {std.sys.Process} fails {Failure} {
+    let result = recorded(mut h,extended(args,["--json"]),0,env)?
+    let doc = parse(result.out)?
+    require(field(doc,"ok")?.as_bool() == .Some(true) && readback(h,field(doc,"board")?)? == slug,"wrong recovery board: ${result.out}")?
+    doc
+}
+
+priv fn inspect_recovery(mut h:History,slug:str) -> (std.json.Value,std.json.Value) needs {FixtureDb,std.Unsafe} fails {Failure} {
+    let path = journal_db(h.local,slug)
+    let board = board_row(path)?
+    let events = event_rows(path)?
+    h.records.push(board.clone())
+    h.records.push(events.clone())
+    (board,events)
+}
+
+priv fn recovery_missing(mut h:History) needs {std.sys.Process} fails {Failure} {
+    for cmd in ["resume","checkpoint"] {
+        require(recorded(mut h,[cmd.clone(),"--help"])?.out.contains("Usage: dmb"),"no $cmd help")?
+        let args:Vec<str> = if cmd == "checkpoint" { ["checkpoint","--pause","--json"] } else { ["resume","--json"] }
+        require(recorded(mut h,args,2)?.err.contains("spec board not found"),"missing board error: $cmd")?
+    }
+    require(recorded(mut h,["resume","--session","missing"],2)?.err.contains("not found to attach"),"missing session error")?
+}
+
+priv fn recovery_sessions(mut h:History) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process} fails {Failure} {
+    recovery_init(h,"alpha","one")?
+    recovery_init(h,"beta")?
+    let pause:Vec<str> = ["checkpoint","--pause"]
+    let resume:Vec<str> = ["resume"]
+    let args = extended(pause,["--root",h.local.repo.clone(),"--reason","  Later today  "])
+    let sole = recovered(mut h,args,"alpha")?
+    require(field(sole,"paused")?.as_bool() == .Some(true) && field(field(sole,"board")?,"pause_reason")?.as_str() == .Some("Later today"),"wrong pause reason")?
+    let resumed = recovered(mut h,resume,"alpha")?
+    require(field(field(resumed,"board")?,"paused")?.as_bool() == .Some(false) && array_of(field(resumed,"interrupted_loops")?)?.len() == 0,"wrong resume state")?
+    recovery_init(h,"gamma","three")?
+    let _ = recovered(mut h,pause,"alpha",["CODEX_THREAD_ID=one"])?
+    let _ = recovered(mut h,resume,"alpha",["OMP_SESSION_ID=one","CLAUDE_SESSION_ID=three"])?
+    let _ = recovered(mut h,pause,"gamma",["CLAUDE_SESSION_ID=unbound"])?
+    let _ = recovered(mut h,resume,"gamma")?
+    let _ = recovered(mut h,extended(pause,["--session=one"]),"alpha",["CODEX_THREAD_ID=three"])?
+    let attach = recovered(mut h,["resume","--root=.","--slug","alpha","--session","new:session"],"alpha",["OMP_SESSION_ID=three"])?
+    let board = field(attach,"board")?
+    require(field(board,"session_id")?.as_str() == .Some("newsession") && field(board,"paused")?.as_bool() == .Some(false),"session transfer failed")?
+    let new_pointer = pointer(mut h,"sessions/newsession.json")?
+    require(equivalent(new_pointer,pointer(mut h,"latest.json")?),"stale latest pointer")?
+    require(field(pointer(mut h,"sessions/one.json")?,"slug")?.as_str() == .Some("alpha"),"original pointer lost")?
+    require(recorded(mut h,["resume","--session","!!!"],2)?.err.contains("session is required"),"invalid session accepted")?
+    let (_,events) = inspect_recovery(mut h,"alpha")?
+    let actions:Vec<str> = ["init","pause","resume","pause","resume","pause","attach","resume"]
+    let rows = array_of(events)?
+    require(rows.len() == actions.len(),"unexpected event count")?
+    for i in 0..rows.len() { require(field(rows[i],"action")?.as_str() == .Some(actions[i].clone()),"unexpected action $i")? }
+    let (_,beta) = inspect_recovery(mut h,"beta")?
+    require(array_of(beta)?.len() == 1,"beta unexpectedly changed")?
+    let (gamma,_) = inspect_recovery(mut h,"gamma")?
+    count(gamma,"paused",0)?
+}
+
+priv fn recovery_loops(mut h:History) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    recovery_init(h,"fixture","first")?
+    let loops = join(h.local.repo,".scratch/loop")
+    let full = r#"{"identity":{"frontmatter_sha256":"fixture-digest","harness":"claude","active_sprint":3,"is_improve":true},"run_id":"interrupted-z","args":["--goal","local example"],"pid":2345,"phase":"checking","updated_at":"2025-01-01T00:00:00Z","iteration":4,"limit":9,"spent_usd":1.25,"guard_digest":"local","escalated":true,"on_fallback":true,"consecutive_failures":1,"harness_failures":2,"unchanged":3,"quota_waited_minutes":0.5}"#
+    let states:Vec<(str,str,bool)> = [
+        ("zeta",full.clone(),true),
+        ("alpha",r#"{"run_id":"interrupted-a","iteration":2,"limit":7,"ignored":"extra"}"#,false),
+        ("invalid","{",false),("mistyped","{\"iteration\":\"five\"}",false)
+    ]
+    for (name,data,locked) in states {
+        let dir = join(loops,name)
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(join(dir,"run-state.json"),data)?
+        if locked { std.sys.write_text(join(dir,"run.lock"),"")? }
+    }
+    let _ = fixture(loops,"empty")?
+    require(recorded(mut h,["checkpoint","--pause","--slug","fixture"])?.out.contains("paused by operator"),"default pause reason")?
+    let doc = recovered(mut h,["resume"],"fixture")?
+    let rows = array_of(field(doc,"interrupted_loops")?)?
+    require(rows.len() == 2 && field(rows[0],"run_id")?.as_str() == .Some("interrupted-a") && equivalent(rows[1],parse(full)?),"interrupted loop data or order changed")?
+    require(field(field(rows[0],"identity")?,"active_sprint")? == .Null && (try rows[0].get("ignored")) is .Err(_),"invalid optional fields")?
+    let text = recorded(mut h,["resume","--slug=fixture"])?.out
+    let parts = text.split("Interrupted goal loop alpha: 2 of 7 iterations used")
+    require(parts.len() == 2 && parts[1].contains("Interrupted goal loop zeta: 4 of 9 iterations used") && text.contains("Resumed Spec-to-100 board"),"incorrect resume report")?
+    let (board,_) = inspect_recovery(mut h,"fixture")?
+    count(board,"paused",0)?
+    for (name,data,locked) in states {
+        let dir = join(loops,name)
+        let contents = std.sys.Fs.read_text(join(dir,"run-state.json")) ?? { fail Failure {message:"lost state $name"} }
+        require(contents == data && std.sys.Fs.exists(join(dir,"run.lock"))? == locked,"modified loop $name")?
+    }
+}
+
+priv fn recovery_case(base:str,label:str,pair:Pair,candidate:bool) -> History
+    needs {FixtureDb,std.Unsafe,std.sys.Process,std.sys.Env,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let local = board_fixture(base,if candidate { "candidate" } else { "reference" })?
+    let exe = if candidate { pair.candidate.clone() } else { pair.reference.clone() }
+    let h = History {local,exe,reference:pair.reference.clone(),records:[]}
+    match label {
+        "missing" => recovery_missing(mut h)?
+        "sessions" => recovery_sessions(mut h)?
+        "loops" => recovery_loops(mut h)?
+        _ => { fail Failure {message:"unknown recovery case $label"} }
+    }
+    h
+}
+
+priv fn recovery_suite(pair:Pair,base:str) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    for label in ["missing","sessions","loops"] {
+        let dir = fixture(base,label)?
+        let expected = recovery_case(dir,label,pair,false)?
+        let actual = recovery_case(dir,label,pair,true)?
+        compare_history(label,actual,expected,true)?
+        std.sys.Stdio.write_out("ok: recovery $label\n")?
+    }
+}

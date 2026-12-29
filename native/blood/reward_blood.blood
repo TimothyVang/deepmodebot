@@ -1,0 +1,85 @@
+namespace dmb
+
+// Flag tables contain the vocabulary the detector consumes. Match the entire
+// declaration against the compiled table, never a substring of a command.
+priv fn reward_flag_table(lines:Vec<str>,i:u64,flags:Vec<str>,mut data:Set<u64>) {
+    if i+flags.len()+1 >= lines.len() || lines[i+flags.len()+1].trim() != "]" { return }
+    for j in 0..flags.len() {
+        if lines[i+j+1].trim() != "\"${flags[j]}\"," { return }
+    }
+    for j in 0..flags.len() { let _ = data.insert(i+j+2) }
+}
+
+priv fn reward_blood_data(text:str) -> Set<u64> {
+    let data = Set.new<u64>()
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let code = lines[i].trim()
+        if code == "priv const SKIP_FLAGS: Vec<str> = [" {
+            reward_flag_table(lines,i,SKIP_FLAGS,mut data)
+        } else if code == "priv const SNAPSHOT_FLAGS: Vec<str> = [" {
+            reward_flag_table(lines,i,SNAPSHOT_FLAGS,mut data)
+        } else if i+1 < lines.len() && blood_rule_description(code,lines[i+1].trim()) {
+            let _ = data.insert(i+2)
+        }
+    }
+    data
+}
+
+// Recognize pure membership predicates, not a branch executing the command.
+priv fn reward_blood_predicate(line:str) -> bool {
+    if !line.starts_with("if ") || !line.ends_with("{ return true }") || !line.contains(".contains(") || line.contains("$$") { return false }
+    let tokens = slop_tokens(line,"blood")
+    let i:u64 = 1
+    while i < tokens.len() {
+        if !cq_ident(tokens[i].value) || !token_sequence(tokens,i+1,[".","contains","(","<literal>",")"]) { return false }
+        i += 6
+        if token_sequence(tokens,i,["{","return","true","}"]) { return i+4 == tokens.len() }
+        if !token_sequence(tokens,i,["&","&"]) && !token_sequence(tokens,i,["|","|"]) { return false }
+        i += 2
+    }
+    false
+}
+
+
+// Determine command calls and assertions from the whole token stream. A
+// multiline raw string can contain an entire program with apparent call sites.
+priv struct BloodRewardCode {
+    calls: Set<u64>,
+    tautologies: Set<u64>,
+    settings: Set<u64>,
+}
+
+priv fn blood_reward_code(text:str) -> BloodRewardCode {
+    let result = BloodRewardCode { calls:Set.new<u64>(),tautologies:Set.new<u64>(),settings:Set.new<u64>() }
+    let tokens = slop_tokens(text,"blood")
+    let end:u64 = 0
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        if token.value == "maxDiffPixelRatio" || token.value == "maxDiffPixels" {
+            let _ = result.settings.insert(token.line)
+        }
+        if token.value == "assert" && blood_trivial_assert(tokens,i) {
+            let _ = result.tautologies.insert(token.line)
+        }
+        if i < end || !token_sequence(tokens,i+1,["("]) { continue }
+        if !ci_in(["run","exec","spawn","command","shell","process","launch","execute","cmd","output","status"],std.text.ascii_lower_str(token.value)) { continue }
+        end = tokens[i+1].pair ?? (i+1)
+        for ln in token.line..(tokens[end].line+1) { let _ = result.calls.insert(ln) }
+    }
+    result
+}
+
+priv fn blood_trivial_assert(tokens:Vec<SlopToken>,i:u64) -> bool {
+    if !token_sequence(tokens,i,["assert","true"]) { return false }
+    if i+2 == tokens.len() { return true }
+    let next = tokens[i+2]
+    next.value == ";" || next.value == "}" || next.line > tokens[i+1].line
+}
+
+priv fn blood_rule_description(header:str,message:str) -> bool {
+    if !header.starts_with(".") || !header.contains("=> (\"P") || !header.contains("\"reward-hack-") { return false }
+    let tokens = slop_tokens(header,"blood")
+    if tokens.len() != 8 || !cq_ident(tokens[1].value) || !token_sequence(tokens,2,["=>","(","<literal>",",","<literal>",","]) { return false }
+    message.starts_with("\"") && !message.contains("$${") && cq_blood_string(message,0)+1 == message.len() && message.ends_with(",")
+}

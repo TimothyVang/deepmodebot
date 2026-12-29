@@ -1,0 +1,33 @@
+namespace dmb
+
+priv fn relay_cli(args:Vec<str>) -> u8
+    needs { std.sys.Random,std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.sys.Net,std.sys.Dns,std.tasks.Tasks,LoopPid,std.Unsafe }
+    fails { std.sys.IoError } {
+    let mode = args.get(0) ?? ""
+    if args == ["--adapter-source"] {
+        let source = package_asset("native/blood/relay_adapter.blood") catch {
+            DbError {message} => { std.sys.Stdio.eprintln(message); return 1 }
+        }
+        std.sys.Stdio.write_out(source)?
+        return 0
+    }
+    if args.len() != 1 || !ci_in(["--mcp","--serve-relay","--self-test"],mode) {
+        let usage = "Usage: dmb relay --self-test | --serve-relay | --mcp | --adapter-source"
+        if mode == "--help" { std.sys.Stdio.write_out("$usage\n")?; return 0 }
+        std.sys.Stdio.eprintln(usage)
+        return 2
+    }
+    if mode == "--self-test" { return relay_self_test()? }
+    let token = std.sys.Env.var("DMB_RELAY_TOKEN") ?? ""
+    if mode == "--serve-relay" {
+        if token.trim().is_empty() { std.sys.Stdio.eprintln("Set DMB_RELAY_TOKEN before starting a network relay"); return 2 }
+        relay_validate(1,token) catch { UsageError {message} => { std.sys.Stdio.eprintln(message); return 2 } }
+        return provide { std.sys.Signals.Live } { relay_serve(token)? }
+    }
+    let port:u16 = 0
+    if std.sys.Env.var("DMB_RELAY_PORT") is .Some(value) {
+        port = std.num.parse_u16(value) ?? 0
+        relay_validate(port,token) catch { UsageError {message} => { std.sys.Stdio.eprintln(message); return 2 } }
+    }
+    relay_stdio(port,token)?
+}

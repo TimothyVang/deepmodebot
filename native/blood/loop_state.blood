@@ -1,0 +1,245 @@
+namespace dmb
+
+priv extern service LoopPid {
+    fn win() -> u32 = "GetCurrentProcessId"
+    fn posix() -> i32 = "getpid"
+}
+
+priv struct LoopBeginError { message: str, code: u8 }
+
+priv fn loop_state_load(log_dir: str) -> Option<GoalProgress> needs { std.sys.Fs } {
+    let path = board_contained(log_dir,"run-state.json") ?? { return .None }
+    let raw = std.sys.Fs.read_text(path) ?? { return .None }
+    let data = std.json.Value.parse(raw) ?? { return .None }
+    if data.get_view("identity") is .Some(identity) {
+        for key in ["frontmatter_sha256","harness","is_improve"] {
+            if identity.get_view(key).is_none() { return .None }
+        }
+    }
+    .Some(std.json.decode<GoalProgress>(raw) ?? { return .None })
+}
+
+priv fn loop_state_json(state: GoalProgress) -> std.json.Value {
+    std.json.Value.parse(std.json.encode(state)) ?? .Null
+}
+
+priv fn loop_iterations(state: GoalProgress) -> str {
+    if state.limit == 0 { return "${state.iteration} iterations used (persistent)" }
+    "${state.iteration} of ${state.limit} iterations used"
+}
+
+priv fn loop_usage(state: GoalProgress) -> str {
+    let dollar = "$"
+    "${loop_iterations(state)}, $dollar${gap_support_fixed(state.spent_usd)} spent"
+}
+
+priv fn loop_state_guidance(state: GoalProgress,status_command: str,running: bool) -> std.json.Value {
+    let used = loop_usage(state)
+    let status = if running { "running" } else { "interrupted" }
+    let next = if running { "Process ${state.pid} is running it (${state.phase}; $used). Check again with `$status_command`." }
+        else { "The run stopped without finishing ($used). Continue it with `dmb loop resume`." }
+    let command = if running { status_command.clone() } else { "dmb loop resume" }
+    cockpit_object([("state",cockpit_str(status)),("next_action",cockpit_str(next)),("resume_command",cockpit_str(command))])
+}
+
+priv fn loop_new_state(identity: GoalIdentity,args: Vec<str>,limit: u64,guard: Map<str,str>,config_guard: Map<str,str>) -> GoalProgress needs { std.sys.Clock,LoopPid,std.Unsafe } {
+    let pid = if std.os.target() == .Windows { LoopPid.win() } else { LoopPid.posix().to_u32() }
+    let stamp = cq_iso().replace("-","").replace(":","").replace("Z","")
+    let digests: Vec<Map<str,str>> = [guard.clone(),config_guard.clone()]
+    let input = ordered_json(std.json.Value.parse(std.json.encode(digests)) ?? .Null)
+    GoalProgress { identity:identity.clone(),args:args.clone(),limit,run_id:"$stamp-$pid",pid,
+        guard_digest:std.enc.hex_32(std.crypto.sha256(input)) }
+}
+
+priv fn loop_lock(log_dir: str) -> std.os.Fd needs { std.sys.Fs,std.sys.Clock } fails { LoopBeginError } {
+    let fd = std.sys.Fs.open(native_join(log_dir,"run.lock"),.ReadWriteCreateNoFollow) catch {
+        std.sys.IoError { kind,.. } => { fail LoopBeginError { message:"cannot open the loop lock: ${gate_map_error(kind)}",code:1 } }
+    }
+    errdefer { std.sys.Fs.close(fd) ?? () }
+    for _ in 0..10 {
+        match try std.sys.Fs.lock(fd,.ExclusiveNonBlocking) {
+            .Ok(_) => { return fd }
+            .Err(err) => {
+                if err.kind != .WouldBlock {
+                    fail LoopBeginError { message:"cannot lock the loop: ${gate_map_error(err.kind)}",code:1 }
+                }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+        }
+    }
+    let owner = ""
+    if loop_state_load(log_dir) is .Some(st) { owner = " (pid ${st.pid}, iteration ${st.iteration})" }
+    fail LoopBeginError { message:"another `dmb loop` is already running this goal$owner",code:1 }
+}
+
+priv fn loop_state_save(mut state: GoalProgress,dir: str,phase: str) needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } {
+    state.phase = phase.clone()
+    state.updated_at = cq_iso()
+    let path = "run-state.json"
+    let warning = "warning: this loop cannot be resumed if it is interrupted"
+    let target = board_contained(dir,path) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("$warning: $message"); return }
+    }
+    std.sys.Fs.write_atomic(target,pretty_json(std.json.encode(state))) catch {
+        std.sys.IoError { kind,.. } => { std.sys.Stdio.eprintln("$warning: ${gate_map_error(kind)}") }
+    }
+}
+
+priv fn loop_state_clear(dir: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(native_join(dir,"run-state.json")) ?? ()
+}
+
+priv fn loop_resume_or(new_state: GoalProgress,dir: str,fresh: bool) -> GoalProgress
+    needs { std.sys.Fs,std.sys.Stdio } fails { LoopBeginError } {
+    if fresh { return new_state.clone() }
+    let prior = loop_state_load(dir) ?? { return new_state.clone() }
+    if std.json.encode(prior.identity) != std.json.encode(new_state.identity) { return new_state.clone() }
+    if prior.guard_digest != new_state.guard_digest {
+        fail LoopBeginError { code:4,message:"protected files or guardrail configs changed while this loop was interrupted; restore them, or rerun with --fresh to accept them and start over" }
+    }
+    prior.args = new_state.args.clone()
+    prior.pid = new_state.pid
+    prior.limit = new_state.limit
+    std.sys.Stdio.eprintln("continuing interrupted run ${prior.run_id}: ${loop_usage(prior)}")
+    prior
+}
+
+// The caller retains this descriptor until the entire goal run has ended.
+priv fn loop_begin(log_dir: str,new_state: GoalProgress,fresh: bool) -> (std.os.Fd,GoalProgress)
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { LoopBeginError } {
+    let fd = loop_lock(log_dir)?
+    errdefer { std.sys.Fs.close(fd) ?? () }
+    let state = loop_resume_or(new_state,log_dir,fresh)?
+    loop_state_save(mut state,log_dir,"checking")
+    (fd,state)
+}
+
+priv fn loop_harness_args(state: GoalProgress,fields: Map<str,str>) -> str {
+    let key = if state.on_fallback { "fallback_harness_args" } else if state.escalated { "escalate_harness_args" } else { "harness_args" }
+    fields.get(key) ?? ""
+}
+
+priv fn loop_use_fallback(mut state: GoalProgress,fields: Map<str,str>) -> bool {
+    if state.on_fallback || fields.get_view("fallback_harness_args").is_none() { return false }
+    state.on_fallback = true
+    true
+}
+
+priv fn loop_after_harness(mut state: GoalProgress,exit: Option<i32>,fields: Map<str,str>) -> f64 fails { DbError } {
+    if exit is .Some(0) {
+        state.harness_failures = 0
+        state.quota_waited_minutes = 0.0
+        return 0.0
+    }
+    state.harness_failures += 1
+    let retries = std.num.parse_u64(fields.get("harness_retries") ?? "") ?? 2
+    if state.harness_failures > retries {
+        fail DbError { message:if exit.is_none() { "harness_timeout" } else { "harness_failure" } }
+    }
+    let delay = std.num.parse_f64(fields.get("harness_retry_backoff_seconds") ?? "") ?? 10.0
+    for _ in 1..std.num.min<u64>(state.harness_failures,16) { delay *= 2.0 }
+    if delay > 600.0 { 600.0 } else { delay }
+}
+
+priv fn loop_wait_for_quota(mut state: GoalProgress,dir: str,fields: Map<str,str>) -> bool
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } {
+    let left = (std.num.parse_f64(fields.get("quota_wait_minutes") ?? "") ?? 0.0)-state.quota_waited_minutes
+    if left <= 0.0 { return false }
+    let nap = if left < 15.0 { left } else { 15.0 }
+    std.sys.Stdio.eprintln("iteration ${state.iteration}: usage limit reached; trying again in ${std.f64.round(nap).to_u64()} min")
+    loop_state_save(mut state,dir,"waiting_quota")
+    std.sys.Clock.sleep(std.time.millis(std.f64.round(nap*60000.0).to_i64()))
+    state.quota_waited_minutes += nap
+    state.on_fallback = false
+    true
+}
+
+priv fn loop_replayable_args(args: Vec<str>,target: Option<str>,goal_path: str) -> Vec<str> needs { std.sys.Fs } {
+    let goal = ws_real(goal_path)
+    let out: Vec<str> = []
+    let replaced = false
+    for word in args {
+        if word == "--fresh" { continue }
+        if !replaced && target == .Some(word.clone()) {
+            out.push(goal.clone())
+            replaced = true
+        } else { out.push(word.clone()) }
+    }
+    if !replaced { out.insert(std.num.min<u64>(1,out.len()),goal) ?? () }
+    out
+}
+
+priv fn loop_shlex_join(words: Vec<str>) -> str {
+    let safe = compile_rule(r"^[A-Za-z0-9_@%+=:,./-]+$")
+    let args: Vec<str> = []
+    for word in words {
+        if find_rule(safe,word,0).is_some() { args.push(word.clone()) }
+        else {
+            let escaped = word.replace("'","'\"'\"'")
+            args.push("'$escaped'")
+        }
+    }
+    std.text.join(args," ")
+}
+
+priv fn loop_interrupted(root: str) -> Vec<(str,GoalProgress)> needs { std.sys.Fs } {
+    let base = native_join(root,".scratch/loop")
+    let found: Vec<(str,GoalProgress)> = []
+    for name in omp_entries(base) {
+        let dir = board_contained(root,native_join(base,name)) ?? { continue }
+        if !ws_is_dir(dir) || goal_active(dir) { continue }
+        let state = loop_state_load(dir) ?? { continue }
+        found.push((dir,state))
+    }
+    found
+}
+
+priv fn loop_resume_interrupted(path: str) -> u8
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,LoopPid,std.Unsafe } fails { std.sys.IoError } {
+    let root = loop_project_root(path) ?? ws_absolute(path)
+    let runs = loop_interrupted(root)
+    if runs.is_empty() { std.sys.Stdio.write_out("no interrupted loops in $root\n")? }
+    let result: u8 = 0
+    for (_,state) in runs {
+        std.sys.Stdio.write_out("dmb loop ${loop_shlex_join(state.args)}\n")?
+        let action = state.args.get(0) ?? ""
+        let exit: u8 = if action == "run" || action == "improve" { loop_cli(state.args)? }
+            else { std.sys.Stdio.eprintln("invalid interrupted loop action"); 2 }
+        if result == 0 { result = exit }
+    }
+    result
+}
+
+test "loop retry budget, fallback and recovery" {
+    let fields = Map.new<str,str>()
+    fields.insert("fallback_harness_args","small")
+    let state = GoalProgress { quota_waited_minutes:1.0,escalated:true }
+    assert loop_use_fallback(mut state,fields)
+    assert !loop_use_fallback(mut state,fields)
+    assert loop_harness_args(state,fields) == "small"
+    assert loop_after_harness(mut state,.Some(1),fields)? == 10.0
+    assert loop_after_harness(mut state,.None,fields)? == 20.0
+    assert (try loop_after_harness(mut state,.None,fields)) is .Err(_)
+    assert loop_after_harness(mut state,.Some(0),fields)? == 0.0
+    assert state.harness_failures == 0 && state.quota_waited_minutes == 0.0
+}
+
+test "loop resumes a matching identity while retaining usage and enforcing guards" {
+    provide { std.sys.MemFs,std.sys.Clock.Fixed,std.sys.Stdio.Capture } {
+        let dir = "/repo/.scratch/loop/demo"
+        std.sys.Fs.make_dir_all(dir)?
+        let state = GoalProgress { run_id:"prior",iteration:2,spent_usd:1.25,limit:5,guard_digest:"same" }
+        loop_state_save(mut state,dir,"checking")
+        let next = GoalProgress { pid:42,limit:7,guard_digest:"same",args:["run","goal.md"] }
+        let resumed = loop_resume_or(next,dir,false)?
+        assert resumed.pid == 42 && resumed.iteration == 2 && resumed.limit == 7 && resumed.run_id == "prior"
+        assert loop_usage(resumed).contains(r"$1.2500 spent")
+        assert board_display(loop_state_guidance(resumed,"status",false),"resume_command") == "dmb loop resume"
+        next.guard_digest = "changed"
+        assert (try loop_resume_or(next,dir,false)) is .Err(_)
+        assert loop_resume_or(next,dir,true)?.iteration == 0
+        loop_state_clear(dir)
+        assert loop_state_load(dir).is_none()
+    }
+}
+

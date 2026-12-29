@@ -1,0 +1,101 @@
+namespace dmb
+
+priv fn rv_bound_corpus(root: str,run: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    rv_load_corpus(native_join(root,rv_text(run.get("corpus_path") ?? .Null,"corpus path")?))?
+}
+
+priv fn rv_from_files(root: str,run: str,adjudication: str) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let raw = wf_read(native_join(root,run))?
+    let data = rv_parse(raw)?
+    let sheet = rv_load(native_join(root,adjudication))?
+    rv_score(data,sheet,rv_bound_corpus(root,data)?,std.enc.hex_32(std.crypto.sha256(raw.view_of())))?
+}
+
+priv fn rv_worksheet(run: std.json.Value,corpus: std.json.Value,digest: str) -> std.json.Value fails { UsageError } {
+    rv_check_corpus(run,corpus)?
+    let cases = rv_scoring_cases(corpus)?
+    let observed = Set.new<str>()
+    let sheets: Vec<std.json.Value> = []
+    let seen = Set.new<str>()
+    for result in rv_array(run.get("results") ?? .Null,"run results")? {
+        let id = rv_text(result.get("case_id") ?? .Null,"case id")?
+        if !seen.insert(id.clone()) { fail UsageError {message:"duplicate run case: $id"} }
+        let entry = cases.get(id) ?? { fail UsageError {message:"unknown case $id"} }
+        let model = board_display(result,"model_observed")
+        if !model.is_empty() { observed.insert(model) }
+        let findings: Vec<std.json.Value> = []
+        for finding in rv_optional(result,"findings")? {
+            findings.push(cockpit_object([
+                ("finding_sha256",cockpit_str(review_score_digest(finding))),("finding",finding.clone()),("maps_to",.Null),
+                ("adjudication",cockpit_str("")),("rationale",cockpit_str(""))
+            ]))
+        }
+        sheets.push(cockpit_object([
+            ("case_id",cockpit_str(id)),("status",cockpit_str(rv_text(result.get("status") ?? .Null,"case status")?)),
+            ("error",result.get("error") ?? .Null),("expected_bugs",tour_rows(rv_optional(entry,"expected_bugs")?)),("findings",tour_rows(findings))
+        ]))
+    }
+    cockpit_object([
+        ("schema",cockpit_num(1)),("run_sha256",cockpit_str(digest)),("corpus_sha256",run.get("corpus_sha256") ?? .Null),
+        ("model_requested",run.get("model_requested") ?? .Null),("model_observed",std.json.Value.parse(std.json.encode(slop_unique(observed))) ?? .Null),
+        ("cli",run.get("cli") ?? .Null),("mode",run.get("mode") ?? .Null),("settings",run.get("settings") ?? .Null),("cases",tour_rows(sheets))
+    ])
+}
+
+priv fn rv_output_path(root: str,out: str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let message = "adjudication output must be under .scratch/review-runs"
+    let scratch = real_path(native_join(root,".scratch/review-runs")) ?? { fail UsageError {message:message.clone()} }
+    let path = real_path(native_join(root,out)) ?? { fail UsageError {message:message.clone()} }
+    if (inside(scratch,path) ?? true) || !(inside(path,scratch) ?? false) || !(inside(scratch,root) ?? false) {
+        fail UsageError {message}
+    }
+    path
+}
+
+priv fn rv_adjudicate(root: str,run: str,out: str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let path = rv_output_path(root,out)?
+    let raw = wf_read(native_join(root,run))?
+    let data = rv_parse(raw)?
+    let worksheet = rv_worksheet(data,rv_bound_corpus(root,data)?,std.enc.hex_32(std.crypto.sha256(raw.view_of())))?
+    f2p_mkdir(std.path.parent_in(std.path.host_flavor(),path) ?? { fail UsageError {message:"missing output directory"} })?
+    rv_write_file(path,"${pretty_json(ordered_json(worksheet))}\n")?
+    path
+}
+
+test "review adjudication only accepts files under review-runs" {
+    provide { std.sys.MemFs } {
+        let root = "/project"
+        std.sys.Fs.make_dir_all(native_join(root,".scratch/review-runs"))?
+        let output = rv_output_path(root,".scratch/review-runs/worksheet.json")?
+        assert inside(output,root)?
+        for bad in [".scratch/review-runs",".scratch/review-runs/../wrong.json",".scratch/review-runs-copy/sheet.json"] {
+            assert (try rv_output_path(root,bad)) is .Err(UsageError {message:"adjudication output must be under .scratch/review-runs"})
+        }
+    }
+}
+
+priv fn rv_write_file(path: str,body: str) needs { std.sys.Fs } fails { UsageError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384) catch {
+        std.sys.IoError {kind,..} => {
+            let reason = if kind == .Exists && std.os.target() == .Windows { "The file exists. (os error 80)" } else { gate_map_error(kind) }
+            fail UsageError {message:"$path: $reason"}
+        }
+    }
+    defer { std.sys.Fs.close(fd) ?? () }
+    std.sys.Fs.write_all(fd,body) catch {
+        std.sys.IoError {kind,..} => { fail UsageError {message:gate_map_error(kind)} }
+    }
+    std.sys.Fs.sync(fd,.Stable) catch {
+        std.sys.IoError {kind,..} => { fail UsageError {message:gate_map_error(kind)} }
+    }
+}
+
+test "review evidence create-new reports file collisions without replacing the first receipt" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/run")?
+        rv_write_file("/run/sheet","first")?
+        let expected = if std.os.target() == .Windows { "The file exists. (os error 80)" } else { gate_map_error(.Exists) }
+        rv_write_file("/run/sheet","other") catch { UsageError {message} => { assert message == "/run/sheet: $expected" } }
+        assert std.sys.Fs.read_text("/run/sheet")? == "first"
+    }
+}

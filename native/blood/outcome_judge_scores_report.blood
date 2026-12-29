@@ -1,0 +1,174 @@
+namespace dmb
+
+priv struct OutcomeJudgeReport {
+    measurements: std.json.Value,
+    letters: Vec<str>,
+    judges: Vec<(str,std.json.Value)>,
+    agreement: Option<Vec<(str,std.json.Value)>> = .None,
+}
+
+priv fn outcome_judge_pairs(input: std.json.Value,object: bool) -> Vec<(str,std.json.Value)> fails { UsageError } {
+    let pairs: Vec<(str,std.json.Value)> = []
+    if object {
+        let .Object { keys,values } = input else { fail UsageError { message:"expected a JSON object" } }
+        for i in 0..keys.len() { pairs.push((keys[i].clone(),values[i].clone())) }
+        return pairs
+    }
+    let .List { items } = input else { fail UsageError { message:"expected a list of pairs" } }
+    for i in 0..items.len() {
+        let .List { items:pair } = items[i] else { fail UsageError { message:"expected a pair" } }
+        if pair.len() != 2 { fail UsageError { message:"expected a pair" } }
+        let label = pair[0].as_str() ?? { fail UsageError { message:"expected a string label" } }
+        pairs.push((label,pair[1].clone()))
+    }
+    pairs
+}
+
+// Keep judge and candidate insertion order. Fields within each row use sorted JSON keys.
+priv fn outcome_judge_object(rows: Vec<(str,std.json.Value)>) -> str {
+    let fields: Vec<str> = []
+    for (label,row) in rows { fields.push("${std.json.encode(label)}:${ordered_json(row)}") }
+    "{${std.text.join(fields,",")}}"
+}
+
+priv fn outcome_judge_pad(text: str,width: u64,right: bool = false) -> str {
+    let length = std.text.char_count(text)
+    if length >= width { return text.clone() }
+    let pad = std.text.repeat(" ",width-length)
+    if right { "$pad$text" } else { "$text$pad" }
+}
+
+priv fn outcome_judge_wall(row: std.json.Value) -> str {
+    let wall = row.get("wall_seconds") ?? .Null
+    if wall.is_null() || wall.as_f64() == .Some(0.0) { return "-" }
+    outcome_display_scalar(wall)
+}
+
+priv fn outcome_judge_hits(row: std.json.Value) -> Vec<std.json.Value> fails { UsageError } {
+    impact_summary_array(row.get("outside_paths") ?? .Null,"missing outside paths")?
+}
+
+priv fn outcome_judge_collection_line(number: str,row: std.json.Value) -> str fails { UsageError } {
+    let hits = outcome_judge_hits(row)?
+    let label = outcome_judge_field(row,"label")
+    let variant = outcome_judge_pad(outcome_judge_field(row,"variant"),9)
+    let cost = outcome_judge_pad(outcome_judge_field(row,"cost"),7)
+    let hidden = row.get("hidden") ?? .Null
+    let passed = outcome_judge_field(hidden,"passed")
+    let total = outcome_judge_field(hidden,"total")
+    let calls = outcome_judge_field(row,"tool_calls")
+    let wall = outcome_judge_wall(row)
+    let specs = ordered_json(row.get("specs_after") ?? .Null)
+    let old = ordered_json(row.get("specs_on_old_code") ?? .Null)
+    let lines = outcome_judge_field(row,"diff_lines")
+    let dirty = if mcp_bool(row,"contaminated") { "  CONTAMINATED" } else { "" }
+    let out = "$number $label $variant $$$cost hidden $passed/$total  calls $calls  wall ${wall}s  specs after $specs  on old code $old  diff $lines lines  outside ${hits.len()}$dirty\n"
+    for hit in hits { out.push("    outside: ${outcome_display_scalar(hit)}\n") }
+    out
+}
+
+priv fn outcome_judge_finalize_collection(stage: str,pack: str,rows: Vec<(str,std.json.Value)>) -> str
+    needs { std.sys.Fs } fails { UsageError } {
+    let seen = Set.new<str>()
+    let results: Vec<(str,std.json.Value)> = []
+    let output = ""
+    for (number,row) in rows {
+        let dirty = !outcome_judge_hits(row)?.is_empty()
+        let measured = tour_put(row,"contaminated",.Bool { value:dirty })
+        let approved = outcome_judge_execution(measured)
+        let ready = tour_put(measured,"execution_approved",.Bool { value:approved })
+        if !seen.insert(number.clone()) { fail UsageError { message:"duplicate candidate: $number" } }
+        output.push(outcome_judge_collection_line(number,ready)?)
+        results.push((number.clone(),ready))
+    }
+    output.push("judge pack: $pack\n")
+    let dest = workflow_inside(stage,"measurements.json")?
+    let text = pretty_json(outcome_judge_object(results))
+    workflow_write_new(dest,"$text\n")?
+    output
+}
+
+priv fn outcome_judge_finalize_collection_from_stdin(stage: str,pack: str) -> str
+    needs { std.sys.Fs,std.sys.Stdio } fails { UsageError } {
+    outcome_judge_finalize_collection(stage,pack,outcome_judge_pairs(control_packet()?,false)?)?
+}
+
+priv fn outcome_judge_status(model: str,judge: std.json.Value) -> str fails { UsageError } {
+    let hits = outcome_judge_hits(judge)?
+    let parsed = if decision_fields(judge.get("scores") ?? .Null).is_empty() { "MISSING" } else { "parsed" }
+    let dirty = if mcp_bool(judge,"contaminated") { "  CONTAMINATED" } else { "" }
+    let cost = outcome_judge_field(judge,"cost")
+    let out = "$model: $$$cost  scores $parsed  outside ${hits.len()}$dirty\n"
+    let error = board_display(judge,"parse_error")
+    if !error.is_empty() { out.push("    parse error: $error (fix the reply.md, then judge --reparse)\n") }
+    for hit in hits { out.push("    outside: ${outcome_display_scalar(hit)}\n") }
+    out
+}
+
+priv fn outcome_judge_table_line(letter: str,row: std.json.Value,judges: Vec<(str,std.json.Value)>) -> str fails { UsageError } {
+    let variant = outcome_judge_pad(outcome_judge_field(row,"variant"),9)
+    let hidden = row.get("hidden") ?? .Null
+    let passed = outcome_judge_pad(outcome_judge_field(hidden,"passed"),2,true)
+    let total = outcome_judge_pad(outcome_judge_field(hidden,"total"),3)
+    let cost = outcome_judge_pad(outcome_judge_field(row,"cost"),7)
+    let calls = outcome_judge_pad(outcome_judge_field(row,"tool_calls"),5,true)
+    let wall = outcome_judge_wall(row)
+    let cells: Vec<str> = []
+    for (_,judge) in judges {
+        if mcp_bool(judge,"eligible") {
+            let scores = judge.get("scores") ?? .Null
+            let value = (scores.get(letter) ?? .Null).get("total") ?? { fail UsageError { message:"missing eligible score for $letter" } }
+            cells.push(outcome_display_scalar(value))
+        } else { cells.push("-") }
+    }
+    let dirty = if mcp_bool(row,"contaminated") { "  CONTAMINATED" } else { "" }
+    "$letter      $variant $passed/$total $$$cost $calls  ${wall}s  ${std.text.join(cells,"  ")}$dirty\n"
+}
+
+priv fn outcome_judge_render(report: OutcomeJudgeReport) -> str fails { UsageError } {
+    let out = ""
+    let models: Vec<str> = []
+    for (model,judge) in report.judges {
+        out.push(outcome_judge_status(model,judge)?)
+        models.push(model.clone())
+    }
+    out.push("letter variant   hidden  cost     calls  wall   ${std.text.join(models,"  ")}\n")
+    let measures = decision_fields(report.measurements)
+    let ids = measures.keys()
+    ids.sort()
+    let labels = Map.new<str,std.json.Value>()
+    for id in ids {
+        let row = measures.get(id) ?? .Null
+        if (row.get("label") ?? .Null).as_str() is .Some(label) { labels.insert(label,row.clone()) }
+    }
+    for letter in report.letters {
+        let row = labels.get(letter) ?? { fail UsageError { message:"missing measurement for $letter" } }
+        out.push(outcome_judge_table_line(letter,row,report.judges)?)
+    }
+    if report.agreement is .Some(metrics) {
+        let fields: Vec<str> = []
+        for (key,value) in metrics { fields.push("'$key': ${outcome_display_scalar(value)}") }
+        out.push("agreement: {${std.text.join(fields,", ")}}\n")
+    }
+    out
+}
+
+priv fn outcome_judge_read(folder: str,name: str) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let raw = outcome_judge_text(folder,name)?
+    std.json.Value.parse(raw) catch { bad => { fail UsageError { message:"$name: ${guard_json_error(raw,bad)}" } } }
+}
+
+priv fn outcome_judge_report(root: str,args: Vec<str>) -> str needs { std.sys.Fs,std.sys.Stdio } fails { UsageError } {
+    let saved = args.len() == 1 && outcome_slug(args[0])
+    if !saved && !args.is_empty() { fail UsageError { message:"expected a lowercase run prefix or a report packet on stdin" } }
+    let runs = if saved { workflow_inside(root,".scratch/${args[0]}-runs")? } else { "" }
+    let data = if saved { outcome_judge_read(runs,"judges.json")? } else { control_packet()? }
+    let measurements = if saved { outcome_judge_read(runs,"measurements.json")? } else { data.get("measurements") ?? .Null }
+    if !measurements.is_object() { fail UsageError { message:"expected measurements object" } }
+    let letters = outcome_judge_strings(data,"letters")?
+    let judges = outcome_judge_pairs(data.get("judges") ?? .Null,saved)?
+    let report = OutcomeJudgeReport { measurements,letters,judges }
+    let agreement = data.get("agreement") ?? .Null
+    if !agreement.is_null() { report.agreement = .Some(outcome_judge_pairs(agreement,saved)?) }
+    outcome_judge_render(report)?
+}

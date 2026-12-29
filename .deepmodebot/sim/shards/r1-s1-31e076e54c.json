@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Quality scan requires changed function metrics and receipts",
+    "domain": "cli",
+    "files": [
+      "native/blood/quality_diff.blood",
+      "native/blood/quality_git.blood",
+      "native/blood/quality_receipt.blood",
+      "native/blood/quality_diff_cli.blood",
+      "native/blood/quality_diff.test.mjs",
+      "native/blood/gate_cli.blood"
+    ],
+    "fixed": [
+      "quality-diff"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [
+      "quality-diff"
+    ],
+    "proposal_sha256": "31e076e54c3e7a6fc3052365ab5ee6471ee81892e3c0154015e239385789ed5c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Measure changed functions in Git and persist matching quality receipts"
+  },
+  "name": "Quality scan requires changed function metrics and receipts",
+  "opened_round": 1,
+  "problem_id": "P-6502f687",
+  "proposal_id": "r1-s1-31e076e54c",
+  "schema_version": 1
+}

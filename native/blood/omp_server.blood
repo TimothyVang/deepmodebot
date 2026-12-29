@@ -1,0 +1,95 @@
+namespace dmb
+
+priv fn omp_error(id: str, code: i32, message: str, data: str) -> str {
+    if data.is_empty() { return rpc_error(id,code,message) }
+    "{\"error\":{\"code\":$code,\"data\":$data,\"message\":${std.json.encode(message)}},\"id\":$id,\"jsonrpc\":\"2.0\"}"
+}
+
+priv fn omp_success(id: str, body: str, modern: bool) -> str {
+    if !modern { return rpc_success(id,body) }
+    let out = "{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":${omp_server_info()}},\"resultType\":\"result\""
+    if body.len() > 2 { out.push(","); out.push(body[1..body.len()-1]) }
+    out.push("}")
+    rpc_success(id,out)
+}
+
+priv fn omp_resource(id: str, params: std.json.Value, modern: bool) -> str needs { std.sys.Env, std.sys.Fs } {
+    let uri = stream_string(params,["uri"]).trim()
+    if uri.is_empty() { return rpc_error(id,-32602,"Invalid params: `uri` is required.") }
+    let cwd = stream_string(params,["cwd"]).trim()
+    let item = resolve_skill_uri(uri,if cwd.is_empty() { "" } else { omp_resolve_path(cwd) })
+    if !item.error.is_empty() {
+        let code: i32 = if item.error.contains("not found") || item.error.contains("does not exist") { -32002 } else { -32602 }
+        let data = if item.available_skills is .Some(skills) { "{\"availableSkills\":${std.json.encode(skills)}}" } else { "" }
+        return omp_error(id,code,item.error,data)
+    }
+    let lower = std.text.ascii_lower_str(item.uri)
+    let mime = if lower.ends_with(".md") { "text/markdown" } else if lower.ends_with(".json") { "application/json" } else { "text/plain" }
+    let body = item.content
+    if item.entries is .Some(entries) {
+        mime = "application/json"
+        body = pretty_json("{\"entries\":${std.json.encode(entries)},\"resolvedPath\":${std.json.encode(item.resolved_path)},\"source\":${std.json.encode(item.source)},\"uri\":${std.json.encode(item.uri)}}")
+    }
+    omp_success(id,"{\"contents\":[{\"mimeType\":\"$mime\",\"text\":${std.json.encode(body)},\"uri\":${std.json.encode(item.uri)}}]}",modern)
+}
+
+priv fn omp_reply(raw: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let req = std.json.Value.parse(raw) ?? { return .Some(rpc_error("null",-32700,"Parse error")) }
+    if !req.is_object() { return .Some(rpc_error("null",-32600,"Invalid Request: expected JSON object")) }
+    let key = req.get("id") ?? { return .None }
+    let id = ordered_json(key)
+    let method = (req.get("method") ?? .Null).as_str() ?? { return .Some(rpc_error(id,-32600,"Invalid Request: missing method")) }
+    let params = req.get("params") ?? .Null
+    let meta = params.get("_meta") ?? .Null
+    let claimed = (meta.get("io.modelcontextprotocol/protocolVersion") ?? .Null).as_str()
+    let versions = std.json.encode(OMP_SUPPORTED_PROTOCOLS)
+    if claimed is .Some(version) {
+        if !OMP_MODERN_PROTOCOLS.contains(version) {
+            return .Some(omp_error(id,-32022,"Unsupported protocol version: $version","{\"supportedProtocolVersions\":$versions}"))
+        }
+    }
+    let modern = claimed.is_some()
+    let body = match method {
+        "initialize" | "server/discover" => {
+            let discover = method == "server/discover"
+            let requested = stream_string(params,["protocolVersion"])
+            let version = if discover { OMP_MODERN_PROTOCOLS[0].clone() } else if OMP_SUPPORTED_PROTOCOLS.contains(requested) { requested } else { OMP_LEGACY_PROTOCOLS[0].clone() }
+            let extra = if discover { ",\"supportedProtocolVersions\":$versions" } else { "" }
+            let result = "{\"capabilities\":{\"tools\":{}},\"instructions\":${std.json.encode(OMP_SERVER_INSTRUCTIONS)},\"protocolVersion\":\"$version\",\"serverInfo\":${omp_server_info()}$extra}"
+            return .Some(omp_success(id,result,discover))
+        }
+        "ping" => "{}"
+        "resources/list" => "{\"resources\":[]}"
+        "resources/read" => { return .Some(omp_resource(id,params,modern)) }
+        "prompts/list" => "{\"prompts\":[]}"
+        "tools/list" => {
+            let extra = if modern { ",\"ttlMs\":300000,\"cacheScope\":\"global\"" } else { "" }
+            "{\"tools\":${omp_tools_schema()}$extra}"
+        }
+        "tools/call" => {
+            let name = stream_string(params,["name"])
+            let args = params.get("arguments") ?? .Null
+            match name {
+                "omp_run" | "omp_task" => omp_run_tool(args,name == "omp_task")
+                "omp_resolve" => ordered_json(handle_omp_resolve(args))
+                _ => { return .Some(rpc_error(id,-32602,"Unknown tool: $name")) }
+            }
+        }
+        _ => { return .Some(rpc_error(id,-32601,"Method not found: $method")) }
+    }
+    .Some(omp_success(id,body,modern))
+}
+
+priv fn omp_stdio() needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { DbError } {
+    let reader = FrameReader {}
+    loop {
+        let .Some(frame) = next_omp_frame(mut reader)? else { break }
+        if !frame.error.is_empty() {
+            send_frame(rpc_error("null",-32600,frame.error),frame.headers)?
+            if frame.fatal { break }
+        } else if omp_reply(frame.raw) is .Some(reply) {
+            send_frame(reply,frame.headers)?
+        }
+    }
+}
+

@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Alias dispatch ran gates on runtime probes and a missing executable could select an old gate",
+    "domain": "cli",
+    "files": [
+      "native/blood/main.blood",
+      "native/blood/live_gates.blood"
+    ],
+    "fixed": [
+      "aliases"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "aliases"
+    ],
+    "proposal_sha256": "34a754e95e18ea3bb30bbb8568d7b8803e7eafa195ec0b86594f22980678e563",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Identify Blood before alias dispatch and remove legacy Rust gate executable fallback"
+  },
+  "name": "Alias dispatch ran gates on runtime probes and a missing executable could select an old gate",
+  "opened_round": 1,
+  "problem_id": "P-17f51091",
+  "proposal_id": "r1-s1-34a754e95e",
+  "schema_version": 1
+}

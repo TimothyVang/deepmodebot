@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Template moved out of Rust sources with the shared assets and needs parity verification",
+    "domain": "cli",
+    "files": [
+      "native/crates/dmb-orchestrate/src/gen_ui_template.html",
+      "native/data/gen_ui_template.html",
+      "native/blood/gen_ui.blood"
+    ],
+    "fixed": [
+      "template"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "Preserve generated HTML exactly",
+    "predicted": [
+      "template"
+    ],
+    "proposal_sha256": "a50065ae3c08b8e644373230db74f34fc187b96da3d5d419650dea99baf2a205",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Validate the migrated HTML template against its original source path in both runtimes"
+  },
+  "name": "Template moved out of Rust sources with the shared assets and needs parity verification",
+  "opened_round": 1,
+  "problem_id": "P-f13e15d6",
+  "proposal_id": "r1-s1-a50065ae3c",
+  "schema_version": 1
+}

@@ -1,0 +1,250 @@
+namespace dmb
+
+priv struct XmlNode {
+    local_name: str,
+    attrs: Map<str,str>,
+    children: Vec<XmlNode> = [],
+    text: str = "",
+}
+
+priv fn doc_collect(root: XmlNode, local: str, mut out: Vec<XmlNode>) {
+    if root.local_name == local { out.push(root.clone()) }
+    for child in root.children { doc_collect(child,local,mut out) }
+}
+
+priv fn doc_nodes(root: XmlNode, local: str) -> Vec<XmlNode> {
+    let out: Vec<XmlNode> = []
+    doc_collect(root,local,mut out)
+    out
+}
+
+priv fn doc_child(root: XmlNode, local: str) -> Option<XmlNode> {
+    for child in root.children {
+        if child.local_name == local { return .Some(child.clone()) }
+    }
+    .None
+}
+
+priv fn doc_collect_text(root: XmlNode, local: str, mut out: str) {
+    if root.local_name == local { out.push(root.text) }
+    for child in root.children { doc_collect_text(child,local,mut out) }
+}
+
+priv fn doc_text(root: XmlNode, local: str) -> str {
+    let out = ""
+    doc_collect_text(root,local,mut out)
+    out
+}
+
+test "XML traversal preserves sibling order" {
+    let root = XmlNode { local_name: "body", attrs: Map.new<str,str>() }
+    root.children.push(XmlNode { local_name: "t", attrs: Map.new<str,str>(), text: "one" })
+    root.children.push(XmlNode { local_name: "t", attrs: Map.new<str,str>(), text: "two" })
+    assert doc_text(root,"t") == "onetwo"
+    assert doc_nodes(root,"t").len() == 2
+    assert doc_child(root,"t").is_some()
+}
+
+// Resolve only predefined and numeric XML entities. Never expand a DTD.
+priv fn doc_entity(entity: str) -> Option<str> {
+    match entity {
+        "amp" => { return .Some("&") }
+        "lt" => { return .Some("<") }
+        "gt" => { return .Some(">") }
+        "quot" => { return .Some("\"") }
+        "apos" => { return .Some("'") }
+        _ => {}
+    }
+    if !entity.starts_with("#") { return .None }
+    let hex = entity.starts_with("#x") || entity.starts_with("#X")
+    let base: u32 = if hex { 16 } else { 10 }
+    let start: u64 = if hex { 2 } else { 1 }
+    if start < entity.len() && entity.byte(start) == 43 { start += 1 }
+    if start == entity.len() { return .None }
+    let value: u32 = 0
+    for i in start..entity.len() {
+        let .Some(digit) = std.enc.hex_nibble(entity.byte(i)) else { return .None }
+        if digit.to_u32() >= base { return .None }
+        value = value*base + digit.to_u32()
+        if value > 0x10ffff { return .None }
+    }
+    if value >= 0xd800 && value <= 0xdfff { return .None }
+    let s = ""
+    std.text.push_char(mut s,std.text.Char(value))
+    .Some(s)
+}
+
+priv fn doc_decode_xml_entities(input: str) -> str {
+    if !input.contains("&") { return input.clone() }
+    let out = ""
+    let pos: u64 = 0
+    while pos < input.len() {
+        let amp = input.find_from("&",pos) ?? { break }
+        out.push(input[pos..amp])
+        pos = amp+1
+        let end = pos
+        while end < input.len() && input.byte(end) != 59 && input.byte(end) != 38 { end += 1 }
+        if end < input.len() && input.byte(end) == 59 {
+            if doc_entity(input[pos..end]) is .Some(decoded) {
+                out.push(decoded)
+                pos = end+1
+                continue
+            }
+        }
+        out.push("&")
+    }
+    out.push(input[pos..input.len()])
+    out
+}
+
+priv fn doc_xml_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 12 || b == 13
+}
+
+priv fn doc_local_name(name: str) -> str {
+    let parts = name.split(":")
+    parts[parts.len()-1].clone()
+}
+
+priv fn doc_attr_value(raw:str,key:str,mut i:u64) -> str fails { UsageError } {
+    while i < raw.len() && doc_xml_space(raw.byte(i)) { i += 1 }
+    if i == raw.len() || raw.byte(i) != 61 { fail UsageError { message: "expected '=' after attribute $key" } }
+    i += 1
+    while i < raw.len() && doc_xml_space(raw.byte(i)) { i += 1 }
+    if i == raw.len() || (raw.byte(i) != 34 && raw.byte(i) != 39) {
+        fail UsageError { message: "expected quoted attribute value for $key" }
+    }
+    let quote = raw.byte(i)
+    i += 1
+    let value = i
+    while i < raw.len() && raw.byte(i) != quote { i += 1 }
+    if i == raw.len() { fail UsageError { message: "unterminated attribute value for $key" } }
+    let decoded = doc_decode_xml_entities(raw[value..i].clone())
+    i += 1
+    decoded
+}
+
+priv fn doc_xml_attrs(raw: str) -> Map<str,str> fails { UsageError } {
+    let attrs = Map.new<str,str>()
+    let i: u64 = 0
+    while i < raw.len() {
+        while i < raw.len() && doc_xml_space(raw.byte(i)) { i += 1 }
+        if i == raw.len() || raw.byte(i) == 47 { break }
+        let start = i
+        while i < raw.len() && !doc_xml_space(raw.byte(i)) && raw.byte(i) != 61 && raw.byte(i) != 47 { i += 1 }
+        if start == i { fail UsageError { message: "malformed XML attribute name" } }
+        let key = raw[start..i].clone()
+        attrs.insert(doc_local_name(key),doc_attr_value(raw,key,mut i)?)
+    }
+    attrs
+}
+
+priv fn doc_xml_tag_end(input: str, start: u64) -> u64 fails { UsageError } {
+    let quote: u8 = 0
+    for i in start..input.len() {
+        let b = input.byte(i)
+        if quote != 0 {
+            if quote == b { quote = 0 }
+        } else if b == 34 || b == 39 { quote = b }
+        else if b == 62 { return i }
+    }
+    fail UsageError { message: "unterminated XML tag" }
+}
+
+// Keep qualified names until an element closes. The public tree uses local
+// names, but a different prefix in the closing tag is still a mismatch.
+priv fn doc_xml_content(input:str,mut i:u64,mut stack:Vec<XmlNode>) -> bool fails { UsageError } {
+    let depth = stack.len()
+    if input.byte(i) != 60 {
+        let end = input.find_from("<",i) ?? input.len()
+        if depth > 0 { stack[depth-1].text.push(doc_decode_xml_entities(input[i..end].clone())) }
+        i = end
+        return true
+    }
+    let rest = input[i..input.len()]
+    if rest.starts_with("<!--") {
+        let end = input.find_from("-->",i+4) ?? { fail UsageError { message: "unterminated XML comment" } }
+        i = end+3
+        return true
+    }
+    if rest.starts_with("<![CDATA[") {
+        let end = input.find_from("]]>",i+9) ?? { fail UsageError { message: "unterminated CDATA section" } }
+        if depth > 0 { stack[depth-1].text.push(input[i+9..end]) }
+        i = end+3
+        return true
+    }
+    if rest.starts_with("<?") {
+        let end = input.find_from("?>",i+2) ?? { fail UsageError { message: "unterminated XML processing instruction" } }
+        i = end+2
+        return true
+    }
+    if rest.starts_with("<!") {
+        let end = input.find_from(">",i+2) ?? { fail UsageError { message: "unterminated XML declaration" } }
+        i = end+1
+        return true
+    }
+    false
+}
+
+priv fn doc_xml_open(raw:str,mut names:Vec<str>,mut stack:Vec<XmlNode>) -> bool fails { UsageError } {
+    let leaf = raw.ends_with("/")
+    let n = if leaf { raw.len()-1 } else { raw.len() }
+    let split: u64 = 0
+    while split < n && !doc_xml_space(raw.byte(split)) { split += 1 }
+    if split == 0 { fail UsageError { message: "empty XML tag name" } }
+    let name = raw[0..split].clone()
+    let attrs = doc_xml_attrs(raw[split..n].clone())?
+    if stack.len() >= 256 { fail UsageError { message: "XML element nesting depth exceeds maximum (256)" } }
+    stack.push(XmlNode { local_name: doc_local_name(name), attrs })
+    if !leaf { names.push(name) }
+    leaf
+}
+
+priv fn doc_parse_xml(input: str) -> XmlNode fails { UsageError } {
+    let stack: Vec<XmlNode> = []
+    let names: Vec<str> = []
+    let root: Option<XmlNode> = .None
+    let i: u64 = 0
+    while i < input.len() {
+        if doc_xml_content(input,mut i,mut stack)? { continue }
+        let end = doc_xml_tag_end(input,i+1)?
+        let raw = input[i+1..end].trim()
+        i = end+1
+        if raw.starts_with("/") {
+            let close = raw[1..raw.len()].trim()
+            let open = names.pop() ?? { fail UsageError { message: "unexpected closing tag </$close>" } }
+            if close != open { fail UsageError { message: "mismatched closing tag </$close> for <$open>" } }
+        } else {
+            if !doc_xml_open(raw,mut names,mut stack)? { continue }
+        }
+        let node = stack.pop() ?? { fail UsageError { message: "empty XML document" } }
+        let count = stack.len()
+        if count == 0 { root = .Some(move node) }
+        else { stack[count-1].children.push(move node) }
+    }
+    if !names.is_empty() { fail UsageError { message: "unclosed XML tag <${names[names.len()-1]}>" } }
+    root ?? { fail UsageError { message: "empty XML document" } }
+}
+
+test "XML traversal decodes local names attributes and CDATA in document order" {
+    let xml = "<?xml version='1.0'?><w:doc xmlns:w='ns'><w:t r:id=\"a&gt;b\">a&amp;<!--x--><![CDATA[<raw>]]>&#x3bb;</w:t><x:t>&#65;</x:t><w:br/></w:doc>"
+    let root = doc_parse_xml(xml)?
+    assert root.local_name == "doc" && root.children.len() == 3
+    assert root.children[0].attrs.get("id")? == "a>b"
+    assert doc_text(root,"t") == "a&<raw>λA"
+    assert doc_decode_xml_entities("&amp;lt;&quot;&apos;&#xD800;&#1114112;&broken") == "&lt;\"'&#xD800;&#1114112;&broken"
+}
+
+test "XML traversal rejects mismatched names and excessive nesting" {
+    assert (try doc_parse_xml("<a:t></b:t>")) is .Err(_)
+    assert (try doc_parse_xml("<tag x=3/>")) is .Err(_)
+    assert (try doc_parse_xml("<a><!--")) is .Err(_)
+    assert (try doc_parse_xml("<a></a></a>")) is .Err(_)
+    let deep = ""
+    for _ in 0..256 { deep.push("<a>") }
+    let error = match try doc_parse_xml("$deep<x/>") {
+        .Err(e) => e.message.clone()
+        .Ok(_) => ""
+    }
+    assert error == "XML element nesting depth exceeds maximum (256)"
+}

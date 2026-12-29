@@ -1,4 +1,4 @@
-// Thin omp extension adapter: delegates 100% of git & reward-hack checks to native Rust `dmb hook git`.
+// Thin omp extension adapter: delegates 100% of git & reward-hack checks to native Blood `dmb hook git`.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -23,14 +23,8 @@ function sessionIdentity(ctx?: GitHookContext) {
 
 function resolveDmbBin(): string {
 	const ext = process.platform === "win32" ? ".exe" : "";
-	const home = os.homedir();
-	for (const candidate of [
-		path.join(home, ".deepmodebot", "bin", `dmb${ext}`),
-		path.join(home, ".cargo", "bin", `dmb${ext}`),
-	]) {
-		if (fs.existsSync(candidate)) return candidate;
-	}
-	return `dmb${ext}`;
+	const candidate = path.join(os.homedir(), ".deepmodebot", "bin", `dmb${ext}`);
+	return fs.existsSync(candidate) ? candidate : `dmb${ext}`;
 }
 
 function runGitGuard(cwd: string, payload: object): Promise<string> {

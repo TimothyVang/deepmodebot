@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The callback worker duplicates log selection and file output while ordinary CLI forms require Node",
+    "domain": "runtime",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/blood.ts",
+      "plugins/deepmodebot/skills/statechart/scripts/worker.ts",
+      "plugins/deepmodebot/skills/statechart/scripts/statechart",
+      "plugins/deepmodebot/skills/statechart/SKILL.md",
+      "native/blood/chart_cli.blood",
+      "native/blood/chart_files.blood",
+      "native/blood/chart_check.blood",
+      "native/blood/statechart.native.mjs"
+    ],
+    "fixed": [
+      "charts"
+    ],
+    "missed": [],
+    "passed": 34,
+    "policy": "blood",
+    "predicted": [
+      "charts"
+    ],
+    "proposal_sha256": "39efc4a8de33952900120825216a9c1caa10352874a84d34e85a24bf5ab6aeee",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 34,
+    "what": "Use Blood for all statechart file assembly and extended native option forms"
+  },
+  "name": "The callback worker duplicates log selection and file output while ordinary CLI forms require Node",
+  "opened_round": 1,
+  "problem_id": "P-b1199641",
+  "proposal_id": "blood-chart-publication",
+  "schema_version": 1
+}

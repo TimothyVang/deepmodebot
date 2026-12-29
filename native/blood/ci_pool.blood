@@ -1,0 +1,243 @@
+namespace dmb
+
+priv struct CiPoolConfig {
+    worker: str, cargo: str, rustc: str, common: str, identity: str,
+}
+
+priv struct CiPool {
+    config: CiPoolConfig,
+    storage: str,
+    port: u16,
+    started: bool = false,
+}
+
+priv fn ci_pool_output(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { UsageError } {
+    let out = std.sys.run_bytes(cmd,0) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:"build worker command failed: ${gate_map_error(kind)}" } }
+    }
+    if out.truncated || out.status != (.Code { code:0 }) {
+        let message = std.text.from_utf8_lossy(out.stderr[0..out.stderr.len()]).trim()
+        fail UsageError { message:"build worker command failed: $message" }
+    }
+    std.text.from_utf8(out.stdout) ?? { fail UsageError { message:"build worker command returned non-UTF-8 output" } }
+}
+
+priv fn ci_pool_run(exe: str, args: Vec<str>, cwd: str = "") -> str needs { std.sys.Process } fails { UsageError } {
+    let cmd = std.sys.command(exe)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    ci_pool_output(cmd)?
+}
+
+priv fn ci_pool_path(path: str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let resolved = std.sys.Fs.resolve(path) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:"cannot resolve build path: ${gate_map_error(kind)}" } }
+    }
+    strip_win_namespace(resolved)
+}
+
+priv fn ci_pool_executable(path: str, root: str, selected: bool) -> str needs { std.sys.Fs } fails { UsageError } {
+    if !std.path.OsPath.from_str(path).is_absolute() {
+        fail UsageError { message:"build worker executables must have absolute paths" }
+    }
+    let resolved = ci_pool_path(path)?
+    let info = std.sys.Fs.lstat(resolved) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    if info.kind != .File || (!selected && (inside(resolved,root) ?? true)) {
+        fail UsageError { message:"discovered build executable must be a file outside the source worktree" }
+    }
+    if std.os.target() == .Windows {
+        if !std.text.ascii_lower_str(resolved).ends_with(".exe") { fail UsageError { message:"build executable must be a native .exe" } }
+    } else if (info.mode & 73u16) == 0u16 { fail UsageError { message:"build executable is not executable" } }
+    resolved
+}
+
+priv fn ci_pool_installed(root: str, name: str) -> str needs { CiVolumes, std.Unsafe, std.sys.Fs, std.sys.Env } fails { UsageError } {
+    let exe = ci_resolve_tool(root,name) ?? { fail UsageError { message:"build worker requires $name on PATH" } }
+    ci_pool_executable(exe,root,false)?
+}
+
+priv fn ci_pool_tool(root: str, name: str) -> str needs { CiVolumes, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process } fails { UsageError } {
+    let rustup = ci_pool_installed(root,"rustup") ?? { return ci_pool_installed(root,name)? }
+    let path = ci_pool_run(rustup,["which",name.clone()],root)?
+    ci_pool_executable(path.trim(),root,false)?
+}
+
+priv fn ci_pool_discover(dir: str, path: str) -> CiPoolConfig needs { CiVolumes, std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Env } fails { UsageError } {
+    let root = ci_pool_path(dir)?
+    let worker = ci_pool_executable(path,root,true)?
+    let git = ci_pool_installed(root,"git")?
+    let common = ci_pool_path(ci_pool_run(git,["rev-parse","--path-format=absolute","--git-common-dir"],root)?.trim())?
+    let admin = ci_pool_path(ci_pool_run(git,["rev-parse","--absolute-git-dir"],root)?.trim())?
+    if admin != common && !(inside(admin,native_join(common,"worktrees")) ?? false) {
+        fail UsageError { message:"Git worktree is not registered in its common directory" }
+    }
+    let cargo = ci_pool_tool(root,"cargo")?
+    let rustc = ci_pool_tool(root,"rustc")?
+    let version = ci_pool_run(worker,["--version"])?
+    if !version.trim().starts_with("sccache ") { fail UsageError { message:"DMB_CI_BUILD_WORKER must name sccache" } }
+    let rust_version = ci_pool_run(rustc,["-vV"])?
+    let cargo_version = ci_pool_run(cargo,["-V"])?
+    let input = "build-pool-v1\u{0}$common\u{0}$version\u{0}$rust_version\u{0}$cargo_version"
+    for exe in [worker.clone(),cargo.clone(),rustc.clone()] {
+        let digest = ci_file_identity(exe) ?? { fail UsageError { message:"cannot fingerprint $exe" } }
+        input.push("\u{0}$exe\u{0}$digest")
+    }
+    CiPoolConfig { worker,cargo,rustc,common,identity:std.enc.hex_32(std.crypto.sha256(input)) }
+}
+
+priv fn ci_build_identity(root: str) -> str needs { CiVolumes, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process } fails { UsageError } {
+    let worker = std.sys.Env.var("DMB_CI_BUILD_WORKER") ?? { return "disabled" }
+    ci_pool_discover(root,worker)?.identity.clone()
+}
+
+priv fn ci_pool_directory(parent: str, name: str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let path = native_join(parent,name)
+    if (try std.sys.Fs.create_dir_mode(path,448)) is .Err(err) {
+        if err.kind != .Exists { fail UsageError { message:"cannot create build cache: ${gate_map_error(err.kind)}" } }
+    }
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    if info.kind != .Dir || ci_pool_path(path)? != path {
+        fail UsageError { message:"build cache directories must not be symlinks or redirected directories" }
+    }
+    path
+}
+
+priv fn ci_pool_conf(storage: str) needs { std.sys.Fs } fails { UsageError } {
+    let path = native_join(storage,"sccache.toml")
+    if (try std.sys.Fs.lstat(path)) is .Ok(meta) {
+        if meta.kind != .File || meta.len != 0 || ci_pool_path(path)? != path {
+            fail UsageError { message:"build pool sccache configuration must be an empty regular file" }
+        }
+        return
+    }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:"cannot create isolated sccache configuration: ${gate_map_error(kind)}" } }
+    }
+    std.sys.Fs.close(fd) ?? ()
+}
+
+priv fn ci_pool_env(pool: CiPool, root: str, targets: str, existing: Option<Vec<str>>) -> Vec<str>
+    needs { std.sys.Env } fails { UsageError } {
+    let inherited: Vec<str> = []
+    if existing is .Some(entries) { inherited = entries.clone() }
+    else {
+        for pair in std.sys.Env.vars_bytes() {
+            let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+            let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { continue }
+            inherited.push("$key=$value")
+        }
+    }
+    let out: Vec<str> = []
+    for entry in inherited {
+        let key = std.text.ascii_upper_str(std.text.splitn(entry,"=",2)[0])
+        if key.starts_with("SCCACHE_") { continue }
+        match key {
+            "PATH" | "RUSTC" | "RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER" | "CARGO_INCREMENTAL" | "CARGO_TARGET_DIR" => {}
+            _ => out.push(entry.clone())
+        }
+    }
+    let dir = std.path.parent_in(std.path.host_flavor(),pool.config.cargo) ?? { fail UsageError { message:"missing cargo parent" } }
+    let sep = if std.os.target() == .Windows { ";" } else { ":" }
+    let bin = if dir.contains(sep) {
+        if std.os.target() != .Windows { fail UsageError { message:"path segment contains separator" } }
+        "\"$dir\""
+    } else { dir.clone() }
+    let path = std.sys.Env.var("PATH") ?? ""
+    out.push("PATH=$bin$sep$path")
+    out.push("RUSTC=${pool.config.rustc}")
+    out.push("RUSTC_WRAPPER=${pool.config.worker}")
+    out.push("CARGO_INCREMENTAL=0")
+    out.push("CARGO_TARGET_DIR=$targets")
+    out.push("SCCACHE_DIR=${native_join(pool.storage,"cache")}")
+    out.push("SCCACHE_CONF=${native_join(pool.storage,"sccache.toml")}")
+    out.push("SCCACHE_SERVER_PORT=${pool.port}")
+    out.push("SCCACHE_IDLE_TIMEOUT=120")
+    out.push("SCCACHE_CACHE_SIZE=2G")
+    out.push("SCCACHE_BASEDIRS=$root")
+    out
+}
+
+priv fn ci_pool_configure(pool: CiPool, root: str, mut cmd: std.sys.Command)
+    needs { std.sys.Fs, std.sys.Env } fails { UsageError } {
+    let base = ci_pool_path(root)?
+    let key = std.enc.hex_32(std.crypto.sha256(base))
+    let targets = ci_pool_directory(native_join(pool.storage,"targets"),key)?
+    let env = ci_pool_env(pool,base,targets,cmd.env)?
+    cmd.env = .Some(env)
+}
+
+// Hold the ephemeral port through configuration. Release it immediately before
+// --start-server, which refuses a port claimed by another process.
+priv fn ci_pool_worker(config: CiPoolConfig, storage: str, root: str, mut cmd: std.sys.Command) -> CiPool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net } fails { UsageError } {
+    let address = std.sys.SocketAddr.parse("127.0.0.1:0") ?? { fail UsageError { message:"invalid loopback address" } }
+    let listener = std.sys.Net.listen(address,std.sys.ListenOptions {}) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    defer { std.sys.Net.close_quiet(move listener) }
+    let port = std.sys.Net.local_port(listener) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    let pool = CiPool { config:config.clone(),storage:storage.clone(),port }
+    ci_pool_configure(pool,root,mut cmd)?
+    pool
+}
+
+priv fn ci_pool_start(root: str, additional: Option<str>) -> Option<CiPool>
+    needs { CiVolumes, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net } fails { UsageError } {
+    let .Some(worker) = std.sys.Env.var("DMB_CI_BUILD_WORKER") else {
+        if additional.is_some() { fail UsageError { message:"--build-worktree requires DMB_CI_BUILD_WORKER" } }
+        return .None
+    }
+    let config = ci_pool_discover(root,worker)?
+    if additional is .Some(other) {
+        if ci_pool_discover(other,worker)?.identity != config.identity {
+            fail UsageError { message:"additional build worktree must share the Git common directory and exact toolchain" }
+        }
+    }
+    let base = ci_pool_directory(config.common,"dmb-build-pool")?
+    let storage = ci_pool_directory(base,config.identity)?
+    let _ = ci_pool_directory(storage,"cache")?
+    let _ = ci_pool_directory(storage,"targets")?
+    ci_pool_conf(storage)?
+    let cmd = std.sys.command(config.worker)
+    cmd.args = ["--start-server"]
+    let pool = ci_pool_worker(config,storage,root,mut cmd)?
+    let _ = ci_pool_output(cmd)?
+    pool.started = true
+    .Some(pool)
+}
+
+priv fn ci_pool_stop(pool: CiPool) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if !pool.started { return }
+    let cmd = std.sys.command(pool.config.worker)
+    ci_pool_configure(pool,pool.config.common,mut cmd) ?? { return }
+    cmd.args = ["--stop-server"]
+    let _ = ci_pool_output(cmd) ?? ""
+}
+
+test "CI pool confines worker settings and retains unrelated command variables" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH","original")
+        let cfg = CiPoolConfig { worker:"worker",cargo:"/tools/cargo",rustc:"compiler",common:"common",identity:"test" }
+        let pool = CiPool { config:cfg, storage:"store",port:3456 }
+        let env = ci_pool_env(pool,"/repo","targets",.Some(["CUSTOM=yes","SCCACHE_BUCKET=old","RUSTC_WORKSPACE_WRAPPER=old","PATH=bad"]))?
+        assert env.contains("CUSTOM=yes") && env.contains("RUSTC_WRAPPER=worker")
+        assert env.contains("SCCACHE_SERVER_PORT=3456") && env.contains("CARGO_INCREMENTAL=0")
+        assert !env.contains("SCCACHE_BUCKET=old") && !env.contains("RUSTC_WORKSPACE_WRAPPER=old")
+    }
+}
+
+test "CI pool rejects relative executables and nonempty configuration" {
+    provide { std.sys.MemFs } {
+        assert (try ci_pool_executable("sccache","/project",true)).is_err()
+        std.sys.Fs.make_dir_all("/pool")?
+        std.sys.write_text(native_join("/pool","sccache.toml"),"unsafe")?
+        assert (try ci_pool_conf("/pool")).is_err()
+        assert (try ci_pool_directory("/pool","sccache.toml")).is_err()
+    }
+}

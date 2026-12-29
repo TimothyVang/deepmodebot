@@ -1,0 +1,60 @@
+namespace dmb
+
+test "offline watch page merges renderer and player fields and derives description chapters" {
+    provide { std.sys.Clock.Fixed } {
+        let html = r#"<script>var ytInitialData = {"contents":{"twoColumnWatchNextResults":{"results":{"results":{"contents":[
+            {"videoPrimaryInfoRenderer":{"title":{"runs":[{"text":"Code "},{"text":"Review"}]},"dateText":{"simpleText":"Oct 11, 2026"},"viewCount":{"videoViewCountRenderer":{"viewCount":{"simpleText":"1,234 views"}}},"likeCountIfLikedNumber":10}},
+            {"videoSecondaryInfoRenderer":{"attributedDescription":{"content":"0:00 Intro\n1:30 Architecture\nRepo: https://github.com/a/b"}}}
+        ]}}}}}; window["ytInitialPlayerResponse"] = {"videoDetails":{"title":"fallback","author":"Test } \"Owner\"","lengthSeconds":"105"},"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{}]}}};</script>"#
+        let parsed = yt_watch_html("abcdefghijk",html)?
+        assert board_display(parsed,"title") == "Code Review"
+        assert board_display(parsed,"channel_name") == "Test } \"Owner\""
+        assert board_display(parsed,"date") == "Oct 11, 2026"
+        assert board_display(parsed,"views_text") == "1,234 views"
+        assert parsed.get("length_seconds")? == cockpit_num(105) && parsed.get("likes")? == cockpit_num(10)
+        assert mcp_bool(parsed,"has_captions")
+        let chapters = rules_rows(parsed,"chapters")
+        assert chapters.len() == 2 && chapters[1].get("start_seconds")? == cockpit_num(90)
+        assert yt_path(parsed,"companion_links/github") == model_list(["https://github.com/a/b"])
+    }
+}
+
+test "watch metadata supports both meta orders, duplicate markers and explicit blocked states" {
+    provide { std.sys.Clock.Fixed } {
+        let html = r#"<meta property="og:title" content="A &amp; B"><meta content="0:00 Intro" name="description"><script>var ytInitialData = {"markers":[{"macroMarkersListItemRenderer":{"timeDescription":"1:02","title":"Part"}},{"macroMarkersListItemRenderer":{"timeDescription":"1:02","title":"Part"}}]};</script>"#
+        let row = yt_watch_html("abcdefghijk",html)?
+        assert board_display(row,"title") == "A & B" && board_display(row,"description") == "0:00 Intro"
+        let chapters = rules_rows(row,"chapters")
+        assert chapters.len() == 1 && chapters[0].get("start_seconds")? == cockpit_num(62)
+        let .Err(error) = try yt_watch_html("abcdefghijk","LOGIN_REQUIRED") else { assert false; return }
+        assert board_display(error.blocked,"reason") == "bot_or_login_wall"
+        assert (try yt_watch_html("abcdefghijk","<title>alone</title>")).is_err()
+    }
+}
+
+test "channel parser deduplicates lockup and video renderers and withholds wrong tab items" {
+    provide { std.sys.Clock.Fixed } {
+        let html = r#"var ytInitialData={"metadata":{"channelMetadataRenderer":{"externalId":"UCfixture","title":"Demo"}},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"title":"Videos","content":[
+            {"lockupViewModel":{"contentId":"abcdefghijk","metadata":{"lockupMetadataViewModel":{"title":{"content":"Demo"}}},"row":{"thumbnailBadgeViewModel":{"text":"45:18"}}}},
+            {"videoRenderer":{"videoId":"abcdefghijk"}},{"videoRenderer":{"videoId":"invalid"}}
+        ]}}]}}};"#
+        let row = yt_channel_html(html,"videos","fixture")?
+        assert mcp_bool(row,"tab_verified") && board_display(row,"channel_id") == "UCfixture"
+        let items = rules_rows(row,"items")
+        assert items.len() == 1 && board_display(items[0],"duration_text") == "45:18"
+        let wrong = yt_channel_html(html,"shorts","fixture")?
+        assert !mcp_bool(wrong,"tab_verified") && rules_rows(wrong,"items").is_empty()
+        assert wrong.get("unverified_fallback_count")? == cockpit_num(1)
+    }
+}
+
+test "offline Atom parser takes the first field per entry and ignores missing IDs" {
+    provide { std.sys.Clock.Fixed } {
+        let feed = yt_atom("<feed><entry>\n<yt:videoId>abcdefghijk</yt:videoId><title>A &amp; B</title><title>C</title>\n<media:description>notes</media:description></entry><entry><title>skip</title></entry></feed>")
+        let rows = rules_rows(feed,"items")
+        assert rows.len() == 1 && board_display(rows[0],"title") == "A & B"
+        assert board_display(rows[0],"description") == "notes"
+        assert rows[0].get("updated")? is .Null
+    }
+}
+

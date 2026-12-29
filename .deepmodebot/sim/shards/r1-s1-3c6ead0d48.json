@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood gate lacks layout, motion and performance scan commands",
+    "domain": "gate",
+    "files": [
+      "native/blood/gate_cli.blood",
+      "native/blood/slop.blood",
+      "native/blood/structure.blood",
+      "native/blood/perf.blood",
+      "native/blood/motion.blood",
+      "native/blood/motion_craft.blood",
+      "native/blood/craft_scan.blood",
+      "native/blood/encode.blood",
+      "native/blood/scanners.test.mjs"
+    ],
+    "fixed": [
+      "scanner-parity"
+    ],
+    "missed": [],
+    "passed": 10,
+    "policy": "blood-port",
+    "predicted": [
+      "scanner-parity"
+    ],
+    "proposal_sha256": "3c6ead0d48e16be1b660593e5ad706d4fa2413b8d1b7c4b27712b472a7e9cbe9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 10,
+    "what": "Port repository layout, performance and motion checks to the Blood gate CLI and compare against Rust."
+  },
+  "name": "Blood gate lacks layout, motion and performance scan commands",
+  "opened_round": 1,
+  "problem_id": "P-80a21e3d",
+  "proposal_id": "r1-s1-3c6ead0d48",
+  "schema_version": 1
+}

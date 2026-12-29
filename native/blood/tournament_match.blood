@@ -1,0 +1,269 @@
+namespace dmb
+
+priv struct TourJudge {
+    match_id: str,
+    winner: str,
+    judge_model: str,
+    verified_receipt: str,
+    rationale: str,
+    graft_from: str = "",
+    graft_insight: str = "",
+}
+
+priv fn tour_rows(rows: Vec<std.json.Value>) -> std.json.Value {
+    std.json.Value.parse(std.json.encode(rows)) ?? .Null
+}
+
+priv fn tour_put(obj: std.json.Value, key: str, val: std.json.Value) -> std.json.Value {
+    let fields = decision_fields(obj)
+    fields.insert(key.clone(),val.clone())
+    rules_obj(fields)
+}
+
+priv fn tour_replace(state: std.json.Value, key: str, row: std.json.Value) -> std.json.Value {
+    let rows = rules_rows(state,key)
+    let id = board_display(row,"id")
+    for i in 0..rows.len() {
+        if board_display(rows[i],"id") != id { continue }
+        rows[i] = row.clone()
+        return tour_put(state,key,tour_rows(rows))
+    }
+    state.clone()
+}
+
+priv fn tour_entrant(state: std.json.Value, id: str) -> std.json.Value {
+    if (state.get("entrants") ?? .Null) is .List { items } {
+        for i in 0..items.len() {
+            if board_display(items[i],"id") == id { return items[i].clone() }
+        }
+    }
+    .Null
+}
+
+priv fn tour_entrant_status(state: std.json.Value, id: str) -> str {
+    board_display(tour_entrant(state,id),"status")
+}
+
+priv fn tour_has_pitch(state: std.json.Value, id: str) -> bool {
+    !((tour_entrant(state,id).get("pitch") ?? .Null) is .Null)
+}
+
+priv fn tour_unfinished(state: std.json.Value, match_id: str) -> Vec<str> {
+    let pending: Vec<str> = []
+    for m in rules_rows(state,"matches") {
+        if (m.get("next_match") ?? .Null).as_str() == .Some(match_id.clone()) && (m.get("result") ?? .Null) is .Null {
+            pending.push(board_display(m,"id"))
+        }
+    }
+    pending
+}
+
+priv fn tour_ready(state: std.json.Value, m: std.json.Value) -> bool {
+    if !((m.get("result") ?? .Null) is .Null) || !tour_unfinished(state,board_display(m,"id")).is_empty() { return false }
+    let active = false
+    for id in visual_strings(m,"entrants") {
+        if tour_entrant_status(state,id) != "active" { continue }
+        if !tour_has_pitch(state,id) { return false }
+        active = true
+    }
+    active
+}
+
+// A forfeited feeder sends no winner. Even an empty downstream match can
+// therefore forfeit once all of its feeders have finished.
+priv fn tour_all_dropped(matches:Vec<std.json.Value>,i:u64,state:std.json.Value) -> bool {
+    let id = board_display(matches[i],"id")
+    let fed = false
+    let pending = for feeder in matches {
+        if (feeder.get("next_match") ?? .Null).as_str() != .Some(id.clone()) { continue }
+        fed = true
+        if (feeder.get("result") ?? .Null) is .Null { break true }
+    } else { false }
+    if pending { return false }
+    let entrants = visual_strings(matches[i],"entrants")
+    if !fed && entrants.is_empty() { return false }
+    let all_dropped = for entrant in entrants {
+        if tour_entrant_status(state,entrant) != "dropout" { break false }
+    } else { true }
+    all_dropped
+}
+
+priv fn tour_forfeits(state: std.json.Value) -> std.json.Value {
+    let matches = rules_rows(state,"matches")
+    let result = std.json.Value.parse(r#"{"winner":null,"losers":[],"forfeit":true,"judge_model":"forfeit","verified_receipt":null,"rationale":"All entrants in match dropped out.","graft":null}"#) ?? .Null
+    loop {
+        let changed = false
+        for i in 0..matches.len() {
+            if !((matches[i].get("result") ?? .Null) is .Null) { continue }
+            if !tour_all_dropped(matches,i,state) { continue }
+            matches[i] = tour_put(matches[i],"result",result)
+            changed = true
+        }
+        if !changed { break }
+    }
+    tour_put(state,"matches",tour_rows(matches))
+}
+
+priv fn tour_runner_up(state: std.json.Value, champion: str) -> std.json.Value {
+    let matches = rules_rows(state,"matches")
+    let n = matches.len()
+    while n > 0 {
+        n -= 1
+        let result = matches[n].get("result") ?? .Null
+        if mcp_bool(result,"forfeit") { continue }
+        for id in visual_strings(result,"losers") {
+            if id != champion && tour_has_pitch(state,id) { return cockpit_str(id) }
+        }
+    }
+    .Null
+}
+
+priv fn tour_dropout(dir: str, id: str, reason: str) needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let text = reason.trim()
+    if text.is_empty() { fail DbError { message:"--reason must be non-empty" } }
+    let (root,path,state) = tour_load(dir)?
+    if (state.get("champion") ?? .Null).as_str() == .Some(id.clone()) {
+        fail DbError { message:"cannot mark crowned champion $id as dropout" }
+    }
+    let entrant = tour_entrant(state,id)
+    if entrant is .Null { fail DbError { message:"unknown entrant: $id" } }
+    let status = board_display(entrant,"status")
+    if status != "active" { fail DbError { message:"entrant $id is already $status" } }
+    let dropped = tour_put(entrant,"status",cockpit_str("dropout"))
+    let row = tour_put(dropped,"dropout_reason",cockpit_str(text))
+    tour_save(path,root,tour_forfeits(tour_replace(state,"entrants",row)))?
+}
+
+priv fn tour_opponents(state: std.json.Value, args: TourJudge) -> Vec<str> fails { DbError } {
+    let id = args.match_id
+    let pending = tour_unfinished(state,id)
+    if !pending.is_empty() { fail DbError { message:"match $id waits on feeder matches: ${std.text.join(pending,", ")}" } }
+    let m = tour_match(state,id)
+    if m is .Null { fail DbError { message:"unknown match: $id" } }
+    if !((m.get("result") ?? .Null) is .Null) { fail DbError { message:"match $id is already judged" } }
+    let losers: Vec<str> = []
+    let unpitched: Vec<str> = []
+    let winner_present = false
+    for entrant in visual_strings(m,"entrants") {
+        if tour_entrant_status(state,entrant) != "active" { continue }
+        if !tour_has_pitch(state,entrant) { unpitched.push(entrant.clone()) }
+        if entrant == args.winner { winner_present = true }
+        else { losers.push(entrant.clone()) }
+    }
+    if !winner_present && losers.is_empty() { fail DbError { message:"match $id has no active entrants" } }
+    if !unpitched.is_empty() { fail DbError { message:"match $id has entrants without pitches: ${std.text.join(unpitched,", ")}" } }
+    if !winner_present { fail DbError { message:"winner ${args.winner} is not an active entrant in $id" } }
+    losers
+}
+
+priv fn tour_judge_graft(args: TourJudge, losers: Vec<str>) -> std.json.Value fails { DbError } {
+    if args.graft_insight.is_empty() && args.graft_from.is_empty() { return .Null }
+    if args.graft_insight.trim().is_empty() || args.graft_from.trim().is_empty() {
+        fail DbError { message:"--graft and --graft-from must be provided together" }
+    }
+    if !losers.contains(args.graft_from) {
+        fail DbError { message:"--graft-from ${args.graft_from} is not an eliminated opponent in ${args.match_id}" }
+    }
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("from",cockpit_str(args.graft_from))
+    fields.insert("match",cockpit_str(args.match_id))
+    fields.insert("insight",cockpit_str(args.graft_insight.trim()))
+    rules_obj(fields)
+}
+
+priv fn tour_apply_result(state: std.json.Value, args: TourJudge, losers: Vec<str>, verified: std.json.Value)
+    -> (std.json.Value,Option<str>) fails { DbError } {
+    let graft = tour_judge_graft(args,losers)?
+    let entrants = rules_rows(state,"entrants")
+    for i in 0..entrants.len() {
+        let id = board_display(entrants[i],"id")
+        if id == args.winner && !(graft is .Null) {
+            let grafts = rules_rows(entrants[i],"grafts")
+            grafts.push(graft.clone())
+            entrants[i] = tour_put(entrants[i],"grafts",tour_rows(grafts))
+        } else if losers.contains(id) {
+            entrants[i] = tour_put(entrants[i],"status",cockpit_str("eliminated"))
+        }
+    }
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("winner",cockpit_str(args.winner))
+    fields.insert("losers",model_list(losers))
+    fields.insert("judge_model",cockpit_str(args.judge_model.trim()))
+    fields.insert("verified_receipt",verified.clone())
+    fields.insert("rationale",cockpit_str(args.rationale.trim()))
+    fields.insert("graft",graft)
+    let m = tour_match(state,args.match_id)
+    let updated = tour_put(state,"entrants",tour_rows(entrants))
+    updated = tour_replace(updated,"matches",tour_put(m,"result",rules_obj(fields)))
+    let next = (m.get("next_match") ?? .Null).as_str()
+    if next is .Some(id) {
+        let dest = tour_match(updated,id)
+        if !(dest is .Null) && !tour_member(dest,args.winner) {
+            let ids = visual_strings(dest,"entrants")
+            ids.push(args.winner.clone())
+            updated = tour_replace(updated,"matches",tour_put(dest,"entrants",model_list(ids)))
+        }
+    } else {
+        let runner = if losers.is_empty() { tour_runner_up(updated,args.winner) } else { cockpit_str(losers[0]) }
+        updated = tour_put(updated,"champion",cockpit_str(args.winner))
+        updated = tour_put(updated,"runner_up",runner)
+    }
+    (updated,next)
+}
+
+priv fn tour_judge(dir: str, args: TourJudge) -> Option<str> needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    if args.judge_model.trim().is_empty() { fail DbError { message:"--judge-model must be non-empty" } }
+    if args.rationale.trim().is_empty() { fail DbError { message:"--rationale must be non-empty" } }
+    let (root,path,state) = tour_load(dir)?
+    let losers = tour_opponents(state,args)?
+    let verified = tour_receipt(args.verified_receipt,root)?
+    let (updated,next) = tour_apply_result(state,args,losers,verified)?
+    tour_save(path,root,updated)?
+    next
+}
+
+test "tournament forfeits cascade through empty downstream matches in any bracket order" {
+    let data = std.json.Value.parse(r#"{"entrants":[{"id":"a","status":"dropout"}],"matches":[{"id":"final","entrants":[]},{"id":"semi","entrants":["a"],"next_match":"final"},{"id":"empty","entrants":[]}]}"#)?
+    let next = tour_forfeits(data)
+    assert mcp_bool(tour_match(next,"final").get("result")?,"forfeit")
+    assert mcp_bool(tour_match(next,"semi").get("result")?,"forfeit")
+    assert (tour_match(next,"empty").get("result") ?? .Null) is .Null
+    assert !tour_ready(next,tour_match(next,"final"))
+}
+
+test "tournament judge requires pitches, records grafts, waits on feeders and selects a pitched runner-up" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let init = tour_init("/repo","match-test","Compare designs",4,false)?
+        let dir = board_display(init,"dir")
+        let a = "seam-archaeologist"
+        let b = "sota-paper-researcher"
+        let receipt = "cmd:check -> ok"
+        let semifinal = TourJudge { match_id:"sf-1",winner:a.clone(),judge_model:"judge",verified_receipt:receipt.clone(),
+            rationale:"wins",graft_from:b.clone(),graft_insight:"keep evidence" }
+        assert (try tour_judge(dir,semifinal)) is .Err(_)
+        for id in [a.clone(),b.clone()] {
+            let _ = tour_pitch(dir,TourPitch { entrant:id.clone(),title:"proposal",thesis:"inspect changes",gap_kind:"hybrid",receipts:[receipt.clone()] })?
+        }
+        let invalid = semifinal.clone()
+        invalid.graft_from = a.clone()
+        assert (try tour_judge(dir,invalid)) is .Err(_)
+        assert tour_judge(dir,semifinal)? == .Some("final")
+        let (_,_,mid) = tour_load(dir)?
+        assert tour_entrant_status(mid,b) == "eliminated"
+        let grafts = rules_rows(tour_entrant(mid,a),"grafts")
+        assert grafts.len() == 1 && board_display(grafts[0],"match") == "sf-1"
+        let last = TourJudge { match_id:"final",winner:a.clone(),judge_model:"judge",verified_receipt:receipt.clone(),rationale:"best remaining" }
+        assert !tour_ready(mid,tour_match(mid,"final"))
+        assert (try tour_judge(dir,last)) is .Err(_)
+        tour_dropout(dir,"premise-attacker"," unavailable ")?
+        tour_dropout(dir,"radical-simplifier","unavailable")?
+        let (_,_,ready) = tour_load(dir)?
+        assert tour_ready(ready,tour_match(ready,"final"))
+        assert tour_judge(dir,last)?.is_none()
+        let (_,_,ended) = tour_load(dir)?
+        assert board_display(ended,"champion") == a && board_display(ended,"runner_up") == b
+        assert (try tour_dropout(dir,a,"too late")) is .Err(_)
+    }
+}
+

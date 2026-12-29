@@ -1,0 +1,166 @@
+namespace dmb
+
+priv fn suggest_ref(row: std.json.Value, key: str) -> str {
+    let path = board_display(row,key)
+    let line = (row.get("line") ?? .Null).encode()
+    "$path:$line"
+}
+
+priv fn suggest_claim_refs(items: Vec<std.json.Value>) -> Vec<str> {
+    let primary: Vec<str> = []
+    let auxiliary: Vec<str> = []
+    for row in items {
+        let path = board_display(row,"path")
+        let evidence = "${suggest_ref(row,"path")} (${board_display(row,"match")})"
+        if suggest_aux(path) { auxiliary.push(evidence) } else { primary.push(evidence) }
+    }
+    if primary.is_empty() { auxiliary } else { primary }
+}
+
+priv fn suggest_priority_docs(mut list: SuggestList, ctx: SuggestContext) {
+    if !ctx.broken_links.is_empty() {
+        let refs: Vec<str> = []
+        for row in ctx.broken_links {
+            refs.push("${suggest_ref(row,"path")} -> ${board_display(row,"target")}")
+        }
+        let count = refs.len()
+        let preview = suggest_preview(refs,5)
+        suggest_add(mut list,"P0","overclaim","Fix broken documentation links and audit referenced paths",
+            refs,"docs",false,"/deep Full-scope doc link and accuracy audit: 1. Inspect and fix all $count broken local doc link(s) ($preview). 2. Audit every doc file for stale paths, missing files, and unbacked claims. 3. Prove every remaining link resolves on disk and run repo checks + self-grill before reporting.")
+    }
+    if !ctx.overclaims.is_empty() {
+        let refs = suggest_claim_refs(ctx.overclaims)
+        let count = refs.len()
+        let preview = suggest_preview(refs,5)
+        // The fallback retains all auxiliary claims, so it never represents a filtered auxiliary-only group.
+        suggest_add(mut list,"P0","overclaim","Audit documentation for overclaims and back or downgrade every guarantee",
+            refs,"docs",false,"/deep Full-scope gap and overclaim audit across docs: 1. Inspect all $count flagged guarantee/coverage claim(s) ($preview). 2. For each claim, either prove it with a real command/test receipt or rewrite it to state exact tested bounds and limits. 3. Run doc/repo checks and self-grill, and report each claim's verdict with file:line evidence.")
+    }
+    let drift: Vec<std.json.Value> = []
+    for row in ctx.gap_findings {
+        match board_display(row,"rule") {
+            "doc-script-flag-drift" | "doc-cli-subcommand-drift" | "stale-replaces-claim" | "cross-lang-gate-drift" => { drift.push(row.clone()) }
+            _ => {}
+        }
+    }
+    for (sub,items) in suggest_groups(drift,"file") {
+        let refs: Vec<str> = []
+        let aux = true
+        for row in items {
+            refs.push("${suggest_ref(row,"file")} (${board_display(row,"rule")})")
+            if !suggest_aux(board_display(row,"file")) { aux = false }
+        }
+        let count = refs.len()
+        let preview = suggest_preview(refs,5)
+        suggest_add(mut list,"P0","gap","[$sub] Eliminate doc-to-CLI flag drift, stale replacement claims, and cross-language gate drift",
+            refs,sub,aux,"/deep Full-scope spec-to-code and cross-language parity fix in `$sub` across $count drift finding(s) ($preview): 1. Reconcile every documented CLI flag/subcommand, stale replacement comment, and gate rule mismatch at the root. 2. Add regression tests asserting 1:1 parity across docs and native binaries. 3. Prove `dmb gate gap --root .` exits 0 and run self-grill.")
+    }
+}
+
+priv fn suggest_priority_diff(mut list: SuggestList, diff: std.json.Value) {
+    let sensitive = visual_strings(diff,"sensitive_paths")
+    if !sensitive.is_empty() {
+        let sub = suggest_subsystem(sensitive[0])
+        let preview = suggest_preview(sensitive,5)
+        suggest_add(mut list,"P0","checks","Self-grill and security-audit sensitive paths in the current diff",
+            sensitive,sub,false,"/deep Full-scope security and self-grill audit on active diff touching sensitive path(s) ($preview): 1. Run `dmb self-grill check-diff` and verify fail-closed handling on missing, malformed, and hostile inputs. 2. Add failing-without-fix regression tests for every trust boundary touched. 3. Run a cross-family skeptic review, prove all checks exit 0 on the current tree, and report gaps or blockers.")
+    }
+    let code = visual_strings(diff,"code_paths")
+    if !code.is_empty() && visual_strings(diff,"test_paths").is_empty() {
+        let sub = suggest_subsystem(code[0])
+        let preview = suggest_preview(code,5)
+        suggest_add(mut list,"P1","gap","Add failing-without-fix regression tests for changed code files",
+            code,sub,false,"/deep Full-scope test coverage for active diff: 1. Inspect changed code ($preview) that currently has zero test edits. 2. Write behavioral tests (no tautological mocks) proven to fail if each change is reverted. 3. Run the full test suite and `dmb self-grill check-diff` to verify PASS with raw exit code 0.")
+    }
+    let count = (diff.get("added_comment_count") ?? .Null).as_u64() ?? 0
+    if count == 0 { return }
+    let comments = rules_rows(diff,"added_comments")
+    if comments.is_empty() { return }
+    let refs: Vec<str> = []
+    for row in comments { refs.push(suggest_ref(row,"path")) }
+    let sub = suggest_subsystem(board_display(comments[0],"path"))
+    let preview = suggest_preview(refs,5)
+    suggest_add(mut list,"P1","checks","Run comment-sicko / no-comments on added code comments in diff",
+        refs,sub,false,"/deep Full-scope no-comments cleanup: 1. Inspect all $count added code comment(s) ($preview) because stale comments rot and mislead agents into reading comments instead of code. 2. Delete narration, banners, workarounds, and unsafe suppressions; encode real constraints in types, names, or tests. 3. Re-run tests and `dmb self-grill check-diff` to confirm clean diff.")
+}
+
+priv fn suggest_capability_files(paths: Vec<str>) -> (Vec<str>,str,str) {
+    let refs = paths.slice(0,std.num.min<u64>(paths.len(),8))
+    let sub = suggest_subsystem(refs[0])
+    let preview = suggest_preview(refs,4)
+    (refs,sub,preview)
+}
+
+priv fn suggest_priority(mut list: SuggestList, info: SuggestCode, ctx: SuggestContext) {
+    suggest_priority_docs(mut list,ctx)
+    suggest_priority_diff(mut list,ctx.diff)
+    for (sub,items) in suggest_groups(ctx.roadmap_items,"path") {
+        let refs: Vec<str> = []
+        for row in items {
+            let task = first_chars(board_display(row,"task"),70)
+            refs.push("${suggest_ref(row,"path")} ($task)")
+        }
+        let count = refs.len()
+        let preview = suggest_preview(refs,5)
+        suggest_add(mut list,"P1","capability","[$sub] Ship $count unchecked roadmap/spec deliverable(s)",
+            refs,sub,false,"/deep [HARDCORE MODE] Full-scope delivery of $count unchecked roadmap/spec deliverable(s) in `$sub` ($preview): 1. Implement every listed deliverable end-to-end with production data models and error handling. 2. Check off verified items only after real behavioral tests and runtime proof pass. 3. Run self-grill.")
+    }
+    if !info.agent_sdk_files.is_empty() && !info.has_eval_suite {
+        let (refs,sub,preview) = suggest_capability_files(info.agent_sdk_files)
+        suggest_add(mut list,"P1","capability","[$sub] Build deterministic offline + adversarial eval harness for LLM/agent workflows",
+            refs,sub,false,"/deep [HARDCORE MODE] Full-scope LLM/agent evaluation & regression harness for `$sub` ($preview): 1. Build a deterministic golden + adversarial evaluation suite covering tool calls, failure recovery, prompt injection, and output invariants. 2. Wire baseline pass-rate and latency metrics into local CI gates. 3. Prove the eval runner exits 0 and run self-grill.")
+    }
+    if !info.http_route_files.is_empty() && !info.has_resilience_guard {
+        let (refs,sub,preview) = suggest_capability_files(info.http_route_files)
+        suggest_add(mut list,"P1","capability","[$sub] Add schema validation, idempotency, timeouts, and rate-limit guards to HTTP/RPC boundaries",
+            refs,sub,false,"/deep [HARDCORE MODE] Full-scope API & boundary hardening for `$sub` ($preview): 1. Enforce strict input schema validation, explicit upstream timeouts, idempotency keys on mutating routes, and rate-limit protection. 2. Add hostile/malformed payload and retry regression tests. 3. Prove all gates exit 0 and run self-grill.")
+    }
+    if info.ui_component_files.len() >= 3 && !info.has_browser_e2e && ctx.verify_skills.is_empty() {
+        let (refs,sub,preview) = suggest_capability_files(info.ui_component_files)
+        suggest_add(mut list,"P1","verification","[$sub] Add real-browser Desktop + Mobile visual E2E, motion, and a11y verification",
+            refs,sub,false,"/deep [HARDCORE MODE] Full-scope real-browser E2E & UI gate for `$sub` ($preview): 1. Build automated Desktop (1440x900) and Mobile (390x844) browser journeys exercising real user flows, keyboard focus, and OKLCH/layout tokens. 2. Pass deepmodebot gate ui and capture reproducible runtime proof. 3. Run self-grill.")
+    }
+}
+
+test "suggest prioritizes first-party overclaims and falls back to auxiliary evidence" {
+    let example = std.json.Value.parse(r#"{"path":"examples/demo.md","line":2,"match":"always"}"#)?
+    let research = std.json.Value.parse(r#"{"path":"docs/research/notes.md","line":3,"match":"guaranteed"}"#)?
+    let primary = std.json.Value.parse(r#"{"path":"README.md","line":7,"match":"every input"}"#)?
+    let refs = suggest_claim_refs([example.clone(),primary,research.clone()])
+    assert refs.len() == 1 && refs[0] == "README.md:7 (every input)"
+    let fallback = suggest_claim_refs([example,research])
+    assert fallback.len() == 2 && fallback[0] == "examples/demo.md:2 (always)"
+    assert fallback[1] == "docs/research/notes.md:3 (guaranteed)"
+}
+
+test "suggest capability evidence retains eight file references and previews the first four" {
+    let (refs,sub,preview) = suggest_capability_files(["src/api/a.ts","b","c","d","e","f","g","h","i"])
+    assert refs.len() == 8 && refs[7] == "h"
+    assert sub == "src/api" && preview == "src/api/a.ts, b, c, d"
+}
+
+test "suggest priorities connect diff checks, drift and missing capability evidence" {
+    let list = SuggestList { fan_in:Map.new<str,u64>(),churn:Map.new<str,u64>() }
+    let info = SuggestCode { agent_sdk_files:["agent.ts"],http_route_files:["api.ts"],ui_component_files:["a.tsx","b.tsx","c.tsx"] }
+    let ctx = SuggestContext {
+        root:"/repo",overclaims:[],broken_links:[],roadmap_items:[],verify_skills:[],
+        diff:std.json.Value.parse(r#"{"sensitive_paths":["src/auth.ts"],"code_paths":["src/auth.ts"],"test_paths":[],"added_comment_count":1,"added_comments":[{"path":"src/auth.ts","line":8}]}"#)?,
+        gap_findings:[std.json.Value.parse(r#"{"rule":"doc-cli-subcommand-drift","file":"docs/setup.md","line":3}"#)?],
+    }
+    suggest_priority(mut list,info,ctx)
+    assert list.items.len() == 7
+    assert list.items[0].wave == 1 && list.items[0].evidence[0] == "docs/setup.md:3 (doc-cli-subcommand-drift)"
+    assert list.items[1].priority == "P0" && list.items[1].kind == "checks"
+    assert list.items[2].kind == "gap" && list.items[3].evidence[0] == "src/auth.ts:8"
+    assert list.items[4].kind == "capability" && list.items[5].kind == "capability"
+    assert list.items[6].kind == "verification"
+    info.has_eval_suite = true
+    info.has_resilience_guard = true
+    ctx.verify_skills.push("verify-local")
+    ctx.gap_findings = []
+    ctx.diff = std.json.Value.parse(r#"{"code_paths":["src/auth.ts"],"test_paths":["src/auth.test.ts"]}"#)?
+    list.items = []
+    suggest_priority(mut list,info,ctx)
+    assert list.items.is_empty()
+}
+

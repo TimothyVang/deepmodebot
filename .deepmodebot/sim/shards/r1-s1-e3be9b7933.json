@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The isolated fixture has Git but no sh for loop checks",
+    "domain": "tests",
+    "files": [
+      "native/blood/loop.test.mjs",
+      "native/blood/loop_check.test.mjs",
+      "native/blood/loop_run.test.mjs"
+    ],
+    "fixed": [
+      "loop-shell"
+    ],
+    "missed": [],
+    "passed": 27,
+    "policy": "Run original commands in controlled PATH on Unix",
+    "predicted": [
+      "loop-shell"
+    ],
+    "proposal_sha256": "e3be9b79333f60325fee34e3466d72229104ec36d9a56dff362a3d1f93f96314",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 27,
+    "what": "Provision the POSIX shell in isolated loop verification fixtures"
+  },
+  "name": "The isolated fixture has Git but no sh for loop checks",
+  "opened_round": 1,
+  "problem_id": "P-f0bfc2ea",
+  "proposal_id": "r1-s1-e3be9b7933",
+  "schema_version": 1
+}

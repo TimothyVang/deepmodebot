@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Bare CLI names may not resolve to the running program under other working directories and SSE tests only check completed responses.",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_async.blood",
+      "native/blood/http_clients.blood",
+      "native/blood/provider_list.blood",
+      "native/blood/http.test.mjs"
+    ],
+    "fixed": [
+      "worker-launch"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "worker-launch"
+    ],
+    "proposal_sha256": "e78d99efe376641a43ef2fe881f0d0d9097b576f3080fe3215ec2aa57afadc63",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Resolve the current Blood binary for Studio background launches from PATH and verify live cancellation during streaming"
+  },
+  "name": "Bare CLI names may not resolve to the running program under other working directories and SSE tests only check completed responses.",
+  "opened_round": 1,
+  "problem_id": "P-1d4efd27",
+  "proposal_id": "r1-s1-e78d99efe3",
+  "schema_version": 1
+}

@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Video metadata and catalog exports still require Rust",
+    "domain": "cli",
+    "files": [
+      "native/blood/scrape.blood",
+      "native/blood/yt_meta.blood",
+      "native/blood/yt_enrich.blood",
+      "native/blood/main.blood"
+    ],
+    "fixed": [
+      "metadata"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "metadata"
+    ],
+    "proposal_sha256": "93a94ae4730cdc3aa36230a34a9ca6f73baa6d8e60462676f2c0ba473eda4c3c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Port public video and channel metadata parsing and export commands to Blood"
+  },
+  "name": "Video metadata and catalog exports still require Rust",
+  "opened_round": 1,
+  "problem_id": "P-3c735933",
+  "proposal_id": "r1-s1-93a94ae473",
+  "schema_version": 1
+}

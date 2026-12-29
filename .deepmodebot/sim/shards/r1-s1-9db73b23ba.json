@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Missing Studio MCP client APIs in Blood",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_bridge.blood",
+      "native/blood/mcp_bridge.blood",
+      "native/blood/http_routes.blood",
+      "native/blood/mcp_tools.blood"
+    ],
+    "fixed": [
+      "studio-bridge"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "studio-bridge"
+    ],
+    "proposal_sha256": "9db73b23baa0dff9cfb89e4e16412f215f3be8647e575cdca51a5595705e1648",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Discover configured MCP servers and list or call their tools over the Studio bridge"
+  },
+  "name": "Missing Studio MCP client APIs in Blood",
+  "opened_round": 1,
+  "problem_id": "P-443c1ee3",
+  "proposal_id": "r1-s1-9db73b23ba",
+  "schema_version": 1
+}

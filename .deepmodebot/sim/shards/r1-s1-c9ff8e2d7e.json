@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood command dispatch lacks the self-grill lifecycle",
+    "domain": "cli",
+    "files": [
+      "native/blood/grill_cli.blood",
+      "native/blood/grill_session.blood",
+      "native/blood/grill_questions.blood",
+      "native/blood/grill_diff.blood",
+      "native/blood/grill_blind.blood",
+      "native/blood/grill_bundle.blood"
+    ],
+    "fixed": [
+      "grill"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "parity",
+    "predicted": [
+      "grill"
+    ],
+    "proposal_sha256": "c9ff8e2d7ee77b878be963fbeab111ff8321a99e39547b8bd3f436e54d942850",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Port self-grill diff inspection, session, verdict and review bundles to Blood"
+  },
+  "name": "Blood command dispatch lacks the self-grill lifecycle",
+  "opened_round": 1,
+  "problem_id": "P-e2d1fe59",
+  "proposal_id": "r1-s1-c9ff8e2d7e",
+  "schema_version": 1
+}

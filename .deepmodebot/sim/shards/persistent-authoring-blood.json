@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Authoring instructions force optional caps on every persistent goal.",
+    "domain": "goal-loops",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/100-ai-guardrails.md"
+    ],
+    "fixed": [
+      "authoring"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "persistent-goals",
+    "predicted": [
+      "authoring"
+    ],
+    "proposal_sha256": "806d0c980aec6e8072299a017f3511f2dc188fc3aa20a11c58d1af02d60c18a2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Align agent goal authoring with optional explicit iteration and spend limits in the Blood runner."
+  },
+  "name": "Authoring instructions force optional caps on every persistent goal.",
+  "opened_round": 1,
+  "problem_id": "P-ce4fd908",
+  "proposal_id": "persistent-authoring-blood",
+  "schema_version": 1
+}

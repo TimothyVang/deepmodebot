@@ -1,0 +1,108 @@
+namespace dmb
+
+priv struct ImpactTrial {
+    frozen:ImpactFrozen, settings:std.json.Value, model:str, cohort:str,
+    rows:Vec<std.json.Value>, notes:Map<str,std.json.Value>, indexes:Map<str,u64>,
+}
+
+priv fn strategy_trial(root:str,id:str) -> ImpactTrial needs { std.sys.Fs } fails { UsageError } {
+    let frozen = impact_frozen(root,id)?
+    let settings = frozen.plan.get("settings") ?? .Null
+    if board_display(settings,"mode") != "agent" || (settings.get("public_controls") ?? .Null).as_bool() != .Some(false) {
+        fail UsageError { message:"model evidence requires private agent trials" }
+    }
+    let model = board_display(settings,"model")
+    let shared = decision_fields(settings)
+    let _ = shared.remove("model")
+    let cohort = review_score_digest(tour_put(frozen.plan,"settings",rules_obj(shared)))
+    let (rows,notes) = impact_trial_rows(root,frozen)?
+    let indexes = isum_indexes(frozen.plan,rows,frozen.digest)?
+    ImpactTrial { frozen,settings,model,cohort,rows,notes,indexes }
+}
+
+priv fn strategy_clean(row:std.json.Value,model:str) -> bool {
+    ci_in(["passed","failed"],board_display(row,"status")) &&
+        (row.get("models") ?? .Null) == outcome_model_list([model.clone()]) &&
+        (row.get("exit") ?? .Null).as_i64() == .Some(0) &&
+        (row.get("contaminated") ?? .Null).as_bool() == .Some(false)
+}
+
+priv fn strategy_rows(trial:ImpactTrial,lane:str,arm:str) -> (Vec<std.json.Value>,bool) fails { UsageError } {
+    let selected:Vec<std.json.Value> = []
+    let clean = true
+    for job in rules_rows(trial.frozen.plan,"assignments") {
+        if board_display(job,"arm") != arm { continue }
+        if lane != "all" {
+            let task = impact_task(trial.frozen,board_display(job,"task"))?
+            if board_display(task,"lane") != lane { continue }
+        }
+        let id = isum_id(job)?
+        let row = if (try trial.indexes.get(id)) is .Ok(i) { trial.rows[i].clone() }
+            else { tour_put(job,"status",cockpit_str("missing")) }
+        if !strategy_clean(row,trial.model) { clean = false }
+        selected.push(row)
+    }
+    (selected,clean)
+}
+
+priv fn strategy_summary(trial:ImpactTrial,lane:str,arm:str) -> std.json.Value fails { UsageError } {
+    let (selected,clean) = strategy_rows(trial,lane,arm)?
+    let summary = isum_arm(selected,trial.notes)?
+    let routable = clean && isum_number(summary,"pass_rate")? > 0.0
+    tour_put(tour_put(summary,"routable",.Bool { value:routable }),"model",cockpit_str(trial.model))
+}
+
+priv fn strategy_order(a:std.json.Value,b:std.json.Value) -> Ordering {
+    if mcp_bool(a,"routable") != mcp_bool(b,"routable") { return if mcp_bool(a,"routable") { .Less } else { .Greater } }
+    for key in ["all_three","pass_rate","tokens_per_verified"] {
+        let x = (a.get(key) ?? .Null).as_f64() ?? 0.0
+        let y = (b.get(key) ?? .Null).as_f64() ?? 0.0
+        if x == y { continue }
+        if key == "tokens_per_verified" { return if x != 0.0 && (y == 0.0 || x < y) { .Less } else { .Greater } }
+        return if x > y { .Less } else { .Greater }
+    }
+    if board_display(a,"model") == board_display(b,"model") { return .Equal }
+    if board_display(a,"model") < board_display(b,"model") { .Less } else { .Greater }
+}
+
+priv fn strategy_leaderboard(trials:Vec<ImpactTrial>,lane:str,arm:str) -> std.json.Value fails { UsageError } {
+    if trials.is_empty() { fail UsageError { message:"no models tested" } }
+    let seen = Set.new<str>()
+    let ranks:Vec<std.json.Value> = []
+    for trial in trials {
+        if trial.cohort != trials[0].cohort || !seen.insert(trial.model.clone()) {
+            fail UsageError { message:"models require distinct identities and the same paired workload and runtime" }
+        }
+        ranks.push(strategy_summary(trial,lane,arm)?)
+    }
+    ranks.sort_by(|a,b| { strategy_order(a,b) })
+    tour_rows(ranks)
+}
+
+priv fn strategy_rank(root:str,args:Vec<str>) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let runs:Vec<str> = []
+    let arm = ""
+    let lane = "all"
+    let i:u64 = 2
+    while i < args.len() {
+        let pair = std.text.splitn(args[i],"=",2)
+        i += 1
+        let value = if pair.len() == 2 { pair[1].clone() } else {
+            if i == args.len() || args[i].starts_with("--") { fail UsageError { message:"missing value for ${pair[0]}" } }
+            i += 1
+            args[i-1].clone()
+        }
+        match pair[0] {
+            "--run" => runs.push(value)
+            "--arm" => arm = value
+            "--lane" => lane = value
+            _ => { fail UsageError { message:"unknown rank option ${pair[0]}" } }
+        }
+    }
+    if !ci_in(["baseline","candidate"],arm) { fail UsageError { message:"require --arm baseline or candidate" } }
+    if !ci_in(["all","bugfix","feature","review","ui","workflow"],lane) { fail UsageError { message:"unknown task lane" } }
+    if runs.is_empty() { fail UsageError { message:"require --run" } }
+    let trials:Vec<ImpactTrial> = []
+    for id in runs { trials.push(strategy_trial(root,id)?) }
+    strategy_leaderboard(trials,lane,arm)?
+}

@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Missing native CI runner",
+    "domain": "cli",
+    "files": [
+      "native/blood/ci*.blood",
+      "native/blood/ci.test.mjs",
+      "native/blood/gate_cli.blood"
+    ],
+    "fixed": [
+      "ci-workflow"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "ci-workflow"
+    ],
+    "proposal_sha256": "87a3ac592f8787612f5e753f3f4f5b015a85723083d898ceec26790f32f42599",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Implement CI workflow parsing, scheduling, caching and full-run receipts in Blood"
+  },
+  "name": "Missing native CI runner",
+  "opened_round": 1,
+  "problem_id": "P-506e6857",
+  "proposal_id": "r1-s1-87a3ac592f",
+  "schema_version": 1
+}

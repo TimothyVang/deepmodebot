@@ -1,0 +1,95 @@
+namespace dmb
+
+priv fn http_banner(cfg: StudioConfig, url: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let catalog = provider_catalog() ?? .Null
+    let auth = catalog.get("auth") ?? .Null
+    let rules = auth.get("providers") ?? .Null
+    let count: u64 = 0
+    if rules is .List { items } { count = items.len() }
+    let omp = cfg.omp_agent_dir ?? ""
+    let agent = !omp.is_empty() && (std.sys.Fs.exists(native_join(omp,"agent.db")) ?? false)
+    std.sys.Stdio.write_out("Deepmode Studio v$DMB_VERSION listening on $url\n  LangSmith Endpoint (keyless): LANGSMITH_ENDPOINT=$url LANGSMITH_TRACING=true\n  OpenAI Provider Gateway:      OPENAI_BASE_URL=$url/v1\n  MCP Endpoint:                 $url/mcp\n  SQLite DB:                    ${cfg.db_path}\n  omp Providers Catalog:        $count providers (agent.db=$agent)\n")?
+}
+
+priv fn http_listen(mut server: StudioMcp, token: str, open_ui: bool) -> u8 needs { std.sys.Random,Sqlite, std.Unsafe, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    provide { std.sys.Signals.Live } { http_serve_until_signal(mut server,token,open_ui)? }
+}
+
+priv fn http_serve_until_signal(mut server: StudioMcp, token: str, open_ui: bool) -> u8 needs { std.sys.Signals,std.sys.Random,Sqlite, std.Unsafe, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    defer { oauth_close_all(mut server.logins) }
+    let shutdown = studio_signals()?
+    defer { studio_signal_close(move shutdown) }
+    server.bridge = bridge_discover(home_dir())
+    let addr = server.cfg.bind_addr.clone()
+    let (host,_) = http_split_host_port(addr)
+    let address = if host == "localhost" { addr.replace("localhost","127.0.0.1") } else { addr.clone() }
+    let sock = parse_address(address) ?? { std.sys.Stdio.eprintln("dmb-studio serve: invalid --addr \"$addr\""); return 1 }
+    let listener = std.sys.Net.listen(sock,std.sys.ListenOptions {})?
+    defer { std.sys.Net.close_quiet(move listener) }
+    let port = std.sys.Net.local_port(listener)?
+    server.cfg.bind_addr = if host.contains(":") { "[$host]:$port" } else { "$host:$port" }
+    let url = "http://${server.cfg.bind_addr}"
+    http_banner(server.cfg,url)?
+    if open_ui { http_open_browser(url) }
+    let workers: Vec<HttpWorker> = []
+    defer { workers.drain_with(http_stop) }
+    let connections: Vec<HttpClient> = []
+    defer { connections.drain_with(http_close) }
+    let watcher = SessionWatcher { home:home_dir() }
+    let clock = StudioScheduler { next:std.sys.Clock.now()+30000000000 }
+    std.sys.Net.set_nonblocking(listener,true)?
+    while !std.sys.Signals.try_recv(shutdown)?.is_some() {
+        oauth_tick(mut server)
+        ingest_tick(mut watcher,server.db)
+        let events: Vec<str> = []
+        let prior = workers.len()
+        http_reap(mut workers,mut events)
+        if workers.len() < prior { proxy_reconcile(mut workers,mut server) }
+        cron_tick(mut clock,mut workers,server)
+        http_clients(mut connections,mut workers,mut server,token,events)
+        let client = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError { kind:.WouldBlock,.. } => {
+                let delay: i64 = if connections.len() > 0 || watcher.queue.len() > 0 { 1 } else if workers.len() > 0 { 5 } else { 25 }
+                std.sys.Clock.sleep(std.time.millis(delay))
+                continue
+            }
+            std.sys.IoError { kind,path } => { fail std.sys.IoError { kind,path } }
+        }
+        if connections.len() >= 64 { std.sys.Net.close_quiet(move client); continue }
+        connections.push(HttpClient { fd:move client,start:std.sys.Clock.now() })
+    }
+    http_shutdown(server.db,mut connections,mut workers)
+    0
+}
+
+// Stop accepting requests and scheduling work. Give already running jobs
+// and buffered replies a bounded drain before the caller closes their handles.
+priv fn http_shutdown(db: u64, mut clients: Vec<HttpClient>, mut workers: Vec<HttpWorker>)
+    needs { Sqlite,std.Unsafe,std.sys.Net,std.sys.Clock,std.sys.Process,std.sys.Fs,std.sys.Env } {
+    let deadline = std.sys.Clock.now()+5000000000
+    let i: u64 = 0
+    while i < workers.len() {
+        if workers[i].cron == "@proxy" || workers[i].pending.is_some() {
+            let worker = workers.swap_remove(i) ?? { break }
+            http_stop(move worker)
+        } else { i += 1 }
+    }
+    while std.sys.Clock.now() < deadline {
+        let events: Vec<str> = []
+        http_reap(mut workers,mut events)
+        let flushing = false
+        for j in 0..clients.len() {
+            if clients[j].sent >= clients[j].output.len() { continue }
+            let state = http_write(mut clients[j]) catch {
+                std.sys.IoError { kind:.WouldBlock,.. } => HttpProgress.Pending
+                std.sys.IoError { .. } => HttpProgress.Close
+            }
+            if state is .Pending { flushing = true }
+        }
+        if !flushing && workers.is_empty() { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    for j in 0..workers.len() {
+        let _ = http_cancel_run(workers,db,workers[j].thread,workers[j].id) ?? false
+    }
+}

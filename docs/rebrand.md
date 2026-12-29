@@ -52,7 +52,7 @@ Start from `brand/brand.json` (deepmodebot's own brand) or `brand/examples/acme.
 
 A logo that should read on light and dark pages can switch its wordmark color with `@media (prefers-color-scheme:dark)` inside the SVG, as both example logos do.
 
-Names have length limits, in UTF-8 bytes (one per ASCII letter): 60 for `name` and `displayName`, 23 for `slug`, 64 for `commandName`, `mainSkillName` and `stackSkillName`, 40 for `envPrefix` and `botTrigger`, 200 for `homepage`, `supportUrl` and the author's `url`, 100 for the author's `name`, and GitHub's own 39 and 100 for the two halves of `repo`. The build writes these names into the docs, and agents read those docs with a tool that cuts a line off past 760 bytes, so the limits keep every line whole. A brand file past a limit is refused before anything is built; valid bounds pass `dmb check` and `cargo test --manifest-path native/Cargo.toml -p dmb-tools`.
+Names have length limits, in UTF-8 bytes (one per ASCII letter): 60 for `name` and `displayName`, 23 for `slug`, 64 for `commandName`, `mainSkillName` and `stackSkillName`, 40 for `envPrefix` and `botTrigger`, 200 for `homepage`, `supportUrl` and the author's `url`, 100 for the author's `name`, and GitHub's own 39 and 100 for the two halves of `repo`. The build writes these names into the docs, and agents read those docs with a tool that cuts a line off past 760 bytes, so the limits keep every line whole. A brand file past a limit is refused before anything is built; valid bounds pass `dmb check` and `npm run test:blood`.
 
 ## Build
 
@@ -67,7 +67,7 @@ The build:
 1. Copies every file. It replaces deepmodebot's names with yours in text and in paths, longest name first, so `/deepmodebot:deep`, `deep-stack` and `/deep` each get the right replacement.
 2. Writes your brand file, logo and favicon into `brand/` and the site, and updates the plugin, marketplace and bot manifests. The README shows `brand/logo.svg` at the top, and the site's nav shows `docs/images/logo.svg`.
 3. Rethemes the site, rewrites its SEO tags and JSON-LD, and rebuilds `llms-full.txt`.
-4. Re-renders brand SVGs and `og.png` natively via `dmb media` (`render_brand_svgs` and pure-Rust PNG rendering).
+4. Re-renders brand SVGs and `og.png` natively via `dmb media`.
 5. Verifies. It rejects source-brand names left outside license notices and immutable `docs/evidence/` observations. Then it runs `dmb check --root <out>` on the copy.
 
 It prints `OK: built ../acme-review, 0 leftovers` on success. `--out` must be outside this repo (or under its `.scratch/`). Each run rebuilds the folder from scratch and keeps its `.git`, so the same inputs give the same copy. The build marks its output with `brand/.whitelabel-build` and only empties a folder that has that file, so it refuses a non-empty folder it did not build and deletes nothing there. `--brand` can be the built copy's own `brand/brand.json`.
@@ -109,6 +109,6 @@ It creates the app in your browser as `<slug>-<login>` (for example `acme-review
 
 ## Images
 
-`dmb media` (`native/crates/dmb-tools/src/dev_tools.rs`) renders `og.png`, `how-it-works.svg`, `pr-conversation.svg`, and `issue-flow.svg` natively in Rust (with optional `agg` / `gifski` for cast/GIF regeneration). The whitelabel build runs it for you.
+`dmb media` (`native/blood/brand_media.blood`) renders `og.png`, `how-it-works.svg`, `pr-conversation.svg`, and `issue-flow.svg` in Blood (with optional `agg` / `gifski` for cast/GIF regeneration). The whitelabel build runs it for you.
 
-`og.png` is drawn natively in Rust: your name, tagline and colors, as text and shapes. Your logo is an SVG, so the card does not rasterize it inline.
+`native/blood/brand_png.blood` draws your name and tagline in your brand colors. Your logo is an SVG, so the card does not rasterize it inline.

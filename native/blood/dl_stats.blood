@@ -1,0 +1,123 @@
+namespace dmb
+
+// Exact two-sided binomial tail over discordant pairs. Keep the combination
+// in log space so a long sample does not overflow intermediate factorials.
+priv fn dl_mcnemar(rescues: u64,losses: u64) -> f64 {
+    let n = rescues+losses
+    if n == 0 { return 1.0 }
+    let k = std.num.min<u64>(rescues,losses)
+    let denom = n.to_f64()*std.f64.ln(2.0)
+    let log_comb = 0.0
+    let tail = std.f64.exp(-denom)
+    for i in 1..(k+1) {
+        log_comb += std.f64.ln((n-i+1).to_f64())-std.f64.ln(i.to_f64())
+        tail += std.f64.exp(log_comb-denom)
+    }
+    std.num.min<f64>(1.0,2.0*tail)
+}
+
+priv fn dl_real(value: f64) -> std.json.Value {
+    if !std.f64.is_finite(value) { return .Null }
+    std.json.Value.parse("$value") ?? .Null
+}
+
+priv fn dl_paired_stats(original: Vec<f64>,edited: Vec<f64>) -> std.json.Value fails { UsageError } {
+    let n = original.len()
+    if n != edited.len() { fail UsageError { message:"pair the items: same problems, same order" } }
+    if n == 0 { fail UsageError { message:"empty sample list" } }
+    let orig = 0.0
+    let edit = 0.0
+    let gain = 0.0
+    let rescues: u64 = 0
+    let losses: u64 = 0
+    for i in 0..n {
+        let a = original[i]
+        let b = edited[i]
+        if !std.f64.is_finite(a) || !std.f64.is_finite(b) { fail UsageError { message:"sample values must be finite numbers" } }
+        orig += a
+        edit += b
+        gain += b-a
+        if a < 0.5 && b >= 0.5 { rescues += 1 }
+        if a >= 0.5 && b < 0.5 { losses += 1 }
+    }
+    gain /= n.to_f64()
+    let se = 0.0
+    if n > 1 {
+        let sum = 0.0
+        for i in 0..n {
+            let delta = (edited[i]-original[i])-gain
+            sum += delta*delta
+        }
+        se = std.f64.sqrt(sum/(n-1).to_f64()/n.to_f64())
+    }
+    let z: std.json.Value = if se > 0.0 { dl_real(gain/se) } else { .Null }
+    cockpit_object([("edited",dl_real(edit/n.to_f64())),("gain",dl_real(gain)),("losses",cockpit_num(losses)),
+        ("mcnemar_p",dl_real(dl_mcnemar(rescues,losses))),("n",cockpit_num(n)),("original",dl_real(orig/n.to_f64())),
+        ("rescues",cockpit_num(rescues)),("se",dl_real(se)),("z",z)])
+}
+
+priv fn dl_samples(raw: str,flag: str) -> Vec<f64> fails { UsageError } {
+    let numbers: Vec<f64> = []
+    for field in raw.split(",") {
+        let t = field.trim()
+        if t.is_empty() { continue }
+        let special = ci_in(["inf","+inf","-inf","infinity","+infinity","-infinity","nan","+nan","-nan"],std.text.ascii_lower_str(t))
+        let v = if special { std.f64.NAN } else {
+            std.num.parse_f64(t) ?? { fail UsageError { message:"invalid float ${sim_debug(t)} in $flag" } }
+        }
+        if !std.f64.is_finite(v) { fail UsageError { message:"non-finite float ${sim_debug(t)} in $flag" } }
+        numbers.push(v)
+    }
+    numbers
+}
+
+priv fn dl_values(args: Vec<str>,keys: Vec<str>,start: u64) -> Map<str,str> {
+    let out = Map.new<str,str>()
+    let i = start
+    while i+1 < args.len() {
+        if keys.contains(args[i]) {
+            out.insert(args[i].clone(),args[i+1].clone())
+            i += 2
+        } else { i += 1 }
+    }
+    out
+}
+
+priv fn dl_stats_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let fields = dl_values(args,["--orig","--edited"],0)
+    let original = dl_samples(fields.get("--orig") ?? "","--orig") catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dl wsp stats: $message"); return 2 }
+    }
+    let edited = dl_samples(fields.get("--edited") ?? "","--edited") catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dl wsp stats: $message"); return 2 }
+    }
+    let report = dl_paired_stats(original,edited) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dl wsp stats: $message"); return 1 }
+    }
+    std.sys.Stdio.write_out("${pretty_json(ordered_json(report))}\n")?
+    0
+}
+
+test "paired samples preserve threshold ties, standard error and exact discordant tail" {
+    let report = dl_paired_stats([0.0,0.0,1.0,0.0],[1.0,1.0,1.0,1.0])?
+    assert board_render_score(report,"rescues") == 3 && board_render_score(report,"losses") == 0
+    assert report.get("gain")?.as_f64() == .Some(0.75)
+    assert report.get("se")?.as_f64() == .Some(0.25)
+    assert report.get("z")?.as_f64() == .Some(3.0)
+    let p = report.get("mcnemar_p")?.as_f64() ?? 0.0
+    assert p > 0.249999 && p < 0.250001
+    let single = dl_paired_stats([0.5],[0.5])?
+    assert single.get("z")? is .Null
+    assert single.get("mcnemar_p")?.as_f64() == .Some(1.0)
+    assert dl_mcnemar(5,5) == 1.0
+}
+
+test "paired stats reject nonfinite, empty and unpaired inputs" {
+    assert dl_samples(" 1,, 0, ","--orig")? == [1.0,0.0]
+    assert (try dl_samples("2,oops","--edited")).is_err()
+    assert (try dl_samples("NaN","--orig")).is_err()
+    assert (try dl_paired_stats([],[])).is_err()
+    assert (try dl_paired_stats([1.0],[])).is_err()
+    assert (try dl_paired_stats([std.f64.INFINITY],[1.0])).is_err()
+}
+

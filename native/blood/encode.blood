@@ -1,0 +1,159 @@
+namespace dmb
+
+@derive(Copy)
+priv struct EncodeOutput {
+    offset: u64,
+    missing_yuv420p: bool,
+    unnormalized_audio: bool,
+}
+
+priv struct EncodeOptions {
+    video: Option<str> = .None,
+    audio: Option<str> = .None,
+    audio_rate: bool = false,
+    pixel_format: str = "",
+    normalized: bool = false,
+    no_video: bool = false,
+    no_audio: bool = false,
+}
+
+priv fn encode_set(mut options: EncodeOptions, flag: str, value: str) {
+    match flag {
+        "-c" | "-codec" => { options.video = .Some(value.clone()); options.audio = .Some(value.clone()) }
+        "-vcodec" | "-c:v" | "-codec:v" | "-c:v:0" => options.video = .Some(value.clone())
+        "-acodec" | "-c:a" | "-codec:a" | "-c:a:0" => options.audio = .Some(value.clone())
+        "-b:a" => options.audio_rate = true
+        "-pix_fmt" | "-pix_fmt:v" => options.pixel_format = value.clone()
+        "-af" | "-filter:a" | "-filter_complex" => options.normalized = value.contains("loudnorm") || value.contains("ebur128")
+        _ => {}
+    }
+}
+
+priv fn encode_output(options: EncodeOptions, offset: u64, name: str) -> EncodeOutput {
+    let video = if options.video is .Some(codec) {
+        match codec {
+            "libx264" | "libx265" | "h264_nvenc" | "hevc_nvenc" | "libopenh264" | "h264" | "hevc" => true
+            _ => false
+        }
+    } else { name.ends_with(".mp4") || name.ends_with(".mov") }
+    let audio = options.audio != .Some("copy") && (options.audio.is_some() || options.audio_rate)
+    EncodeOutput {
+        offset,
+        missing_yuv420p: video && !options.no_video && options.pixel_format != "yuv420p",
+        unnormalized_audio: audio && !options.no_audio && !options.normalized,
+    }
+}
+
+priv fn encode_unquote(raw: str) -> str {
+    let s = raw.trim()
+    let i: u64 = 0
+    let end = s.len()
+    while i < end && slop_quote(s.byte(i)) { i += 1 }
+    while end > i && slop_quote(s.byte(end-1)) { end -= 1 }
+    s[i..end].clone()
+}
+
+priv fn encode_array(s: str) -> Option<str> {
+    if s.starts_with("[") && s.ends_with("]") { return .Some(s[1..s.len()-1].clone()) }
+    .None
+}
+
+priv fn encode_executable(s: str) -> bool {
+    let parts = encode_unquote(s).replace("\\","/").split("/")
+    let name = std.text.ascii_lower_str(parts[parts.len()-1])
+    name == "ffmpeg" || name == "ffmpeg.exe"
+}
+
+// Input boundaries and completed outputs both reset FFmpeg's per-file options.
+priv fn encode_output_arg(mut options:EncodeOptions,offset:u64,token:str,args:Vec<str>,mut i:u64,mut out:Vec<EncodeOutput>) {
+    if token.starts_with("-") && token != "-" {
+        if i < args.len() { encode_set(mut options,token,args[i]); i += 1 }
+    } else {
+        out.push(encode_output(options,offset,token))
+        options = EncodeOptions {}
+    }
+}
+
+priv fn encode_parse_outputs(offset: u64, tokens: Vec<str>, mut out: Vec<EncodeOutput>) {
+    let options = EncodeOptions {}
+    let args: Vec<str> = []
+    for raw in tokens {
+        let token = encode_unquote(raw)
+        if !token.is_empty() { args.push(token) }
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let token = args[i]
+        i += 1
+        match token {
+            "-i" => { i += 1; options = EncodeOptions {} }
+            "-y" | "-n" | "-hide_banner" | "-nostdin" | "-shortest" | "-re" | "-stats" | "-nostats" | "-bitexact" => {}
+            "-vn" => options.no_video = true
+            "-an" => options.no_audio = true
+            _ => {
+                encode_output_arg(mut options,offset,token,args,mut i,mut out)
+            }
+        }
+    }
+}
+
+priv fn encode_invocation(call: CraftCall, wasm: bool, mut out: Vec<EncodeOutput>) {
+    let args = craft_arguments(call.body)
+    if args.is_empty() { return }
+    let first = args[0]
+    if encode_array(first) is .Some(items) {
+        let argv = craft_arguments(items)
+        if wasm { encode_parse_outputs(call.offset,argv,mut out) }
+        else if !argv.is_empty() && encode_executable(argv[0]) {
+            encode_parse_outputs(call.offset,argv.slice(1,argv.len()),mut out)
+        }
+    } else if encode_executable(first) {
+        if encode_array(args.get(1) ?? "") is .Some(items) {
+            encode_parse_outputs(call.offset,craft_arguments(items),mut out)
+        }
+    } else if wasm {
+        encode_parse_outputs(call.offset,args,mut out)
+    } else {
+        let words: Vec<str> = []
+        for hit in craft_hits(encode_unquote(first),compile_rule(r#""[^"]*"|'[^']*'|[^\s]+"#)) {
+            words.push(hit.groups[0].clone())
+        }
+        if !words.is_empty() && encode_executable(words[0]) {
+            encode_parse_outputs(call.offset,words.slice(1,words.len()),mut out)
+        }
+    }
+}
+
+priv fn encode_mentions_ffmpeg(text: str) -> bool {
+    std.text.ascii_lower_str(text).contains("ffmpeg")
+}
+
+priv fn encode_encodes(text: str) -> Vec<EncodeOutput> {
+    let out: Vec<EncodeOutput> = []
+    if !encode_mentions_ffmpeg(text) { return out }
+    let call = compile_rule(r"\b(?:ffmpeg\.(?:exec|run)|spawn(?:Sync)?|exec(?:File)?(?:Sync)?|Popen|run|check_call|check_output|call|system)\s*\(")
+    for found in craft_call_bodies(text,call) {
+        encode_invocation(found,text[found.offset..text.len()].starts_with("ffmpeg."),mut out)
+    }
+    out
+}
+
+test "encode scopes codecs and filters to individual FFmpeg outputs" {
+    let js = "spawn('ffmpeg', ['-i','in.mp4','frame.png']);\nffmpeg.exec(['-i','in.mov','-pix_fmt','yuv420p','one.mp4','two.mp4']);\nexec('ffmpeg -i raw.wav -c:a aac -af loudnorm one.m4a');\nexecFile('ffmpeg',['-i','in.mov','-c:v','copy','-c:a','aac','two.mov']);\nspawn('ffmpeg', ['-i', 'video.mp4', '-c', 'copy', 'backup.mp4']);"
+    let outputs = encode_encodes(js)
+    assert outputs.len() == 6
+    for i in 0..outputs.len() {
+        assert outputs[i].missing_yuv420p == (i == 2)
+        assert outputs[i].unnormalized_audio == (i == 4)
+    }
+    assert craft_line(craft_lines(js),outputs[4].offset) == 4
+}
+
+test "encode skips quoted examples and Python comments" {
+    let py = "\"\"\"from manim import *\nrandom.random()\"\"\"\n# subprocess.run(['ffmpeg', '-c:v', 'libx264', 'fake.mp4'])\nsubprocess.run(['FFMPEG.EXE', '-i', 'clip#1.png', 'live.mp4']) # yuv420p"
+    let outputs = encode_encodes(craft_python_source(py))
+    assert outputs.len() == 1 && outputs[0].missing_yuv420p
+    assert craft_line(craft_lines(py),outputs[0].offset) == 4
+    assert encode_encodes("\"exec('ffmpeg clip.mp4')\"").is_empty()
+    assert encode_encodes("ffmpeg.run('-an','-c:v','libx264','-pix_fmt','yuv420p','out.mov')").len() == 1
+}

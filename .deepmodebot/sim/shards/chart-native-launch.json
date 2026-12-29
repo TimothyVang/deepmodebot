@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The POSIX launcher requires a script runtime before calling the native Blood CLI.",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/statechart",
+      "plugins/deepmodebot/skills/statechart/SKILL.md"
+    ],
+    "fixed": [
+      "native-launch"
+    ],
+    "missed": [],
+    "passed": 40,
+    "policy": "blood",
+    "predicted": [
+      "native-launch"
+    ],
+    "proposal_sha256": "fced358a6e7b724584c3b385dc2fece3c7c3d22e6d346f22a1b09b1cd5a338da",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 40,
+    "what": "Use the Blood executable directly for standard statechart models and reserve the script driver for custom view callbacks."
+  },
+  "name": "The POSIX launcher requires a script runtime before calling the native Blood CLI.",
+  "opened_round": 1,
+  "problem_id": "P-f8f353ae",
+  "proposal_id": "chart-native-launch",
+  "schema_version": 1
+}

@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Host calendar routines require explicit package symbol declarations",
+    "domain": "blood",
+    "files": [
+      "native/blood/package.blood"
+    ],
+    "fixed": [
+      "symbols"
+    ],
+    "missed": [],
+    "passed": 1313,
+    "policy": "runtime",
+    "predicted": [
+      "symbols"
+    ],
+    "proposal_sha256": "482d3405a02bc2a744801b58adae7dbedfaa7620134623338a87d770edf64aaa",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1313,
+    "what": "Declare only the calendar conversion functions used by the workflow date service"
+  },
+  "name": "Host calendar routines require explicit package symbol declarations",
+  "opened_round": 1,
+  "problem_id": "P-35c942ec",
+  "proposal_id": "r1-s1-482d3405a0",
+  "schema_version": 1
+}

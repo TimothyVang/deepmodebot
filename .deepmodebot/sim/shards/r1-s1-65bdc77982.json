@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Missing SIM CLI and harness recording checks",
+    "domain": "cli",
+    "files": [
+      "native/blood/sim*.blood",
+      "native/blood/sim.test.mjs",
+      "native/blood/main.blood",
+      "native/blood/gate_cli.blood",
+      "native/blood/slop.blood"
+    ],
+    "fixed": [
+      "sim-workflow"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "sim-workflow"
+    ],
+    "proposal_sha256": "65bdc77982495cea817fc328d0adbc717fcb653d09400a19f85a89c98419113b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Implement SIM lifecycle, history validation and gate integration in Blood"
+  },
+  "name": "Missing SIM CLI and harness recording checks",
+  "opened_round": 1,
+  "problem_id": "P-65a0cb39",
+  "proposal_id": "r1-s1-65bdc77982",
+  "schema_version": 1
+}

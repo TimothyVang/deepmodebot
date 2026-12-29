@@ -1,0 +1,138 @@
+namespace dmb
+
+priv fn isum_admit(record: std.json.Value,assignment: std.json.Value,model: str,id: str) fails { UsageError } {
+    if !impact_contains(record,assignment) { fail UsageError { message:"arm/task identity changed for $id" } }
+    let status = board_display(record,"status")
+    if status == "abandoned" { return }
+    if !ci_in(["passed","failed","blocked","error","contaminated","model_drift"],status) {
+        fail UsageError { message:"invalid terminal status for $id" }
+    }
+    if (try isum_number(record,"wall_seconds")).is_err() { fail UsageError { message:"invalid elapsed time: $id" } }
+    if status != "passed" { return }
+    if model != "" && (record.get("models") ?? .Null) != model_list([model.clone()]) {
+        fail UsageError { message:"model drift in successful attempt: $id" }
+    }
+    let code = record.get("exit") ?? .Null
+    if !eval_integer(code) || code.as_i64() != .Some(0) || (record.get("contaminated") ?? .Null).as_bool() != .Some(false) || !mcp_bool(record,"oracle_passed") {
+        fail UsageError { message:"inconsistent claimed success: $id" }
+    }
+}
+
+priv fn isum_indexes(plan: std.json.Value,records: Vec<std.json.Value>,binding: str) -> Map<str,u64> fails { UsageError } {
+    let settings = plan.get("settings") ?? .Null
+    let mode = board_display(settings,"mode")
+    let model = ""
+    if mode == "agent" {
+        model = board_display(settings,"model")
+        if model == "" { fail UsageError { message:"missing plan model" } }
+    } else if mode != "controls" { fail UsageError { message:"invalid impact plan mode" } }
+    let assignments = impact_summary_array(plan.get("assignments") ?? .Null,"expected impact assignments")?
+    let expected = Map.new<str,u64>()
+    for i in 0..assignments.len() {
+        let id = isum_id(assignments[i])?
+        if expected.contains(id) { fail UsageError { message:"duplicate attempt in impact plan" } }
+        expected.insert(id,i)
+    }
+    let indexed = Map.new<str,u64>()
+    for i in 0..records.len() {
+        let id = isum_id(records[i])?
+        let error = "duplicate, foreign or unbound attempt: $id"
+        let index = expected.get(id) ?? { fail UsageError { message:error.clone() } }
+        if hook_string(records[i],"manifest") != .Some(binding.clone()) || indexed.contains(id) { fail UsageError { message:error } }
+        isum_admit(records[i],assignments[index],model,id)?
+        indexed.insert(id,i)
+    }
+    indexed
+}
+
+priv fn isum_elapsed(rows: Vec<std.json.Value>) -> std.json.Value fails { UsageError } {
+    let lo = 0.0
+    let hi = 0.0
+    let seen = false
+    for row in rows {
+        if (try row.get("ended")).is_err() { continue }
+        let start = isum_number(row,"started")?
+        let end = isum_number(row,"ended")?
+        if !seen || start < lo { lo = start }
+        if !seen || end > hi { hi = end }
+        seen = true
+    }
+    if seen { dl_real(hi-lo) } else { .Null }
+}
+
+priv fn isum_pairs(rows: Vec<std.json.Value>) -> Vec<i64> fails { UsageError } {
+    let tasks = Map.new<str,u64>()
+    let masks: Vec<u64> = []
+    let differences: Vec<i64> = []
+    for row in rows {
+        let task = hook_string(row,"task") ?? { fail UsageError { message:"missing task ID" } }
+        let trial = (row.get("trial") ?? .Null).as_u64() ?? 0
+        if trial < 1 || trial > 3 { fail UsageError { message:"expected trial 1, 2, or 3" } }
+        let arm = board_display(row,"arm")
+        if arm != "baseline" && arm != "candidate" { fail UsageError { message:"invalid impact assignment arm" } }
+        let index = tasks.get(task) ?? masks.len()
+        if index == masks.len() {
+            tasks.insert(task.clone(),index)
+            masks.push(0)
+            differences.push(0)
+        }
+        let offset: u64 = if arm == "baseline" { 0 } else { 3 }
+        let bit: u64 = 1 << (offset+trial-1)
+        if (masks[index] & bit) != 0 { fail UsageError { message:"duplicate paired trial for $task" } }
+        masks[index] = masks[index] | bit
+        if board_display(row,"status") == "passed" {
+            if arm == "baseline" { differences[index] -= 1 } else { differences[index] += 1 }
+        }
+    }
+    if masks.is_empty() || rows.len() != 6*masks.len() { fail UsageError { message:"impact bootstrap requires three trials per task and arm" } }
+    differences
+}
+
+priv fn isum_calibrate(summary: std.json.Value,records: Vec<std.json.Value>,arm: str,index: u64) -> std.json.Value fails { UsageError } {
+    let subset: Vec<std.json.Value> = []
+    for row in records { if board_display(row,"arm") == arm { subset.push(row.clone()) } }
+    let calibration = impact_calibration(subset) catch {
+        UsageError { message } => { fail UsageError { message:"cohort $index: $message" } }
+    }
+    tour_put(summary,"calibration",tour_put(calibration,"assigned",summary.get("assigned") ?? .Null))
+}
+
+priv fn isum_report(plan: std.json.Value,records: Vec<std.json.Value>,notes: Map<str,std.json.Value>,binding: str) -> std.json.Value fails { UsageError } {
+    let indexed = isum_indexes(plan,records,binding)?
+    for id in notes.keys() {
+        if !indexed.contains(id) { fail UsageError { message:"effort must reference an observed attempt" } }
+    }
+    let baseline: Vec<std.json.Value> = []
+    let candidate: Vec<std.json.Value> = []
+    let rows: Vec<std.json.Value> = []
+    let complete = true
+    for assignment in rules_rows(plan,"assignments") {
+        let id = isum_id(assignment)?
+        let row = match try indexed.get(id) {
+            .Ok(index) => records[index].clone()
+            .Err(_) => tour_put(assignment,"status",cockpit_str("missing"))
+        }
+        if ci_in(["missing","model_drift","abandoned"],board_display(row,"status")) { complete = false }
+        match board_display(row,"arm") {
+            "baseline" => { baseline.push(row.clone()) }
+            "candidate" => { candidate.push(row.clone()) }
+            _ => { fail UsageError { message:"invalid impact assignment arm" } }
+        }
+        rows.push(row)
+    }
+    let paired: std.json.Value = .Null
+    if complete { paired = impact_paired_delta(isum_pairs(rows)?,plan.get("seed") ?? .Null)? }
+    let a = isum_arm(baseline,notes)?
+    let b = isum_arm(candidate,notes)?
+    let elapsed = isum_elapsed(rows)?
+    let settings = plan.get("settings") ?? .Null
+    let protocol = settings.get("confidence_protocol") ?? .Null
+    if protocol.as_f64() == .Some(1.0) || protocol.as_bool() == .Some(true) {
+        a = isum_calibrate(a,records,"baseline",1)?
+        b = isum_calibrate(b,records,"candidate",2)?
+    }
+    let arms = cockpit_object([("baseline",a),("candidate",b)])
+    cockpit_object([("mode",settings.get("mode") ?? .Null),("assigned",cockpit_num(rows.len())),("complete",.Bool { value:complete }),
+        ("arms",arms),("elapsed_seconds",elapsed),("paired",paired)])
+}
+

@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Mixed argument validation creates a complexity outlier",
+    "domain": "runtime",
+    "files": [
+      "native/blood/chart_check.blood"
+    ],
+    "fixed": [
+      "parser"
+    ],
+    "missed": [],
+    "passed": 11,
+    "policy": "blood",
+    "predicted": [
+      "parser"
+    ],
+    "proposal_sha256": "7fffa759b96566ee4dac313528697e2e252157f13998f93df544b614e4da8399",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 11,
+    "what": "Separate statechart option validation from positional scanning"
+  },
+  "name": "Mixed argument validation creates a complexity outlier",
+  "opened_round": 1,
+  "problem_id": "P-e08fcf40",
+  "proposal_id": "blood-chart-args-split",
+  "schema_version": 1
+}

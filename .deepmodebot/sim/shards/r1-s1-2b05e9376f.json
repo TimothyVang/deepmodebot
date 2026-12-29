@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood cannot run e2e CLI or consume Rust evidence",
+    "domain": "cli",
+    "files": [
+      "native/blood/e2e_cli.blood",
+      "native/blood/e2e_bundle.blood",
+      "native/blood/e2e_record.blood",
+      "native/blood/e2e_design.blood",
+      "native/blood/e2e_rehearsal.blood",
+      "native/blood/e2e_review.blood"
+    ],
+    "fixed": [
+      "e2e"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "parity",
+    "predicted": [
+      "e2e"
+    ],
+    "proposal_sha256": "2b05e9376f492fe42458cbb418734d2efc473c7d3738cd92de8558d8588fda2e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Port evidence, scenario recording, design export, offline votes and rehearsal state to Blood"
+  },
+  "name": "Blood cannot run e2e CLI or consume Rust evidence",
+  "opened_round": 1,
+  "problem_id": "P-38d8b16d",
+  "proposal_id": "r1-s1-2b05e9376f",
+  "schema_version": 1
+}

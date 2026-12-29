@@ -1,0 +1,91 @@
+namespace dmb
+
+priv fn query_boosts(db: u64, query: str) -> Map<i64, f64> needs { Sqlite, std.Unsafe } fails { DbError } {
+    let boosts = Map.new<i64, f64>()
+    if query.is_empty() { return boosts }
+    let sql = "SELECT rowid, bm25(memories_fts, 3.0, 1.5, 2.0, 1.0) AS rank FROM memories_fts WHERE memories_fts MATCH ?1 ORDER BY rank LIMIT 120"
+    let stmt = prepare_bound(db, sql, [.Text(query.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    while next_row(db, stmt)? {
+        let rank = std.f64.abs(Sqlite.real(stmt, 1))
+        boosts.insert(Sqlite.number(stmt, 0), 1.5 + if rank < 4.0 { rank } else { 4.0 })
+    }
+    boosts
+}
+
+/// Gather candidates before applying approval and note screening. A query
+/// without a hit still includes pinned records, subject to the kind filter.
+priv fn memory_candidates(db: u64, query: str, kind: str, now: f64) -> Vec<MemoryRow> needs { Sqlite, std.Unsafe } fails { DbError } {
+    let terms = fts_query(query)
+    let boosts = query_boosts(db, terms) ?? Map.new<i64, f64>()
+    let sql = "SELECT id, key, kind, priority, content, tags, source, tokens_est, hits, updated_at FROM memories WHERE (expires_at IS NULL OR expires_at > ?1)"
+    let params: Vec<Param> = [.Real(now)]
+    if !kind.is_empty() {
+        sql.push(" AND kind = ?2")
+        params.push(.Text(kind.clone()))
+    }
+    if !terms.is_empty() {
+        sql.push(" AND (priority = 0")
+        for id in boosts.keys_view() {
+            sql.push(" OR id = ?")
+            params.push(.Integer(id))
+        }
+        sql.push(")")
+    }
+    let stmt = prepare_bound(db, sql, params)?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let rows: Vec<MemoryRow> = []
+    while next_row(db, stmt)? {
+        let id = Sqlite.number(stmt, 0)
+        let tags: Vec<str> = []
+        for tag in column_text(stmt, 5).split(",") {
+            if !tag.is_empty() { tags.push(tag.clone()) }
+        }
+        let entry = MemoryEntry {
+            key: column_text(stmt, 1),
+            kind: column_text(stmt, 2),
+            priority: Sqlite.number(stmt, 3),
+            content: column_text(stmt, 4),
+            tags: tags,
+            source: column_text(stmt, 6),
+            tokens_est: Sqlite.number(stmt, 7),
+        }
+        rows.push(MemoryRow {
+            id: id,
+            entry: entry,
+            hits: Sqlite.number(stmt, 8),
+            updated_at: Sqlite.real(stmt, 9),
+            boost: boosts.get(id) ?? 0.0,
+        })
+    }
+    rows
+}
+
+priv fn touch_memories(db: u64, ids: Vec<i64>, now: f64) needs { Sqlite, std.Unsafe } fails { DbError } {
+    if ids.is_empty() { return }
+    execute(db, "BEGIN IMMEDIATE")?
+    errdefer { execute(db, "ROLLBACK") ?? () }
+    for id in ids {
+        execute_bound(db, "UPDATE memories SET hits = hits + 1, last_accessed = ?1 WHERE id = ?2", [.Real(now), .Integer(id)])?
+    }
+    execute(db, "COMMIT")?
+}
+
+test "FTS candidates include pinned records and exclude expired matches" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:", false)?
+        defer { let _ = Sqlite.close(db) }
+        init_schema(db)?
+        execute(db, "INSERT INTO memories(key,kind,priority,content,content_hash,tokens_est,created_at,updated_at,last_accessed,expires_at) VALUES ('pinned','decision',0,'permanent','a',1,0,0,0,NULL),('live','fact',2,'searchable','b',2,0,0,0,NULL),('expired','fact',1,'searchable','c',3,0,0,0,5)")?
+        let rows = memory_candidates(db, "search", "", 10.0)?
+        assert rows.len() == 2
+        let facts = memory_candidates(db, "search", "fact", 10.0)?
+        assert facts.len() == 1
+        assert facts[0].entry.key == "live"
+        assert facts[0].boost >= 1.5
+        assert memory_candidates(db, "unmatched", "fact", 10.0)?.is_empty()
+        touch_memories(db, [facts[0].id], 12.0)?
+        assert scalar(db, "SELECT hits FROM memories WHERE key='live'")? == 1
+        assert scalar(db, "SELECT SUM(hits) FROM memories WHERE key!='live'")? == 0
+    }
+}

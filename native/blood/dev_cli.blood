@@ -1,0 +1,123 @@
+namespace dmb
+
+priv fn dev_root(arg: Option<str>) -> str needs { std.sys.Fs } {
+    if arg is .Some(path) { return real_path(path) ?? path.clone() }
+    rules_root(".")
+}
+
+// Preserve the relative path spelling in public output on Windows.
+priv fn dev_join(root: str, rel: str) -> str {
+    if std.os.target() == .Windows && !root.ends_with("\\") && !root.ends_with("/") { return "$root\\$rel" }
+    std.path.join(root,rel)
+}
+
+priv fn llms_build(root: str, brand: BrandSpec, write: bool) -> (str,str,bool) needs { std.sys.Fs } fails { DbError } {
+    let refs = "plugins/${brand.slug}/skills/${brand.mainSkillName}/references"
+    let repo = "https://github.com/${brand.repo}"
+    let out = "# ${brand.name}: full docs\n\n> The key ${brand.name} docs concatenated as plain markdown. Source: $repo. Site: ${brand.homepage}\n"
+    for rel in ["README.md","$refs/flows.md","$refs/techniques/github-app.md","$refs/techniques/pr-conversation.md","$refs/techniques/issue-conversation.md"] {
+        let text = dev_read(dev_join(root,rel)) catch {
+            DbError { message } => { fail DbError { message:"llms-full: missing $message" } }
+        }
+        let trimmed = text.replace("\r\n","\n").trim()
+        out.push("\n\n---\n\nSource: $repo/blob/main/$rel\n\n$trimmed\n")
+    }
+    let dest = dev_join(root,"docs/llms-full.txt")
+    let changed = (std.sys.Fs.read_text(dest) ?? "").replace("\r\n","\n") != out
+    if write {
+        if !(inside(dest,root) ?? false) || cq_symlink(dest) { fail DbError { message:"refusing to write outside project: $dest" } }
+        setup_write(dest,out) catch {
+            DbError { message } => { fail DbError { message:"failed writing $dest: $message" } }
+        }
+    }
+    (dest,out,changed)
+}
+
+priv fn brand_export_cli(cmd: str,args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    let root_arg: Option<str> = .None
+    let brand_arg: Option<str> = .None
+    let check = false
+    let own_run = false
+    let json = false
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        match flag {
+            "-h" | "--help" => {
+                let opt = if cmd == "media" { "--own-run" } else { "--check" }
+                std.sys.Stdio.write_out("Usage: dmb $cmd [--brand brand/brand.json] [--root DIR] [$opt] [--json]\n")?
+                return 0
+            }
+            "--brand" | "--root" => {
+                if i >= args.len() { continue }
+                if flag == "--root" { root_arg = .Some(args[i].clone()) } else { brand_arg = .Some(args[i].clone()) }
+                i += 1
+            }
+            "--check" => check = true
+            "--own-run" => own_run = true
+            "--json" => json = true
+            _ => {}
+        }
+    }
+    let root = dev_root(root_arg)
+    let brand = brand_spec(brand_arg ?? native_join(root,"brand/brand.json")) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("$cmd: $message"); return 2 }
+    }
+    if cmd == "media" {
+        let paths = brand_media(brand,root,own_run) catch {
+            DbError { message } => { std.sys.Stdio.eprintln("media: $message"); return 2 }
+        }
+        let body = if json { pretty_json("{\"rendered\":${std.json.encode(paths)}}") } else { std.text.join(paths,"\n") }
+        std.sys.Stdio.write_out("$body\n")?
+        return 0
+    }
+    let (path,text,changed) = llms_build(root,brand,!check) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("$cmd: $message"); return 1 }
+    }
+    if json {
+        let body = pretty_json("{\"bytes\":${text.len()},\"changed\":$changed,\"path\":${std.json.encode(path)}}")
+        std.sys.Stdio.write_out("$body\n")?
+    } else { std.sys.Stdio.write_out("$path\n")? }
+    if check && changed { 1 } else { 0 }
+}
+
+priv fn coverage_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { std.sys.IoError } {
+    let first = args.get(0) ?? "help"
+    let help = ci_in(["-h","--help","help"],first)
+    if !help {
+        let rest = args.slice(1,args.len())
+        if first == "plan" { return coverage_plan_cli(rest)? }
+        if first == "verify" { return coverage_verify_cli(rest)? }
+        if first == "report" || first == "coverage" { return coverage_report_cli(rest)? }
+        for flag in ["--coverage","--lcov","--cobertura","--gocover"] {
+            if args.contains(flag) { return coverage_report_cli(args)? }
+        }
+        std.sys.Stdio.eprintln("diff-coverage: unknown subcommand ${std.json.encode(first)}")
+    }
+    std.sys.Stdio.write_out(std.text.join([
+        "dmb diff-coverage — deterministic PR file review planner, verifier, and LCOV/Cobertura/Go diff coverage",
+        "Usage:",
+        "dmb diff-coverage plan [<repo>] [--repo DIR] [--diff FILE] [--base REF] [--head REF] [--include-untracked] [--max-batch-files N] [--max-batch-lines N] [--max-file-lines N] [--out FILE] [--json]",
+        "dmb diff-coverage verify <plan.json> [--repo DIR] [--reviewed FILE ...] [--skipped PATH=REASON ...] [--all-reviewed] [--findings FILE] [--json]",
+        "dmb diff-coverage report [--diff FILE | --repo DIR --base REF [--head REF]] (--coverage FILE | --lcov FILE | --cobertura FILE | --gocover FILE) [--min-pct N] [--json]",
+        "",
+    ],"\n"))?
+    if help { 0 } else { 2 }
+}
+
+priv fn dev_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = args.get(0) ?? "help"
+    let rest: Vec<str> = if args.is_empty() { [] } else { args.slice(1,args.len()) }
+    match cmd {
+        "-V" | "--version" => { std.sys.Stdio.write_out("dmb-tools $DMB_VERSION\n")?; 0 }
+        "-h" | "--help" | "help" => { std.sys.Stdio.write_out("Usage: dmb dev <check|eval-routing|llms-full|media|whitelabel|diff-coverage|verify-control doctor> [args...]\n")?; 0 }
+        "whitelabel" => whitelabel_cli(rest)?
+        "check" => repo_check_cli(rest)?
+        "llms-full" | "media" => brand_export_cli(cmd,rest)?
+        "eval-routing" => eval_routing_cli(rest)?
+        "diff-coverage" => coverage_cli(rest)?
+        _ => { std.sys.Stdio.eprintln("dmb-tools: unknown subcommand ${std.json.encode(cmd)}"); 2 }
+    }
+}
+

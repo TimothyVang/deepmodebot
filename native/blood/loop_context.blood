@@ -1,0 +1,94 @@
+namespace dmb
+
+priv struct LoopContext {
+    goal: LoopGoal,
+    goal_rel: str,
+    goal_label: str,
+    root: str,
+    protect: Vec<str>,
+    manifest_rel: str,
+    manifest_data: Option<std.json.Value>,
+    active_sprint: Option<i64>,
+    sprint_source: Option<str>,
+    log_dir: str,
+    trail_rel: str,
+    opts: LoopCliOpts,
+    forbid_slop: bool,
+    forbid_reward_hacks: bool,
+    protect_configs: bool,
+}
+
+priv fn loop_context(path: str, opts: LoopCliOpts) -> LoopContext
+    needs { std.sys.Fs,std.sys.Process } fails { DbError } {
+    let goal = loop_parse_goal(path)?
+    let root = loop_project_root(path)?
+    let fields = goal.fields
+    let none = std.text.ascii_lower_str((fields.get("protect") ?? "").trim()) == "none"
+    let configs = loop_parse_bool_field(fields,"protect_configs",!none,path)?
+    let slop = loop_parse_bool_field(fields,"forbid_slop",true,path)?
+    let reward = loop_parse_bool_field(fields,"forbid_reward_hacks",true,path)?
+    let arg = (fields.get("manifest") ?? "").trim()
+    let manifest_rel = ""
+    let manifest_data: Option<std.json.Value> = .None
+    if !arg.is_empty() {
+        let (rel,data) = loop_load_manifest(arg,root,path)?
+        manifest_rel = rel
+        manifest_data = .Some(data)
+    } else if opts.sprint_opt is .Some(_) {
+        fail DbError { message:"--sprint requires a manifest in the goal frontmatter" }
+    }
+    let fm: Option<i64> = try std.num.parse_i64(fields.get("active_sprint") ?? "")
+    let sprint = opts.sprint_opt
+    let source: Option<str> = .None
+    if sprint is .Some(_) {
+        source = .Some("cli")
+    } else if fm is .Some(n) {
+        sprint = .Some(n)
+        source = .Some("frontmatter")
+    }
+    let protect = loop_protected_paths(fields,root,path)?
+    let rel = loop_rel_inside_root(ws_absolute(path),root) ?? path.replace("\\","/")
+    let name = std.path.file_name(rel) ?? "goal"
+    let dot = name.rfind(".") ?? name.len()
+    let slug = if dot == 0 { name.clone() } else { name[0..dot].clone() }
+    let dir = ".scratch/loop/$slug"
+    LoopContext {
+        goal,goal_rel:rel,goal_label:path.clone(),root,protect,manifest_rel,manifest_data,
+        active_sprint:sprint,sprint_source:source,log_dir:native_join(root,dir),
+        trail_rel:"$dir/trail.tsv",opts:opts.clone(),forbid_slop:slop,forbid_reward_hacks:reward,protect_configs:configs,
+    }
+}
+
+priv fn loop_skip(ctx: LoopContext) -> Set<str> {
+    let skip = Set.new<str>()
+    skip.insert(ctx.goal_rel.clone())
+    skip.insert(".scratch")
+    for p in ctx.protect { skip.insert(p.clone()) }
+    skip
+}
+
+priv fn loop_goal_cli(action: str, args: Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,LoopPid } fails { std.sys.IoError } {
+    let opts = match try loop_parse_cli_opts(action,args) {
+        .Ok(o) => o
+        .Err(e) => { std.sys.Stdio.eprintln(e.message); return 2 }
+    }
+    let path = if action == "improve" {
+        match try loop_ensure_improve_goal(opts.target,opts.cycles_opt ?? 1,opts.max_cost_opt,opts.max_iterations_opt) {
+            .Ok(goal) => goal
+            .Err(e) => { std.sys.Stdio.eprintln("loop improve: ${e.message}"); return 1 }
+        }
+    } else { opts.target.clone() ?? { std.sys.Stdio.eprintln("loop $action requires a <goal.md> path"); return 2 } }
+    let ctx = match try loop_context(path,opts) {
+        .Ok(c) => c
+        .Err(e) => { std.sys.Stdio.eprintln(e.message); return 1 }
+    }
+    if action == "run" || action == "improve" { return loop_run_goal(ctx,action,args)? }
+    if action == "status" {
+        std.sys.Stdio.write_out(loop_status(ctx))?
+        return 0
+    }
+    let (status,out) = loop_check(ctx)
+    std.sys.Stdio.write_out(out)?
+    status
+}

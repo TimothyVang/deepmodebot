@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Git exit codes ignored and missing rules gate",
+    "domain": "cli",
+    "files": [
+      "native/blood/approvals.blood",
+      "native/blood/gate_cli.blood"
+    ],
+    "fixed": [
+      "rules-gate"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "parity",
+    "predicted": [
+      "rules-gate"
+    ],
+    "proposal_sha256": "9a03675f0b465ca65fe9055e6ec50167090a45aad28c01cbc27b7aececab641e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Share checked Git status and wire owner protections in gate dispatch"
+  },
+  "name": "Git exit codes ignored and missing rules gate",
+  "opened_round": 1,
+  "problem_id": "P-2a305392",
+  "proposal_id": "r1-s1-9a03675f0b",
+  "schema_version": 1
+}

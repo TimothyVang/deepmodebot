@@ -1,0 +1,173 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct DlModelReport {
+    block_path: str,
+    card_license: Option<str>,
+    dir: str,
+    gqa_ratio: u64,
+    has_chat_template: bool,
+    hidden_size: u64,
+    model_type: str,
+    num_attention_heads: u64,
+    num_hidden_layers: u64,
+    num_key_value_heads: u64,
+    ok: bool,
+    safetensors_shards: u64,
+    torch_dtype: str,
+    vocab_size: u64,
+    warnings: Vec<str>,
+}
+
+priv fn dl_card_scalar(value: str) -> Option<str> {
+    if value.starts_with("\"") { return .Some(std.json.decode<str>(value) ?? { return .None }) }
+    if value.starts_with("'") { return .Some(ci_unquote(value).replace("''","'")) }
+    if value.is_empty() || value.starts_with("[") || value.starts_with("{") ||
+        ci_in(["~","null","false","true"],std.text.ascii_lower_str(value)) { return .None }
+    let numeric: Option<f64> = try std.num.parse_f64(value)
+    if numeric.is_some() { return .None }
+    .Some(value.clone())
+}
+
+priv fn dl_card_license(text: str) -> Option<str> {
+    let end = text.find("\n---\n") ?? { return .None }
+    if end < 4 { return .None }
+    let yaml = text[4..end].clone()
+    if guard_yaml_flow(yaml).is_some() { return .None }
+    if (try std.json.Value.parse(yaml)) is .Ok(obj) { return hook_string(obj,"license") }
+    let lines = yaml.lines()
+    let indent: Option<u64> = .None
+    let result: Option<str> = .None
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i]
+        i += 1
+        let row = ci_no_comment(raw).trim()
+        if row.is_empty() { continue }
+        let depth = ci_indent(raw)
+        if indent.is_none() { indent = .Some(depth) }
+        if indent != .Some(depth) { continue }
+        let colon = row.find(":") ?? { continue }
+        if ci_unquote(row[0..colon]) != "license" { continue }
+        if result.is_some() { return .None }
+        let value = row[colon+1..row.len()].trim()
+        if ci_in(["|","|-","|+",">",">-",">+"],value) {
+            let block = ci_block(lines,mut i,depth,value.starts_with(">"))
+            if !block.is_empty() && !value.ends_with("-") { block.push("\n") }
+            result = .Some(block)
+        } else { result = dl_card_scalar(value) }
+    }
+    result
+}
+
+priv fn dl_audit_model(dir: str) -> DlModelReport needs { std.sys.Fs } fails { UsageError } {
+    let path = native_join(dir,"config.json")
+    if !file_exists(path) { fail UsageError { message:"missing config.json in $dir" } }
+    let raw = dl_read_file(path,"config.json")?
+    let cfg = std.json.Value.parse(raw) catch {
+        bad => { fail UsageError { message:"invalid config.json: ${guard_json_error(raw,bad)}" } }
+    }
+    let model_type = board_display(cfg,"model_type","unknown")
+    let block_path = match model_type {
+        "gpt2" | "gpt_bigcode" | "falcon" => "transformer.h"
+        "gpt_neox" => "gpt_neox.layers"
+        "qwen3_vl" | "llava" | "paligemma" => "model.language_model.layers"
+        _ => "model.layers"
+    }
+    let hidden = cq_ack_number(cfg,"hidden_size")
+    let layers = cq_ack_number(cfg,"num_hidden_layers")
+    let heads = cq_ack_number(cfg,"num_attention_heads")
+    let kv = (cfg.get("num_key_value_heads") ?? .Null).as_u64() ?? heads
+    let tok = std.sys.Fs.read_text(native_join(dir,"tokenizer_config.json")) ?? ""
+    let template = (std.json.Value.parse(tok) ?? .Null).get("chat_template") ?? .Null
+    let warnings: Vec<str> = []
+    let card_license: Option<str> = .None
+    let readme = native_join(dir,"README.md")
+    if file_exists(readme) {
+        let card: Option<str> = try std.sys.Fs.read_text(readme)
+        if card is .Some(body) {
+            let text = body.replace("\r\n","\n")
+            if text.starts_with("---\n") { card_license = dl_card_license(text) }
+            else { warnings.push("README.md model card is missing YAML frontmatter") }
+        }
+    } else { warnings.push("missing README.md model card") }
+    if card_license.is_none() { warnings.push("model card does not declare a license") }
+    let shards: u64 = 0
+    for item in std.sys.Fs.list(dir) ?? [] {
+        if item.name != ".safetensors" && item.name.ends_with(".safetensors") { shards += 1 }
+    }
+    DlModelReport { block_path,card_license,dir:dir.clone(),gqa_ratio:if kv > 0 { heads/kv } else { 0 },
+        has_chat_template:!(template is .Null),hidden_size:hidden,model_type,num_attention_heads:heads,
+        num_hidden_layers:layers,num_key_value_heads:kv,ok:hidden > 0 && layers > 0,safetensors_shards:shards,
+        torch_dtype:board_display(cfg,"torch_dtype","unknown"),vocab_size:cq_ack_number(cfg,"vocab_size"),warnings }
+}
+
+priv fn dl_model_summary(rep: DlModelReport) -> str {
+    let license = if rep.card_license is .Some(name) { "String(${sim_debug(name)})" } else { "Null" }
+    let out = "hf-passes ${rep.dir}: type=${rep.model_type} blocks=${rep.block_path} layers=${rep.num_hidden_layers} hidden=${rep.hidden_size} dtype=${rep.torch_dtype} license=$license\n"
+    for warning in rep.warnings { out.push("  warn: $warning\n") }
+    out
+}
+
+priv fn dl_model_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    let dir = ""
+    for item in args {
+        if dir.is_empty() && !item.starts_with("-") { dir = item.clone() }
+    }
+    if dir.is_empty() { std.sys.Stdio.eprintln("dl hf-passes: missing <model-dir>"); return 2 }
+    let report = dl_audit_model(dir) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dl hf-passes: $message"); return 1 }
+    }
+    if args.contains("--json") { std.sys.Stdio.write_out("${pretty_json(std.json.encode(report))}\n")? }
+    else { std.sys.Stdio.write_out(dl_model_summary(report))? }
+    0
+}
+
+priv fn dl_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let sub = args.get(0) ?? "help"
+    match sub {
+        "-h" | "--help" | "help" => {
+            std.sys.Stdio.write_out("Usage:\ndmb dl wsp inspect <checkpoint.safetensors|weights.json|dir> [--no-ranks] [--json]\ndmb dl wsp stats --orig 1,0,1 --edited 1,1,1 [--json]\ndmb dl wsp budget <workdir> <init|spend|refund|status> [--total N] [--kind K] [--note N]\ndmb dl hf-passes <model-dir> [--json]\n")?
+            0
+        }
+        "wsp" => {
+            let rest: Vec<str> = if args.len() > 2 { args.slice(2,args.len()) } else { [] }
+            match args.get(1) ?? "help" {
+                "inspect" => dl_inspect_cli(rest)?
+                "stats" => dl_stats_cli(rest)?
+                "budget" => dl_budget_cli(rest)?
+                _ => { std.sys.Stdio.write_out("Usage: dmb dl wsp <inspect|stats|budget> ...\n")?; 0 }
+            }
+        }
+        "hf-passes" => dl_model_cli(args.slice(1,args.len()))?
+        _ => { std.sys.Stdio.eprintln("dl: unknown subcommand ${sim_debug(sub)} (expected wsp or hf-passes)"); 2 }
+    }
+}
+
+test "local model audit reads model configuration, template, shards and license without opening weights" {
+    provide { std.sys.MemFs } {
+        let dir = "/.scratch/model"
+        std.sys.Fs.make_dir_all(dir)?
+        assert (try dl_audit_model(dir)).is_err()
+        std.sys.write_text(native_join(dir,"config.json"),r#"{"model_type":"qwen2","hidden_size":1024,"num_hidden_layers":24,"num_attention_heads":16,"num_key_value_heads":4,"torch_dtype":"bfloat16"}"#)?
+        let missing = dl_audit_model(dir)?
+        assert missing.ok && missing.warnings.len() == 2 && !missing.has_chat_template
+        std.sys.write_text(native_join(dir,"README.md"),"---\r\nlicense: apache-2.0 # public\r\n---\r\n# Model Card\n")?
+        std.sys.write_text(native_join(dir,"tokenizer_config.json"),r#"{"chat_template":"example"}"#)?
+        std.sys.write_text(native_join(dir,"weights.safetensors"),"")?
+        let rep = dl_audit_model(dir)?
+        assert rep.ok && rep.block_path == "model.layers" && rep.gqa_ratio == 4
+        assert rep.has_chat_template && rep.safetensors_shards == 1 && rep.warnings.is_empty()
+        assert rep.card_license == .Some("apache-2.0")
+        assert dl_model_summary(rep).ends_with("license=String(\"apache-2.0\")\n")
+    }
+}
+
+test "model card license requires a top-level string and a closed header" {
+    assert dl_card_license("---\nlicense: 'mit'\n---\n") == .Some("mit")
+    assert dl_card_license("---\nowner:\n  license: nested\n---\n").is_none()
+    assert dl_card_license("---\nlicense: null\n---\n").is_none()
+    assert dl_card_license("---\nlicense: [mit]\n---\n").is_none()
+    assert dl_card_license("---\nlicense: mit\n---").is_none()
+}
+

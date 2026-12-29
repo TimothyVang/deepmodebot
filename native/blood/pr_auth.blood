@@ -1,0 +1,199 @@
+namespace dmb
+
+priv const PR_DISCOVERY_PROVIDERS: Vec<str> = [
+    "native","omp-plugins","claude","agent-plugins","codex","agents","claude-plugins",
+    "gemini","opencode","cursor","windsurf","cline","github","vscode","agents-md",
+    "claude-md","custom-context","mcp-json","ssh-json","builtin-defaults",
+]
+
+priv const PR_GITHUB_TOKEN_VARS: Vec<str> = [
+    "GH_TOKEN","GITHUB_TOKEN","GH_ENTERPRISE_TOKEN","GITHUB_ENTERPRISE_TOKEN",
+]
+
+priv fn pr_credential_pattern() -> Pattern {
+    compile_rule(r#"(?i)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS|COOKIES|PAT)(?:_ID)?$|^(?:AWS|AZURE|GOOGLE|GCLOUD|VERTEX|BEDROCK|ANTHROPIC|OPENAI|CODEX|GEMINI|CLAUDE_CODE_USE|OMP_AUTH_BROKER|PI_AUTH_BROKER)_"#)
+}
+
+priv fn pr_sensitive_key(pattern: Pattern, key: str, keep_github: bool) -> bool {
+    let upper = std.text.ascii_upper_str(key)
+    if keep_github && PR_GITHUB_TOKEN_VARS.contains(upper) { return false }
+    find_rule(pattern,upper,0).is_some()
+}
+
+priv fn pr_scrubbed_env(keep_github: bool) -> Map<str,str> needs { std.sys.Env } {
+    let pattern = pr_credential_pattern()
+    let out = Map.new<str,str>()
+    for pair in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+        if pr_sensitive_key(pattern,key,keep_github) { continue }
+        let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { continue }
+        out.insert(key,value)
+    }
+    out
+}
+
+// Inspect assignment names only. Never include their values in policy diagnostics.
+priv fn pr_env_names(text: str, provider: str) -> Vec<str> {
+    let assignment = compile_rule(r#"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*="#)
+    let sensitive = pr_credential_pattern()
+    let names = Map.new<str,bool>()
+    for line in text.split("\n") {
+        let .Some(hit) = find_rule(assignment,line,0) else { continue }
+        let name = hit.groups[1]
+        if pr_sensitive_key(sensitive,name,!provider.starts_with("github")) { names.insert(name.clone(),true) }
+    }
+    let sorted = names.keys()
+    sorted.sort()
+    sorted
+}
+
+priv fn pr_login_policy(dir: str, provider: str, workspaces: Vec<str>) needs { std.sys.Fs } fails { UsageError } {
+    for name in ["models.yml","models.yaml","models.json"] {
+        let path = native_join(dir,name)
+        if file_exists(path) {
+            fail UsageError { message:"pr-agent: $path can reroute or re-key `$provider`; move it aside to run" }
+        }
+    }
+    let folders: Vec<str> = [dir.clone()]
+    if (try std.path.parent_in(std.path.host_flavor(),dir)) is .Ok(parent) { folders.push(parent.clone()) }
+    for workspace in workspaces { folders.push(workspace.clone()) }
+    let seen = Set.new<str>()
+    for folder in folders {
+        let path = native_join(folder,".env")
+        if seen.contains(path) || !file_exists(path) { continue }
+        seen.insert(path.clone())
+        let text = std.sys.Fs.read_text(path) ?? {
+            fail UsageError { message:"pr-agent: cannot read .env policy input; check read permissions" }
+        }
+        let names = pr_env_names(text,provider)
+        if !names.is_empty() {
+            fail UsageError { message:"pr-agent: $path sets ${std.text.join(names,", ")}, which could bill an API key or reroute the login" }
+        }
+    }
+}
+
+// The query intentionally selects only active row metadata. No credential payloads are read.
+priv fn pr_oauth_ids(db: u64, provider: str) -> Vec<str> needs { Sqlite,std.Unsafe } fails { UsageError } {
+    let stmt = prepare(db,"SELECT CASE WHEN typeof(id) IN ('integer','text') THEN id ELSE '' END,
+        provider,credential_type,typeof(provider),typeof(credential_type)
+        FROM auth_credentials WHERE disabled_cause IS NULL") catch {
+        DbError { message } => { fail UsageError { message:"pr-agent: cannot query auth_credentials: $message" } }
+    }
+    defer { let _ = Sqlite.finalize(stmt) }
+    let ids = Map.new<str,bool>()
+    let kinds = Map.new<str,bool>()
+    loop {
+        let row = next_row(db,stmt) catch {
+            DbError { message } => { fail UsageError { message:"pr-agent: row decode failed: $message" } }
+        }
+        if !row { break }
+        if column_text(stmt,3) != "text" || column_text(stmt,4) != "text" {
+            fail UsageError { message:"pr-agent: row decode failed: expected text provider and credential type" }
+        }
+        if column_text(stmt,1) != provider { continue }
+        kinds.insert(column_text(stmt,2),true)
+        ids.insert(column_text(stmt,0),true)
+    }
+    if kinds.len() != 1 || kinds.get_view("oauth").is_none() || ids.is_empty() || ids.get_view("").is_some() {
+        let labels = kinds.keys()
+        labels.sort()
+        let quoted: Vec<str> = []
+        for label in labels { quoted.push(std.json.encode(label)) }
+        let description = "{${std.text.join(quoted,", ")}}"
+        fail UsageError { message:"pr-agent: `$provider` logins are $description, not OAuth only" }
+    }
+    let result = ids.keys()
+    result.sort()
+    result
+}
+
+priv fn pr_verify_oauth_store(agent_dir: str, model: str, workspaces: Vec<str>) -> Vec<str>
+    needs { std.sys.Fs,std.sys.Env,Sqlite,std.Unsafe } fails { UsageError } {
+    let slash = model.find("/") ?? {
+        fail UsageError { message:"pr-agent: name the provider in --model (e.g. anthropic/$model), so the run can be checked against an OAuth login" }
+    }
+    let provider = model[0..slash]
+    if PR_DISCOVERY_PROVIDERS.contains(provider) {
+        fail UsageError { message:"pr-agent: `$provider` is also a discovery source and would be disabled; pick another --model" }
+    }
+    for key in ["OMP_AUTH_BROKER_URL","PI_AUTH_BROKER_URL"] {
+        if !(std.sys.Env.var(key) ?? "").is_empty() {
+            fail UsageError { message:"pr-agent: auth broker URL is set, so logins cannot be checked locally" }
+        }
+    }
+    let path = native_join(agent_dir,"agent.db")
+    if !file_exists(path) { fail UsageError { message:"pr-agent: cannot find auth store ($path) to confirm an OAuth login" } }
+    let db = open_db(path,true) catch {
+        DbError { message } => { fail UsageError { message:"pr-agent: cannot open auth store $path: $message" } }
+    }
+    defer { let _ = Sqlite.close(db) }
+    execute(db,"PRAGMA trusted_schema=OFF") ?? { fail UsageError { message:"pr-agent: cannot restrict auth store schema" } }
+    let ids = pr_oauth_ids(db,provider)?
+    pr_login_policy(agent_dir,provider,workspaces)?
+    ids
+}
+
+test "PR evaluator scrubs provider and credential variables with an optional GitHub exception" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH","fixture")
+        std.sys.Env.Test.set("openai_endpoint","fixture")
+        std.sys.Env.Test.set("SERVICE_KEY_ID","fixture")
+        std.sys.Env.Test.set("GH_ENTERPRISE_TOKEN","fixture")
+        let stripped = pr_scrubbed_env(false)
+        assert stripped.get("PATH")? == "fixture"
+        assert stripped.get_view("openai_endpoint").is_none()
+        assert stripped.get_view("SERVICE_KEY_ID").is_none()
+        assert stripped.get_view("GH_ENTERPRISE_TOKEN").is_none()
+        let retained = pr_scrubbed_env(true)
+        assert retained.get("GH_ENTERPRISE_TOKEN")? == "fixture"
+        assert retained.get_view("SERVICE_KEY_ID").is_none()
+    }
+}
+
+test "PR evaluator accepts only active OAuth metadata for the requested provider" {
+    provide { Sqlite,std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,"CREATE TABLE auth_credentials(id,provider TEXT,credential_type TEXT,disabled_cause TEXT);
+            INSERT INTO auth_credentials VALUES (2,'fixture','oauth',NULL),('10','fixture','oauth',NULL),
+                (3,'fixture','api_key','disabled'),(4,'other','api_key',NULL),(NULL,'empty','oauth',NULL);")?
+        let ids = pr_oauth_ids(db,"fixture")?
+        assert ids.len() == 2 && ids[0] == "10" && ids[1] == "2"
+        assert (try pr_oauth_ids(db,"other")) is .Err(_)
+        assert (try pr_oauth_ids(db,"empty")) is .Err(_)
+        assert (try pr_oauth_ids(db,"absent")) is .Err(_)
+        execute(db,"UPDATE auth_credentials SET disabled_cause=NULL WHERE id=3")?
+        assert (try pr_oauth_ids(db,"fixture")) is .Err(_)
+    }
+}
+
+test "PR evaluator reports policy key names only and refuses model overrides" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/fixture")?
+        std.sys.Fs.make_dir_all("/workspace")?
+        std.sys.write_text(native_join("/home",".env"),"GH_TOKEN=fixture\n")?
+        pr_login_policy("/home/fixture","other",[])?
+        assert (try pr_login_policy("/home/fixture","github-test",[])) is .Err(_)
+        std.sys.write_text(native_join("/workspace",".env"),"export SERVICE_KEY=fixture\nAWS_REGION = fixture\nSERVICE_KEY=fixture\n")?
+        let refused = false
+        pr_login_policy("/home/fixture","other",["/workspace"]) catch {
+            UsageError { message } => {
+                refused = true
+                assert message.contains("AWS_REGION, SERVICE_KEY")
+                assert !message.contains("fixture")
+            }
+        }
+        assert refused
+        std.sys.write_text(native_join("/home/fixture","models.json"),"{}")?
+        assert (try pr_login_policy("/home/fixture","other",[])) is .Err(_)
+    }
+}
+
+test "PR evaluator rejects ambiguous providers and broker routing before opening a store" {
+    provide { std.sys.MemFs,std.sys.Env.Test,Sqlite,std.Unsafe } {
+        assert (try pr_verify_oauth_store("/agent","model",[])) is .Err(_)
+        assert (try pr_verify_oauth_store("/agent","native/model",[])) is .Err(_)
+        std.sys.Env.Test.set("OMP_AUTH_BROKER_URL","fixture")
+        assert (try pr_verify_oauth_store("/agent","fixture/model",[])) is .Err(_)
+    }
+}

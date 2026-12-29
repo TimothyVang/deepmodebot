@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood has no hook command dispatch or Git policy checks",
+    "domain": "cli",
+    "files": [
+      "native/blood/hook_git.blood",
+      "native/blood/main.blood"
+    ],
+    "fixed": [
+      "hookgit"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "parity",
+    "predicted": [
+      "hookgit"
+    ],
+    "proposal_sha256": "d72d9d437cf1b4d8aee1c26c0292cd66d898a247cee2f4351335f78d2fc75f31",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Port the Git lifecycle hook and branch protection checks"
+  },
+  "name": "Blood has no hook command dispatch or Git policy checks",
+  "opened_round": 1,
+  "problem_id": "P-fd5d1318",
+  "proposal_id": "r1-s1-d72d9d437c",
+  "schema_version": 1
+}

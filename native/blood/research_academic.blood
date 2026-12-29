@@ -1,0 +1,125 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct RhHit {
+    source:str, id:str, title:str,
+    authors:Vec<str> = [], institutions:Vec<str> = [], venue:str = "", year:Option<u64> = .None,
+    published:str = "", url:str = "", pdf_url:str = "", doi:str = "", pmid:str = "",
+    citations:Option<u64> = .None, peer_reviewed:Option<bool> = .None, retracted:bool = false,
+    evidence_hint:str = "", summary:str = "", code_urls:Vec<str> = [], extra:str = "",
+}
+
+priv fn rh_optional(mut fields:Map<str,std.json.Value>,key:str,value:str) {
+    if !value.is_empty() { fields.insert(key.clone(),cockpit_str(value)) }
+}
+
+priv fn rh_hit(h:RhHit) -> std.json.Value {
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("source",cockpit_str(h.source))
+    fields.insert("id",cockpit_str(h.id))
+    fields.insert("title",cockpit_str(h.title))
+    if !h.authors.is_empty() { fields.insert("authors",model_list(h.authors)) }
+    if !h.institutions.is_empty() { fields.insert("institutions",model_list(h.institutions)) }
+    rh_optional(mut fields,"venue",h.venue)
+    if h.year is .Some(year) { fields.insert("year",cockpit_num(year%4294967296)) }
+    rh_optional(mut fields,"published",h.published)
+    rh_optional(mut fields,"url",h.url)
+    rh_optional(mut fields,"pdf_url",h.pdf_url)
+    rh_optional(mut fields,"doi",h.doi)
+    rh_optional(mut fields,"pmid",h.pmid)
+    if h.citations is .Some(n) { fields.insert("citations",cockpit_num(n)) }
+    if h.peer_reviewed is .Some(peer) { fields.insert("peer_reviewed",.Bool { value:peer }) }
+    if h.retracted { fields.insert("retracted",.Bool { value:true }) }
+    rh_optional(mut fields,"evidence_hint",h.evidence_hint)
+    rh_optional(mut fields,"summary",h.summary)
+    if !h.code_urls.is_empty() { fields.insert("code_urls",model_list(h.code_urls)) }
+    rh_optional(mut fields,"extra",h.extra)
+    rules_obj(fields)
+}
+
+priv fn rh_clean(v:std.json.Value,key:str) -> str { sim_ws(board_display(v,key)) }
+priv fn rh_first(v:std.json.Value,key:str) -> str {
+    let values = rules_rows(v,key)
+    if values.is_empty() { return "" }
+    sim_ws(values[0].as_str() ?? "")
+}
+
+priv fn rh_normalize_doi(raw:str) -> str {
+    let s = raw.trim()
+    for prefix in ["https://doi.org/","http://doi.org/","doi:","DOI:"] {
+        if s.starts_with(prefix) { return s[prefix.len()..].trim().clone() }
+    }
+    s.clone()
+}
+
+priv fn rh_year_from_str(text:str) -> Option<u64> {
+    let s = text.trim()
+    if s.len() < 4 { return .None }
+    for i in 0..4 { if s.byte(i) < 48 || s.byte(i) > 57 { return .None } }
+    .Some(std.num.parse_u64(s[0..4]) ?? { return .None })
+}
+
+priv fn rh_strip_html_tags(text:str) -> str {
+    let out = ""
+    let tag = false
+    for c in text.chars() {
+        if c == 60 { tag = true }
+        else if c == 62 { tag = false; out.push(" ") }
+        else if !tag { std.text.push_char(mut out,c) }
+    }
+    sim_ws(out)
+}
+
+priv fn rh_dedup(items:Vec<str>,limit:u64) -> Vec<str> {
+    let out:Vec<str> = []
+    let seen = Set.new<str>()
+    for item in items {
+        let clean = sim_ws(item)
+        let key = std.text.ascii_lower_str(clean)
+        if key.is_empty() || seen.contains(key) { continue }
+        seen.insert(key)
+        out.push(clean)
+        if out.len() >= limit { break }
+    }
+    out
+}
+
+priv fn rh_matches_terms(haystack:str,query:str) -> bool {
+    let lower = std.text.ascii_lower_str(haystack)
+    let total:u64 = 0
+    let matched:u64 = 0
+    for term in std.text.split_whitespace(query) {
+        let pos:u64 = 0
+        let first = term.len()
+        let end:u64 = 0
+        while pos < term.len() {
+            let c = std.text.decode_char_bounded(term,pos,term.len())
+            if std.text.is_alphanumeric(c.c) {
+                if first == term.len() { first = pos }
+                end = pos+c.len
+            }
+            pos += c.len
+        }
+        if end < first+2 { continue }
+        total += 1
+        if lower.contains(std.text.ascii_lower_str(term[first..end].clone())) { matched += 1 }
+    }
+    matched == total || (total >= 5 && matched*4 >= total*3)
+}
+
+test "research hits preserve zero citations and an explicit negative peer-review signal" {
+    let hit = rh_hit(RhHit { source:"catalog",id:"",title:"Study",citations:.Some(0),peer_reviewed:.Some(false) })
+    assert decision_fields(hit).len() == 5
+    assert hit.get("peer_reviewed")?.as_bool() == .Some(false)
+    assert hit.get("citations")?.as_u64() == .Some(0)
+}
+
+test "research terms accept at most one miss in five and normalize DOI, markup and dates" {
+    assert rh_matches_terms("four TWO three one","(one) TWO three, four five")
+    assert !rh_matches_terms("two three one","one two three four")
+    assert rh_matches_terms("","... a")
+    assert rh_year_from_str(" 2026 Feb ") == .Some(2026) && rh_year_from_str("20x0").is_none()
+    assert rh_normalize_doi(" DOI: 10.20/X ") == "10.20/X"
+    assert rh_strip_html_tags(" <b>Some</b>text<br/>") == "Some text"
+    assert rh_dedup([" A B ","a   b","C","D"],2) == ["A B","C"]
+}

@@ -1,0 +1,287 @@
+namespace parity
+
+priv const LOOP_PASS:str = "git grep -q Local -- README.md"
+priv const LOOP_FAIL:str = "git grep -q Missing -- README.md"
+priv const LOOP_FILE:str = "docs/notes.md"
+priv const LOOP_LOG:str = ".scratch/loop/notes"
+priv const LOOP_MANIFEST:str = "docs/scope.json"
+priv const LOOP_SLICES:str = r#"{"product":"Notes","slices":[{"id":"title","title":"Title","check":"git grep -q Local -- README.md","sprint":1},{"id":"body","title":"Body","check":"git grep -q Missing -- README.md","sprint":2}]}"#
+
+priv struct LoopReport { records:Vec<std.json.Value> = [] }
+
+priv fn loop_write(local:GitFixture,path:str,text:str) -> str needs {std.sys.Fs} fails {std.sys.IoError} {
+    let full = join(local.repo,path)
+    let parent = std.path.parent_in(std.path.host_flavor(),full) ?? ""
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.write_text(full,text)?
+    full
+}
+
+priv fn loop_json(local:GitFixture,path:str,raw:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    let _ = loop_write(local,path,"$raw\n")?
+}
+
+priv fn loop_goal(local:GitFixture,fields:Vec<str>) -> str needs {std.sys.Fs} fails {std.sys.IoError} {
+    let lines:Vec<str> = ["---","goal: Verify local notes"]
+    for (key,fallback) in [("check: ","check: $LOOP_PASS"),("protect: ","protect: README.md"),("max_iterations: ","max_iterations: 4")] {
+        let value = fallback.clone()
+        for item in fields { if item.starts_with(key) { value = item.clone() } }
+        lines.push(value)
+    }
+    for item in fields {
+        if !item.starts_with("check: ") && !item.starts_with("protect: ") && !item.starts_with("max_iterations: ") { lines.push(item.clone()) }
+    }
+    lines.push("---")
+    lines.push("# Notes")
+    lines.push("")
+    loop_write(local,LOOP_FILE,std.text.join(lines,"\n"))?
+}
+
+priv fn loop_run(mut report:LoopReport,local:GitFixture,exe:str,args:Vec<str>,status:u8 = 0) -> std.json.Value
+    needs {std.sys.Process} fails {Failure} {
+    let argv:Vec<str> = ["loop"]
+    for arg in args { argv.push(arg.clone()) }
+    let r = isolated_run(exe,argv,local.repo,local.env,30000000000)?
+    require(r.status == status,"loop ${std.json.encode(args)}: ${r.status} ${r.out} ${r.err}")?
+    let value = if args.contains("--json") && !r.out.trim().is_empty() {
+        let parsed = parse(r.out)?
+        if (args.get(0) ?? "") == "check" {
+            let seconds = field(parsed,"verification_seconds")?.as_f64() ?? -1.0
+            require(std.f64.is_finite(seconds) && seconds >= 0.0,"bad loop verification timing")?
+            quality_bool(parsed,"ok",status == 0)?
+            count(parsed,"exit_code",status.to_i64())?
+            json_without(parsed,["verification_seconds"])?
+        } else { parsed.clone() }
+    } else { parse(std.json.encode(r.out))? }
+    report.records.push(parse(std.json.encode(args))?)
+    report.records.push(value.clone())
+    report.records.push(parse(std.json.encode(r.err))?)
+    value
+}
+
+priv fn loop_check(mut report:LoopReport,local:GitFixture,exe:str,file:str,stage:str,status:u8 = 0,args:Vec<str> = [])
+    -> std.json.Value needs {std.sys.Process} fails {Failure} {
+    let argv:Vec<str> = ["check",file.clone(),"--json"]
+    for arg in args { argv.push(arg.clone()) }
+    let result = loop_run(mut report,local,exe,argv,status)?
+    require(field(result,"stage")?.as_str() == .Some(stage.clone()),"expected loop stage $stage")?
+    result
+}
+
+priv fn loop_status(mut report:LoopReport,local:GitFixture,exe:str,file:str,status:u8 = 0,args:Vec<str> = [])
+    -> std.json.Value needs {std.sys.Process} fails {Failure} {
+    let argv:Vec<str> = ["status",file.clone(),"--json"]
+    for arg in args { argv.push(arg.clone()) }
+    loop_run(mut report,local,exe,argv,status)?
+}
+
+priv fn loop_check_status(mut report:LoopReport,local:GitFixture,exe:str)
+    needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let file = loop_goal(local,[])?
+    let status = loop_status(mut report,local,exe,LOOP_FILE)?
+    require(field(status,"goal_file")?.as_str() == .Some(LOOP_FILE),"wrong goal file")?
+    let _ = loop_run(mut report,local,exe,["status",file.clone()])?
+    loop_goal(local,["delivery_repo: acme/notes","delivery_head: feature/work","delivery_base: main","delivery_workflow: ci.yml"])?
+    let delivery = loop_status(mut report,local,exe,LOOP_FILE)?
+    require(field(field(delivery,"delivery")?,"repo")?.as_str() == .Some("acme/notes"),"wrong delivery repo")?
+    loop_goal(local,["manifest: $LOOP_MANIFEST"])?
+    loop_json(local,LOOP_MANIFEST,LOOP_SLICES)?
+    loop_json(local,"$LOOP_LOG/latest-summary.json",r#"{"exit_code":0,"stage":"passed","scope":{"active_sprint":1}}"#)?
+    let guidance = loop_status(mut report,local,exe,LOOP_FILE)?
+    require(field(field(guidance,"guidance")?,"state")?.as_str() == .Some("sprint_complete_deferred_remaining"),"wrong deferred state")?
+    let _ = loop_status(mut report,local,exe,LOOP_FILE,0,["--sprint","2"])?
+    loop_goal(local,["manifest: $LOOP_MANIFEST","active_sprint: 2"])?
+    let states:Vec<(u8,str)> = [(0,"passed"),(4,"check"),(2,"check"),(6,"check"),(1,"delivery")]
+    for (exit_code,stage) in states {
+        loop_json(local,"$LOOP_LOG/latest-summary.json","{\"exit_code\":$exit_code,\"stage\":\"$stage\",\"active_sprint\":2}")?
+        let _ = loop_status(mut report,local,exe,LOOP_FILE)?
+        let _ = loop_run(mut report,local,exe,["status",file.clone()])?
+    }
+    loop_json(local,LOOP_MANIFEST,r#"{"product":"Notes","slices":[{"id":"title","title":"Title","check":"git grep -q Local -- README.md","sprint":1},{"id":"body","title":"Body","check":"git grep -q Missing -- README.md","sprint":2}],"sme_gate":"required"}"#)?
+    let paused = loop_status(mut report,local,exe,LOOP_FILE)?
+    require(field(field(paused,"guidance")?,"state")?.as_str() == .Some("paused_sme_gate"),"wrong SME state")?
+    loop_goal(local,[])?
+    loop_json(local,"$LOOP_LOG/latest-summary.json","{")?
+    loop_json(local,"$LOOP_LOG/improve-checkpoint.json",r#"{"idx":1,"cycle":2,"stages_done":["audit_and_build"],"changed":["README.md"]}"#)?
+    let checkpoint = loop_status(mut report,local,exe,LOOP_FILE)?
+    require(field(field(checkpoint,"improve_checkpoint")?,"cycle")?.as_i64() == .Some(2),"wrong improve checkpoint")?
+    loop_json(local,"$LOOP_LOG/improve-checkpoint.json",r#"{"completed":true}"#)?
+    let state_body = r#"{"identity":{"frontmatter_sha256":"fixture","harness":"claude","active_sprint":null,"is_improve":false},"run_id":"local","args":["run","docs/notes.md"],"pid":1234,"phase":"checking","updated_at":"2025-01-01T00:00:00Z","iteration":1,"limit":4,"spent_usd":0.75,"guard_digest":"fixture","escalated":false,"on_fallback":false,"consecutive_failures":0,"harness_failures":0,"unchanged":0,"quota_waited_minutes":0}"#
+    loop_json(local,"$LOOP_LOG/run-state.json",state_body.replace(std.json.encode(LOOP_FILE),std.json.encode(file)))?
+    let state = loop_status(mut report,local,exe,LOOP_FILE)?
+    require(field(field(state,"run_state")?,"run_id")?.as_str() == .Some("local"),"wrong run state")?
+    let _ = loop_run(mut report,local,exe,["status",LOOP_FILE])?
+}
+
+priv fn loop_validation(mut report:LoopReport,local:GitFixture,exe:str)
+    needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let _ = loop_run(mut report,local,exe,["status"],2)?
+    let _ = loop_run(mut report,local,exe,["check"],2)?
+    let path = loop_goal(local,[])?
+    let _ = loop_run(mut report,local,exe,["check",path.clone(),"--sprint","1"],1)?
+    let _ = loop_run(mut report,local,exe,["status",LOOP_FILE,"--sprint","0"],2)?
+    for text in ["no frontmatter","---\ngoal: one\ngoal: two\n---\n","---\ncheck: false\n---\n"] {
+        let bad = loop_write(local,LOOP_FILE,text)?
+        let _ = loop_run(mut report,local,exe,["status",bad],1)?
+    }
+    let field_sets:Vec<Vec<str>> = [
+        ["max_iterations: 0"],["fast_check_minutes: -1"],["check_minutes: NaN"],["forbid_slop: maybe"],
+        ["rate_limit_retries: -1"],["escalate_after: 2"],["mode: unknown"],["checkpoint_every: 0"],
+        ["delivery_repo: acme/notes"],["protect: missing.md"],["protect: absent:README.md"],["protect: ."],
+        ["protect: ../outside"],["manifest: $LOOP_MANIFEST"]
+    ]
+    for fields in field_sets {
+        let _ = loop_run(mut report,local,exe,["status",loop_goal(local,fields)? ,"--json"],1)?
+    }
+}
+
+priv fn loop_feedback(mut report:LoopReport,local:GitFixture,exe:str)
+    needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let file = loop_goal(local,["check: git grep Local -- README.md"])?
+    let _ = loop_run(mut report,local,exe,["check",file.clone()])?
+    let passed = loop_check(mut report,local,exe,LOOP_FILE,"passed")?
+    require((field(passed,"output")?.as_str() ?? "").contains("Local fixture"),"missing check output")?
+    loop_goal(local,["check: $LOOP_FAIL"])?
+    let _ = loop_check(mut report,local,exe,LOOP_FILE,"check",1)?
+    loop_goal(local,["check: $LOOP_PASS","fast_check: $LOOP_FAIL"])?
+    let _ = loop_check(mut report,local,exe,LOOP_FILE,"fast_check",1)?
+    loop_goal(local,["check: false"])?
+    let _ = loop_check(mut report,local,exe,LOOP_FILE,"invalid_feedback",4)?
+    loop_goal(local,["check: test:$LOOP_PASS"])?
+    let invalid = loop_check(mut report,local,exe,LOOP_FILE,"invalid_feedback",4)?
+    require((field(invalid,"output")?.as_str() ?? "").contains("Test proof"),"missing test-proof rejection")?
+    loop_goal(local,["check: $LOOP_PASS","fast_check: $LOOP_PASS","manifest: $LOOP_MANIFEST","active_sprint: 1"])?
+    loop_json(local,LOOP_MANIFEST,LOOP_SLICES)?
+    let deferred = loop_check(mut report,local,exe,LOOP_FILE,"passed")?
+    require(field(field(deferred,"manifest")?,"deferred_slices")? == parse(r#"["body"]"#)?,"wrong deferred slices")?
+    let _ = loop_check(mut report,local,exe,LOOP_FILE,"manifest",1,["--sprint","2"])?
+    loop_json(local,LOOP_MANIFEST,r#"{"product":"Notes","slices":[{"id":"title","title":"Title","check":"git grep -q Local -- README.md","sprint":1},{"id":"body","title":"Body","check":"git grep -q Missing -- README.md","sprint":2}],"sme_gate":"required"}"#)?
+    let _ = loop_check(mut report,local,exe,LOOP_FILE,"sme_gate",6)?
+    loop_json(local,LOOP_MANIFEST,r#"{"product":"Notes","slices":[{"id":"title","title":"Title","check":"false","sprint":1}]}"#)?
+    let _ = loop_check(mut report,local,exe,LOOP_FILE,"invalid_feedback",4)?
+}
+
+priv fn loop_protected(mut report:LoopReport,local:GitFixture,exe:str,worker:str)
+    needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    for (key,path) in [("check","README.md"),("fast_check","created.txt"),("check","docs/data.txt"),("check","package.json"),("check","tsconfig.json")] {
+        if path == "package.json" { loop_json(local,path,r#"{"name":"notes"}"#)? }
+        if path == "tsconfig.json" { loop_json(local,path,r#"{"compilerOptions":{"strict":true}}"#)? }
+        let worker_cmd = worker.replace("\\","/")
+        let command = "\"$worker_cmd\" --loop-check-worker mutate $path"
+        let protect = if path == "created.txt" { "absent:created.txt" } else if path == "docs/data.txt" { "docs" } else if path == "tsconfig.json" { "README.md" } else { path }
+        let _ = loop_goal(local,["$key: $command","protect: $protect","max_iterations: 4"])?
+        let result = loop_check(mut report,local,exe,LOOP_FILE,"invalid_feedback",4)?
+        require((field(result,"output")?.as_str() ?? "").contains("changed protected inputs"),"missing protected-input warning")?
+        require((std.sys.Fs.read_text(join(local.repo,path)) ?? "") == "fixture change","protected file mutation was not observed")?
+    }
+}
+
+priv fn loop_holdout(mut report:LoopReport,local:GitFixture,exe:str,oracle:str,worker:str)
+    needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let private = join(local.home,"private")
+    let base:Vec<str> = ["holdout","run","--root",local.repo.clone()]
+    let result:Vec<str> = ["holdout","run","--root",local.repo.clone(),"--json"]
+    require(array_of(field(loop_run(mut report,local,exe,result,0),"suites")?)?.len() == 0,"unexpected empty suites")?
+    let file = loop_goal(local,[])?
+    let source = join(local.home,"suite-data")
+    std.sys.Fs.make_dir_all(source)?
+    std.sys.write_text(join(source,"label.txt"),"Notes\n")?
+    let worker_cmd = worker.replace("\\","/")
+    std.sys.Fs.make_dir_all(join(local.repo,"local"))?
+    let cmd = "\"$worker_cmd\" --loop-check-worker suite"
+    let register:Vec<str> = ["holdout","add","--root",local.repo.clone(),"--name","notes","--cmd",cmd,"--cwd","local","--timeout","8","--suite-dir",source.clone()]
+    let entry = loop_run(mut report,local,exe,extended(register,["--json"]))?
+    require((std.path.parent_in(std.path.host_flavor(),field(entry,"registry")?.as_str() ?? "") ?? "") == private,"wrong holdout registry")?
+    let _ = loop_run(mut report,local,exe,register,1)?
+    std.sys.write_text(join(source,"label.txt"),"Changed after registration")?
+    loop_json(local,"local/result.json",r#"{"passed":3,"failed":0,"failures":[]}"#)?
+    require(field(loop_run(mut report,local,oracle,result)?,"passed")?.as_i64() == .Some(3),"wrong holdout pass count")?
+    require(field(loop_run(mut report,local,exe,result)?,"passed")?.as_i64() == .Some(3),"wrong holdout pass count")?
+    let _ = loop_run(mut report,local,exe,base)?
+    let _ = loop_check(mut report,local,exe,LOOP_FILE,"passed")?
+    loop_json(local,"local/result.json",r#"{"passed":2,"failed":1,"failures":[{"case":"notes","symptom":"mismatch","detail":"fixture-private"}]}"#)?
+    let report_value = loop_run(mut report,local,exe,result,1)?
+    count(report_value,"failed",1)?
+    require(!(report_value.encode()).contains("fixture-private"),"holdout leaked failure detail")?
+    let _ = loop_run(mut report,local,exe,base,1)?
+    let _ = loop_check(mut report,local,exe,LOOP_FILE,"holdout",1)?
+    loop_json(local,"local/result.json",r#"{"passed":1,"failed":1,"failures":[]}"#)?
+    let invalid = loop_run(mut report,local,exe,result,1)?
+    require(field(first_of(first_of(invalid,"suites")?,"failures")?,"symptom")?.as_str() == .Some("invalid_output"),"wrong invalid output symptom")?
+    let missing:Vec<str> = ["holdout","add","--root",local.repo.clone(),"--name","missing-output","--cmd",LOOP_PASS]
+    let _ = loop_run(mut report,local,exe,missing)?
+    let failed_two = loop_run(mut report,local,exe,result,1)?
+    require(field(failed_two,"failed")?.as_i64() == .Some(2),"wrong missing-output count")?
+    let registry = field(entry,"registry")?.as_str() ?? ""
+    std.sys.write_text(join(registry,"unexpected"),"synthetic")?
+    let _ = loop_run(mut report,local,exe,result,1)?
+    let _ = loop_check(mut report,local,exe,LOOP_FILE, "tampered_holdout",4)?
+    let _ = loop_run(mut report,local,exe,["check",file],4)?
+}
+
+priv fn loop_holdout_errors(mut report:LoopReport,local:GitFixture,exe:str)
+    needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let _ = loop_goal(local,[])?
+    let _ = loop_run(mut report,local,exe,["holdout"],2)?
+    let _ = loop_run(mut report,local,exe,["holdout","other"],2)?
+    let _ = loop_run(mut report,local,exe,["holdout","run","--invalid"],2)?
+    let _ = loop_run(mut report,local,exe,["holdout","add","--name","bad name","--cmd",LOOP_PASS],1)?
+    let _ = loop_run(mut report,local,exe,["holdout","add","--name","valid","--cmd",LOOP_PASS,"--cwd",local.repo.clone()],1)?
+    let _ = loop_run(mut report,local,exe,["holdout","add","--name","valid","--cmd",LOOP_PASS,"--cwd",".."],1)?
+    let _ = loop_run(mut report,local,exe,["holdout","add","--name","valid","--cmd",LOOP_PASS,"--timeout","0"],1)?
+    let _ = loop_run(mut report,local,exe,["holdout","add","--name","valid","--cmd",LOOP_PASS,"--suite-dir",local.repo.clone()],1)?
+}
+
+priv fn loop_check_scenario(mut local:GitFixture,pair:Pair,candidate:bool,worker:str,label:str) -> LoopReport
+    needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    local.env.push("DEEPMODEBOT_HOLDOUT_HOME=${join(local.home,"private")}")
+    let report = LoopReport {}
+    let exe = if candidate { pair.candidate.clone() } else { pair.reference.clone() }
+    match label {
+        "status" => loop_check_status(mut report,local,exe)?,
+        "validation" => loop_validation(mut report,local,exe)?,
+        "feedback" => loop_feedback(mut report,local,exe)?,
+        "protected" => loop_protected(mut report,local,exe,worker)?,
+        "holdout" => loop_holdout(mut report,local,exe,pair.reference,worker)?,
+        _ => loop_holdout_errors(mut report,local,exe)?
+    }
+    report
+}
+
+priv fn loop_check_worker(args:Vec<str>) -> u8 needs {std.sys.Fs,std.sys.Env} {
+    if args.len() < 2 || args[0] != "--loop-check-worker" { return 2 }
+    if args[1] == "mutate" && args.len() == 3 {
+        let allowed:Vec<str> = ["README.md","created.txt","docs/data.txt","package.json","tsconfig.json"]
+        if !allowed.contains(args[2]) { return 2 }
+        std.sys.write_text(args[2],"fixture change") catch { std.sys.IoError { .. } => { return 2 } }
+        return 0
+    }
+    if args[1] == "suite" {
+        let holdout = std.sys.Env.var("DEEPMODEBOT_HOLDOUT_DIR") ?? { return 2 }
+        let output = std.sys.Env.var("DEEPMODEBOT_HOLDOUT_RESULT") ?? { return 2 }
+        let label = std.sys.Fs.read_text(join(holdout,"label.txt")) ?? { return 2 }
+        if label != "Notes\n" { return 2 }
+        let result = std.sys.Fs.read_text("result.json") ?? { return 2 }
+        let _ = std.json.Value.parse(result) ?? { return 2 }
+        std.sys.write_text(output,result) catch { std.sys.IoError { .. } => { return 2 } }
+        return 0
+    }
+    2
+}
+
+priv fn loop_check_suite(pair:Pair,base:str,program:str)
+    needs {std.sys.Process,std.sys.Fs,std.sys.Env,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    let tools = fixture(base,"loop-tools")?
+    let worker = join(tools,"loop-worker${std.os.EXE_SUFFIX}")
+    stage_worker(program,worker)?
+    for label in ["status","validation","feedback","protected","holdout","holdout-errors"] {
+        let reference_local = board_fixture(base,label)?
+        let home = reference_local.home.clone()
+        let reference = loop_check_scenario(mut reference_local,pair,false,worker,label)?
+        std.sys.Fs.rename(home,"$home-reference")?
+        let candidate_local = board_fixture(base,label)?
+        let candidate = loop_check_scenario(mut candidate_local,pair,true,worker,label)?
+        compare_records(label,reference.records,candidate.records)?
+        std.sys.Stdio.write_out("ok: loop checks $label\n")?
+    }
+}

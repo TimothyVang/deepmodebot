@@ -1,0 +1,153 @@
+namespace dmb
+
+priv struct CqAckTarget {
+    key: str,
+    file: str,
+    name: str,
+    line: u64,
+    metrics: CqDiffMetricValues,
+}
+
+priv fn cq_ack_function(f: CqFunction) -> CqAckTarget {
+    CqAckTarget { key: cq_key(f), file: f.file.clone(), name: f.name.clone(), line: f.line, metrics: cq_diff_metrics(f) }
+}
+
+priv fn cq_ack_change(change: CqFunctionChange) -> CqAckTarget {
+    CqAckTarget { key: change.key.clone(), file: change.file.clone(), name: change.name.clone(), line: change.line, metrics: change.metrics }
+}
+
+priv fn cq_match_selector(selector: str, items: Vec<CqAckTarget>) -> Option<CqAckTarget> fails { DbError } {
+    let norm = selector.trim().replace("\\","/")
+    let seen = Set.new<str>()
+    let keys: Vec<str> = []
+    let first: Option<CqAckTarget> = .None
+    for item in items {
+        if item.key == norm { return .Some(item.clone()) }
+        // The same function can be both significant and blocking.
+        if item.name == norm && seen.insert(item.key.clone()) {
+            keys.push(item.key.clone())
+            if first.is_none() { first = .Some(item.clone()) }
+        }
+    }
+    if keys.len() > 1 {
+        fail DbError { message: "ambiguous --fn ${std.json.encode(selector)}; specify full key: ${std.text.join(keys,", ")}" }
+    }
+    first
+}
+
+priv fn cq_ack_target(selector: str, diff: CqDiffReport) -> CqAckTarget fails { DbError } {
+    let wrappers: Vec<CqAckTarget> = []
+    for f in diff.new_trivial_wrappers { wrappers.push(cq_ack_function(f)) }
+    if cq_match_selector(selector,wrappers)?.is_some() {
+        fail DbError { message: "trivial pass-through wrapper ${std.json.encode(selector)} cannot be acknowledged; inline it or extract a cohesive helper with real logic." }
+    }
+    let items: Vec<CqAckTarget> = []
+    for change in diff.blocking_worse {
+        items.push(cq_ack_change(change))
+    }
+    for change in diff.significant_worse {
+        items.push(cq_ack_change(change))
+    }
+    for f in diff.blocking_outliers { items.push(cq_ack_function(f)) }
+    for f in diff.added_outliers { items.push(cq_ack_function(f)) }
+    if cq_match_selector(selector,items)? is .Some(found) { return found.clone() }
+    let unique = Set.new<str>()
+    let keys: Vec<str> = []
+    for item in items {
+        if unique.insert(item.key.clone()) { keys.push(item.key.clone()) }
+    }
+    keys.sort()
+    let hint = if keys.is_empty() { " (no regressions or outliers in current diff)" } else {
+        " (current candidates: ${std.text.join(keys.slice(0,std.num.min<u64>(8,keys.len())),", ")})"
+    }
+    fail DbError { message: "function ${std.json.encode(selector)} not found in current complexity regressions/outliers$hint" }
+}
+
+priv fn cq_ack_json(raw: str) -> str fails { DbError } {
+    let decoded = std.json.Value.parse(raw) ?? { fail DbError { message: "serialize acks: invalid JSON" } }
+    "${pretty_json(ordered_json(decoded))}\n"
+}
+
+priv fn cq_save_ack(root: str, target: CqAckTarget, reason: str) -> CqAckEntry
+    needs { std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let (acks,tampered) = cq_acks(root)
+    if tampered { acks = Map.new<str,CqAckEntry>() }
+    let entry = CqAckEntry {
+        fn_key: target.key.clone(), file: target.file.clone(), name: target.name.clone(), line: target.line,
+        metrics: target.metrics, reason: reason.clone(), acked_utc: cq_iso(),
+        ack_sha256: cq_ack_digest(target.key,target.metrics,reason),
+    }
+    acks.insert(target.key.clone(),entry.clone())
+    let dir = cq_state_dir(root,true)?
+    let path = native_join(dir,"acks.json")
+    if cq_symlink(path) { fail DbError { message: "refusing symlinked acks file: $path" } }
+    let payload = cq_ack_json("{\"version\":1,\"acks\":${std.json.encode(acks)}}")?
+    board_replace(path,payload) catch {
+        std.sys.IoError { kind, .. } => { fail DbError { message: "write acks: ${gate_map_error(kind)}" } }
+    }
+    entry
+}
+
+priv fn cq_ack_output(entry: CqAckEntry, json: bool) -> str fails { DbError } {
+    if json { return cq_ack_json("{\"ok\":true,\"ack\":${std.json.encode(entry)}}")? }
+    let m = entry.metrics
+    "Acknowledged ${entry.fn_key} (metrics=cognitive:${m.cognitive}, cyclomatic:${m.cyclomatic}, nesting:${m.nesting}, npath:${m.npath}, exits:${m.exits}): ${entry.reason}\n"
+}
+
+priv fn cq_ack_cli(opts: CqOptions) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, DbError } {
+    let reason = cq_validate_reason(opts.reason)?
+    let diff = cq_diff(opts.root,opts.base,opts.staged,opts.explicit,false)
+    let target = cq_ack_target(opts.selector,diff)?
+    let entry = cq_save_ack(opts.root,target,reason)?
+    let _ = cq_record(opts.root,diff,"ack",opts.staged)?
+    std.sys.Stdio.write_out(cq_ack_output(entry,opts.json)?)?
+    0
+}
+
+test "quality acknowledgment matches full paths and deduplicates blocking outliers" {
+    let a = cq_function("src/a.rs","visit",2,5,1,4,CqMeasure { cognitive: 25 })
+    let b = cq_function("other.rs","visit",7,9,0,3,CqMeasure { nesting: 4 })
+    let one = cq_compare([],[a.clone()])
+    assert cq_ack_target("visit",one)?.key == "src/a.rs::visit"
+    let diff = cq_compare([],[a,b])
+    assert cq_ack_target(" src\\a.rs::visit ",diff)?.line == 2
+    let .Err(ambiguous) = try cq_ack_target("visit",diff) else { assert false; return }
+    assert ambiguous.message.contains("ambiguous --fn") && ambiguous.message.contains("src/a.rs::visit, other.rs::visit")
+    let .Err(absent) = try cq_ack_target("missing",diff) else { assert false; return }
+    assert absent.message.ends_with("(current candidates: other.rs::visit, src/a.rs::visit)")
+}
+
+test "quality acknowledgment rejects trivial pass-throughs even when also outliers" {
+    let wrapper = cq_function("file.ts","forward",1,1,1,1,CqMeasure { trivial_wrapper: true, cognitive: 30 })
+    let diff = cq_compare([],[wrapper])
+    let .Err(err) = try cq_ack_target("forward",diff) else { assert false; return }
+    assert err.message.contains("cannot be acknowledged")
+    let .Err(missing) = try cq_ack_target("none",cq_compare([],[])) else { assert false; return }
+    assert missing.message.ends_with("(no regressions or outliers in current diff)")
+}
+
+test "quality acknowledgment writes a verifiable record and resets a tampered ledger" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let root = "/repo"
+        std.sys.Fs.make_dir_all(root)?
+        let target = cq_ack_function(cq_function("a.rs","scan",2,9,1,8,CqMeasure { cognitive: 20 }))
+        let reason = cq_validate_reason("Keep nested transitions atomic during recovery")?
+        let first = cq_save_ack(root,target,reason)?
+        let (saved,tampered) = cq_acks(root)
+        assert !tampered && saved.len() == 1
+        assert saved.get("a.rs::scan")?.ack_sha256 == first.ack_sha256
+        let payload = std.json.Value.parse(cq_ack_output(first,true)?)?
+        assert payload.get("ok")?.as_bool() == .Some(true)
+        assert cq_ack_output(first,false)?.starts_with("Acknowledged a.rs::scan (metrics=cognitive:20,")
+        let path = native_join(cq_state_dir(root,false)?,"acks.json")
+        let original = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path,original.replace("nested","forged"))?
+        let (_,invalid) = cq_acks(root)
+        assert invalid
+        let other = cq_ack_function(cq_function("b.rs","scan",5,10,2,6,CqMeasure { nesting: 5 }))
+        let _ = cq_save_ack(root,other,reason)?
+        let (updated,bad) = cq_acks(root)
+        assert !bad && updated.len() == 1 && updated.contains("b.rs::scan")
+    }
+}

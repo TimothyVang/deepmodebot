@@ -1,0 +1,471 @@
+namespace dmb
+
+priv struct LedgerAssessment {
+    violations: Vec<str> = [],
+    warnings: Vec<str> = [],
+    supports: Map<str,ClaimSupport>,
+    scope_entities: Vec<str> = [],
+    uncovered: Vec<str> = [],
+}
+
+priv fn gap_is_research_ledger_receipt(receipt: str, kind: str, root: str) -> bool needs { std.sys.Fs } {
+    if kind != "local-file" { return false }
+    let (path,_,_) = gap_split_receipt_path_and_span(receipt.trim())
+    inside(native_join(root,path),native_join(root,".scratch/research")) ?? false
+}
+
+priv fn gap_support_fixed(score: f64) -> str {
+    let scaled = std.f64.round(score*10000.0).to_u64()
+    let tail = "${10000+scaled%10000}"
+    "${scaled/10000}.${tail[1..tail.len()]}"
+}
+
+priv fn gap_support_result(c: ResearchClaim, support: ClaimSupport, window: u64, strict: bool,
+    minimum: Option<f64>, mut result: LedgerAssessment) {
+    let detail = "${gap_support_fixed(support.score)} (matched ${support.matched_terms}/${support.total_terms} terms) against `${c.primary_receipt}`"
+    let prefix = "claim ${c.id}:"
+    let gateable = window >= GAP_SUPPORT_MIN_WINDOW_CHARS || support.matched_terms == 0
+    if support.score < GAP_SURVIVED_SUPPORT_FLOOR {
+        if strict && c.disconfirmation_result == "survived" && gateable {
+            result.violations.push("$prefix survived local claim has lexical support $detail below the $GAP_SURVIVED_SUPPORT_FLOOR floor; cite the exact span or qualify the claim")
+        } else {
+            let reason = if gateable { "" } else { " (receipt window $window chars < $GAP_SUPPORT_MIN_WINDOW_CHARS; too short to gate)" }
+            result.warnings.push("$prefix weak lexical support $detail$reason")
+        }
+    } else if support.score < GAP_MEDIUM_SUPPORT_FLOOR {
+        result.warnings.push("$prefix low-medium lexical support $detail")
+    }
+    if minimum is .Some(threshold) {
+        if support.score < threshold {
+            result.violations.push("$prefix lexical support $detail below --min-support ${reward_metric_text(threshold)}")
+        }
+    }
+    result.supports.insert(c.id.clone(),support.clone())
+}
+
+priv fn gap_claim_checks(c: ResearchClaim, questions: Set<str>, root: str, strict: bool,
+    minimum: Option<f64>, mut result: LedgerAssessment) -> (bool,bool) needs { std.sys.Fs } {
+    let prefix = "claim ${c.id}:"
+    let tier = c.evidence_tier
+    if !gap_evidence_tiers().contains(tier) {
+        result.violations.push("$prefix invalid evidence_tier ${sim_debug(tier)}")
+    }
+    let kind = gap_verify_local_or_external_receipt(c.primary_receipt,root) catch {
+        UsageError { message } => { result.violations.push("$prefix $message"); "" }
+    }
+    let probe = c.disconfirmation_probe.trim()
+    if probe.len() < 15 || gap_trivial_probe(probe) {
+        result.violations.push("$prefix missing substantive disconfirmation_probe")
+    }
+    if !gap_disconfirm_results().contains(c.disconfirmation_result) {
+        result.violations.push("$prefix invalid disconfirmation_result ${sim_debug(c.disconfirmation_result)}")
+    }
+    if c.disconfirmation_result == "qualified" && c.caveat.trim().is_empty() {
+        result.violations.push("$prefix qualified claim requires a non-empty caveat")
+    }
+    if (tier == "preprint" || tier == "docs-only" || tier == "unverified") && gap_universal_claim(c.claim) {
+        result.violations.push("$prefix universal guarantee language is forbidden on `$tier` evidence")
+    }
+    if !gap_curation_states().contains(c.curation_status) {
+        result.violations.push("$prefix invalid curation_status ${sim_debug(c.curation_status)}")
+    }
+    if !gap_active(c) { return (false,false) }
+    if !kind.is_empty() {
+        if gap_is_research_ledger_receipt(c.primary_receipt,kind,root) {
+            let (part,_,_) = gap_split_receipt_path_and_span(c.primary_receipt.trim())
+            result.violations.push("$prefix receipt cannot self-cite inside .scratch/research ($part)")
+        }
+        if gap_local_claim_support(c,kind,root) is .Some(pair) {
+            let (support,window) = pair
+            gap_support_result(c,support,window,strict,minimum,mut result)
+        }
+    }
+    if strict && c.disconfirmation_result == "survived" && c.specific_to_reference == .Some(false) {
+        result.violations.push("$prefix counterfactual check marks this survived claim as not specific to its reference; qualify it or cite a source-specific receipt")
+    }
+    let lower = std.text.ascii_lower_str("${c.claim} ${c.caveat}")
+    for phrase in gap_meta_filler_phrases() {
+        if lower.contains(phrase) {
+            result.warnings.push("$prefix meta-filler phrase ${sim_debug(phrase)}; state the finding about the source itself")
+            break
+        }
+    }
+    if !c.question_id.is_empty() && !questions.contains(c.question_id) {
+        result.warnings.push("$prefix question_id ${sim_debug(c.question_id)} is not in the question bank")
+    }
+    let adversarial = gap_adversarial_signal(probe) || c.disconfirmation_result == "qualified" || c.disconfirmation_result == "refuted"
+    let corroborated = tier == "code-verified" || tier == "peer-reviewed" || tier == "spec-rfc" || tier == "measured"
+    (adversarial,corroborated)
+}
+
+priv fn gap_claims_check(ledger: ResearchLedger, root: str, strict: bool, minimum: Option<f64>, mut result: LedgerAssessment)
+    needs { std.sys.Fs } {
+    if ledger.claims.is_empty() {
+        result.violations.push("zero claims recorded; record at least one primary-sourced claim")
+        return
+    }
+    let questions = Set.new<str>()
+    for q in ledger.questions { questions.insert(q.id.clone()) }
+    let active = false
+    let adversarial = false
+    let corroborated = false
+    for c in ledger.claims {
+        if gap_active(c) { active = true }
+        let (adv,strong) = gap_claim_checks(c,questions,root,strict,minimum,mut result)
+        adversarial = adversarial || adv
+        corroborated = corroborated || strong
+    }
+    if strict && !active { result.violations.push("zero active claims recorded; at least one non-discarded, non-refuted claim is required") }
+    if !adversarial {
+        result.violations.push("no adversarial disconfirmation signal found across probes (check issues, source code, changelogs, CVEs, retractions, replication, or runtime repro)")
+    }
+    if strict && !corroborated {
+        result.violations.push("strict mode requires at least one claim corroborated at `code-verified`, `peer-reviewed`, `spec-rfc`, or `measured` tier (never 100% docs-only/preprint)")
+    }
+}
+
+priv fn gap_matrix_check(ledger: ResearchLedger, root: str, required: bool, mut problems: Vec<str>) needs { std.sys.Fs } {
+    if (required || ledger.has_code_files) && ledger.gaps.is_empty() {
+        problems.push("missing Differential Gap Matrix entries (`record-gap`); map external SOTA/spec against target repo state")
+    }
+    for g in ledger.gaps {
+        if !gap_repo_states().contains(g.repo_state) { problems.push("gap ${g.id}: invalid repo_state ${sim_debug(g.repo_state)}") }
+        if !gap_priorities().contains(g.priority) { problems.push("gap ${g.id}: invalid priority ${sim_debug(g.priority)}") }
+        for (key,receipt) in [("source_ref",g.source_ref.clone()),("repo_evidence",g.repo_evidence.clone())] {
+            let _ = gap_verify_local_or_external_receipt(receipt,root) catch {
+                UsageError { message } => { problems.push("gap ${g.id}: $key $message"); "" }
+            }
+        }
+        if g.leverage.trim().is_empty() { problems.push("gap ${g.id}: missing actionable leverage description") }
+    }
+}
+
+priv fn gap_question_check(ledger: ResearchLedger, strict: bool, mut problems: Vec<str>) {
+    let high: Vec<str> = []
+    let resolved = false
+    for q in ledger.questions {
+        if !gap_question_states().contains(q.status) { problems.push("question ${q.id}: invalid status ${sim_debug(q.status)}") }
+        if !gap_question_priorities().contains(q.priority) { problems.push("question ${q.id}: invalid priority ${sim_debug(q.priority)}") }
+        if q.priority == "high" && gap_open(q) { high.push(q.id.clone()) }
+        if q.status == "resolved" { resolved = true }
+    }
+    if !strict || ledger.questions.is_empty() { return }
+    if !high.is_empty() { problems.push("question coverage floor: high-priority question(s) still open: ${std.text.join(high,", ")}") }
+    if !resolved { problems.push("question coverage floor: zero resolved questions in the question bank") }
+}
+
+priv fn gap_contradiction_check(ledger: ResearchLedger, strict: bool, mut problems: Vec<str>) {
+    let known = Set.new<str>()
+    for c in ledger.claims { known.insert(c.id.clone()) }
+    for x in ledger.contradictions {
+        if !gap_contradiction_states().contains(x.status) { problems.push("contradiction ${x.id}: invalid status ${sim_debug(x.status)}") }
+        for id in [x.claim_a.clone(),x.claim_b.clone()] {
+            if !known.contains(id) { problems.push("contradiction ${x.id}: references unknown claim ${sim_debug(id)}") }
+        }
+        if x.status == "resolved" && x.resolution.trim().is_empty() { problems.push("contradiction ${x.id}: resolved without a resolution") }
+        if strict && x.status == "open" { problems.push("contradiction ${x.id} between ${x.claim_a} and ${x.claim_b} is still open: ${x.summary}") }
+    }
+}
+
+priv fn gap_assess(ledger: ResearchLedger, root: str, strict: bool, required: bool, minimum: Option<f64>) -> LedgerAssessment
+    needs { std.sys.Fs } {
+    let result = LedgerAssessment { supports:Map.new<str,ClaimSupport>() }
+    gap_claims_check(ledger,root,strict,minimum,mut result)
+    gap_matrix_check(ledger,root,required,mut result.violations)
+    gap_question_check(ledger,strict,mut result.violations)
+    gap_contradiction_check(ledger,strict,mut result.violations)
+    result.scope_entities = gap_ledger_scope_entities(ledger)
+    result.uncovered = gap_uncovered_scope_entities(ledger,result.scope_entities)
+    if !result.uncovered.is_empty() {
+        result.warnings.push("uncovered scope entities (no active claim or gap mentions them): ${std.text.join(result.uncovered,", ")}")
+    }
+    result
+}
+
+priv fn gap_assessment_value(raw: str) -> std.json.Value fails { UsageError } {
+    std.json.Value.parse(raw) ?? { fail UsageError { message:"invalid research assessment JSON" } }
+}
+
+priv fn gap_report_path(root: str, ledger_path: str, out: str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let requested = if out.is_empty() {
+        native_join(std.path.parent_in(std.path.host_flavor(),ledger_path) ?? root.clone(),"report.md")
+    } else if std.path.OsPath.from_str(out).is_absolute() { out.clone() }
+    else { native_join(root,out) }
+    let path = real_path(requested) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    if !(inside(path,root) ?? false) { fail UsageError { message:"render output path $path escapes root $root" } }
+    path
+}
+
+@derive(std.Json)
+priv struct GapVerification {
+    ok: bool, status: str, claims_count: u64, gaps_count: u64,
+    violations: Vec<str>, warnings: Vec<str>, claim_support: std.json.Value,
+    scope_entities: Vec<str>, uncovered_scope_entities: Vec<str>,
+    rendered_path: Option<str>, markdown: Option<str>,
+}
+
+priv fn gap_verify(target: LedgerTarget, strict: bool, require_gap_matrix: bool, render_out: Option<str>, min_support: Option<f64>)
+    -> std.json.Value needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { UsageError } {
+    let (path,ledger) = gap_load(target)?
+    let root = gap_safe_root(ledger)?
+    let assessment = gap_assess(ledger,root,strict,require_gap_matrix,min_support)
+    let ok = assessment.violations.is_empty()
+    let status = if ok { "PASS" } else { "NEEDS_WORK" }
+    let rendered_path: Option<str> = .None
+    let markdown: Option<str> = .None
+    if ok && render_out.is_some() {
+        let resolved = gap_report_path(root,path,render_out ?? "")?
+        let dir = std.path.parent_in(std.path.host_flavor(),resolved) ?? root.clone()
+        std.sys.Fs.make_dir_all(dir) catch {
+            std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+        }
+        for i in 0..ledger.claims.len() {
+            let support = assessment.supports.get(ledger.claims[i].id) ?? { continue }
+            ledger.claims[i].support = .Some(support)
+        }
+        let md = gap_render_research_markdown(ledger)
+        gap_write(resolved,md)?
+        rendered_path = .Some(resolved)
+        markdown = .Some(md)
+    }
+    let keys = assessment.supports.keys()
+    keys.sort()
+    let values: Vec<str> = []
+    for key in keys {
+        let support = assessment.supports.get(key) ?? { fail UsageError { message:"missing claim support for $key" } }
+        values.push("${std.json.encode(key)}:${std.json.encode(support)}")
+    }
+    let detail = gap_assessment_value("{\"status\":\"$status\",\"strict\":$strict,\"violations\":${assessment.violations.len()},\"warnings\":${assessment.warnings.len()}}")?
+    gap_append_research_audit(path,ledger,"verify-research",ledger.slug,detail)
+    gap_assessment_value(std.json.encode(GapVerification {
+        ok,status,claims_count:ledger.claims.len(),gaps_count:ledger.gaps.len(),
+        violations:assessment.violations,warnings:assessment.warnings,claim_support:gap_assessment_value("{${std.text.join(values,",")}}")?,
+        scope_entities:assessment.scope_entities,uncovered_scope_entities:assessment.uncovered,
+        rendered_path,markdown
+    }))?
+}
+
+@derive(std.Json)
+priv struct GapNextQuestion { id: str, question: str, priority: str, status: str }
+
+@derive(std.Json)
+priv struct GapQuestionStatus {
+    total: u64, resolved: u64 = 0, pending: u64 = 0, in_progress: u64 = 0, failed: u64 = 0,
+    discarded: u64 = 0, high_open: u64 = 0, closed_ratio: f64 = 0.0,
+    coverage_floor_ok: bool = false, next_question: Option<GapNextQuestion> = .None,
+}
+
+priv fn gap_question_status(questions: Vec<ResearchQuestion>) -> GapQuestionStatus {
+    let result = GapQuestionStatus { total:questions.len() }
+    let best = std.u64.MAX
+    let priorities = gap_question_priorities()
+    for q in questions {
+        match q.status {
+            "resolved" => { result.resolved += 1 }
+            "pending" => { result.pending += 1 }
+            "in_progress" => { result.in_progress += 1 }
+            "failed" => { result.failed += 1 }
+            "discarded" => { result.discarded += 1 }
+            _ => {}
+        }
+        if !gap_open(q) { continue }
+        if q.priority == "high" { result.high_open += 1 }
+        let rank = priorities.len()
+        for i in 0..priorities.len() {
+            if priorities[i] == q.priority { rank = i; break }
+        }
+        if rank < best {
+            best = rank
+            result.next_question = .Some(GapNextQuestion { id:q.id.clone(),question:q.question.clone(),priority:q.priority.clone(),status:q.status.clone() })
+        }
+    }
+    if result.total > 0 { result.closed_ratio = gap_round4((result.resolved+result.discarded).to_f64()/result.total.to_f64()) }
+    result.coverage_floor_ok = result.total == 0 || (result.high_open == 0 && result.resolved > 0)
+    result
+}
+
+priv fn gap_claim_counts(claims: Vec<ResearchClaim>, field: str) -> std.json.Value {
+    let counts = Map.new<str,u64>()
+    for c in claims {
+        let name = match field {
+            "tier" => c.evidence_tier.clone()
+            "disconfirmation" => c.disconfirmation_result.clone()
+            _ => c.curation_status.clone()
+        }
+        let n = counts.get(name) ?? 0
+        counts.insert(name,n+1)
+    }
+    let keys = counts.keys()
+    keys.sort()
+    let values: Vec<str> = []
+    for key in keys {
+        let count = counts.get(key) ?? 0
+        values.push("${std.json.encode(key)}:$count")
+    }
+    std.json.Value.parse("{${std.text.join(values,",")}}") ?? .Null
+}
+
+@derive(std.Json)
+priv struct GapClaimStatus {
+    total: u64, by_tier: std.json.Value, by_disconfirmation: std.json.Value,
+    by_curation: std.json.Value, local_support_avg: Option<f64> = .None,
+}
+
+@derive(Copy, std.Json)
+priv struct GapContradictionStatus { open: u64 = 0, resolved: u64 = 0 }
+
+@derive(Copy, std.Json)
+priv struct GapPriorityCounts { P0: u64 = 0, P1: u64 = 0, P2: u64 = 0 }
+
+@derive(std.Json)
+priv struct GapResearchStatus {
+    ok: bool = true, slug: str, question: str, questions: GapQuestionStatus,
+    claims: GapClaimStatus, contradictions: GapContradictionStatus, gaps: GapPriorityCounts,
+    scope_entities: Vec<str>, uncovered_scope_entities: Vec<str>, warnings: Vec<str>,
+    ready: bool, blockers: Vec<str>,
+}
+
+priv fn gap_status_summary(ledger: ResearchLedger, assessment: LedgerAssessment) -> GapResearchStatus {
+    let claims = GapClaimStatus { total:ledger.claims.len(),
+        by_tier:gap_claim_counts(ledger.claims,"tier"),
+        by_disconfirmation:gap_claim_counts(ledger.claims,"disconfirmation"),
+        by_curation:gap_claim_counts(ledger.claims,"curation") }
+    let keys = assessment.supports.keys()
+    if !keys.is_empty() {
+        keys.sort()
+        let total = 0.0
+        for key in keys {
+            let support = assessment.supports.get_view(key) ?? { continue }
+            total += support.score
+        }
+        claims.local_support_avg = .Some(gap_round4(total/keys.len().to_f64()))
+    }
+    let contradictions = GapContradictionStatus {}
+    for x in ledger.contradictions {
+        if x.status == "open" { contradictions.open += 1 } else { contradictions.resolved += 1 }
+    }
+    let gaps = GapPriorityCounts {}
+    for g in ledger.gaps {
+        match g.priority {
+            "P0" => { gaps.P0 += 1 }
+            "P1" => { gaps.P1 += 1 }
+            "P2" => { gaps.P2 += 1 }
+            _ => {}
+        }
+    }
+    let blockers = assessment.violations.clone()
+    if !assessment.uncovered.is_empty() { blockers.push("uncovered scope entities: ${std.text.join(assessment.uncovered,", ")}") }
+    GapResearchStatus { slug:ledger.slug.clone(),question:ledger.question.clone(),
+        questions:gap_question_status(ledger.questions),claims,contradictions,gaps,
+        scope_entities:assessment.scope_entities.clone(),uncovered_scope_entities:assessment.uncovered.clone(),
+        warnings:assessment.warnings.clone(),ready:blockers.is_empty(),blockers }
+}
+
+priv fn gap_research_status(target: LedgerTarget) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let (_,ledger) = gap_load(target)?
+    let assessment = gap_assess(ledger,gap_safe_root(ledger)?,true,false,.None)
+    gap_assessment_value(std.json.encode(gap_status_summary(ledger,assessment)))?
+}
+
+test "research verification separates short-window warnings from hard support requirements" {
+    let c = ResearchClaim { id:"C2",primary_receipt:"src/demo.md:1",disconfirmation_result:"survived" }
+    let result = LedgerAssessment { supports:Map.new<str,ClaimSupport>() }
+    gap_support_result(c,ClaimSupport { total_terms:4 },6,true,.None,mut result)
+    assert result.violations.len() == 1 && result.violations[0].contains("0.0000 (matched 0/4 terms)")
+    let terse = ClaimSupport { score:0.075,matched_terms:1,total_terms:10 }
+    gap_support_result(c,terse,6,true,.Some(0.8),mut result)
+    assert result.warnings.len() == 1 && result.warnings[0].contains("too short to gate")
+    assert result.violations.len() == 2 && result.violations[1].contains("below --min-support 0.8")
+    assert result.supports.get("C2")?.matched_terms == 1
+    c.disconfirmation_result = "qualified"
+    gap_support_result(c,terse,500,true,.None,mut result)
+    assert result.violations.len() == 2 && result.warnings.len() == 2
+}
+
+test "research status distinguishes advisory scope gaps and prioritizes high open questions" {
+    let ledger = ResearchLedger {
+        slug:"queue",question:"How does QueueStore persist pending jobs?",
+        claims:[ResearchClaim { id:"C1",evidence_tier:"code-verified",disconfirmation_result:"survived" }],
+        gaps:[ResearchGap { id:"G1",priority:"P1" }],
+        questions:[
+            ResearchQuestion { id:"Q1",status:"pending",priority:"low" },
+            ResearchQuestion { id:"Q2",status:"failed",priority:"high" },
+            ResearchQuestion { id:"Q3",status:"resolved",priority:"medium" }
+        ]
+    }
+    let result = LedgerAssessment { supports:Map.new<str,ClaimSupport>(),uncovered:["QueueStore"] }
+    result.supports.insert("C1",ClaimSupport { score:0.68 })
+    let status = gap_status_summary(ledger,result)
+    assert !status.ready && status.blockers.len() == 1 && result.violations.is_empty()
+    assert status.blockers[0] == "uncovered scope entities: QueueStore"
+    assert status.claims.local_support_avg == .Some(0.68) && status.gaps.P1 == 1
+    assert (status.claims.by_tier.get("code-verified") ?? .Null).as_u64() == .Some(1)
+    assert status.questions.closed_ratio == 0.3333 && status.questions.high_open == 1
+    assert !status.questions.coverage_floor_ok
+    assert (status.questions.next_question ?? { fail std.NotFound {} }).id == "Q2"
+    ledger.questions[1].status = "discarded"
+    let updated = gap_question_status(ledger.questions)
+    assert updated.coverage_floor_ok && updated.closed_ratio == 0.6667
+    assert (updated.next_question ?? { fail std.NotFound {} }).id == "Q1"
+}
+
+test "research verification checks references, question coverage and open contradictions" {
+    let ledger = ResearchLedger {
+        claims:[ResearchClaim { id:"C1" }],
+        questions:[ResearchQuestion { id:"Q1",status:"in_progress",priority:"high" }],
+        contradictions:[ResearchContradiction { id:"X1",status:"open",claim_a:"C1",claim_b:"C2",summary:"disagree" }]
+    }
+    let problems: Vec<str> = []
+    gap_question_check(ledger,true,mut problems)
+    gap_contradiction_check(ledger,true,mut problems)
+    assert problems.len() == 4 && problems[0].ends_with("still open: Q1")
+    assert problems[2] == "contradiction X1: references unknown claim \"C2\""
+    assert problems[3].ends_with("is still open: disagree")
+    let loose: Vec<str> = []
+    gap_question_check(ledger,false,mut loose)
+    gap_contradiction_check(ledger,false,mut loose)
+    assert loose.len() == 1 && loose[0] == problems[2]
+}
+
+test "research report paths stay inside the recorded root" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.scratch/research/demo")?
+        let path = "/repo/.scratch/research/demo/ledger.json"
+        std.sys.write_text(path,"{}")?
+        assert gap_is_research_ledger_receipt(".scratch/research/demo/ledger.json:1","local-file","/repo")
+        assert !gap_is_research_ledger_receipt("https://example.org","url","/repo")
+        assert file_exists(path)
+        let report = gap_report_path("/repo",path,"")?
+        assert report.replace("\\","/").ends_with("/demo/report.md")
+        assert (try gap_report_path("/repo",path,"../escaped.md")).is_err()
+    }
+}
+
+test "research verification audits failed checks and renders only after a supported claim" {
+    provide { std.sys.MemFs,std.sys.Clock.Fixed,std.sys.Stdio.Null } {
+        let dir = "/repo/.scratch/research/journal"
+        std.sys.Fs.make_dir_all(dir)?
+        let ledger = ResearchLedger { slug:"journal",root:"/repo",question:"Can the journal replay records?" }
+        let path = "$dir/ledger.json"
+        gap_write(path,gap_encode(ledger))?
+        let target = LedgerTarget { dir:dir.clone() }
+        let rejected = gap_verify(target,true,false,.Some(""),.None)?
+        assert board_display(rejected,"status") == "NEEDS_WORK" && !file_exists("$dir/report.md")
+        let claim = "Journal replay restores pending jobs"
+        std.sys.write_text("/repo/replay.txt","$claim\n")?
+        ledger.claims.push(ResearchClaim { id:"C1",claim,evidence_tier:"code-verified",
+            primary_receipt:"replay.txt:1",receipt_kind:"local-file",disconfirmation_result:"survived",
+            disconfirmation_probe:"Checked source code for conflicting retry behavior" })
+        gap_write(path,gap_encode(ledger))?
+        let accepted = gap_verify(target,true,false,.Some(""),.Some(0.5))?
+        assert board_display(accepted,"status") == "PASS"
+        assert std.sys.Fs.read_text("$dir/report.md")? == board_display(accepted,"markdown")
+        let audit = std.sys.Fs.read_text("$dir/audit.jsonl")?
+        assert audit.contains("NEEDS_WORK") && audit.contains("PASS")
+        let status = gap_research_status(target)?
+        assert board_display(status,"slug") == "journal"
+    }
+}
+

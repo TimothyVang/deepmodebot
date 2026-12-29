@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The newly ported runtime cannot measure or index its own source language accurately",
+    "domain": "cli",
+    "files": [
+      "native/blood/quality*.blood",
+      "native/blood/ws*.blood",
+      "native/blood/gate_map.blood",
+      "native/blood/symbol*.blood",
+      "native/blood/loop_scans.blood",
+      "native/blood/grill_scans.blood",
+      "native/blood/prompt_diff.blood",
+      "native/blood/setup_hooks.blood",
+      "native/blood/intelligence.blood"
+    ],
+    "fixed": [
+      "self"
+    ],
+    "missed": [],
+    "passed": 1250,
+    "policy": "parity",
+    "predicted": [
+      "self"
+    ],
+    "proposal_sha256": "6e445c3c1d063c8487042fce8079ccd76f0db5d141b331419c8abb3113cba982",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1250,
+    "what": "Index and measure Blood declarations and recognize Blood source and tests in repository tools"
+  },
+  "name": "The newly ported runtime cannot measure or index its own source language accurately",
+  "opened_round": 1,
+  "problem_id": "P-eec1b6f5",
+  "proposal_id": "r1-s1-6e445c3c1d",
+  "schema_version": 1
+}

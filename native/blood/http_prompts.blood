@@ -1,0 +1,110 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct PromptEntry {
+    path: str, sha256: str, size_bytes: u64, preview: str, updated_at: str,
+}
+
+@derive(std.Json)
+priv struct PromptSnapshot { path: str = "", note: str = "" }
+
+priv fn prompt_folder(repo: str, rel: str) -> Vec<str> needs { std.sys.Fs } {
+    let path = std.sys.Fs.resolve(native_join(repo,rel)) ?? { return [] }
+    if !(inside(path,repo) ?? false) { return [] }
+    let dirs: Vec<str> = []
+    for entry in std.sys.Fs.list(path) ?? [] {
+        dirs.push("$rel/${entry.name}")
+    }
+    dirs
+}
+
+priv fn prompt_files(repo: str) -> Vec<str> needs { std.sys.Fs } {
+    let paths: Vec<str> = ["AGENTS.md","CLAUDE.md","instructions.md"]
+    for plugin in prompt_folder(repo,"plugins") {
+        for skill in prompt_folder(repo,"$plugin/skills") { paths.push("$skill/SKILL.md") }
+    }
+    for dir in prompt_folder(repo,"integrations") { paths.push("$dir/instructions.md") }
+    for dir in prompt_folder(repo,".agents/skills") { paths.push("$dir/SKILL.md") }
+    paths
+}
+
+priv fn prompt_read(repo: str, path: str) -> (PromptEntry,str) needs { std.sys.Fs } fails { DbError } {
+    if repo.is_empty() { fail DbError { message:"no workspace root configured" } }
+    if path.starts_with("/") || path.starts_with("\\") || path.contains(":") {
+        fail DbError { message:"relative path required" }
+    }
+    let full = std.sys.Fs.resolve(native_join(repo,path)) ?? { fail DbError { message:"prompt file not found" } }
+    if !(inside(full,repo) ?? false) { fail DbError { message:"path escapes workspace root via symlink" } }
+    let info = std.sys.Fs.stat(full) ?? { fail DbError { message:"prompt file not found" } }
+    if info.kind != .File { fail DbError { message:"prompt file not found" } }
+    let fd = std.sys.Fs.open(full,.Read) ?? { fail DbError { message:"prompt file not found" } }
+    defer { std.sys.Fs.close(fd) ?? () }
+    let opened = std.sys.Fs.stat_fd(fd) ?? { fail DbError { message:"prompt file not found" } }
+    if opened.kind != .File || opened.inode != info.inode || opened.inode_hi != info.inode_hi || opened.dev != info.dev || !(inside(full,repo) ?? false) {
+        fail DbError { message:"file changed while opening" }
+    }
+    let data = std.bytes.Bytes.new()
+    loop {
+        if opened.len > 1048576 || data.len() > 1048576 { fail DbError { message:"prompt file exceeds 1 MiB snapshot limit" } }
+        let n = std.sys.Fs.read_some_max(fd,mut data,1048577-data.len()) ?? { fail DbError { message:"cannot read file" } }
+        if n == 0 { break }
+    }
+    let hash = std.enc.hex_32(std.crypto.sha256(data.view_of()))
+    let text = std.text.from_utf8_lossy(data.view_of())
+    let preview = if text.len() > 400 {
+        let cut: u64 = 400
+        while cut > 0 && text.byte(cut) >= 128 && text.byte(cut) < 192 { cut -= 1 }
+        "${text[0..cut]}\n..."
+    } else { text.clone() }
+    let updated = std.time.format_rfc3339(std.time.Timestamp { ns: opened.modified.ns/1000000000*1000000000 })
+    (PromptEntry { path:path.clone(),sha256:hash[0..16].clone(),size_bytes:data.len(),preview,updated_at:updated },text)
+}
+
+priv fn prompt_allowed(path: str) -> bool {
+    let parts = std.text.ascii_lower_str(path.replace("\\","/")).split("/")
+    let name = parts[parts.len()-1]
+    for ext in [".md",".txt",".xml",".yml",".yaml",".json"] {
+        if name.len() > ext.len() && name.ends_with(ext) { return true }
+    }
+    false
+}
+
+priv fn http_prompts(server: StudioMcp, req: HttpRequest) -> HttpResponse needs { Sqlite, std.Unsafe, std.sys.Clock, std.sys.Fs } fails { DbError } {
+    let repo = http_thread_repo(server.cfg,req.query.get("repo") ?? "") catch {
+        DbError { message } => { return http_error(403,message) }
+    }
+    if req.method != "POST" {
+        let entries: Vec<PromptEntry> = []
+        if !repo.is_empty() {
+            for rel in prompt_files(repo) {
+                let (entry,_) = prompt_read(repo,rel) ?? { continue }
+                entries.push(entry)
+            }
+        }
+        return http_json(200,"{\"repo\":${std.json.encode(repo)},\"prompts\":${std.json.encode(entries)}}")
+    }
+    if req.body.len() > 2097152 { return http_error(400,"length limit exceeded") }
+    let snap = std.json.decode<PromptSnapshot>(req.body) ?? PromptSnapshot {}
+    if snap.path.is_empty() { return http_error(400,"path required") }
+    if !prompt_allowed(snap.path) { return http_error(403,"only prompt/instruction files (.md/.txt/.xml/.yml/.yaml/.json) may be snapshotted") }
+    let (entry,content) = prompt_read(repo,snap.path) catch {
+        DbError { message } => {
+            let code: u16 = if message.contains("snapshot limit") { 413 } else if message == "prompt file not found" { 404 } else { 403 }
+            return http_error(code,message)
+        }
+    }
+    let key = "${snap.path}@${entry.sha256}"
+    let fields = "\"path\":${std.json.encode(snap.path)},\"sha256\":\"${entry.sha256}\""
+    let value = "{$fields,\"note\":${std.json.encode(snap.note)},\"content\":${std.json.encode(content)},\"created_at\":\"${trace_iso(std.sys.Clock.wall())}\"}"
+    let item = "{\"namespace\":[\"prompt_snapshots\"],\"key\":${std.json.encode(key)},\"value\":$value}"
+    let stored = http_store_item(server.db,HttpRequest { method:"PUT",body:item })?
+    if stored.status != 200 { return stored }
+    http_json(200,"{\"ok\":true,$fields}")
+}
+
+test "Studio prompt snapshot extensions are restricted to text files" {
+    assert prompt_allowed("plugin/SKILL.MD")
+    assert prompt_allowed("test.yaml")
+    assert !prompt_allowed("instructions.md.exe")
+    assert !prompt_allowed(".json")
+}

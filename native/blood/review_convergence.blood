@@ -1,0 +1,105 @@
+namespace dmb
+
+priv fn rv_blockers(previous:std.json.Value,binding:std.json.Value,findings:Vec<std.json.Value>,resolutions:Vec<std.json.Value>) -> Vec<std.json.Value> fails { UsageError } {
+    let open = rv_optional(previous,"open_blockers")?
+    for finding in findings {
+        if ci_in(["P0","P1"],board_display(finding,"severity")) { open.push(finding.clone()) }
+    }
+    let keys:Vec<str> = []
+    let blockers = Map.new<str,std.json.Value>()
+    for item in open {
+        if !(item is .Object { .. }) { fail UsageError { message:"invalid open blocker" } }
+        let id = review_score_digest(item)
+        if !blockers.contains(id) { keys.push(id.clone()) }
+        blockers.insert(id.clone(),item.clone())
+    }
+    for receipt in resolutions {
+        let base = receipt.get("base") ?? .Null
+        let head = receipt.get("head") ?? .Null
+        if rv_verified_status(receipt)? != "fixed" || base.encode() != ((previous.get("binding") ?? .Null).get("head") ?? .Null).encode()
+            || head.encode() != (binding.get("head") ?? .Null).encode() || !rv_hex_id(base,[40,64]) || !rv_hex_id(head,[40,64]) {
+            fail UsageError { message:"resolution must prove a fixed blocker between the previous and current heads" }
+        }
+        if blockers.remove(board_display(receipt,"finding_sha256")) is .None {
+            fail UsageError { message:"resolution refers to an unknown blocker" }
+        }
+    }
+    let result:Vec<std.json.Value> = []
+    for id in keys { if (try blockers.get(id)) is .Ok(item) { result.push(item) } }
+    result
+}
+
+priv fn rv_round(input:std.json.Value,key:str,fallback:u64,message:str) -> u64 fails { UsageError } {
+    let value = input.get(key) ?? { return fallback }
+    if !eval_integer(value) { fail UsageError { message:message.clone() } }
+    value.as_u64() ?? { fail UsageError { message:message.clone() } }
+}
+
+priv fn rv_convergence(packet:std.json.Value) -> std.json.Value fails { UsageError } {
+    let previous = packet.get("previous") ?? .Null
+    let binding = packet.get("binding") ?? .Null
+    let findings = rv_array(packet.get("findings") ?? .Null,"findings")?
+    let invalid = "invalid convergence inputs"
+    if !(previous is .Object { .. }) || !(binding is .Object { .. }) { fail UsageError { message:invalid } }
+    for item in findings { if !(item is .Object { .. }) { fail UsageError { message:invalid } } }
+    let max_error = "max_rounds must be a positive integer"
+    let limit = rv_round(packet,"max_rounds",3,max_error)?
+    if limit == 0 { fail UsageError { message:max_error } }
+    let count = rv_round(previous,"round",0,"invalid previous review round")?
+    if count == std.u64.MAX { fail UsageError { message:"invalid previous review round" } }
+    let round = count+1
+    let scope = Set.new<str>()
+    for value in rv_array(packet.get("scope") ?? .Null,"scope")? {
+        scope.insert(rv_portable(rv_text(value,"scope path")?)?)
+    }
+    let creep:Vec<str> = []
+    for value in rv_optional(binding,"changed_paths")? {
+        let path = rv_portable(rv_text(value,"changed path")?)?
+        if !scope.contains(path) { scope.insert(path.clone()); creep.push(path.clone()) }
+    }
+    creep.sort()
+    let blockers = rv_blockers(previous,binding,findings,rv_array(packet.get("resolutions") ?? .Null,"resolutions")?)?
+    let review = rv_incremental_review(previous.get("binding") ?? cockpit_object([]),binding,[])?
+    let converged = creep.is_empty() && blockers.is_empty() && findings.is_empty() && board_display(review,"mode") == "reuse"
+    let status = if !creep.is_empty() { "scope_creep" } else if converged { "converged" }
+        else if round > limit { "exhausted" } else { "continue" }
+    cockpit_object([("schema",cockpit_num(1)),("binding",binding),("round",cockpit_num(round)),("status",cockpit_str(status)),
+        ("converged",.Bool { value:converged }),("open_blockers",tour_rows(blockers)),("scope_creep",model_list(creep)),("review",review)])
+}
+
+priv fn rv_rereview(root:str,args:Vec<str>) -> std.json.Value needs { std.sys.Fs,std.sys.Stdio } fails { UsageError } {
+    if args.len() == 1 && args[0] == "--stdin" { return rv_convergence(rv_parse_incremental(rv_stdin()?)?)? }
+    let flags = Map.new<str,str>()
+    let scope:Vec<str> = []
+    let receipts:Vec<str> = []
+    for i in 0..(args.len()/2) {
+        let flag = args[i*2]
+        let value = args[i*2+1]
+        if flag == "--scope" { scope.push(value.clone()) }
+        else if flag == "--resolution" { receipts.push(value.clone()) }
+        else if ci_in(["--previous","--binding","--findings","--max-rounds","--out"],flag) {
+            if flags.contains(flag) { fail UsageError { message:"repeated argument: $flag" } }
+            flags.insert(flag.clone(),value.clone())
+        } else { fail UsageError { message:"unexpected argument: $flag" } }
+    }
+    if args.len()%2 != 0 || scope.is_empty() { fail UsageError { message:"expected option-value pairs and at least one --scope PATH" } }
+    let limit = std.num.parse_u64(flags.get("--max-rounds") ?? "3") ?? { fail UsageError { message:"max_rounds must be a positive integer" } }
+    let resolutions:Vec<std.json.Value> = []
+    for path in receipts { resolutions.push(rv_parse_incremental(wf_read(native_join(root,path))?)?) }
+    let packet = cockpit_object([("scope",model_list(scope)),("resolutions",tour_rows(resolutions)),("max_rounds",cockpit_num(limit))])
+    for key in ["previous","binding","findings"] {
+        let path = flags.get("--$key") ?? { fail UsageError { message:"--$key FILE is required" } }
+        packet = tour_put(packet,key,rv_parse_incremental(wf_read(native_join(root,path))?)?)
+    }
+    let result = rv_convergence(packet)?
+    if (try flags.get("--out")) is .Ok(path) { rv_evidence(root,path,result)? }
+    result
+}
+
+test "repeat review retains unresolved blockers in first-seen order" {
+    let previous = std.json.Value.parse(r#"{"open_blockers":[{"severity":"P1","file":"one"}]}"#)?
+    let findings = std.json.Value.parse(r#"[{"file":"one","severity":"P1"},{"severity":"P2"},{"severity":"P0","file":"two"}]"#)?
+    let pending = rv_blockers(previous,.Null,rv_array(findings,"findings")?,[])?
+    assert pending.len() == 2 && board_display(pending[0],"file") == "one" && board_display(pending[1],"file") == "two"
+    assert (try rv_round(std.json.Value.parse(r#"{"round":1.5}"#)?,"round",0,"bad")) is .Err(_)
+}

@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Missing dashboard read endpoints in Blood",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_dashboard.blood",
+      "native/blood/http_repo.blood",
+      "native/blood/http_routes.blood"
+    ],
+    "fixed": [
+      "dashboard-read"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "dashboard-read"
+    ],
+    "proposal_sha256": "45d8e235b3bef83402478fd6542ab328ace5af74d7a600a9ee1005cdd53611d7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Expose Studio read APIs for gate verdicts quotas experiments memory rules and simulation"
+  },
+  "name": "Missing dashboard read endpoints in Blood",
+  "opened_round": 1,
+  "problem_id": "P-7a52b9d9",
+  "proposal_id": "r1-s1-45d8e235b3",
+  "schema_version": 1
+}

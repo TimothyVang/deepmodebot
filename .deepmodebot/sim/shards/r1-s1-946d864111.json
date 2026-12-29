@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Windows SQLite returned no result for localtime date conversion",
+    "domain": "blood",
+    "files": [
+      "native/blood/workflow_cli.blood",
+      "native/blood/workflow_drift_refresh.blood",
+      "native/blood/workflow_drift.blood",
+      "native/blood/control_run.blood",
+      "native/blood/impact_cli.blood",
+      "native/blood/main.blood",
+      "native/blood/dispatch.blood"
+    ],
+    "fixed": [
+      "hostday"
+    ],
+    "missed": [],
+    "passed": 1313,
+    "policy": "runtime",
+    "predicted": [
+      "hostday"
+    ],
+    "proposal_sha256": "946d86411147063cf0a6b0222079265c72d0c3ffde83b9f697d0f5ddc3406dae",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1313,
+    "what": "Use thread safe host calendar routines to derive the local date for the workflow inventory"
+  },
+  "name": "Windows SQLite returned no result for localtime date conversion",
+  "opened_round": 1,
+  "problem_id": "P-c0d77496",
+  "proposal_id": "r1-s1-946d864111",
+  "schema_version": 1
+}

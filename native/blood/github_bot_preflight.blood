@@ -1,0 +1,184 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct GhbRole { agent: str, model: Option<str> = .None }
+
+@derive(std.Json)
+priv struct GhbReviewerConfig {
+    author: GhbRole, reviewer: GhbRole, verifiers: Vec<GhbRole>,
+    autonomousMerge: bool, maxRounds: u64, interval: u64, mention: str,
+    parallelRepos: u64, autoUpdate: bool, updateMinutes: u64, localCopyPaths: Vec<str>,
+}
+
+priv fn ghb_role_model(role: GhbRole) -> str fails {UsageError} {
+    if role.agent != "omp" {
+        fail UsageError {message:"sealed reviewer supports only omp; configured agent cannot enforce the OAuth/no-tools policy"}
+    }
+    let model = role.model ?? ""
+    if model.is_empty() { fail UsageError {message:"every reviewer and verifier requires an explicit PROVIDER/MODEL"} }
+    model.clone()
+}
+
+priv fn ghb_preflight_reviewers(path: str) -> std.json.Value
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Env,std.sys.Process,Sqlite,std.Unsafe} fails {UsageError} {
+    let text = std.sys.Fs.read_text(path) ?? { fail UsageError {message:"cannot read bot.json; configure reviewer roles first"} }
+    let config = std.json.decode<GhbReviewerConfig>(text) ?? { fail UsageError {message:"bot.json has invalid configuration"} }
+    let reviewers = Map.new<str,std.json.Value>()
+    let roles: Vec<GhbRole> = [config.reviewer.clone()]
+    for verifier in config.verifiers { roles.push(verifier.clone()) }
+    for role in roles {
+        let model = ghb_role_model(role)?
+        if !reviewers.contains(model) { reviewers.insert(model.clone(),ghb_preflight_model(model)?) }
+    }
+    cockpit_object([("ok",.Bool {value:true}),("dispatch",.Bool {value:false}),("reviewers",rules_obj(reviewers))])
+}
+
+priv fn ghb_check_model(model: str) fails {UsageError} {
+    let slash = model.find("/") ?? { fail UsageError {message:"--model must be PROVIDER/MODEL"} }
+    let invalid = for ch in model.chars() {
+        if std.text.is_whitespace(ch) || ch < 32 || (ch >= 127 && ch <= 159) { break true }
+    } else { false }
+    if invalid || slash == 0 || slash+1 == model.len() {
+        fail UsageError {message:"--model must be a non-empty exact PROVIDER/MODEL identity"}
+    }
+}
+
+priv fn ghb_catalog_contains(text: str,model: str) -> bool {
+    let slash = model.find("/") ?? { return false }
+    for line in text.lines() {
+        let fields = std.text.split_whitespace(line)
+        if fields.is_empty() { continue }
+        if fields[0] == model || (fields.len() > 1 && fields[0] == model[0..slash] && fields[1] == model[slash+1..]) { return true }
+    }
+    false
+}
+
+priv fn ghb_check_help(help: str) fails {UsageError} {
+    let fields = std.text.split_whitespace(help.replace(","," ").replace("="," ").replace("["," ").replace("]"," "))
+    let required = RV_SEALED.clone()
+    for flag in ["--no-session","--no-title","--mode","--model","--config","--system-prompt","--max-cost","--list-models"] {
+        required.push(flag.clone())
+    }
+    for flag in required {
+        if !fields.contains(flag) { fail UsageError {message:"reviewer runtime lacks required capability $flag; upgrade omp"} }
+    }
+}
+
+priv fn ghb_review_workspace(cwd: str) -> str needs {std.sys.Fs,std.sys.Clock} fails {UsageError} {
+    let problem = UsageError {message:"cannot create private review workspace; check directory permissions"}
+    let parent = workflow_inside(cwd,".scratch/tmp") ?? {fail problem}
+    std.sys.Fs.make_dir_all(parent) ?? {fail problem}
+    let stamp = std.sys.Clock.now()
+    for n in 0..128 {
+        let folder = native_join(parent,"review-${std.os.current_pid()}-${stamp+n}")
+        std.sys.Fs.create_dir_mode(folder,448) catch {
+            std.sys.IoError {kind:.Exists,..} => {continue}
+            _ => {fail problem}
+        }
+        return folder
+    }
+    fail problem
+}
+
+priv struct GhbPrepared {
+    executable: str,
+    digest: str,
+    workspace: str,
+    env: Map<str,str>,
+    credentials: Vec<str>,
+    receipt: std.json.Value = .Null,
+}
+
+priv fn ghb_bounded(runtime: GhbPrepared,args: Vec<str>,timeout: u64) -> str
+    needs {std.sys.Process,std.sys.Clock} fails {UsageError} {
+    let cmd = std.sys.command(runtime.executable)
+    cmd.args = args.clone()
+    cmd.cwd = runtime.workspace.clone()
+    let entries: Vec<str> = []
+    for key in runtime.env.keys() { entries.push("$key=${runtime.env.get(key) ?? ""}") }
+    cmd.env = .Some(entries)
+    let options = std.sys.SpawnOptions {stdin:.Null,stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true}
+    let child = std.sys.spawn_io(cmd,options) ?? {
+        fail UsageError {message:"cannot launch reviewer executable; check executable permissions and runtime installation"}
+    }
+    let bytes = bounded_stdout(mut child,RV_STREAM_LIMIT,std.sys.Clock.now()+timeout*1000000000,"omp") catch {
+        UsageError {message} => {
+            std.sys.IoChild.abort(move child)
+            if message.contains("deadline") || message.contains("limit") {
+                fail UsageError {message:"reviewer timed out or exceeded 8 MiB output limit; process tree terminated"}
+            }
+            fail UsageError {message:"cannot observe reviewer process"}
+        }
+    }
+    let status = std.sys.IoChild.close_exit(move child) ?? {fail UsageError {message:"cannot observe reviewer process"}}
+    let code = match status { .Code {code} => code.to_i32(), _ => -1 }
+    if code != 0 { fail UsageError {message:"reviewer command failed (exit $code); inspect local runtime/auth configuration"} }
+    bytes.to_str() ?? { fail UsageError {message:"reviewer output is not UTF-8"} }
+}
+
+priv fn ghb_prepare_reviewer(model: str,dir: str,executable: str,expected: Option<str>) -> GhbPrepared
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Env,std.sys.Process,Sqlite,std.Unsafe} fails {UsageError} {
+    ghb_check_model(model)?
+    let cwd = real_path(".") ?? {fail UsageError {message:"cannot resolve working directory"}}
+    let credentials = pr_verify_oauth_store(dir,model,[cwd.clone()])?
+    let unavailable = UsageError {message:"reviewer executable unavailable; pass --executable ABSOLUTE_PATH"}
+    let path = if std.path.OsPath.from_str(executable).is_absolute() { executable.clone() }
+        else { doctor_tool(executable) ?? {fail unavailable} }
+    let exe = strip_win_namespace(std.sys.Fs.resolve(path) ?? {fail unavailable})
+    let lower = std.text.ascii_lower_str(exe)
+    if std.os.target() == .Windows && (lower.ends_with(".cmd") || lower.ends_with(".bat")) {
+        fail UsageError {message:"batch wrappers cannot establish exact executable identity; select the native omp executable"}
+    }
+    let digest = wf_file_hash(exe) ?? {fail UsageError {message:"cannot hash reviewer executable"}}
+    if expected is .Some(hash) {
+        if hash != digest {fail UsageError {message:"reviewer executable SHA-256 does not match --expected-sha256"}}
+    }
+    let workspace = ghb_review_workspace(cwd)?
+    errdefer { f2p_cleanup(workspace) }
+    let policy = native_join(workspace,"no-discovery.yml")
+    workflow_write_new(policy,rv_overlay()) ?? {fail UsageError {message:"cannot write reviewer policy"}}
+    let env = pr_scrubbed_env(false)
+    let home = std.sys.Fs.resolve(dir) ?? {fail UsageError {message:"cannot resolve agent directory"}}
+    env.insert("OMP_AGENT_DIR",home)
+    for key in ["TMP","TEMP","TMPDIR"] {env.insert(key.clone(),workspace.clone())}
+    let runtime = GhbPrepared {executable:exe.clone(),digest:digest.clone(),workspace:workspace.clone(),env,credentials}
+    ghb_check_help(ghb_bounded(runtime,["--help"],10)?)?
+    let args: Vec<str> = ["--list-models","--config",policy]
+    for flag in RV_SEALED { args.push(flag.clone()) }
+    let catalog = ghb_bounded(runtime,args,10)?
+    let current = wf_file_hash(exe) ?? {fail UsageError {message:"cannot recheck reviewer executable"}}
+    if current != digest { fail UsageError {message:"reviewer executable changed during preflight"} }
+    if !ghb_catalog_contains(catalog,model) {fail UsageError {message:"configured model is unavailable in the sealed runtime catalog"}}
+    // Match the native canonical path in the signed-off preflight receipt.
+    let identity = exe.clone()
+    if std.os.target() == .Windows {
+        identity = if exe.starts_with("\\\\") { "\\\\?\\UNC\\${exe[2..exe.len()]}" } else { "\\\\?\\$exe" }
+    }
+    runtime.receipt = cockpit_object([("ok",.Bool {value:true}),("dispatch",.Bool {value:false}),("model",cockpit_str(model)),
+        ("executable",cockpit_str(identity)),("sha256",cockpit_str(digest)),("auth",cockpit_str("oauth-only")),
+        ("permissions",cockpit_str("no-tools")),("runtime",cockpit_str("capabilities-and-model-verified"))])
+    runtime
+}
+
+priv fn ghb_preflight_model(model: str) -> std.json.Value
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Env,std.sys.Process,Sqlite,std.Unsafe} fails {UsageError} {
+    let runtime = ghb_prepare_reviewer(model,rv_agent_dir()?,"omp",.None)?
+    defer { f2p_cleanup(runtime.workspace) }
+    runtime.receipt.clone()
+}
+
+test "bot preflight requires explicit exact model identities and a sealed reviewer" {
+    let role = GhbRole {agent:"omp"}
+    assert (try ghb_role_model(role)) is .Err(_)
+    role.model = .Some("example/model")
+    ghb_check_model(ghb_role_model(role)?)?
+    role.agent = "other"
+    assert (try ghb_role_model(role)) is .Err(_)
+    for invalid in ["foo","/foo","foo/","foo/bar baz"] { assert (try ghb_check_model(invalid)) is .Err(_) }
+    assert ghb_catalog_contains("example model description","example/model")
+    assert ghb_catalog_contains("example/model  123","example/model")
+    assert !ghb_catalog_contains("example/model-2","example/model")
+    let flags = "${std.text.join(RV_SEALED,",")} [--no-session] --no-title --mode --model=ID --config --system-prompt --max-cost --list-models"
+    ghb_check_help(flags)?
+    assert (try ghb_check_help(flags.replace("--no-tools","--no-tools-extra"))) is .Err(_)
+}

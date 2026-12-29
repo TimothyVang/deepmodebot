@@ -1,0 +1,133 @@
+namespace parity
+
+priv fn array_of(doc:std.json.Value) -> buf<std.json.Value> fails {Failure} {
+    let .List {items} = doc else { fail Failure {message:"expected array: ${doc.encode()}"} }
+    items.clone()
+}
+
+priv fn first_of(doc:std.json.Value,key:str) -> std.json.Value fails {Failure} {
+    let values = array_of(field(doc,key)?)?
+    require(values.len() > 0,"empty $key")?
+    values[0].clone()
+}
+
+priv fn digest_text(text:str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..64 {
+        let c = text.byte(i)
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn extended(args:Vec<str>,extra:Vec<str>) -> Vec<str> {
+    let full = args.clone()
+    for item in extra { full.push(item.clone()) }
+    full
+}
+
+// Use one board for both readers so paths, times and proof receipts are identical.
+priv struct SpecCase { pair:Pair, local:GitFixture }
+
+priv fn prepare_spec(c:SpecCase,action:str,extra:Vec<str>) needs {std.sys.Process} fails {Failure} {
+    let args:Vec<str> = ["spec",action.clone(),"--root",c.local.repo.clone(),"--slug","fixture-board"]
+    if action == "init" {
+        args = extended(args,["--session","board-session","--title","Verify local fixture","--size","S",
+            "--spec","S1|Read the tracked file|cmd:git grep -q fixture README.md"])
+    }
+    let _ = board_run(c.local,c.pair.reference,extended(args,extra))?
+}
+
+priv fn spec_text(c:SpecCase,args:Vec<str>,status:u8) -> str needs {std.sys.Process} fails {Failure} {
+    let expected = board_run(c.local,c.pair.reference,args,status)?
+    same("spec output",board_run(c.local,c.pair.candidate,args,status)?,expected)?
+    expected.out.clone()
+}
+
+priv fn spec_json(c:SpecCase,args:Vec<str>,status:u8) -> std.json.Value needs {std.sys.Process} fails {Failure} {
+    let argv = extended(args,["--json"])
+    let expected = board_run(c.local,c.pair.reference,argv,status)?
+    let actual = board_run(c.local,c.pair.candidate,argv,status)?
+    let doc = parse(expected.out)?
+    require(actual.err == expected.err && equivalent(parse(actual.out)?,doc),"spec mismatch: ${std.json.encode(argv)}")?
+    doc
+}
+
+priv fn spec_state(c:SpecCase,passed:bool,flags:Vec<str> = []) -> std.json.Value needs {std.sys.Process} fails {Failure} {
+    let status:u8 = if passed { 0 } else { 1 }
+    let report = spec_json(c,extended(["spec","status","--root",c.local.repo.clone()],flags),0)?
+    require(field(report,"passed")?.as_bool() == .Some(passed),"wrong pass state: ${report.encode()}")?
+    require(field(report,"slug")?.as_str() == .Some("fixture-board"),"wrong board slug")?
+    let tree = field(report,"current_tree_sha")?.as_str() ?? ""
+    require(digest_text(tree),"wrong tree digest")?
+    require(equivalent(spec_json(c,extended(["spec-rubric","verdict"],flags),status)?,report),"status/verdict mismatch")?
+    let md = spec_text(c,extended(["spec-rubric","status"],flags),0)?
+    require(md.starts_with("# Spec-to-100 Scoreboard: Verify local fixture"),"wrong scoreboard title")?
+    let verdict = field(report,"verdict")?.as_str() ?? ""
+    require(!verdict.is_empty() && md.contains(verdict) && md.contains(tree[0..12]),"missing verdict or tree")?
+    require(spec_text(c,extended(["spec","verdict","--root=."],flags),status)? == md,"different markdown verdict")?
+    report
+}
+
+priv fn pending_spec(c:SpecCase) needs {std.sys.Process} fails {Failure} {
+    for cmd in ["status","verdict"] {
+        let missing = spec_json(c,["spec",cmd.clone()],1)?
+        require(field(missing,"exists")?.as_bool() == .Some(false) && field(missing,"verdict")?.as_str() == .Some("NO_SPEC_BOARD"),"missing board")?
+        require(std.text.ascii_lower_str(spec_text(c,["spec-rubric",cmd.clone()],1)?).contains("no active"),"missing board message")?
+    }
+    prepare_spec(c,"init",["--spec","S2|Write the report|artifact:report.md"])?
+    let unknown:Vec<Vec<str>> = [["spec","status","--session","unknown"],["spec-rubric","verdict","--slug=unknown"]]
+    for args in unknown {
+        require(field(spec_json(c,args,1)?,"exists")?.as_bool() == .Some(false),"unexpected board")?
+    }
+    prepare_spec(c,"update",["--id","S1","--score","50","--gap","Needs proof | check","--next","Run verification"])?
+    prepare_spec(c,"note",["--kind","hypothesis","--id","S1","--text","Check the fixture first"])?
+    let pending = spec_state(c,false,["--session=board-session"])?
+    require(field(pending,"open_ids")? == parse("[\"S1\",\"S2\"]")?,"wrong open IDs")?
+    require(field(pending,"avg_score")?.as_f64() == .Some(25.0),"wrong average")?
+    require(array_of(field(pending,"notes")?)?.len() == 1,"missing note")?
+    prepare_spec(c,"pause",["--reason","Waiting for local review"])?
+    let paused = spec_state(c,false,["--slug","Fixture Board"])?
+    require(field(paused,"verdict")?.as_str() == .Some("SPEC_RUBRIC_PAUSED") && (field(paused,"paused_at")?.as_f64() ?? 0.0) > 0.0,"missing pause")?
+}
+
+priv fn receipt_spec(c:SpecCase) needs {std.sys.Process,std.sys.Fs,FixtureDb,std.Unsafe} fails {Failure,std.sys.IoError} {
+    let path = join(c.local.repo,"README.md")
+    let original = std.sys.Fs.read_text(path) ?? { fail Failure {message:"cannot read README"} }
+    prepare_spec(c,"init",["--subcheck","S1|tracked|File is tracked|cmd:git ls-files --error-unmatch README.md"])?
+    prepare_spec(c,"verify",["--id","S1"])?
+    let fresh = spec_state(c,true)?
+    count(fresh,"verified_fresh",1)?
+    require(field(fresh,"lock_ok")?.as_bool() == .Some(true),"unlocked fresh board")?
+    std.sys.write_text(path,"Edited fixture\n")?
+    let _ = git_output(c.local,["add","README.md"])?
+    let stale = spec_state(c,false)?
+    require(field(stale,"stale_ids")? == parse("[\"S1\"]")? && field(stale,"current_tree_sha")? != field(fresh,"current_tree_sha")?,"stale receipt ignored")?
+    count(first_of(stale,"specs")?,"effective_score",80)?
+    std.sys.write_text(path,original)?
+    let _ = git_output(c.local,["add","README.md"])?
+    require(equivalent(spec_state(c,true)?,fresh),"restored content changed freshness")?
+    seed(join(c.local.repo,".scratch/spec-rubric/fixture-board.db"),
+        "CREATE TEMP TABLE changed(n INTEGER CHECK(n=1)); UPDATE specs SET receipt_sha256='deadbeef' WHERE id='S1'; INSERT INTO changed VALUES(changes());")?
+    let bad = spec_state(c,false)?
+    require(field(bad,"tampered_ids")? == parse("[\"S1\"]")? && field(bad,"lock_ok")?.as_bool() == .Some(true),"modified receipt not identified")?
+    count(first_of(bad,"specs")?,"effective_score",0)?
+}
+
+priv fn spec_suite(pair:Pair,base:str) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    pending_spec(SpecCase {pair:pair.clone(),local:board_fixture(base,"pending")?})?
+    std.sys.Stdio.write_out("ok: missing, open and paused boards\n")?
+    receipt_spec(SpecCase {pair:pair.clone(),local:board_fixture(base,"receipts")?})?
+    std.sys.Stdio.write_out("ok: content freshness and modified receipts\n")?
+    let c = SpecCase {pair:pair.clone(),local:board_fixture(base,"blocked")?}
+    prepare_spec(c,"init",["--spec","S2|Read the supplied artifact|artifact:README.md"])?
+    prepare_spec(c,"verify",["--id","S2","--critic-verdict","approve","--critic-notes","The disposable repository README contains the local fixture text."])?
+    prepare_spec(c,"block",["--id","S1","--evidence","Fixture pending review","--unblock","Review fixture"])?
+    let blocked = spec_state(c,false)?
+    let ids = parse("[\"S1\"]")?
+    require(field(blocked,"blocked_ids")? == ids && field(blocked,"open_ids")? == ids,"missing blocker")?
+    count(blocked,"verified_fresh",1)?
+    let allowed = spec_state(c,true,["--allow-blocked"])?
+    require(field(allowed,"blocked_ids")? == ids && array_of(field(allowed,"open_ids")?)?.len() == 0,"allow-blocked mismatch")?
+    std.sys.Stdio.write_out("ok: documented blockers require explicit opt-in\n")?
+}

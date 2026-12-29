@@ -1,0 +1,112 @@
+namespace dmb
+
+priv fn browser_driver(root:str) -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    if std.sys.Env.var("DMB_PLAYWRIGHT_DRIVER") is .Some(dir) && !dir.is_empty() { return .Some(dir) }
+    let package = assets_root() ?? { return .None }
+    if ws_real(root) != ws_real(package) { return .None }
+    let dir = native_join(package,".scratch/playwright-driver")
+    if file_exists(native_join(dir,"package/cli.js")) { return .Some(dir) }
+    .None
+}
+
+priv fn browser_launch_options() -> std.json.Value needs { std.sys.Fs,std.sys.Env } {
+    let flags:Vec<std.json.Value> = []
+    for flag in ["--disable-background-networking","--disable-sync","--no-first-run","--disable-background-timer-throttling",
+        "--disable-renderer-backgrounding","--disable-backgrounding-occluded-windows"] { flags.push(cockpit_str(flag)) }
+    let result = cockpit_object([("args",tour_rows(flags)),("headless",.Bool { value:true })])
+    if std.os.target() == .Windows {
+        let chrome = native_join(std.sys.Env.var("PROGRAMFILES") ?? "C:/Program Files","Google/Chrome/Application/chrome.exe")
+        let edge = native_join(std.sys.Env.var("PROGRAMFILES(X86)") ?? "C:/Program Files (x86)","Microsoft/Edge/Application/msedge.exe")
+        for exe in [chrome,edge] {
+            if file_exists(exe) { return tour_put(result,"executablePath",cockpit_str(exe)) }
+        }
+    }
+    result
+}
+
+priv fn browser_open(mut pw:AppBrowser,html:str,builtin:bool) needs { std.sys.Clock,std.sys.Fs,std.sys.Env } fails { UsageError } {
+    let _ = browser_call(mut pw,"","initialize",cockpit_object([("sdkLanguage",cockpit_str("javascript"))]))?
+    let kind = pw.chromium.clone()
+    let launched = browser_call(mut pw,kind,"launch",browser_launch_options())?
+    let browser = browser_channel(launched,"browser")?
+    pw.browser = browser.clone()
+    let isolation = cockpit_object([("offline",.Bool { value:true }),("serviceWorkers",cockpit_str("block")),("acceptDownloads",cockpit_str("deny"))])
+    let context = browser_channel(browser_call(mut pw,browser,"newContext",isolation)?,"context")?
+    let all = cockpit_object([("patterns",tour_rows([cockpit_object([("glob",cockpit_str("**/*"))])]))])
+    let _ = browser_call(mut pw,context,"setNetworkInterceptionPatterns",all)?
+    let _ = browser_call(mut pw,context,"setWebSocketInterceptionPatterns",all)?
+    let _ = browser_call(mut pw,context,"newPage",cockpit_object([]))?
+    if pw.frame.is_empty() { fail UsageError { message:"missing disposable page" } }
+    let _ = browser_frame_call(mut pw,"setContent",cockpit_object([("html",cockpit_str(html))]))?
+    if builtin {
+        let probe = tour_put(browser_locator("body"),"name",cockpit_str("data-fuzz-target"))
+        let marker = browser_frame_call(mut pw,"getAttribute",probe)?
+        if marker.as_str() != .Some("disposable-v1") { fail UsageError { message:"browser target did not opt in" } }
+    }
+}
+
+priv fn browser_html(plan:std.json.Value) -> str needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    if (try plan.get("subject")) is .Ok(spec) {
+        let bytes = recover_bytes(board_display(spec,"entry"))?
+        if bytes.len() > 1048576 || std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != board_display(spec,"sha256") {
+            fail UsageError { message:"subject entry identity changed" }
+        }
+        return bytes.to_str() ?? { fail UsageError { message:"expected UTF-8 HTML" } }
+    }
+    package_asset("native/data/workflow.html") ?? { fail UsageError { message:"missing bundled application" } }
+}
+
+priv fn browser_session(dir:str,plan:std.json.Value,timeout:u64)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Clock } fails { UsageError } {
+    if !std.path.OsPath.from_str(dir).is_absolute() { fail UsageError { message:"expected an absolute Playwright driver path" } }
+    let exe = native_join(dir,if std.os.target() == .Windows { "node.exe" } else { "node" })
+    let cmd = std.sys.command(exe)
+    cmd.args = [native_join(dir,"package/cli.js"),"run-driver"]
+    let html = browser_html(plan)?
+    let opts = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Inherit,own_group:false,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,opts) ?? { fail UsageError { message:"cannot start Playwright driver" } }
+    let pw = AppBrowser { child,buffer:std.bytes.Bytes.new(),timeout:30000 }
+    let result = try {
+        browser_open(mut pw,html,!omp_keys(plan).contains("subject"))?
+        pw.timeout = timeout
+        browser_steps(mut pw,plan)?
+    }
+    let closed = false
+    if !pw.browser.is_empty() {
+        let browser = pw.browser.clone()
+        closed = (try browser_call(mut pw,browser,"close",cockpit_object([]))).is_ok()
+    }
+    let AppBrowser { child:driver,.. } = move pw
+    std.sys.IoChild.close_stdin(mut driver)
+    if (std.sys.IoChild.wait_within(mut driver,2000000000) ?? .None).is_none() {
+        std.sys.IoChild.abort(move driver)
+        closed = false
+    } else {
+        if (try std.sys.IoChild.close_exit(move driver)).is_err() { closed = false }
+    }
+    if result is .Err(err) { fail err }
+    if !closed { fail UsageError { message:"Playwright session did not close cleanly" } }
+}
+
+priv fn browser_worker(root:str,args:Vec<str>) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Clock,CiVolumes,std.Unsafe } fails { UsageError } {
+    if args.len() != 1 || args[0] != "--allow-disposable-targets" { fail UsageError { message:"missing disposable target consent" } }
+    schedule_contain(48,3072)?
+    let driver = browser_driver(root) ?? { fail UsageError { message:"missing Playwright driver" } }
+    let packet = control_packet()?
+    let plan = packet.get("plan") ?? .Null
+    app_validate(root,"browser",plan,false)?
+    let ms = impact_limit(packet,"action_ms",1)?
+    browser_session(driver,plan,ms)?
+}
+
+priv fn browser_execute(run:AppRun,folder:str) -> (AppExit,str) needs { std.sys.Env,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let exe = std.sys.Process.self_path() ?? { fail UsageError { message:"missing Blood executable" } }
+    let cmd = std.sys.command(exe)
+    cmd.cwd = folder.clone()
+    cmd.args = ["verify-control","impact-browser-worker","--root",run.root.clone(),"--allow-disposable-targets"]
+    cmd.env = .Some(app_environment(folder))
+    let packet = cockpit_object([("plan",run.plan.clone()),("action_ms",cockpit_num(run.action_ms))])
+    let out = std.bytes.Bytes.new()
+    let exit = app_process(cmd,packet.encode(),run.timeout,mut out)?
+    (exit,out.to_str() ?? "")
+}

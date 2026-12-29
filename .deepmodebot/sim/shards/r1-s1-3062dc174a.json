@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood evaluation commands cannot yet create and collect an experiment",
+    "domain": "cli",
+    "files": [
+      "native/blood/outcome_setup.blood",
+      "native/blood/outcome_freeze.blood",
+      "native/blood/outcome_collect.blood",
+      "native/blood/outcome_snapshot.blood",
+      "native/blood/outcome_runtime.blood"
+    ],
+    "fixed": [
+      "setup-collection"
+    ],
+    "missed": [],
+    "passed": 9,
+    "policy": "parity",
+    "predicted": [
+      "setup-collection"
+    ],
+    "proposal_sha256": "3062dc174a0c63801d7f86bbe5abd43f1c7919b24a1fceee6c547ef90303942d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 9,
+    "what": "Port isolated candidate setup, pinned snapshots, frozen evaluations and result collection to Blood"
+  },
+  "name": "Blood evaluation commands cannot yet create and collect an experiment",
+  "opened_round": 1,
+  "problem_id": "P-f0abd73a",
+  "proposal_id": "r1-s1-3062dc174a",
+  "schema_version": 1
+}

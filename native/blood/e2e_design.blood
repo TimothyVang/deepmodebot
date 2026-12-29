@@ -1,0 +1,381 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct DesignLink {
+    id: std.json.Value,
+    index: str,
+    screenshot: Option<str>,
+    snapshot: Option<str>,
+}
+
+priv struct DesignFrame { at: std.json.Value, path: str }
+
+priv struct DesignIndex {
+    manifest: std.json.Value,
+    digest: str,
+    steps: Vec<std.json.Value>,
+    links: Vec<DesignLink> = [],
+    video: Option<str> = .None,
+    frames: Vec<DesignFrame> = [],
+}
+
+@derive(std.Json)
+priv struct DesignReport {
+    schema_version: u64 = 1,
+    kind: str = "recorded-workflow-index",
+    source_bundle_sha256: str,
+    source_state: std.json.Value,
+    intent: std.json.Value,
+    penpot_import: str = "not-attempted",
+    steps: Vec<DesignLink>,
+    artifacts: Vec<std.json.Value>,
+    limitations: Vec<str> = [
+        "Diagram previews are abbreviated; index.html retains full text.",
+        "Diagram arrows show recorded order, not proven causality.",
+        "SVG links and Mermaid click links depend on the importing renderer.",
+        "No Penpot creation, import, round-trip, or visual acceptance is claimed.",
+    ],
+}
+
+priv fn design_text(value: std.json.Value) -> str {
+    let raw = value.as_str() ?? ordered_json(value)
+    let out = ""
+    for c in raw.chars() {
+        if c == 9 || c == 10 || c == 13 || (c >= 32 && c <= 0xd7ff) ||
+           (c >= 0xe000 && c <= 0xfffd) || c >= 0x10000 {
+            std.text.push_char(mut out,c)
+        } else { cq_utf16_escape(mut out,c) }
+    }
+    out
+}
+
+priv fn design_xml(text: str) -> str { xml_escape(text).replace("'","&#x27;") }
+
+priv fn design_field(value: std.json.Value, key: str) -> str {
+    design_xml(design_text(value.get(key) ?? .Null))
+}
+
+priv fn design_brief(value: std.json.Value, limit: u64) -> str {
+    let text = std.text.join(std.text.split_whitespace(design_text(value))," ")
+    let count: u64 = 0
+    for _ in text.chars() {
+        count += 1
+        if count > limit {
+            let n: u64 = if limit < 3 { 0 } else { limit-3 }
+            return "${first_chars(text,n)}..."
+        }
+    }
+    text
+}
+
+priv fn design_wrap(text: str, width: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let cur = ""
+    for word in std.text.split_whitespace(text) {
+        if !cur.is_empty() && cur.len()+1+word.len() > width {
+            lines.push(cur)
+            cur = ""
+        }
+        if !cur.is_empty() { cur.push(" ") }
+        cur.push(word)
+    }
+    if !cur.is_empty() { lines.push(cur) }
+    lines
+}
+
+priv fn design_mermaid_escape(value: std.json.Value) -> str {
+    let out = ""
+    for c in design_brief(value,170).chars() {
+        if c == 32 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+            std.text.push_char(mut out,c)
+        } else { out.push("#${c.to_u64()};") }
+    }
+    out
+}
+
+priv fn design_mermaid(index: DesignIndex) -> str {
+    let intent = design_mermaid_escape(index.manifest.get("intent") ?? .Null)
+    let lines: Vec<str> = [
+        "flowchart TD",
+        "  accTitle: Recorded workflow evidence index",
+        "  accDescr: Recording order, not a prospective design or proof of causality.",
+        "  intent[\"Intent: $intent\"]",
+    ]
+    for i in 0..index.steps.len() {
+        let n = i+1
+        let step = index.steps[i]
+        let action = design_brief(step.get("action") ?? .Null,60)
+        let label = "$n. ${board_display(step,"id")} | ${board_display(step,"status")} | Action: $action"
+        let escaped = design_mermaid_escape(cockpit_str(label))
+        let prev = if i == 0 { "intent" } else { "step$i" }
+        lines.push("  step$n[\"$escaped\"]")
+        lines.push("  $prev --> step$n")
+        lines.push("  click step$n \"index.html#step-$n\" \"Full recorded evidence\"")
+    }
+    lines.push("")
+    std.text.join(lines,"\n")
+}
+
+priv fn design_label(mut buf: str, x: u64, y: u64, val: str, size: u64, color: str = "#243247") {
+    buf.push("<text x=\"$x\" y=\"$y\" font-family=\"sans-serif\" font-size=\"$size\" fill=\"$color\">${design_xml(val)}</text>")
+}
+
+priv fn design_card(mut buf: str, step: std.json.Value, link: DesignLink, root: str, n: u64, y: u64) needs { std.sys.Fs } {
+    buf.push("<g id=\"step-$n\"><rect x=\"48\" y=\"$y\" width=\"984\" height=\"350\" rx=\"8\" fill=\"#ffffff\" stroke=\"#8290a3\" />")
+    let id = design_brief(step.get("id") ?? .Null,70)
+    design_label(mut buf,68,y+30,"$n. $id | ${board_display(step,"status")}",20)
+    let row = y+59
+    for (label,key) in [("Action","action"),("Expected","expected"),("Recorded observation","observations")] {
+        let preview = design_brief(step.get(key) ?? .Null,170)
+        for line in design_wrap("$label: $preview",48) {
+            design_label(mut buf,68,row,line,14)
+            row += 19
+        }
+        row += 6
+    }
+    let start = ordered_json(step.get("started_ms") ?? .Null)
+    let end = ordered_json(step.get("ended_ms") ?? .Null)
+    design_label(mut buf,68,y+312,"Recorded interval: $start to $end ms",14)
+    buf.push("<a href=\"index.html#step-$n\">")
+    design_label(mut buf,68,y+336,"Full observation and evidence",16,"#174ea6")
+    buf.push("</a>")
+    if link.screenshot is .Some(rel) {
+        if (try std.sys.Fs.read(native_join(root,rel))) is .Ok(bytes) {
+            let encoded = std.enc.base64_str(bytes.view_of(),.Standard)
+            design_label(mut buf,548,y+57,"Observed screenshot",14)
+            buf.push("<image x=\"548\" y=\"${y+68}\" width=\"464\" height=\"261\" preserveAspectRatio=\"xMidYMid meet\" href=\"data:image/png;base64,$encoded\" />")
+        }
+    } else {
+        design_label(mut buf,548,y+80,"Screenshot unavailable",16,"#8b241c")
+    }
+    buf.push("</g>")
+}
+
+priv fn design_svg(index: DesignIndex, root: str) -> str needs { std.sys.Fs } {
+    let intent = design_text(index.manifest.get("intent") ?? .Null)
+    let wrapped = design_wrap("Intent: $intent",95)
+    let top = 140+22*wrapped.len()
+    let height = top+380*index.steps.len()+60
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"$height\" viewBox=\"0 0 1080 $height\" role=\"img\">"
+    out.push("<title>Recorded workflow evidence index</title>")
+    out.push("<desc>Observed recorder results, not a prospective design or a Penpot-authored file. Cards contain abbreviated previews; index.html preserves full intent and observations.</desc>")
+    out.push("<rect width=\"1080\" height=\"$height\" fill=\"#f5f7fa\" />")
+    design_label(mut out,48,44,"Recorded workflow",28)
+    let status = board_display(index.manifest,"state")
+    design_label(mut out,48,72,"Recorder state: $status | Evidence index, not a design proposal",16)
+    design_label(mut out,48,99,"Bundle SHA-256: ${index.digest}",13)
+    for row in 0..wrapped.len() { design_label(mut out,48,130+row*22,wrapped[row],16) }
+    for i in 0..index.links.len() {
+        let y = top+i*380
+        design_card(mut out,index.steps[i],index.links[i],root,i+1,y)
+        if i+1 < index.links.len() {
+            out.push("<path d=\"M 540 ${y+350} v 24 m -5 -6 l 5 6 l 5 -6\" stroke=\"#53647c\" fill=\"none\" stroke-width=\"2\" />")
+        }
+    }
+    design_label(mut out,48,height-20,"Previews abbreviated. Arrows show recording order, not proven causality.",14)
+    out.push("</svg>\n")
+    out
+}
+
+priv fn design_html(index: DesignIndex) -> str {
+    let manifest = index.manifest
+    let parts: Vec<str> = [
+        r#"<!doctype html><html lang="en"><meta charset="utf-8">"#,
+        r#"<meta name="viewport" content="width=device-width,initial-scale=1">"#,
+        r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; base-uri 'none'">"#,
+        "<title>Recorded workflow evidence</title><style>",
+        "body{font:17px/1.5 system-ui,sans-serif;color:#243247;background:#f5f7fa;max-width:1080px;margin:auto;padding:24px}a{color:#174ea6}section{background:white;border:1px solid #8290a3;margin:24px 0;padding:24px}pre{white-space:pre-wrap;overflow-wrap:anywhere}img,video{max-width:100%;height:auto}a:focus-visible{outline:3px solid #174ea6}code{overflow-wrap:anywhere}",
+        "</style><main><h1>Recorded workflow evidence</h1>",
+        "<p>This is an index of recorder observations, not a prospective design, independent acceptance, or proof that Penpot imported anything.</p>",
+        "<p>Recorder state: <strong>${design_field(manifest,"state")}</strong></p>",
+        "<p>Source bundle SHA-256: <code>${index.digest}</code></p>",
+        "<h2>Original user intent</h2><pre>${design_field(manifest,"intent")}</pre>",
+        r#"<p><a href="workflow.svg">Editable SVG</a> | <a href="workflow.mmd">Mermaid source</a> | <a href="design.json">Export provenance and hashes</a></p>"#,
+        "<h2>Capture limitations</h2><pre>${design_field(manifest,"limitations")}</pre>",
+        "<h2>Frame sampling</h2><pre>${design_field(manifest,"sampling")}</pre>",
+    ]
+    if index.video is .Some(v) {
+        parts.push("<h2>Recorded video</h2><video controls preload=\"metadata\" src=\"$v\"></video><p><a href=\"$v\">Original video bytes</a></p>")
+    } else { parts.push("<p>Video unavailable in the source capture.</p>") }
+    for i in 0..index.links.len() {
+        let n = i+1
+        let step = index.steps[i]
+        parts.push("<section id=\"step-$n\"><h2>$n. ${design_field(step,"id")} (${design_field(step,"status")})</h2>")
+        for (label,key) in [("Operator action","action"),("Operator expectation","expected"),("Actual recorder observations","observations")] {
+            parts.push("<h3>$label</h3><pre>${design_field(step,key)}</pre>")
+        }
+        parts.push("<p>Recorded interval: ${design_field(step,"started_ms")} to ${design_field(step,"ended_ms")} ms.</p>")
+        if index.links[i].screenshot is .Some(path) {
+            parts.push("<a href=\"$path\"><img loading=\"lazy\" src=\"$path\" alt=\"Recorded screenshot for step $n\"></a>")
+        } else { parts.push("<p>Screenshot unavailable. This step has incomplete visual evidence.</p>") }
+        if index.links[i].snapshot is .Some(snap) {
+            parts.push("<p><a href=\"$snap\">Recorded textual snapshot</a></p>")
+        }
+        parts.push("</section>")
+    }
+    parts.push("<h2>Sampled video frames</h2><p>Samples are not continuous semantic video review.</p>")
+    for frame in index.frames {
+        let at = design_xml(design_text(frame.at))
+        let path = frame.path
+        parts.push("<figure><a href=\"$path\"><img loading=\"lazy\" src=\"$path\" alt=\"Video frame at $at ms\"></a><figcaption>$at ms</figcaption></figure>")
+    }
+    parts.push("</main></html>\n")
+    std.text.join(parts,"\n")
+}
+
+priv struct DesignCopies {
+    source: str,
+    target: str,
+    descriptors: Map<str,std.json.Value> = Map.new<str,std.json.Value>(),
+}
+
+priv fn design_copy(mut copies: DesignCopies, artifact: std.json.Value, kind: str) -> Option<str>
+    needs { std.sys.Fs } fails { DbError } {
+    if artifact == .Null { return .None }
+    let .Some(rel) = (artifact.get("path") ?? .Null).as_str() else { fail DbError { message:"invalid artifact" } }
+    let sha = board_display(artifact,"sha256")
+    if !e2e_hex64(sha) { fail DbError { message:"invalid artifact" } }
+    let ext = std.text.ascii_lower_str(std.path.extension(rel) ?? "")
+    if kind == "image" && !ci_in(["png","jpg","jpeg","webp"],ext) {
+        fail DbError { message:"design images must be inert raster artifacts" }
+    }
+    if kind == "video" && ext != "webm" && ext != "mp4" {
+        fail DbError { message:"design video must be webm or mp4" }
+    }
+    let suffix = if kind == "snapshot" { "txt" } else { ext }
+    let relative = "assets/${sha}.$suffix"
+    let original = e2e_path(copies.source,rel)?
+    if !(inside(original,copies.source) ?? false) { fail DbError { message:"source artifact escapes bundle" } }
+    if copies.descriptors.get_view(relative).is_none() {
+        let dest = native_join(copies.target,relative)
+        let _ = std.sys.Fs.copy_file(original,dest) catch {
+            std.sys.IoError { kind:reason,.. } => { fail DbError { message:gate_map_error(reason) } }
+        }
+        let descriptor = e2e_descriptor(copies.target,relative)?
+        if board_display(descriptor,"sha256") != sha {
+            fail DbError { message:"source artifact changed during export" }
+        }
+        copies.descriptors.insert(relative.clone(),descriptor)
+    }
+    .Some(relative)
+}
+
+priv fn design_write(root: str, name: str, text: str) needs { std.sys.Fs } fails { DbError } {
+    std.sys.write_text(native_join(root,name),text) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn design_export(source: str, target: str, manifest: std.json.Value, digest: str) -> std.json.Value
+    needs { std.sys.Fs } fails { DbError } {
+    std.sys.Fs.create_dir(native_join(target,"assets")) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+    let copies = DesignCopies { source:source.clone(),target:target.clone() }
+    let index = DesignIndex { manifest:manifest.clone(),digest:digest.clone(),steps:rules_rows(manifest,"steps") }
+    for i in 0..index.steps.len() {
+        let step = index.steps[i]
+        let sc = design_copy(mut copies,step.get("screenshot") ?? .Null,"image")?
+        let sn = design_copy(mut copies,step.get("snapshot") ?? .Null,"snapshot")?
+        index.links.push(DesignLink { id:step.get("id") ?? .Null,index:"index.html#step-${i+1}",screenshot:sc,snapshot:sn })
+    }
+    index.video = design_copy(mut copies,manifest.get("video") ?? .Null,"video")?
+    for frame in rules_rows(manifest,"frames") {
+        let fp = design_copy(mut copies,frame.get("image") ?? .Null,"image")?
+        index.frames.push(DesignFrame { at:frame.get("at_ms") ?? .Null,path:fp ?? "" })
+    }
+    design_write(target,"workflow.svg",design_svg(index,target))?
+    design_write(target,"workflow.mmd",design_mermaid(index))?
+    design_write(target,"index.html",design_html(index))?
+    let (_,after) = e2e_load(source,false)?
+    if after != digest { fail DbError { message:"source bundle changed during export" } }
+    let artifacts: Vec<std.json.Value> = []
+    let keys = copies.descriptors.keys()
+    keys.sort()
+    for key in keys { artifacts.push(copies.descriptors.get(key) ?? { continue }) }
+    for name in ["workflow.svg","workflow.mmd","index.html"] {
+        artifacts.push(e2e_descriptor(target,name)?)
+    }
+    let report = DesignReport { source_bundle_sha256:digest.clone(),source_state:manifest.get("state") ?? .Null,
+        intent:manifest.get("intent") ?? .Null,steps:index.links.clone(),artifacts }
+    let result = std.json.Value.parse(std.json.encode(report)) ?? { fail DbError { message:"cannot encode design report" } }
+    design_write(target,"design.json","${pretty_json(ordered_json(result))}\n")?
+    result
+}
+
+priv fn e2e_design(dir: str, output: str) -> std.json.Value needs { std.sys.Fs } fails { DbError } {
+    let source = board_real(dir)?
+    let target = board_real(output)?
+    if (inside(target,source) ?? true) || (inside(source,target) ?? true) {
+        fail DbError { message:"design output must be outside and disjoint from the source bundle" }
+    }
+    if std.sys.Fs.exists(target) ?? false { fail DbError { message:"design output must be a new directory" } }
+    let (manifest,digest) = e2e_load(source,false)?
+    std.sys.Fs.create_dir(target) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+    errdefer { if !cq_symlink(target) { std.sys.Fs.remove_tree(target) ?? () } }
+    design_export(source,target,manifest,digest)?
+}
+
+test "design text keeps Unicode, escapes controls, and restricts Mermaid syntax" {
+    assert design_text(cockpit_str("a\u{1}b\nc")) == "a\\u0001b\nc"
+    assert design_xml("&<>\"'") == "&amp;&lt;&gt;&quot;&#x27;"
+    assert design_brief(cockpit_str("  café  12345 "),7) == "café..."
+    assert design_wrap("a café z",6) == ["a","café","z"]
+    assert design_mermaid_escape(cockpit_str("x→y [z]")) == "x#8594;y #91;z#93;"
+}
+
+test "design asset copies verify hashes, coalesce identical artifacts and reject active image formats" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.make_dir_all("/out/assets")?
+        std.sys.write_text("/src/one.PNG","abc")?
+        std.sys.write_text("/src/other.png","abc")?
+        std.sys.write_text("/src/read.svg","text")?
+        let copies = DesignCopies { source:"/src",target:"/out" }
+        let first = design_copy(mut copies,e2e_descriptor("/src","one.PNG")?,"image")?
+        let next = design_copy(mut copies,e2e_descriptor("/src","other.png")?,"image")?
+        assert first == next && copies.descriptors.len() == 1
+        let vector = e2e_descriptor("/src","read.svg")?
+        assert (try design_copy(mut copies,vector,"image")) is .Err(_)
+        let snapshot = design_copy(mut copies,vector,"snapshot")?
+        assert (snapshot ?? "").ends_with(".txt")
+        let step = std.json.Value.parse(r#"{"id":"home","status":"failed","started_ms":1,"ended_ms":2}"#)?
+        let link = DesignLink { id:cockpit_str("home"),index:"index.html#step-1",screenshot:first,snapshot }
+        let index = DesignIndex { manifest:.Null,digest:"abc",steps:[step],links:[link] }
+        let svg = design_svg(index,"/out")
+        assert svg.contains("data:image/png;base64,YWJj") && svg.contains("Recorded interval: 1 to 2 ms")
+        std.sys.write_text("/src/read.svg","altered")?
+        let fresh = DesignCopies { source:"/src",target:"/out" }
+        assert (try design_copy(mut fresh,vector,"snapshot")) is .Err(_)
+    }
+}
+
+test "design export preserves failed capture evidence without overwriting a source or prior index" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/capture")?
+        let scenario = r#"{"schema_version":1,"intent":"Check <home>","allowed_origins":["https://example.org"],"steps":[{"id":"home","action":{"type":"open","url":"https://example.org/"},"expected":{"url":"https://example.org/"}}]}"#
+        std.sys.write_text("/capture/scenario.json",scenario)?
+        let art = e2e_descriptor("/capture","scenario.json")?
+        let raw = r#"{"schema_version":1,"scenario":DESCRIPTOR,"state":"failed","intent":"Check <home>","limitations":[],"capture_tool":{"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","browser_version":"Test"},"sampling":{"method":"uniform","coverage":"incomplete","interval_ms":1000,"duration_ms":0,"max_frames":60},"frames":[],"steps":[{"id":"home","status":"failed","started_ms":0,"ended_ms":14,"observations":{"reason":"<missing>"},"action":{"type":"open","url":"https://example.org/"},"expected":{"url":"https://example.org/"}}]}"#
+        let manifest = std.json.Value.parse(raw.replace("DESCRIPTOR",art.encode()))?
+        let digest = e2e_seal("/capture",manifest)?
+        assert (try e2e_design("/capture","/capture/nested")) is .Err(_)
+        let report = e2e_design("/capture","/output")?
+        assert board_display(report,"source_bundle_sha256") == digest
+        assert board_display(report,"source_state") == "failed"
+        assert rules_rows(report,"artifacts").len() == 3
+        assert rules_rows(report,"steps")[0].get("screenshot")? == .Null
+        let html = std.sys.Fs.read_text("/output/index.html")?
+        assert html.contains("Check &lt;home&gt;") && html.contains("&lt;missing&gt;")
+        assert html.contains("default-src 'none'") && html.contains("Video unavailable")
+        let mmd = std.sys.Fs.read_text("/output/workflow.mmd")?
+        assert mmd.contains("intent --> step1") && mmd.contains("Check #60;home#62;")
+        let svg = std.sys.Fs.read_text("/output/workflow.svg")?
+        assert svg.contains("Screenshot unavailable") && svg.contains("height=\"602\"")
+        assert std.sys.Fs.read_text("/output/design.json")? == "${pretty_json(ordered_json(report))}\n"
+        assert (try e2e_design("/capture","/output")) is .Err(_)
+        assert std.sys.Fs.read_text("/output/index.html")? == html
+    }
+}

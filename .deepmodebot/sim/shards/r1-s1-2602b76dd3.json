@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "HTTP threads can be created but have no synchronous execution endpoint.",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_routes.blood",
+      "native/blood/http_run.blood",
+      "native/blood/http.test.mjs"
+    ],
+    "fixed": [
+      "http-wait"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "parity",
+    "predicted": [
+      "http-wait"
+    ],
+    "proposal_sha256": "2602b76dd3d47992602eb0c0d71fbbcc778b0f7844f8dcc400aa3978f3431b49",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Reuse checked local harness runner for synchronous Studio HTTP thread runs and compare with Rust"
+  },
+  "name": "HTTP threads can be created but have no synchronous execution endpoint.",
+  "opened_round": 1,
+  "problem_id": "P-78284a2c",
+  "proposal_id": "r1-s1-2602b76dd3",
+  "schema_version": 1
+}

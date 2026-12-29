@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The source index fixture indexes live Blood parser source whose real declarations now include cq_blood_string_byte",
+    "domain": "blood",
+    "files": [
+      "native/blood/ws.test.mjs"
+    ],
+    "fixed": [
+      "index"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "runtime",
+    "predicted": [
+      "index"
+    ],
+    "proposal_sha256": "f6d798abf99ef98b5d9fdcddf3543ec31fec11c8d403e277173462db3c1c2e39",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Require all four function names and verify the new declaration line against the actual parser source"
+  },
+  "name": "The source index fixture indexes live Blood parser source whose real declarations now include cq_blood_string_byte",
+  "opened_round": 1,
+  "problem_id": "P-77875881",
+  "proposal_id": "r1-s1-f6d798abf9",
+  "schema_version": 1
+}

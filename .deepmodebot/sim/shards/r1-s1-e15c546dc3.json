@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Quality overview and file tables missing",
+    "domain": "cli",
+    "files": [
+      "native/blood/quality_format.blood"
+    ],
+    "fixed": [
+      "quality-format"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "quality-format"
+    ],
+    "proposal_sha256": "e15c546dc3140b346d9c4e6981867f0bb329d5a8ef3ab2484efd6266c5a56559",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Preserve quality scan rankings and metric output formatting"
+  },
+  "name": "Quality overview and file tables missing",
+  "opened_round": 1,
+  "problem_id": "P-2cbc5ed1",
+  "proposal_id": "r1-s1-e15c546dc3",
+  "schema_version": 1
+}

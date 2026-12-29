@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Deeply nested Blood UI and gap scanners trigger the project complexity gate",
+    "domain": "blood",
+    "files": [
+      "native/blood/ui_craft.blood",
+      "native/blood/ui_scan.blood",
+      "native/blood/gap_scan.blood"
+    ],
+    "fixed": [
+      "scanners"
+    ],
+    "missed": [],
+    "passed": 1312,
+    "policy": "runtime",
+    "predicted": [
+      "scanners"
+    ],
+    "proposal_sha256": "07fc8c3385b627e8832df32f653452212c73ed568dc1a333b80754afae10403a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1312,
+    "what": "Separate declaration parsing and rule families and isolate syntax state transitions in the CLI scanner while preserving diagnostic order"
+  },
+  "name": "Deeply nested Blood UI and gap scanners trigger the project complexity gate",
+  "opened_round": 1,
+  "problem_id": "P-71789a4b",
+  "proposal_id": "r1-s1-07fc8c3385",
+  "schema_version": 1
+}

@@ -1,0 +1,329 @@
+namespace dmb
+
+priv struct ProofFailArgs {
+    root: str,
+    slug: str,
+    script: Option<str> = .None,
+    clean: Option<str> = .None,
+    mutate: Option<str> = .None,
+    arg: Option<str> = .None,
+    covered: Vec<str> = [],
+    json: bool = false,
+}
+
+priv fn proof_fail_args(args: Vec<str>) -> ProofFailArgs fails { DbError } {
+    let flags: Vec<str> = ["--root","--slug","--script","--cmd","--mutate-cmd","--mutate-arg"]
+    let options = Map.new<str,str>()
+    let covered: Vec<str> = []
+    let json = false
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--json" { json = true; continue }
+        if flag == "--covered" {
+            while i < args.len() && !args[i].starts_with("--") {
+                covered.push(args[i].clone())
+                i += 1
+            }
+            continue
+        }
+        if !flags.contains(flag) { fail DbError { message:"able-to-fail: unknown arg ${std.json.encode(flag)}" } }
+        if i == args.len() { fail DbError { message:"missing value for $flag" } }
+        options.insert(flag.clone(),args[i].clone())
+        i += 1
+    }
+    if options.get_view("--root").is_none() || options.get_view("--slug").is_none() {
+        fail DbError { message:"able-to-fail requires --root and --slug" }
+    }
+    ProofFailArgs { root:options.get("--root") ?? "",slug:options.get("--slug") ?? "",script:try options.get("--script"),
+        clean:try options.get("--cmd"),mutate:try options.get("--mutate-cmd"),arg:try options.get("--mutate-arg"),covered,json }
+}
+
+priv fn proof_git_output(root: str, args: Vec<str>) -> (bool,str) needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["--no-optional-locks","-c","core.quotePath=false","-C",root.clone()]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let output = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => output
+        std.sys.IoError { .. } => { return (false,"") }
+    }
+    (output.status == (.Code { code:0 }),output.stdout)
+}
+
+priv fn proof_git_root(root: str) -> bool needs { std.sys.Process,std.sys.Fs } {
+    if std.sys.Fs.exists(native_join(root,".git")) ?? false { return true }
+    let (ok,dir) = proof_git_output(root,["rev-parse","--show-toplevel"])
+    ok && (norm_compare_key(dir.trim()) ?? dir.trim()) == (norm_compare_key(root) ?? root.clone())
+}
+
+priv fn proof_tree_files(root: str, git: bool) -> Vec<str> needs { std.sys.Fs,std.sys.Process } {
+    if !git {
+        let files = gate_walk_files(root,["py","ts","tsx","js","jsx","mjs","cjs","rs","go","java","cs","rb","php","c","cc",
+            "cpp","h","hpp","lua","luau","lean","v","thy","tla","smt2","tex","json","yaml","yml","toml","sql","ini","cfg","md"])
+        return files.slice(0,std.num.min<u64>(files.len(),200))
+    }
+    let files: Vec<str> = []
+    let (_,listing) = proof_git_output(root,["ls-files","--others","--exclude-standard"])
+    for line in listing.split("\n") {
+        let rel = line.trim().replace("\\","/")
+        if !rel.is_empty() && !rel.starts_with(".scratch/") && !rel.starts_with(".worktrees/") && !rel.starts_with("__pycache__/") {
+            files.push(rel)
+        }
+    }
+    files.sort()
+    files
+}
+
+priv fn proof_tree_digest(root: str) -> str needs { std.sys.Fs,std.sys.Process } {
+    let git = proof_git_root(root)
+    let frames = ""
+    if git {
+        let (_,head) = proof_git_output(root,["rev-parse","HEAD"])
+        frames.push("HEAD:${head.trim()}\n")
+        let (_,status) = proof_git_output(root,["status","--porcelain=v1","-uno"])
+        let lines: Vec<str> = []
+        for line in status.split("\n") {
+            let norm = line.replace("\r","").replace("\\","/")
+            if norm.is_empty() || norm.contains("/.scratch/") || norm.ends_with(" .scratch") || norm.contains(".worktrees/") { continue }
+            lines.push(norm)
+        }
+        lines.sort()
+        for line in lines { frames.push("$line\n") }
+        let (_,diff) = proof_git_output(root,["diff","--relative","HEAD"])
+        frames.push(diff)
+    }
+    let tag = if git { "U" } else { "NG" }
+    for rel in proof_tree_files(root,git) {
+        let path = native_join(root,rel)
+        let info = std.sys.Fs.lstat(path) ?? { continue }
+        if info.kind != .File { continue }
+        let data = std.sys.Fs.read(path) ?? { continue }
+        frames.push("$tag:$rel:${std.enc.hex_32(std.crypto.sha256(data.view_of()))}\n")
+    }
+    first_chars(std.enc.hex_32(std.crypto.sha256(frames)),24)
+}
+
+priv fn proof_sync_sha(root: str) -> str needs { std.sys.Fs,std.sys.Process } {
+    if proof_git_root(root) {
+        let (ok,head) = proof_git_output(root,["rev-parse","--short","HEAD"])
+        if ok && !head.trim().is_empty() { return head.trim().clone() }
+    }
+    proof_tree_digest(root)
+}
+
+priv fn proof_path_program(program: str) -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    let names: Vec<str> = if !(std.path.extension(program) ?? "").is_empty() { [""] } else { [".exe",".cmd",".bat",".com",""] }
+    let path = std.sys.Env.var("PATH") ?? ""
+    for dir in path.split(";") {
+        if dir.is_empty() { continue }
+        for ext in names {
+            let file = native_join(dir.replace("\"",""),"$program$ext")
+            if file_exists(file) { return .Some(file) }
+        }
+    }
+    .None
+}
+
+priv fn proof_sh() -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    if std.os.target() != .Windows { return .Some("sh") }
+    for exe in [r"C:\Program Files\Git\bin\bash.exe",r"C:\Program Files\Git\usr\bin\bash.exe",r"C:\Program Files (x86)\Git\bin\bash.exe"] {
+        if file_exists(exe) { return .Some(exe.clone()) }
+    }
+    let exe = proof_path_program("bash") ?? { return .None }
+    let norm = std.text.ascii_lower_str(exe)
+    if norm.contains("system32") || norm.contains("windowsapps") { return .None }
+    .Some(exe)
+}
+
+priv fn proof_command(root: str, argv: Vec<str>) -> std.sys.Command needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let exe = argv[0].clone()
+    let args = argv.slice(1,argv.len())
+    if std.os.target() == .Windows {
+        if !exe.contains("/") && !exe.contains("\\") { exe = proof_path_program(exe) ?? exe.clone() }
+        if !std.path.OsPath.from_str(exe).is_absolute() && file_exists(native_join(root,exe)) { exe = native_join(root,exe) }
+        let ext = std.text.ascii_lower_str(std.path.extension(exe) ?? "")
+        if ext == "cmd" || ext == "bat" {
+            return omp_command(exe,args) catch {
+                UsageError { message } => { fail DbError { message: if message.contains("omp") { "refusing .cmd/.bat execution with newline or NUL in argument" } else { message.clone() } } }
+            }
+        }
+    }
+    let cmd = std.sys.command(exe)
+    cmd.args = args
+    cmd
+}
+
+priv struct ProofRun { code: i32, text: str }
+
+priv fn proof_combined(out: str, err: str) -> str {
+    if err.is_empty() { return out.clone() }
+    if out.is_empty() { return err.clone() }
+    "${out.trim_end()}\n${err.trim_end()}"
+}
+
+priv fn proof_run(root: str, argv: Vec<str>) -> ProofRun needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    let cmd = proof_command(root,argv)?
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 120000000000
+    let output = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => output
+        std.sys.IoError { kind:.TimedOut, .. } => { return ProofRun { code:124,text:"" } }
+        std.sys.IoError { kind, .. } => { fail DbError { message:"failed to spawn ${argv[0]}: ${gate_map_error(kind)}" } }
+    }
+    let code = match output.status { .Code { code } => code.to_i32(), _ => 1 }
+    ProofRun { code,text:proof_combined(output.stdout,output.stderr) }
+}
+
+priv fn proof_try_cmd(root: str, command: str) -> ProofRun needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    if !command.contains("&&") && !command.contains("|") && !command.contains(";") {
+        if board_shlex(command) is .Some(argv) {
+            if !argv.is_empty() {
+                if (try proof_run(root,argv)) is .Ok(result) { return result }
+            }
+        }
+    }
+    if proof_sh() is .Some(shell) { return proof_run(root,[shell.clone(),"-c",command.clone()])? }
+    proof_run(root,["cmd","/C",command.clone()])?
+}
+
+priv fn proof_pair(root: str, opts: ProofFailArgs) -> (ProofRun,ProofRun) needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    if opts.script is .Some(script) {
+        let raw = if std.path.OsPath.from_str(script).is_absolute() { script.clone() } else { native_join(root,script) }
+        let path = proof_contained(raw,root)?
+        let argv: Vec<str> = []
+        if std.text.ascii_lower_str(std.path.extension(path) ?? "") == "sh" {
+            let shell = proof_sh() ?? { fail DbError { message:"no bash/sh executable found on Windows to run .sh script" } }
+            argv.push(shell)
+        }
+        argv.push(path)
+        let clean = proof_run(root,argv)?
+        argv.push("--mutate")
+        if opts.arg is .Some(arg) { argv.push(arg.clone()) }
+        return (clean,proof_run(root,argv)?)
+    }
+    if opts.clean is .Some(clean) {
+        if opts.mutate is .Some(mutate) { return (proof_try_cmd(root,clean)?,proof_try_cmd(root,mutate)?) }
+    }
+    fail DbError { message:"provide either --script <executable> or both --cmd and --mutate-cmd" }
+}
+
+@derive(std.Json)
+priv struct ProofReceipt {
+    able_to_fail_proven: bool,
+    clean_exit: i32,
+    clean_output_excerpt: str,
+    covered_files: Vec<str>,
+    errors: Vec<str>,
+    mutate_exit: i32,
+    mutate_output_excerpt: str,
+    slug: str,
+    sync_sha: str,
+    timestamp: str,
+}
+
+priv fn proof_usage_error(text: str) -> bool {
+    let pattern = compile_rule(r"(?i)\b(?:unrecognized arguments|expected one argument|invalid choice)\b")
+    if find_rule(pattern,text,0).is_some() { return true }
+    for line in text.split("\n") {
+        if std.text.ascii_lower_str(line).starts_with("usage:") { return true }
+    }
+    false
+}
+
+priv fn proof_receipt(opts: ProofFailArgs, clean: ProofRun, changed: ProofRun, sync_sha: str, timestamp: str) -> ProofReceipt {
+    let errors: Vec<str> = []
+    if clean.code != 0 { errors.push("clean verification command failed with exit ${clean.code}") }
+    if changed.code == 0 { errors.push("VACUOUS_CHECK: mutated command exited 0 (check is not proven able to fail)") }
+    if changed.code == 2 && proof_usage_error(changed.text) {
+        errors.push("CLI_USAGE_ERROR: mutated command exited 2 with an argument-parser usage error rather than a real invariant failure")
+    }
+    let covered = opts.covered.clone()
+    if covered.is_empty() {
+        if opts.script is .Some(script) { covered.push(script.clone()) }
+    }
+    ProofReceipt { able_to_fail_proven:errors.is_empty(),clean_exit:clean.code,clean_output_excerpt:first_chars(clean.text,800),
+        covered_files:covered,errors:errors,mutate_exit:changed.code,mutate_output_excerpt:first_chars(changed.text,800),
+        slug:opts.slug.clone(),sync_sha:sync_sha.clone(),timestamp:timestamp.clone() }
+}
+
+priv fn proof_attempt(opts: ProofFailArgs) -> (ProofReceipt,str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
+    let root = proof_root(opts.root)?
+    if !gap_slug(opts.slug) { fail DbError { message:"invalid slug ${std.json.encode(opts.slug)}: use lowercase kebab-case" } }
+    let (clean,changed) = proof_pair(root,opts)?
+    let receipt = proof_receipt(opts,clean,changed,proof_sync_sha(root),cq_iso())
+    let dir = proof_contained(native_join(root,".scratch/formal-verification"),root)?
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+    let path = native_join(dir,"${opts.slug}-receipt.json")
+    proof_write(path,root,"${pretty_json(std.json.encode(receipt))}\n")?
+    (receipt,path)
+}
+
+priv fn proof_fail_output(report: ProofReceipt, path: str, json: bool) -> str {
+    if !json {
+        return "able-to-fail: proven=${report.able_to_fail_proven} clean=${report.clean_exit} mutate=${report.mutate_exit} receipt=${std.json.encode(path)}"
+    }
+    let fields = decision_fields(std.json.Value.parse(std.json.encode(report)) ?? .Null)
+    fields.insert("receipt_path",.Str { value:path.clone() })
+    pretty_json(sim_json(std.json.Value.parse(std.json.encode(fields)) ?? .Null))
+}
+
+priv fn proof_fail_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Env,std.sys.Clock } fails { std.sys.IoError } {
+    let opts = proof_fail_args(args) catch {
+        DbError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+    }
+    let (report,path) = proof_attempt(opts) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("able-to-fail: $message"); return 2 }
+    }
+    std.sys.Stdio.write_out("${proof_fail_output(report,path,opts.json)}\n")?
+    if report.able_to_fail_proven { 0 } else { 1 }
+}
+
+test "able-to-fail accepts repeated covered lists and requires both root and slug" {
+    let opts = proof_fail_args(["--root",".","--slug","proof-1","--script","check.sh","--covered","a","b","--json","--covered","c","--mutate-arg","--flag"])?
+    assert opts.covered == ["a","b","c"] && opts.arg == .Some("--flag") && opts.json
+    assert (try proof_fail_args(["--slug"])) is .Err(_)
+    assert (try proof_fail_args(["--root","."])) is .Err(_)
+    assert (try proof_fail_args(["--invalid"])) is .Err(_)
+}
+
+test "able-to-fail rejects usage errors, vacuous mutations, and broken clean runs" {
+    let opts = ProofFailArgs { root:".",slug:"case",script:.Some("verify.sh") }
+    let clean = ProofRun { code:0,text:"ok\n" }
+    let error = ProofRun { code:2,text:"help\nUsage: verify --test" }
+    let result = proof_receipt(opts,clean,error,"head","time")
+    assert !result.able_to_fail_proven && result.errors[0].starts_with("CLI_USAGE_ERROR")
+    assert result.covered_files == ["verify.sh"] && result.clean_output_excerpt == "ok\n"
+    assert proof_usage_error("error: UNRECOGNIZED ARGUMENTS: --mutate")
+    assert proof_usage_error("expected one argument") && !proof_usage_error("invalid choices")
+    let invalid = proof_receipt(opts,error,clean,"head","time")
+    assert invalid.errors.len() == 2 && invalid.errors[1].starts_with("VACUOUS_CHECK")
+    let passed = proof_receipt(opts,clean,ProofRun { code:2,text:"assertion failed" },"head","time")
+    assert passed.able_to_fail_proven
+    assert proof_fail_output(passed,"receipt",false) == "able-to-fail: proven=true clean=0 mutate=2 receipt=\"receipt\""
+    let doc = std.json.Value.parse(proof_fail_output(passed,"receipt",true))?
+    assert board_display(doc,"receipt_path") == "receipt" && mcp_bool(doc,"able_to_fail_proven")
+    assert std.json.Value.parse(std.json.encode(passed))?.get_view("receipt_path").is_none()
+}
+
+test "able-to-fail combined stream preserves single-pipe output and trims both when joined" {
+    assert proof_combined("out\r\n","") == "out\r\n"
+    assert proof_combined("","err\n") == "err\n"
+    assert proof_combined("out\r\n","err\n") == "out\nerr"
+}
+
+test "able-to-fail non-git digest uses sorted source files and excludes scratch receipts" {
+    provide { std.sys.MemFs,std.sys.Process.Test } {
+        let root = "/repo"
+        std.sys.Fs.make_dir_all(native_join(root,".scratch"))?
+        std.sys.write_text(native_join(root,"b.rs"),"two")?
+        std.sys.write_text(native_join(root,"a.md"),"one")?
+        std.sys.write_text(native_join(root,".scratch/report.json"),"{}")?
+        std.sys.write_text(native_join(root,"ignored.txt"),"skip")?
+        assert proof_sync_sha(root) == "f685b47245534c8543921251"
+    }
+}
+

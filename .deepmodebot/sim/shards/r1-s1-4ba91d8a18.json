@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Blood CLI has stdio transport but no Studio HTTP service.",
+    "domain": "studio",
+    "files": [
+      "native/blood/main.blood",
+      "native/blood/http.blood",
+      "native/blood/http_server.blood",
+      "native/blood/http_auth.blood",
+      "native/blood/http_threads.blood",
+      "native/blood/http_store.blood",
+      "native/blood/http_traces.blood",
+      "native/blood/http.test.mjs"
+    ],
+    "fixed": [
+      "http-parity"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "blood-port",
+    "predicted": [
+      "http-parity"
+    ],
+    "proposal_sha256": "4ba91d8a18703510d5aefec8f7d14a5d58260ee5254b6fc24310c7f2e8b55cee",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Serve the Studio API and embedded frontend from Blood with real local state, access controls and endpoint comparisons."
+  },
+  "name": "The Blood CLI has stdio transport but no Studio HTTP service.",
+  "opened_round": 1,
+  "problem_id": "P-6a0b4e7b",
+  "proposal_id": "r1-s1-4ba91d8a18",
+  "schema_version": 1
+}

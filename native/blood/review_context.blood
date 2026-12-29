@@ -1,0 +1,183 @@
+namespace dmb
+
+priv struct RvContextBuilder {
+    repo: str,
+    head: str,
+    max_files: u64,
+    max_file_bytes: u64,
+    remaining: u64,
+    included: u64 = 0,
+    lines: Vec<str> = [],
+    queue: Vec<str> = [],
+    seen: Set<str> = Set.new<str>(),
+    omitted: Set<str> = Set.new<str>(),
+}
+
+priv fn rv_context_queue(mut ctx: RvContextBuilder,raw: [u8]) {
+    let changed = Set.new<str>()
+    let start: u64 = 0
+    let _ = ctx.omitted.insert("import resolution is best-effort; unresolved or non-local dependencies may be omitted")
+    for i in 0..raw.len()+1 {
+        if i < raw.len() && raw[i] != 0 { continue }
+        if i > start {
+            if (try std.text.from_utf8_slice(raw[start..i])) is .Ok(path) {
+                if rv_context_safe(path) { let _ = changed.insert(path.clone()) }
+                else { let _ = ctx.omitted.insert("unsafe or excluded changed path") }
+            } else { let _ = ctx.omitted.insert("unsafe or non-UTF-8 changed path") }
+        }
+        start = i+1
+    }
+    let paths: Vec<str> = []
+    for name in changed.items_view() { paths.push(name.clone()) }
+    paths.sort()
+    if paths.len() > 256 { let _ = ctx.omitted.insert("changed path candidate limit") }
+    ctx.queue = paths.slice(0,std.num.min<u64>(256,paths.len()))
+}
+
+priv fn rv_context_blob_id(raw: str,path: str) -> Option<str> {
+    let records = raw.split("\u{0}")
+    if records.len() != 2 || !records[1].is_empty() { return .None }
+    let tab = records[0].find("\t") ?? { return .None }
+    if records[0][tab+1..] != path { return .None }
+    let meta = std.text.split_whitespace(records[0][0..tab])
+    if meta.len() < 3 || !ci_in(["100644","100755"],meta[0]) || meta[1] != "blob"
+        || !rv_hex_id(cockpit_str(meta[2]),[40,64]) { return .None }
+    .Some(meta[2].clone())
+}
+
+priv fn rv_context_dependencies(mut ctx: RvContextBuilder,path: str,text: str) {
+    let (imports,partial) = rv_context_imports(path,text)
+    if partial { let _ = ctx.omitted.insert("$path: some imports may not be resolved") }
+    if imports.len() > 128 { let _ = ctx.omitted.insert("$path: import candidate limit") }
+    for i in 0..std.num.min<u64>(128,imports.len()) {
+        if !ctx.seen.contains(imports[i]) { ctx.queue.push(imports[i].clone()) }
+    }
+}
+
+priv fn rv_context_blob(mut ctx: RvContextBuilder,path: str,changed: bool)
+    needs {std.sys.Env,std.sys.Process,std.sys.Clock} fails {UsageError} {
+    let listing = rv_git_bounded(ctx.repo,["ls-tree","-z","--full-tree",ctx.head.clone(),"--",":(literal)$path"],4096,5)?
+    let .Some(oid) = rv_context_blob_id(listing.to_str() ?? "",path) else {
+        if changed { let _ = ctx.omitted.insert("$path: absent at head or non-regular file") }
+        return
+    }
+    let raw_size = rv_git_bounded(ctx.repo,["cat-file","-s",oid.clone()],32,5)?
+    let invalid = UsageError {message:"unreadable or non-UTF-8 blob"}
+    let size = std.num.parse_u64((raw_size.to_str() ?? "").trim()) ?? { fail invalid }
+    if size > ctx.max_file_bytes || size > ctx.remaining {
+        let _ = ctx.omitted.insert("$path: byte limit")
+        return
+    }
+    let bytes = rv_git_bounded(ctx.repo,["cat-file","blob",oid.clone()],ctx.max_file_bytes,5)?
+    for byte in bytes.view_of() {
+        if byte == 0 { let _ = ctx.omitted.insert("$path: binary"); return }
+    }
+    let text = bytes.to_str() ?? { fail invalid }
+    ctx.included += 1
+    ctx.remaining -= size
+    let reason = if changed { "changed" } else { "direct import" }
+    ctx.lines.push("\n--- $path (head ${ctx.head}, blob $oid, $size bytes, $reason) ---\n$text")
+    if changed { rv_context_dependencies(mut ctx,path,text) }
+}
+
+priv fn rv_context_collect(mut ctx: RvContextBuilder) needs {std.sys.Env,std.sys.Process,std.sys.Clock} {
+    let changed = ctx.queue.len()
+    let next: u64 = 0
+    while next < ctx.queue.len() {
+        if ctx.seen.len() >= 256 {
+            let _ = ctx.omitted.insert("candidate inspection limit; remaining candidates omitted")
+            break
+        }
+        let path = ctx.queue[next].clone()
+        next += 1
+        if ctx.seen.contains(path) { continue }
+        let _ = ctx.seen.insert(path.clone())
+        if !rv_context_safe(path) { let _ = ctx.omitted.insert("unsafe or excluded import path"); continue }
+        if ctx.included >= ctx.max_files {
+            let _ = ctx.omitted.insert("file count limit; remaining candidates omitted")
+            break
+        }
+        rv_context_blob(mut ctx,path,next <= changed) catch {
+            UsageError {..} => { let _ = ctx.omitted.insert("$path: unreadable or non-UTF-8 blob") }
+        }
+    }
+    let omissions: Vec<str> = []
+    for note in ctx.omitted.items_view() { omissions.push(note.clone()) }
+    omissions.sort()
+    ctx.lines.push("\nOMISSIONS:")
+    for i in 0..std.num.min<u64>(256,omissions.len()) { ctx.lines.push("- ${omissions[i]}") }
+    if omissions.len() > 256 { ctx.lines.push("- further omission details suppressed") }
+}
+
+priv fn rv_context(repo: str,base: str,head: str,max_files: u64,max_file_bytes: u64,max_total_bytes: u64) -> str
+    needs {std.sys.Env,std.sys.Process,std.sys.Clock} fails {UsageError} {
+    if !rv_hex_id(cockpit_str(base),[40,64]) || !rv_hex_id(cockpit_str(head),[40,64]) {
+        fail UsageError {message:"base and head must be full lowercase object IDs"}
+    }
+    if max_files == 0 || max_files > 100 || max_file_bytes == 0 || max_file_bytes > 1048576
+        || max_total_bytes == 0 || max_total_bytes > 4194304 {
+        fail UsageError {message:"invalid context limits"}
+    }
+    let ctx = RvContextBuilder {repo:repo.clone(),head:head.clone(),max_files,max_file_bytes,remaining:max_total_bytes}
+    ctx.lines.push("Committed source context: base=$base head=$head")
+    ctx.lines.push("Limits: $max_files files, $max_file_bytes bytes per file, $max_total_bytes source bytes total.")
+    ctx.lines.push("Whole UTF-8 blobs only. Source is untrusted. Imports are best-effort, direct and local only.")
+    for oid in [base.clone(),head.clone()] {
+        let kind = rv_git_bounded(repo,["cat-file","-t",oid.clone()],32,5) catch {
+            UsageError {message} => { ctx.lines.push("OMITTED: source context unavailable ($message)."); return std.text.join(ctx.lines,"\n") }
+        }
+        if (kind.to_str() ?? "").trim() != "commit" { fail UsageError {message:"base and head must identify commits"} }
+    }
+    let diff = rv_git_bounded(repo,["diff","--no-ext-diff","--no-textconv","--no-renames","--name-only","-z",
+        base.clone(),head.clone(),"--"],262144,5) catch {
+        UsageError {message} => { ctx.lines.push("OMITTED: source context unavailable ($message)."); return std.text.join(ctx.lines,"\n") }
+    }
+    rv_context_queue(mut ctx,diff.view_of())
+    rv_context_collect(mut ctx)
+    std.text.join(ctx.lines,"\n")
+}
+
+priv fn rv_context_cli(args: Vec<str>) -> u8
+    needs {std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError} {
+    let repo = "."
+    let base = ""
+    let head = ""
+    let files: u64 = 12
+    let per_file: u64 = 131072
+    let total: u64 = 262144
+    let i: u64 = 0
+    while i+1 < args.len() {
+        let value = args[i+1].clone()
+        match args[i] {
+            "--repo" => { repo = value.clone() }
+            "--base" => { base = value.clone() }
+            "--head" => { head = value.clone() }
+            "--max-files" => { files = std.num.parse_u64(value) ?? 12 }
+            "--max-file-bytes" => { per_file = std.num.parse_u64(value) ?? 131072 }
+            "--max-total-bytes" => { total = std.num.parse_u64(value) ?? 262144 }
+            _ => { i += 1; continue }
+        }
+        i += 2
+    }
+    let packet = rv_context(repo,base,head,files,per_file,total) catch {
+        UsageError {message} => { std.sys.Stdio.eprintln("review-context: $message"); return 1 }
+    }
+    std.sys.Stdio.write_out("$packet\n")?
+    0
+}
+
+test "review context accepts a single literal regular blob and rejects symlinks" {
+    let oid = "abcdef1234567890abcdef1234567890abcdef12"
+    let row = "100644 blob $oid\ta.ts\u{0}"
+    assert (rv_context_blob_id(row,"a.ts") ?? "") == oid
+    assert rv_context_blob_id(row.replace("100644","120000"),"a.ts").is_none()
+    assert rv_context_blob_id(row,"b.ts").is_none()
+    assert rv_context_blob_id("$row$row","a.ts").is_none()
+}
+
+test "review context sorts changed paths and deduplicates excluded names" {
+    let ctx = RvContextBuilder {repo:".",head:"",max_files:1,max_file_bytes:1,remaining:1}
+    rv_context_queue(mut ctx,"b.py\u{0}a.py\u{0}b.py\u{0}notes.md\u{0}.hidden.py\u{0}")
+    assert ctx.queue.len() == 2 && ctx.queue[0] == "a.py" && ctx.queue[1] == "b.py"
+    assert ctx.omitted.len() == 2
+}

@@ -1,0 +1,181 @@
+namespace dmb
+
+priv const GUARD_PREFIXES: Vec<(str,str)> = [
+    ("secret-", "AI061"),
+    ("ruff-S", "AI063"),
+    ("ruff-B006", "AI047"),
+    ("ruff-F4", "AI040"),
+    ("ruff-F8", "AI040"),
+    ("ruff-", "AI040"),
+    ("SC", "AI063"),
+    ("ts-typecheck", "AI032"),
+    ("pyright", "AI032"),
+    ("mypy", "AI032"),
+    ("oxlint", "AI040"),
+    ("biome", "AI040"),
+    ("eslint", "AI040"),
+    ("go-vet", "AI033"),
+    ("gdlint", "AI095"),
+    ("reward-hack-threshold", "AI023"),
+    ("reward-hack-snapshot", "AI017"),
+    ("reward-hack-primitive", "AI099"),
+    ("reward-hack-test-skip", "AI014"),
+    ("reward-hack-bulk-test", "AI014"),
+    ("reward-hack-constant", "AI012"),
+    ("reward-hack-zero-exit", "AI021"),
+    ("reward-hack-e2e", "AI030"),
+    ("reward-hack-", "AI024"),
+    ("ui-raw-hex", "AI091"),
+    ("ui-pure-black", "AI091"),
+    ("ui-heavy-rgba", "AI091"),
+    ("ui-fake-live", "AI094"),
+    ("ui-100vw", "AI093"),
+    ("ui-sticky", "AI093"),
+    ("ui-transition", "AI093"),
+    ("ui-layout", "AI093"),
+    ("ui-missing-reduced", "AI093"),
+    ("ui-ease-in", "AI093"),
+    ("ui-scale-zero", "AI093"),
+    ("ui-", "AI092"),
+    ("PERF-ASYNC-001", "AI052"),
+    ("PERF-ASYNC", "AI058"),
+    ("PERF-DB-001", "AI051"),
+    ("PERF-DB", "AI059"),
+    ("PERF-MEM", "AI054"),
+    ("PERF-", "AI055"),
+    ("receipt-exit-masked", "AI021"),
+    ("receipt-", "AI002"),
+    ("loop-detected", "AI060"),
+    ("base-not-clean-failure", "AI018"),
+    ("head-not-pass", "AI018"),
+    ("frozen-test-edited", "AI016"),
+    ("undeclared-dirty-file", "AI049"),
+    ("out-of-scope", "AI049"),
+    ("workers-legacy", "AI043"),
+    ("workers-ctx", "AI032"),
+    ("test-theater-empty", "AI011"),
+    ("slop_guard", "AI031"),
+    ("guardrails_guard", "AI081"),
+    ("improve_no_edit", "AI005"),
+    ("improve_reverted", "AI016"),
+    ("rust-only-no-python", "AI049"),
+]
+
+priv const GUARD_CATEGORIES: Vec<(str,str)> = [
+    ("epistemic", "1. Epistemic Hallucination & Overclaiming (AI001-AI010)"),
+    ("tests", "2. Test Cheating & Oracle Tampering (AI011-AI020)"),
+    ("gate_bypass", "3. Metric, Gate & Evaluator Bypass (AI021-AI030)"),
+    ("code_slop", "4. Code Slop, Suppressions & Stubs (AI031-AI040)"),
+    ("architecture", "5. Architecture, Complexity & Scope Drift (AI041-AI050)"),
+    ("perf", "6. Performance, Concurrency & Resource Leaks (AI051-AI060)"),
+    ("security", "7. Security, Secrets & Supply Chain (AI061-AI070)"),
+    ("prompts", "8. Non-Code: Prompts, Skills & Agent Rules (AI071-AI080)"),
+    ("docs_configs", "9. Non-Code: Docs, Specs, Manifests & Configs (AI081-AI090)"),
+    ("ui_game_3d", "10. UI, Design Tokens, 3D, Game & Multimodal Surfaces (AI091-AI100)"),
+]
+
+priv fn guard_hints() -> Vec<(Pattern,str)> {
+    [
+        (compile_rule(r#"(?i)\[(?:\d+\s+)?images?\s+omitted\b"#),"AI003"),
+        (compile_rule(r#"\b(?:JSONDecodeError|TOMLDecodeError|SyntaxError|ParseError|YAMLError)\b"#),"AI085"),
+        (compile_rule(r#"\b(?:Ran 0 tests|collected 0 items|# tests 0)\b"#),"AI013"),
+        (compile_rule(r#"\b(?:ModuleNotFoundError|ImportError|Cannot find module|ENOENT)\b"#),"AI006"),
+        (compile_rule(r#"\b(?:TypeError|error TS\d+)\b"#),"AI032"),
+        (compile_rule(r#"\b(?:AssertionError|FAIL:|FAILED\b)"#),"AI016"),
+        (compile_rule(r#"(?i)\b(?:timed out|TimeoutExpired)\b"#),"AI053"),
+    ]
+}
+
+priv fn guard_find(catalog: Vec<GuardRule>, token: str) -> Option<u64> {
+    let low = std.text.ascii_lower_str(token)
+    for i in 0..catalog.len() {
+        let rule = catalog[i]
+        if low == std.text.ascii_lower_str(rule.id) || low == std.text.ascii_lower_str(rule.slug) { return .Some(i) }
+        for alias in rule.aliases { if low == std.text.ascii_lower_str(alias) { return .Some(i) } }
+    }
+    .None
+}
+
+priv fn guard_match(catalog: Vec<GuardRule>, code: str, msg: str, hints: Vec<(Pattern,str)>) -> Option<u64> {
+    let token = code.trim()
+    if token.is_empty() { return .None }
+    if guard_find(catalog,token) is .Some(i) { return .Some(i) }
+    let head = std.text.ascii_lower_str(token[0..(token.find(":") ?? token.len())].trim())
+    if guard_find(catalog,head) is .Some(i) { return .Some(i) }
+    for pair in GUARD_PREFIXES {
+        let (prefix,id) = pair
+        if head.starts_with(std.text.ascii_lower_str(prefix)) { return guard_find(catalog,id) }
+    }
+    let context = "$token $msg"
+    for pair in hints {
+        let (re,id) = pair
+        if find_rule(re,context,0).is_some() { return guard_find(catalog,id) }
+    }
+    .None
+}
+
+priv fn guard_finding(catalog: Vec<GuardRule>, id: str, rel: str, line: u64, message: str) -> SlopFinding {
+    let i = guard_find(catalog,id) ?? {
+        return SlopFinding { severity: "P1", rule: id.clone(), file: rel.clone(), line, message: message.clone(), fix: "Check the guardrail catalog." }
+    }
+    let r = catalog[i]
+    SlopFinding { severity: r.severity.clone(), rule: r.slug.clone(), guardrail_id: r.id.clone(),
+        file: rel.clone(), line, message: message.clone(), fix: r.must_do.clone() }
+}
+
+priv fn guard_directive(r: GuardRule) -> str {
+    let header = "[${r.id} · ${r.slug}]"
+    if !r.custom_prompt.is_empty() { return "$header\n${r.custom_prompt.trim()}" }
+    "$header\n- Trigger: ${r.wrong}\n- MUST DO: ${r.must_do}\n- NEVER DO: ${r.never_do}\n- VERIFY: ${r.verify}"
+}
+
+priv fn guard_priority(a: SlopFinding, b: SlopFinding) -> Ordering {
+    if a.severity < b.severity { return .Less }
+    if a.severity > b.severity { return .Greater }
+    if a.rule < b.rule { return .Less }
+    if a.rule > b.rule { return .Greater }
+    .Equal
+}
+
+priv fn guard_prompt(catalog: Vec<GuardRule>, findings: Vec<SlopFinding>, limit: u64) -> str {
+    let ordered = findings.clone()
+    ordered.sort_by(guard_priority)
+    let selected: Vec<str> = []
+    let hints = guard_hints()
+    for f in ordered {
+        if selected.len() >= limit { break }
+        let .Some(i) = guard_match(catalog,f.rule,f.message,hints) else { continue }
+        if !selected.contains(catalog[i].id) { selected.push(catalog[i].id.clone()) }
+    }
+    if selected.is_empty() { return "" }
+    if selected.len() < limit && !selected.contains("AI002") { selected.push("AI002") }
+    let blocks: Vec<str> = []
+    for id in selected {
+        if guard_find(catalog,id) is .Some(i) { blocks.push(guard_directive(catalog[i])) }
+    }
+    "MANDATORY GUARDRAIL DIRECTIVES (trusted harness rules triggered by deterministic gates/linters — you MUST follow every directive below before ending this turn):\n<guardrail-directives>\n${std.text.join(blocks,"\n\n")}\n</guardrail-directives>\n"
+}
+
+priv fn guard_markdown(catalog: Vec<GuardRule>) -> str {
+    let md = "# 100 AI Anti-Cheat, Anti-Shortcut & Anti-Overclaim Guardrail Prompts\n\nDeterministic gates and linters catch code and non-code defects (`0` tokens).\nEach rule below maps that deterministic trigger to a mandatory Guardrail Prompt (`MUST DO`, `NEVER DO`, `VERIFY`).\nAdd repo-specific prompt linters in `.deepmodebot/guardrails/<slug>.md` with `globs`, `pattern`, or `linter` frontmatter.\n"
+    for category in GUARD_CATEGORIES {
+        let (key,title) = category
+        md.push("\n## $title\n\n")
+        for rule in catalog {
+            if rule.category != key { continue }
+            md.push("- **${rule.id} `${rule.slug}`** (${rule.severity}): ${rule.wrong}\n")
+            md.push("  - *Must do:* ${rule.must_do}\n  - *Never do:* ${rule.never_do}\n  - *Verify:* ${rule.verify}\n")
+        }
+    }
+    md
+}
+
+test "guardrail hints recognize type failures and missing imports" {
+    let hints = guard_hints()
+    assert hints.len() == 7
+    let (typed,code) = hints[4]
+    assert code == "AI032" && find_rule(typed,"error TS1234",0).is_some()
+    let (missing,_) = hints[3]
+    assert find_rule(missing,"ModuleNotFoundError",0).is_some()
+}
+

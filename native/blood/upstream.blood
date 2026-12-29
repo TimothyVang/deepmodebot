@@ -1,0 +1,11 @@
+namespace dmb
+
+// Upstream identities are inputs to inventory and white-label validation.
+priv const WF_PLUGIN: str = r"pstack"
+priv const WF_SKILLS: str = r"mattpocock"
+priv const WF_PLUGIN_REPO: str = r"cursor/plugins"
+priv const WF_SKILLS_REPO: str = r"mattpocock/skills"
+priv const WF_MODE: str = r"skills/poteto-mode"
+priv const REPO_REVIEW_TOOL: str = r"Greptile"
+priv const REPO_MATCH_HINTS: str = r"stack|poteto|lauren|cursor/plugins|pocock|ras|cloud|greptile|rabbit|james|K|ſ|ı"
+priv const REPO_BANNED: str = r"(?i)(?:^|[^a-z0-9])([pr]stack)(?:$|[^a-z0-9])|poteto|lauren\s+tan|cursor/plugins|pocock|ras\s*mic|cloud\s*x\s*berry|greptile|code\s*rabbit|james\s+clements"

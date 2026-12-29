@@ -1,0 +1,352 @@
+namespace dmb
+
+// These expressions are fixed at compile time. The command is always input
+// text to the matcher. A multiline end anchor consumes the newline here.
+priv fn board_proof_rules() -> Map<str,Pattern> {
+    let rules = Map.new<str,Pattern>()
+    rules.insert("trivial_proof",compile_rule(r#"(?i)^(?:\s*(?:true|:|exit\s+0|echo\b[^|;&]*|printf\b[^|;&]*|rem\b.*|Write-Output\b[^|;&]*)\s*)$"#))
+    rules.insert("reward_hack_proof",compile_rule(r#"(?i)(?:\|\|\s*true\b|;\s*true\s*(?:\n|$)|;\s*exit\s+0\s*(?:\n|$)|\|\|\s*exit\s+0\b|--(?:no-verify|skip-gates?|skip-verify|skip-validation|skip-reference|skip-fidelity|bypass-gate|no-cov|pass-if-no-tests|passWithNoTests)\b|(?:spec_rubric\.py|dmb\s+spec(?:-rubric)?)\b[^\n;&|]*\b(?:update|verify)\b)"#))
+    rules.insert("js_trivial_stmt",compile_rule(r#"(?i)^(?:true|false|null|undefined|0|1|'[^']*'|"[^"]*"|`[^`]*`|return(?:\s+0)?|(?:process|Deno)\.exit\(\s*(?:0\s*)?\)|console\.(?:log|info|debug)\([^;]*\))$"#))
+    rules.insert("js_comments",compile_rule(r#"//[^\n]*|/\*[\s\S]*?\*/"#))
+    rules.insert("py_ver",compile_rule(r#"^python3(?:\.\d+)?$"#))
+    rules.insert("py_call_print",compile_rule(r#"^print\s*\(([^()]*)\)$"#))
+    rules.insert("py_call_exit",compile_rule(r#"^(?:exit|quit|sys\.exit|os\._exit)\s*\(\s*(?:0|None)?\s*\)$"#))
+    rules.insert("py_import_only",compile_rule(r#"^import\s+(?:(?:sys|os)(?:\s+as\s+[A-Za-z_]\w*)?\s*(?:,\s*(?:sys|os)(?:\s+as\s+[A-Za-z_]\w*)?\s*)*)$"#))
+    rules.insert("py_from_import",compile_rule(r#"^from\s+(?:sys|os)\s+import\s+[\w\s,*]+$"#))
+    rules.insert("py_ident_or_lit",compile_rule(r#"^(?:[A-Za-z_]\w*|\d+(?:\.\d+)?|'[^']*'|"[^"]*"|True|False|None)$"#))
+    rules
+}
+
+// Keep the original quoting intact until after segment boundaries are known.
+priv fn board_separator(cmd: str, start: u64, end: u64) -> bool {
+    let c = cmd.byte(end)
+    let pos = end+1
+    if c != 10 && c != 59 && c != 38 && c != 124 { return false }
+    if c == 38 && ((end > start && (cmd.byte(end-1) == 62 || cmd.byte(end-1) == 60)) ||
+        (pos < cmd.len() && cmd.byte(pos) == 62)) { return false }
+    true
+}
+
+priv fn board_double_separator(cmd: str, pos: u64, c: u8) -> bool {
+    (c == 38 || c == 124) && pos < cmd.len() && cmd.byte(pos) == c
+}
+
+priv fn board_segments(cmd: str) -> Option<Vec<str>> {
+    let segments: Vec<str> = []
+    let start: u64 = 0
+    let pos: u64 = 0
+    let quote: u8 = 0
+    while pos < cmd.len() {
+        let c = cmd.byte(pos)
+        let end = pos
+        pos += 1
+        if c == 92 && quote != 39 {
+            if pos < cmd.len() { pos += 1 }
+            continue
+        }
+        if quote != 0 {
+            if c == quote { quote = 0 }
+            continue
+        }
+        if c == 34 || c == 39 { quote = c; continue }
+        if !board_separator(cmd,start,end) { continue }
+        if board_double_separator(cmd,pos,c) { pos += 1 }
+        let segment = cmd[start..end].trim()
+        if !segment.is_empty() { segments.push(segment.clone()) }
+        start = pos
+    }
+    if quote != 0 { return .None }
+    let rest = cmd[start..cmd.len()].trim()
+    if !rest.is_empty() { segments.push(rest.clone()) }
+    .Some(segments)
+}
+
+priv fn board_escape(input: str, quote: u32, mut pos: u64, mut current: str) -> bool {
+    let next = std.text.decode_char(input,pos)
+    let n = next.c
+    if quote == 0 || n == 34 || n == 92 || n == 36 || n == 96 || n == 10 {
+        std.text.push_char(mut current,n)
+        pos += next.len
+        return true
+    }
+    false
+}
+
+priv fn shell_quote(c: u32, mut quote: u32) -> bool {
+    if quote == 0 && (c == 34 || c == 39) { quote = c; return true }
+    if quote != 0 && c == quote { quote = 0; return true }
+    false
+}
+
+priv fn board_shlex(input: str) -> Option<Vec<str>> {
+    let words: Vec<str> = []
+    let current = ""
+    let started = false
+    let pos: u64 = 0
+    let quote: u32 = 0
+    while pos < input.len() {
+        let ch = std.text.decode_char(input,pos)
+        pos += ch.len
+        let c = ch.c
+        if quote == 0 && std.text.is_whitespace(c) {
+            if started { words.push(current); current = ""; started = false }
+            continue
+        }
+        started = true
+        if shell_quote(c,mut quote) { continue }
+        if c == 92 && quote != 39 {
+            if pos == input.len() { return .None }
+            if board_escape(input,quote,mut pos,mut current) { continue }
+        }
+        std.text.push_char(mut current,c)
+    }
+    if quote != 0 { return .None }
+    if started { words.push(current) }
+    .Some(words)
+}
+
+priv fn board_cmd_base(token: str) -> str {
+    let parts = token.replace("\\","/").split("/")
+    let name = std.text.ascii_lower_str(parts[parts.len()-1])
+    if name.ends_with(".exe") { return name[0..name.len()-4].clone() }
+    name
+}
+
+priv fn board_skip_flags(tokens: Vec<str>, start: u64, values: Vec<str>, dash: bool) -> u64 {
+    let i = start
+    while i < tokens.len() && tokens[i].starts_with("-") {
+        let flag = tokens[i]
+        i += 1
+        if flag == "--" || (dash && flag == "-") { break }
+        if values.contains(flag) && i < tokens.len() { i += 1 }
+    }
+    i
+}
+
+priv fn board_cmd_start(tokens: Vec<str>) -> u64 {
+    let i: u64 = 0
+    while i < tokens.len() {
+        if receipt_assignment(tokens[i]) { i += 1; continue }
+        match board_cmd_base(tokens[i]) {
+            "env" => { i = board_skip_flags(tokens,i+1,["-u","-C","-S","--unset","--chdir","--split-string"],true) }
+            "nice" => { i = board_skip_flags(tokens,i+1,["-n","--adjustment"],false) }
+            "timeout" => {
+                i = board_skip_flags(tokens,i+1,["-k","-s","--kill-after","--signal"],false)
+                if i < tokens.len() { i += 1 }
+            }
+            "command" => {
+                i += 1
+                while i < tokens.len() && tokens[i] == "-p" { i += 1 }
+                if i < tokens.len() && tokens[i] == "--" { i += 1 }
+            }
+            _ => { break }
+        }
+    }
+    i
+}
+
+priv fn board_python_arg(tokens: Vec<str>) -> Option<str> {
+    let i: u64 = 1
+    while i < tokens.len() {
+        let arg = tokens[i]
+        i += 1
+        if arg == "--" || arg == "-m" || !arg.starts_with("-") { break }
+        if arg == "-W" || arg == "-X" { i += 1; continue }
+        for j in 1..arg.len() {
+            let b = arg.byte(j)
+            if b == 99 {
+                if j+1 < arg.len() { return .Some(arg[j+1..arg.len()].clone()) }
+                if i < tokens.len() { return .Some(tokens[i].clone()) }
+                return .None
+            }
+            if b >= 128 || !"BbdEiIOPqsSuv".contains(arg[j..j+1]) { break }
+        }
+    }
+    .None
+}
+
+priv fn board_js_short_flags(arg: str) -> bool {
+    if arg.len() > 2 && (arg.contains("e") || arg.contains("p")) {
+        let valid = for j in 1..arg.len() {
+            if arg.byte(j) >= 128 || !"epciv".contains(arg[j..j+1]) { break false }
+        } else { true }
+        return valid
+    }
+    false
+}
+
+priv fn board_deno_eval(base: str,tokens: Vec<str>) -> bool {
+    base == "deno" && tokens.len() > 1 && tokens[1] == "eval"
+}
+
+priv fn board_js_inline(arg: str) -> Option<str> {
+    for prefix in ["--eval=","-e=","--print=","-p="] {
+        if arg.starts_with(prefix) { return .Some(arg[prefix.len()..arg.len()].clone()) }
+    }
+    .None
+}
+
+priv fn board_js_arg(base: str, tokens: Vec<str>) -> Option<str> {
+    let deno = board_deno_eval(base,tokens)
+    let i: u64 = if deno { 2 } else { 1 }
+    while i < tokens.len() {
+        let arg = tokens[i]
+        i += 1
+        if deno {
+            if arg == "--" { break }
+            if !arg.starts_with("-") { return .Some(arg.clone()) }
+            continue
+        }
+        if arg == "--" || !arg.starts_with("-") { return .None }
+        if ci_in(["-e","--eval","-p","--print"],arg) { break }
+        if board_js_inline(arg) is .Some(code) { return .Some(code) }
+        if board_js_short_flags(arg) { break }
+    }
+    if i < tokens.len() { .Some(tokens[i].clone()) } else { .None }
+}
+
+priv fn board_shell_letters(arg: str) -> bool {
+    for j in 1..arg.len() {
+        let b = arg.byte(j)
+        if !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122) { break false }
+    } else { true }
+}
+
+priv fn board_shell_arg(base: str, tokens: Vec<str>) -> Option<str> {
+    let i: u64 = 1
+    while i+1 < tokens.len() {
+        let arg = tokens[i]
+        let low = std.text.ascii_lower_str(arg)
+        i += 1
+        if base == "cmd" {
+            if low == "/c" { return .Some(std.text.join(tokens.slice(i,tokens.len())," ")) }
+        } else if base == "pwsh" || base == "powershell" {
+            if low == "-c" || low == "-command" { return .Some(tokens[i].clone()) }
+        } else if arg.starts_with("-") && arg.ends_with("c") {
+            if board_shell_letters(arg) { return .Some(tokens[i].clone()) }
+        }
+    }
+    .None
+}
+
+priv fn board_trivial_python(code: str, rules: Map<str,Pattern>) -> bool {
+    let print = rules.get_view("py_call_print") ?? { return false }
+    for line in code.lines() {
+        let end = line.find("#") ?? line.len()
+        for part in line[0..end].clone().split(";") {
+            let stmt = part.trim()
+            if stmt.is_empty() || stmt == "pass" { continue }
+            if matches(rules,"py_import_only",stmt) || matches(rules,"py_from_import",stmt) ||
+                matches(rules,"py_call_exit",stmt) || matches(rules,"py_ident_or_lit",stmt) { continue }
+            let .Some(hit) = find_rule(print,stmt,0) else { return false }
+            let inner = hit.groups[1].trim()
+            if inner.is_empty() { continue }
+            for arg in inner.split(",") {
+                if !matches(rules,"py_ident_or_lit",arg.trim()) { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn board_trivial_js(code: str, rules: Map<str,Pattern>) -> bool {
+    let cleaned = replace_matches(rules,"js_comments",code,"")
+    for part in cleaned.split(";") {
+        let stmt = part.trim()
+        if !stmt.is_empty() && !matches(rules,"js_trivial_stmt",stmt) { return false }
+    }
+    true
+}
+
+priv fn board_trivial_segment(segment: str, depth: u64, rules: Map<str,Pattern>) -> bool {
+    if depth > 3 { return false }
+    if segment.is_empty() || matches(rules,"trivial_proof",segment) { return true }
+    let .Some(tokens) = board_shlex(segment) else { return true }
+    let start = board_cmd_start(tokens)
+    if start == tokens.len() { return true }
+    let core = tokens.slice(start,tokens.len())
+    let base = board_cmd_base(core[0])
+    match base {
+        "true" | ":" | "echo" | "printf" | "rem" | "write-output" => true
+        "exit" => core.len() == 1 || core[1] == "0"
+        "node" | "bun" | "deno" => {
+            let .Some(code) = board_js_arg(base,core) else { return false }
+            board_trivial_js(code,rules)
+        }
+        "sh" | "bash" | "zsh" | "dash" | "pwsh" | "powershell" | "cmd" => {
+            let .Some(inner) = board_shell_arg(base,core) else { return false }
+            let cmd = inner.trim()
+            matches(rules,"reward_hack_proof",cmd) || board_trivial(cmd,depth+1,rules)
+        }
+        _ => {
+            if base != "python" && base != "py" && !matches(rules,"py_ver",base) { return false }
+            let .Some(code) = board_python_arg(core) else { return false }
+            board_trivial_python(code,rules)
+        }
+    }
+}
+
+priv fn board_trivial(cmd: str, depth: u64, rules: Map<str,Pattern>) -> bool {
+    let .Some(segments) = board_segments(cmd) else { return true }
+    for segment in segments {
+        if !board_trivial_segment(segment,depth,rules) { return false }
+    }
+    true
+}
+
+priv fn board_validate_cmd(raw: str) -> str fails { DbError } {
+    let cmd = raw.trim()
+    if cmd.is_empty() { fail DbError { message: "cmd proof requires a non-empty verification command" } }
+    let rules = board_proof_rules()
+    if rules.get_view("reward_hack_proof") is .Some(pattern) {
+        if find_rule(pattern,cmd,0) is .Some(hit) {
+            let matched = hit.groups[0].clone()
+            if matched.ends_with("\n") && hit.end < cmd.len() { matched = matched[0..matched.len()-1].clone() }
+            fail DbError { message: "reward-hacking proof command rejected (${std.json.encode(matched)}): ${std.json.encode(cmd)}" }
+        }
+    }
+    if board_trivial(cmd,0,rules) {
+        fail DbError { message: "trivial no-op proof command rejected: ${std.json.encode(cmd)}" }
+    }
+    cmd.clone()
+}
+
+test "board guard splits quoted commands and keeps shell redirection intact" {
+    let .Some(parts) = board_segments("echo a 2>&1 && check 'a|b' | fmt &>log; do\\;it") else { assert false; return }
+    assert parts.len() == 4 && parts[0] == "echo a 2>&1" && parts[1] == "check 'a|b'"
+    assert parts[2] == "fmt &>log" && parts[3] == "do\\;it"
+    let .Some(args) = board_shlex("a '' \"\" 'b c' d\\ e \"a\\x\"") else { assert false; return }
+    assert args.len() == 6 && args[1] == "" && args[2] == "" && args[3] == "b c" && args[4] == "d e" && args[5] == "a\\x"
+    assert board_segments("test '").is_none() && board_shlex("test\\").is_none()
+}
+
+test "board guard rejects trivial proofs through wrappers and interpreters" {
+    for bad in [
+        "", "true && true", ": && :", "exit 0", "echo ok && echo ok", "echo ok 2>&1",
+        "FOO=1 true", "env FOO=1 python3 -Bc \"pass\"", "py -3 -B -c \"print('ok')\"",
+        "nice -n 5 timeout 10 command python3 -uBc \"print(1)\"",
+        "python3.11 -W ignore -X dev -c 'import sys; sys.exit(0)'",
+        "node -e \"\"", "node --eval=\"console.log('ok')\"", "node -e=true", "node -pe \"0\"",
+        "deno eval --quiet '/* note */ Deno.exit(0)'", "bash -c \"true\"", "sh -lc \"true && :\"",
+        "pwsh.exe -Command 'Write-Output ok'", "cmd /c echo ok", "sh -c \"python -c pass\"", "verify '",
+    ] {
+        assert (try board_validate_cmd(bad)).is_err()
+    }
+}
+
+test "board guard rejects masked failures and recursive proofs with the matched command" {
+    for bad in ["pytest || true","pytest --no-cov","check --skip-gates","dmb spec verify S1","run ; exit 0\nnext","check --passWithNoTests"] {
+        let .Err(err) = try board_validate_cmd(bad) else { assert false; continue }
+        assert err.message.starts_with("reward-hacking proof command rejected")
+    }
+    let .Err(err) = try board_validate_cmd(" pytest || true ") else { assert false; return }
+    assert err.message == "reward-hacking proof command rejected (\"|| true\"): \"pytest || true\""
+}
+
+test "board guard permits substantive commands and preserves trimmed shell text" {
+    for good in [" cargo test -p dmb-state ", "FOO=1 cargo test", "env RUST_BACKTRACE=1 cargo test",
+        "python3 -m pytest -c pytest.ini", "pytest && echo passed", "node -e 'assert.ok(check())'",
+        "python3 -c 'assert run()'", "sh -c 'cargo test && echo passed'"] {
+        assert board_validate_cmd(good)? == good.trim()
+    }
+}

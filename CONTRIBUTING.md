@@ -8,7 +8,7 @@ Many people and their agents work on this repo at once. The rules below keep two
 
 1. Branch from `main`.
 2. Edit. Each plugin lives in `plugins/<name>/`; skills in `plugins/<name>/skills/<skill>/SKILL.md`.
-3. Run `dmb check --root .`, `cargo test --manifest-path native/Cargo.toml --workspace`, and `npm test`. All must pass. There is no CI; these local runs are the gate.
+3. Run `dmb check --root .`, `npm run test:blood`, `npm test`, and `dmb gate ci run --cached`. All checks run locally and must pass.
 4. Open a PR. Say what agent behavior you saw, what you changed, and how you tested it, including the check output.
 5. A maintainer reviews and merges.
 
@@ -22,7 +22,7 @@ Install the plugin in omp, Claude Code, Codex, or Google Antigravity with the co
 omp, Claude Code, and Codex add the `TimothyVang/deepmodebot` marketplace then install `deepmodebot`.
 Antigravity installs from GitHub (`agy plugin install https://github.com/TimothyVang/deepmodebot/tree/main/plugins/deepmodebot`) or a clone (`agy plugin install ./plugins/deepmodebot`).
 
-You also need the GitHub CLI (`gh auth status`), Rust / Cargo (`native/Cargo.toml`) to build and test `dmb`, Node.js 18+ for `npm test`, and Python 3.12+ only if running the `evals/` suites via `dmb verify-control`.
+You also need the GitHub CLI (`gh auth status`), [Blood 0.0.24, Clang and SQLite](native/blood/README.md) to build `dmb`, and Node.js 24 with npm for the launcher and package tests. Run `dmb verify-control doctor` to check the evaluation tools.
 
 ## 2. Run `/deepmodebot:contribute`
 
@@ -62,7 +62,7 @@ Expires: <YYYY-MM-DD, 7 days after posting>
 Two path sets overlap when a path is equal or one is a directory (`dir/`) containing the other. Check before you start and again before you open the PR:
 
 ```bash
-dmb pr-overlap check --repo TimothyVang/deepmodebot --files native/crates/dmb-tools/src/dev_tools.rs,docs/ --exclude-issue N
+dmb pr-overlap check --repo TimothyVang/deepmodebot --files native/blood/repo_check.blood,docs/ --exclude-issue N
 ```
 
 After claiming, pass `--exclude-issue <your issue>` so your own claim isn't reported. Someone else's claim on the same issue still is. Exit code `0` means no overlap. `3` means an open PR or an active claim touches the same paths; the output lists them. Coordinate on that issue or PR, or pick another task. `2` means a usage or `gh` error. To list active claims: `dmb pr-overlap claims --repo TimothyVang/deepmodebot`.
@@ -72,14 +72,15 @@ Follow [docs/PROJECT_BRIEF.md](docs/PROJECT_BRIEF.md) for setup, conventions, an
 
 ```bash
 dmb check --root .                                                    # must pass with 0 problems
-cargo test --manifest-path native/Cargo.toml --workspace              # all Rust unit + integration tests
+npm run test:blood                                                    # Blood checks, lint and unit tests
 npm test                                                              # package & hook parity suite
+dmb gate ci run --cached                                              # local CI
 agy plugin validate plugins/deepmodebot --json                        # 0 errors, 0 truncation warnings
 ```
 
 In `agy plugin validate plugins/deepmodebot --json`, cross-harness layout warnings for `commands` and `hooks/hooks.json` are expected for Claude Code/omp/Codex compatibility; any error or `>24 KB` truncation warning is a real failure.
 
-A skill or playbook change is proven by running an agent with it (see "Testing a behavior change" below). A bot change is proven by `cargo test --manifest-path native/Cargo.toml -p dmb-tools` plus a `dmb github-app once --repo <owner/repo> --dry-run` preview. A platform task (macOS, Linux, a harness) is proven by the commands and output from that platform.
+A skill or playbook change is proven by running an agent with it (see "Testing a behavior change" below). A bot change is proven by `npm run test:blood` plus a `dmb github-app once --repo <owner/repo> --dry-run` preview. A platform task (macOS, Linux, a harness) is proven by the commands and output from that platform.
 
 Passing tests alone are not proof. Show the behavior.
 
@@ -96,7 +97,7 @@ Use the PR template. Every PR must have:
 
 ## 7. Review
 
-- **Checks** must pass, run locally before you open the PR and again after each fix: `dmb check --root .`, `cargo test --manifest-path native/Cargo.toml --workspace`, and `npm test`. Paste the output in the PR. There is no CI.
+- **Checks** must pass, run locally before you open the PR and again after each fix: `dmb check --root .`, `npm run test:blood`, `npm test`, and `dmb gate ci run --cached`. Paste the output in the PR.
 - **Overlap check:** your agent runs `dmb pr-overlap comment --repo TimothyVang/deepmodebot --pr <N>` after opening the PR, and the maintainer's agent re-runs it on open PRs. It posts or updates one comment when your PR touches the same files as another open PR or an active claim. Resolve the overlap with the other author before merge.
 - **Review:** before opening a PR, your agent self-reviews its branch with deepmodebot's pr-review technique (local mode) and fixes or dismisses each finding. This repo's bots post review comments on your PR; maintainers also review with `/deepmodebot:review-pr`. Address or reply to each finding.
 - A maintainer merges. The bots never merge a contributor's PR. Push follow-up commits to the same branch; don't open a second PR for the same issue.
@@ -122,10 +123,10 @@ Everything above works by hand: post the claim comment, run the overlap check, f
 - Every playbook and technique has a `Done when` completion criterion.
 - The reference skills (`agent-harnesses`, `secrets-and-auth`, `software-architecture`, `cloud-devsecops`, `domain-rules`, `frontend-ui`) carry `metadata.as-of` in their frontmatter: the date their facts were checked. The check notes any over 120 days old; recheck the facts and restamp.
 - Marketplace and plugin manifests (`.claude-plugin/plugin.json`, `.antigravity-plugin/plugin.json`, `.codex-plugin/plugin.json`, `hooks/hooks.json`, `hooks.json`, `mcp_config.json`) and flat agent definitions (`agents/*.md`) must parse and refer to shipped files. Run `agy plugin validate plugins/deepmodebot --json` when `agy` is on `PATH`.
-- No upstream branding outside `LICENSE*`, `NOTICE*`, the trending catalog, the attributed `evals/workflows/` inventory and the exact cited-reference data exceptions in `native/crates/dmb-tools/src/dev_tools.rs`. Those exceptions preserve real source identities, not product-facing branding.
-- The README's playbook, principle, and technique counts match the folders, `references/catalog.md` covers every playbook, principle, and technique, `commands/*.md` stays in parity with `native/crates/dmb-hooks/src/agy.rs`, and `docs/llms-full.txt` matches the files it embeds (`dmb check --root . --fix` rewrites it).
+- No upstream branding outside `LICENSE*`, `NOTICE*`, the trending catalog, the attributed `evals/workflows/` inventory and the exact cited-reference data exceptions in `native/blood/repo_check.blood`. Those exceptions preserve real source identities, not product-facing branding.
+- The README's playbook, principle, and technique counts match the folders, `references/catalog.md` covers every playbook, principle, and technique, `commands/*.md` stays in parity with `native/blood/hook_agy_session.blood`, and `docs/llms-full.txt` matches the files it embeds (`dmb check --root . --fix` rewrites it).
 - In deepmodebot's `SKILL.md`, the body stays under 24,000 bytes (zero Antigravity truncation) and the rules above `## Routes` fit in 20,000 bytes (what Claude Code keeps after compaction). Put full lookup tables in `references/catalog.md` and long detail in `references/`.
-- All Rust workspace crates pass `cargo test --manifest-path native/Cargo.toml --workspace`, and the package wrapper and hook parity cases pass `npm test`. The tests need `git`, `bash`, and `node` (omp hook cases also need `bun` and skip without it).
+- `npm run test:blood` runs Blood checks, lint and unit tests. `npm test` runs the package wrapper and hook parity cases. The tests need `git`, `bash`, and `node` (omp hook cases also need `bun` and skip without it).
 
 This repo's `.deepmodebot.json` names the repository check command, so the GitHub App bot runs it on every own PR before the panel, at the head it merges, and on trunk after the merge.
 
@@ -133,7 +134,7 @@ This repo's `.deepmodebot.json` names the repository check command, so the GitHu
 
 ## Keep it rebrandable
 
-Resellers ship this repo under their own brand with `dmb whitelabel` (see `docs/rebrand.md`). When you add a name, a page section, an image or a manifest field, run `cargo test --manifest-path native/Cargo.toml -p dmb-tools` and build the example brand into a folder outside the repo: `dmb whitelabel --brand brand/examples/acme.json --out ../acme-review --apply`. It must pass with 0 leftovers.
+Resellers ship this repo under their own brand with `dmb whitelabel` (see `docs/rebrand.md`). When you add a name, a page section, an image or a manifest field, run `npm run test:blood` and build the example brand into a folder outside the repo: `dmb whitelabel --brand brand/examples/acme.json --out ../acme-review --apply`. It must pass with 0 leftovers.
 
 A line that names the product grows when a reseller's names are longer. The whitelabel checks validate brand length bounds and fail on any Markdown line that would pass 760 bytes. Split any line it reports.
 ## Testing a behavior change

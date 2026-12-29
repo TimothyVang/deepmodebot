@@ -1,0 +1,661 @@
+namespace dmb
+
+priv fn f2p_rows(output: str, expression: str) -> Vec<Hit> {
+    let pattern = compile_rule(expression)
+    let rows: Vec<Hit> = []
+    for line in output.lines() {
+        if find_rule(pattern,line,0) is .Some(hit) { rows.push(hit) }
+    }
+    rows
+}
+
+priv fn f2p_missing_export(line: str) -> bool {
+    let normalized = if line.starts_with("#") { line[1..line.len()].clone() } else { line.clone() }
+    if !normalized.starts_with("SyntaxError: The requested module ") &&
+        !normalized.starts_with(" SyntaxError: The requested module ") { return false }
+    let suffix = " does not provide an export named"
+    let pos = normalized.find(suffix) ?? { return false }
+    let end = pos+suffix.len()
+    end == normalized.len() || !word_char(std.text.decode_char(normalized,end).c)
+}
+
+priv fn f2p_node_assertion_count(output: str) -> u64 {
+    f2p_rows(output,"^\\s*code: ['\"]ERR_ASSERTION['\"]\\s*$$").len()
+}
+
+priv fn f2p_node_case_missing_count(output: str) -> u64 {
+    let pattern = compile_rule("^\\s*error:\\s*(?:\\|-\\s*\\n\\s*)?['\"]?(?:Error:\\s*)?(?:Cannot find module\\b|[^\\n]*\\bis not a (?:function|constructor)\\b|ReferenceError:\\s*\\S+ is not defined\\b)")
+    let lines = output.lines()
+    let count: u64 = 0
+    for i in 0..lines.len() {
+        if !lines[i].trim().starts_with("error:") { continue }
+        let line = lines[i].clone()
+        if line.trim_end().ends_with("|-") || line.trim() == "error:" {
+            let j = i+1
+            while j < lines.len() && lines[j].trim().is_empty() { j += 1 }
+            if j < lines.len() { line.push("\n"); line.push(lines[j]) }
+        }
+        if find_rule(pattern,line,0).is_some() { count += 1 }
+    }
+    count
+}
+
+priv fn f2p_syntax_broken(output: str) -> bool {
+    let pat = compile_rule(r"(?i)^\s*(?:#\s+)?(?:E\s+)?(?:(?:\w+\.)?(?:SyntaxError|IndentationError|TabError):|ERROR at (?:setup|teardown)\b)")
+    for line in output.lines() {
+        if !f2p_missing_export(line) && find_rule(pat,line,0).is_some() { return true }
+    }
+    false
+}
+
+priv fn f2p_not_executed(output: str) -> bool {
+    !f2p_rows(output,r"(?i)^\s*(?:ERROR collecting\b|(?:FAIL|#)\s+.*\[(?:build|setup) failed\])").is_empty()
+}
+
+priv fn f2p_python_missing(output: str) -> bool {
+    for cap in f2p_rows(output,r"^(?:E\s+)?([A-Za-z_][\w.]*(?:Error|Exception)): (.*)$") {
+        let parts = cap.groups[1].split(".")
+        let name = parts[parts.len()-1]
+        if name == "ImportError" || name == "ModuleNotFoundError" || name == "NameError" { return true }
+        if name == "AttributeError" && cap.groups[2].contains("has no attribute") { return true }
+    }
+    false
+}
+
+priv fn f2p_go_missing(output: str) -> bool {
+    let missing = compile_rule(r"undefined: \S+|\S+ undefined \(type .+ has no field or method \w+\)")
+    for cap in f2p_rows(output,r"^.*?\.go:\d+:\d+: (.*)$") {
+        if find_rule(missing,cap.groups[1],0).is_some() { return true }
+    }
+    false
+}
+
+priv fn f2p_missing_symbol_failure(runner: str, code: i32, output: str) -> bool {
+    if code == 0 { return false }
+    if runner == "pytest" || runner == "unittest" { return f2p_python_missing(output) }
+    if runner == "auto" && f2p_python_missing(output) { return true }
+    if runner == "node" || runner == "auto" {
+        for line in output.lines() { if f2p_missing_export(line) { return true } }
+        if runner == "node" { return f2p_node_case_missing_count(output) > 0 }
+    }
+    if runner == "go" {
+        return f2p_go_missing(output)
+    }
+    if runner == "cargo" || runner == "auto" {
+        for marker in ["error[E0425]","error[E0432]","error[E0433]","error[E0599]"] {
+            if output.contains(marker) { return true }
+        }
+    }
+    false
+}
+
+priv fn f2p_count(rows: Vec<Hit>) -> Option<u64> {
+    if rows.len() != 1 { return .None }
+    .Some(std.num.parse_u64(rows[0].groups[1]) ?? { return .None })
+}
+
+priv fn f2p_failed(cases: Vec<(str,bool)>) -> u64 {
+    let failed: u64 = 0
+    for pair in cases { if pair.1 { failed += 1 } }
+    failed
+}
+
+priv fn f2p_checked(cases: Vec<(str,bool)>, passed: u64, failed: u64) -> Option<Vec<(str,bool)>> {
+    if f2p_failed(cases) != failed || cases.len()-failed != passed { return .None }
+    .Some(cases.clone())
+}
+
+priv fn f2p_pytest(output: str, file: str) -> Option<Vec<(str,bool)>> {
+    let summary = f2p_rows(output,r"^=+\s*(.*?)\s+in\s+[\d.]+s\s*=+\s*$")
+    if summary.len() != 1 { return .None }
+    let body = summary[0].groups[1]
+    if find_rule(compile_rule(r"\b(?:errors?|skipped|deselected|xfailed|xpassed)\b"),body,0).is_some() { return .None }
+    let counts = Map.new<str,Pattern>()
+    counts.insert("count",compile_rule(r"(\d+) (passed|failed)\b"))
+    let passed: u64 = 0
+    let failed: u64 = 0
+    for cap in captures(counts,"count",body) {
+        let n = std.num.parse_u64(cap.groups[1]) ?? { return .None }
+        if cap.groups[2] == "passed" { passed = n } else { failed = n }
+    }
+    let cases: Vec<(str,bool)> = []
+    for cap in f2p_rows(output,r"^(\S.*?)::(.+?)\s+(PASSED|FAILED)(?:\s+\[\s*\d+%\])?\s*$") {
+        let path = cap.groups[1].replace("\\","/")
+        if path.starts_with("./") { path = path[2..path.len()].clone() }
+        if path != file { return .None }
+        cases.push((cap.groups[2].clone(),cap.groups[3] == "FAILED"))
+    }
+    f2p_checked(cases,passed,failed)
+}
+
+priv fn f2p_unittest(output: str, file: str) -> Option<Vec<(str,bool)>> {
+    let total = f2p_count(f2p_rows(output,r"^Ran (\d+) tests? in [\d.]+s\s*$")) ?? { return .None }
+    if f2p_rows(output,r"^(?:OK|FAILED \(failures=\d+\))\s*$").is_empty() { return .None }
+    let parts = file.replace("\\","/").split("/")
+    let base = parts[parts.len()-1]
+    let dot = base.rfind(".") ?? base.len()
+    let stem = if dot == 0 { base.clone() } else { base[0..dot].clone() }
+    let pattern = compile_rule(r"^(\S+ \(.+?\))(?:\n[^\n]+)? \.\.\. (ok|FAIL)\s*$")
+    let lines = output.lines()
+    let i: u64 = 0
+    let cases: Vec<(str,bool)> = []
+    while i < lines.len() {
+        let row = lines[i].clone()
+        i += 1
+        if !row.contains(" (") { continue }
+        let cap = find_rule(pattern,row,0)
+        if cap.is_none() && i < lines.len() {
+            row.push("\n")
+            row.push(lines[i])
+            cap = find_rule(pattern,row,0)
+            if cap.is_some() { i += 1 }
+        }
+        let .Some(hit) = cap else { continue }
+        let name = hit.groups[1]
+        if !name.contains("(${stem}.") && !name.contains(".${stem}.") { return .None }
+        cases.push((name.clone(),hit.groups[2] == "FAIL"))
+    }
+    if cases.len() != total { return .None }
+    .Some(cases)
+}
+
+priv fn f2p_node(output: str, file: str) -> Option<Vec<(str,bool)>> {
+    let total = f2p_count(f2p_rows(output,r"^# tests (\d+)\s*$")) ?? { return .None }
+    let passed = f2p_count(f2p_rows(output,r"^# pass (\d+)\s*$")) ?? { return .None }
+    let failed = f2p_count(f2p_rows(output,r"^# fail (\d+)\s*$")) ?? { return .None }
+    for key in ["cancelled","skipped","todo"] {
+        if f2p_count(f2p_rows(output,"^# $key (\\d+)\\s*$$")) != .Some(0) { return .None }
+    }
+    let cases: Vec<(str,bool)> = []
+    for cap in f2p_rows(output,r"^([ \t]*)(ok|not ok) \d+ - (.+?)\s*$") {
+        let name = cap.groups[3]
+        if name.replace("\\","/").ends_with(file) { return .None }
+        cases.push(("${cap.groups[1]}$name",cap.groups[2] == "not ok"))
+    }
+    if total != cases.len() || failed != f2p_node_assertion_count(output)+f2p_node_case_missing_count(output) { return .None }
+    f2p_checked(cases,passed,failed)
+}
+
+priv fn f2p_cargo(output: str) -> Option<Vec<(str,bool)>> {
+    let summary = f2p_rows(output,r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; 0 ignored; \d+ measured; 0 filtered out;.*$")
+    let passed = f2p_count(summary) ?? { return .None }
+    let failed = std.num.parse_u64(summary[0].groups[2]) ?? { return .None }
+    let cases: Vec<(str,bool)> = []
+    for cap in f2p_rows(output,r"^test (.+) \.\.\. (ok|FAILED)\s*$") {
+        cases.push((cap.groups[1].clone(),cap.groups[2] == "FAILED"))
+    }
+    f2p_checked(cases,passed,failed)
+}
+
+priv fn f2p_go(output: str, expected: Set<str>) -> Option<Vec<(str,bool)>> {
+    let packages = Set.new<str>()
+    let names = Set.new<str>()
+    let cases: Vec<(str,bool)> = []
+    for line in output.lines() {
+        if !line.starts_with("{") { continue }
+        let event = std.json.Value.parse(line) ?? { return .None }
+        let action = board_display(event,"Action")
+        if action == "build-fail" || action == "skip" || event.get_view("FailedBuild").is_some() { return .None }
+        let name = (event.get("Test") ?? .Null).as_str() ?? { continue }
+        if (event.get("Package") ?? .Null).as_str() is .Some(pkg) { let _ = packages.insert(pkg.clone()) }
+        if action == "pass" || action == "fail" {
+            let _ = names.insert(name.split("/")[0].clone())
+            cases.push((name,action == "fail"))
+        }
+    }
+    if packages.len() != 1 { return .None }
+    if expected.len() > 0 {
+        if names.len() != expected.len() { return .None }
+        for name in expected.items_view() { if !names.contains(name) { return .None } }
+    }
+    .Some(cases)
+}
+
+priv fn f2p_detect_runner(output: str, file: str, expected: Set<str>) -> Option<Vec<(str,bool)>> {
+    let found: Option<Vec<(str,bool)>> = .None
+    for kind in ["pytest","unittest","node","cargo"] {
+        if f2p_executed(kind,output,file,expected) is .Some(rows) {
+            if rows.is_empty() { continue }
+            if found.is_some() { return .None }
+            found = .Some(rows)
+        }
+    }
+    found
+}
+
+priv fn f2p_executed(runner: str, output: str, file: str, expected: Set<str>) -> Option<Vec<(str,bool)>> {
+    match runner {
+        "pytest" => f2p_pytest(output,file)
+        "unittest" => f2p_unittest(output,file)
+        "node" => f2p_node(output,file)
+        "cargo" => f2p_cargo(output)
+        "go" => f2p_go(output,expected)
+        "auto" => {
+            f2p_detect_runner(output,file,expected)
+        }
+        _ => .None
+    }
+}
+
+priv fn f2p_frozen_path(root: str, worker: str) -> str needs { std.sys.Fs } fails { UsageError } {
+    if find_rule(compile_rule(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$"),worker,0).is_none() {
+        fail UsageError { message: "invalid worker ID" }
+    }
+    f2p_path_at(root,".scratch/f2p/${worker}.json")?
+}
+
+priv fn f2p_mkdir(path: str) needs { std.sys.Fs } fails { UsageError } {
+    std.sys.Fs.make_dir_all(path) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message: gate_map_error(kind) } }
+    }
+}
+
+priv fn f2p_write_receipt(path: str, hashes: Map<str,str>) needs { std.sys.Fs } fails { UsageError } {
+    let raw = std.json.Value.parse(std.json.encode(hashes)) ?? { fail UsageError { message: "invalid test paths" } }
+    let body = "${pretty_json(ordered_json(raw))}\n"
+    let fd = std.sys.Fs.open(path,.CreateNew) catch {
+        std.sys.IoError { kind, .. } => {
+            let reason = if kind == .Exists && std.os.target() == .Windows { "The file exists. (os error 80)" } else { gate_map_error(kind) }
+            fail UsageError { message: "cannot create freeze receipt $path: $reason" }
+        }
+    }
+    defer { std.sys.Fs.close(fd) ?? () }
+    std.sys.Fs.write_all(fd,body) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message: gate_map_error(kind) } }
+    }
+}
+
+priv fn f2p_freeze(root: str, worker: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { UsageError } {
+    let receipt = f2p_frozen_path(root,worker)?
+    let raw = f2p_git_bytes(root,["ls-files","-z","--cached","--others","--exclude-standard"])?
+    let tests = Map.new<str,str>()
+    let paths: Vec<str> = []
+    for path in f2p_git_paths(raw) {
+        if !f2p_is_test(path) { continue }
+        let resolved = f2p_path_at(root,path)?
+        if !(std.sys.Fs.exists(resolved) ?? false) { continue }
+        let data = f2p_read_test(root,path)?
+        tests.insert(path.clone(),std.enc.hex_32(std.crypto.sha256(data.view_of())))
+        paths.push(path.clone())
+    }
+    f2p_mkdir(native_join(root,".scratch/f2p"))?
+    f2p_write_receipt(receipt,tests)?
+    std.json.Value.parse("{\"frozen_tests\":${std.json.encode(paths)},\"ok\":true,\"path\":${std.json.encode(receipt)},\"violations\":[]}") ??
+        { fail UsageError { message: "invalid freeze report" } }
+}
+
+priv fn f2p_load_frozen(root: str, worker: Option<str>) -> Map<str,str> needs { std.sys.Fs } fails { UsageError } {
+    let tests = Map.new<str,str>()
+    let .Some(id) = worker else { return tests }
+    let path = f2p_frozen_path(root,id)?
+    let raw = std.sys.Fs.read_text(path) ?? { fail UsageError { message: "missing freeze receipt for $id" } }
+    let invalid = "invalid freeze receipt for $id"
+    let parsed = std.json.Value.parse(raw) ?? { fail UsageError { message: invalid } }
+    let .Object { keys,values } = parsed else { fail UsageError { message: invalid } }
+    let digest = compile_rule(r"^[0-9a-f]{64}$")
+    for i in 0..keys.len() {
+        let value = values[i].as_str() ?? { fail UsageError { message: invalid } }
+        if !f2p_is_test(keys[i]) || find_rule(digest,value,0).is_none() { fail UsageError { message: invalid } }
+        tests.insert(keys[i].clone(),value)
+    }
+    tests
+}
+
+priv fn f2p_edited(root: str, digests: Map<str,str>, rule: str, mut violations: Vec<str>) needs { std.sys.Fs } {
+    let paths = digests.keys()
+    paths.sort()
+    for path in paths {
+        if (try f2p_read_test(root,path)) is .Ok(bytes) {
+            let original = digests.get(path) ?? ""
+            if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) == original { continue }
+        }
+        violations.push("$rule: $path")
+    }
+}
+
+priv struct F2pCommand { path: str, runner: str, argv: Vec<str>, expected: Set<str> }
+priv struct F2pPhase { ids: Map<str,Vec<str>>, summary: std.json.Value = .Null, error: str = "" }
+
+priv fn f2p_tail(output: str) -> str {
+    let pos = output.len()
+    let n: u64 = 0
+    while pos > 0 && n < 2000 {
+        pos = output.floor_char_boundary(pos-1)
+        n += 1
+    }
+    output[pos..output.len()].clone()
+}
+
+priv fn f2p_record_ids(mut phase: F2pPhase, path: str, cases: Vec<(str,bool)>) {
+    let names = Set.new<str>()
+    for entry in cases { let _ = names.insert(entry.0.clone()) }
+    phase.ids.insert(path.clone(),slop_unique(names))
+}
+
+priv fn f2p_failure_status(runner: str, status: i32) -> bool {
+    (status == 1 && runner != "cargo") || (status == 101 && (runner == "cargo" || runner == "auto"))
+}
+
+priv fn f2p_case_missing(runner: str, output: str) -> bool {
+    ((runner == "pytest" || runner == "unittest" || runner == "auto") && f2p_python_missing(output)) ||
+        (runner == "node" && f2p_node_case_missing_count(output) > 0)
+}
+
+priv fn f2p_case_result(mut phase: F2pPhase, cmd: F2pCommand, rows: Vec<(str,bool)>, status: i32, output: str, expect_fail: bool, mut cause: Option<str>, prefix: str) -> Option<str> {
+    let runner = cmd.runner
+    let path = cmd.path
+    let failed = f2p_failed(rows)
+    let total = rows.len()
+    if expect_fail {
+        let valid = f2p_failure_status(runner,status)
+        if failed > 0 && valid {
+            let missing = f2p_case_missing(runner,output)
+            let reason = if missing { "missing-symbol" } else { "assertion" }
+            if missing { cause = .Some("missing-symbol") }
+            f2p_record_ids(mut phase,path,rows)
+            return .Some("{$prefix,\"cause\":\"$reason\",\"executed\":$total,\"failed\":$failed}")
+        }
+        if failed == 0 && status == 0 {
+            phase.error = "$path passed on BASE"
+            return .Some("{$prefix,\"cause\":\"passed-on-base\"}")
+        }
+    } else if total > 0 && failed == 0 && status == 0 {
+        f2p_record_ids(mut phase,path,rows)
+        return .Some("{$prefix,\"executed\":$total,\"passed\":$total}")
+    }
+    .None
+}
+
+priv fn f2p_classify(mut phase: F2pPhase, cmd: F2pCommand, code: Option<i32>, output: str,
+    expect_fail: bool, mut cause: Option<str>) -> str {
+    let path = cmd.path
+    let runner = cmd.runner
+    let prefix = "\"file\":${std.json.encode(path)},\"runner\":${std.json.encode(runner)},\"exit_code\":${std.json.encode(code)}"
+    let .Some(status) = code else {
+        phase.error = "$path timed out"
+        return "{$prefix,\"cause\":\"timeout\",\"output\":${std.json.encode(f2p_tail(output))}}"
+    }
+    let broken = f2p_syntax_broken(output)
+    let cases: Option<Vec<(str,bool)>> = if broken || f2p_not_executed(output) { .None }
+        else { f2p_executed(runner,output,path,cmd.expected) }
+    if cases is .Some(rows) {
+        if f2p_case_result(mut phase,cmd,rows,status,output,expect_fail,mut cause,prefix) is .Some(result) { return result }
+    }
+    if expect_fail {
+        if !broken && f2p_missing_symbol_failure(runner,status,output) {
+            cause = .Some("missing-symbol")
+            return "{$prefix,\"cause\":\"missing-symbol\"}"
+        }
+        phase.error = "$path did not fail cleanly on BASE (exit $status)"
+        return "{$prefix,\"cause\":\"error\",\"output\":${std.json.encode(f2p_tail(output))}}"
+    }
+    phase.error = "$path failed on HEAD (exit $status)"
+    "{$prefix,\"output\":${std.json.encode(f2p_tail(output))}}"
+}
+
+priv fn f2p_phase(root: str, workspace: str, commands: Vec<F2pCommand>, timeout: f64, expect_fail: bool, target: str) -> F2pPhase
+    needs { std.sys.Env, std.sys.Process } {
+    let phase = F2pPhase { ids: Map.new<str,Vec<str>>() }
+    let runs: Vec<str> = []
+    let cause: Option<str> = if expect_fail { .Some("assertion") } else { .None }
+    for cmd in commands {
+        let (code,output) = f2p_run_test_cmd(cmd.argv,root,workspace,timeout,target)
+        runs.push(f2p_classify(mut phase,cmd,code,output,expect_fail,mut cause))
+        if !phase.error.is_empty() { cause = .None; break }
+    }
+    phase.summary = std.json.Value.parse("{\"cause\":${std.json.encode(cause)},\"runs\":[${std.text.join(runs,",")}]}" ) ?? .Null
+    phase
+}
+
+priv struct F2pResult {
+    violations: Vec<str> = [], new_tests: Vec<str> = [],
+    base_result: std.json.Value = .Null, head_result: std.json.Value = .Null,
+}
+
+priv fn f2p_base_phase(root: str, sha: str, ws: str, tests: Map<str,std.bytes.Bytes>, commands: Vec<F2pCommand>,
+    timeout: f64) -> F2pPhase needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { UsageError } {
+    let hooks = native_join(ws,"no-hooks")
+    f2p_mkdir(hooks)?
+    let checkout = native_join(ws,"base")
+    f2p_worktree(root,sha,F2pCheckout { dest:checkout.clone(),hooks_dir:hooks })?
+    defer { f2p_remove_worktree(root,checkout) }
+    let paths = tests.keys()
+    paths.sort()
+    for path in paths {
+        let dest = f2p_path_at(checkout,path)?
+        if (try std.path.parent_in(std.path.host_flavor(),dest)) is .Ok(parent) { f2p_mkdir(parent)? }
+        let data = tests.get_view(path) ?? { continue }
+        std.sys.Fs.write_atomic(dest,data.view_of()) catch {
+            std.sys.IoError { kind, .. } => { fail UsageError { message: gate_map_error(kind) } }
+        }
+    }
+    f2p_phase(checkout,ws,commands,timeout,true,native_join(checkout,".f2p-cargo-target"))
+}
+
+priv fn f2p_same_ids(red: F2pPhase, green: F2pPhase) -> bool {
+    for key in red.ids.keys_view() {
+        let old = red.ids.get_view(key) ?? { return false }
+        let current = green.ids.get_view(key) ?? { return false }
+        if old.len() != current.len() { return false }
+        for i in 0..old.len() { if old[i] != current[i] { return false } }
+    }
+    true
+}
+
+priv fn f2p_changed(root: str, sha: str) -> Vec<str> needs { std.sys.Process } fails { UsageError } {
+    if f2p_git_bytes(root,["ls-files","--unmerged","-z"])?.len() > 0 { fail UsageError { message: "unmerged index" } }
+    let tracked = f2p_git_bytes(root,["diff","--no-ext-diff","--no-renames","--name-only","-z",sha.clone(),"--"])?
+    let other = f2p_git_bytes(root,["ls-files","--others","--exclude-standard","-z"])?
+    let names = Set.new<str>()
+    for path in f2p_git_paths(tracked) { let _ = names.insert(path.clone()) }
+    for path in f2p_git_paths(other) { let _ = names.insert(path.clone()) }
+    slop_unique(names)
+}
+
+priv fn f2p_changed_tests(root: str, sha: str) -> (Map<str,std.bytes.Bytes>,bool) needs { std.sys.Fs,std.sys.Process } fails { UsageError } {
+    let changed = f2p_changed(root,sha)?
+    let tests = Map.new<str,std.bytes.Bytes>()
+    let non_doc = false
+    for path in changed {
+        if f2p_is_test(path) {
+            let target = f2p_path_at(root,path)?
+            if std.sys.Fs.exists(target) ?? false { tests.insert(path.clone(),f2p_read_test(root,path)?) }
+        } else if !f2p_is_scratch(path) {
+            let ext = cq_ext(path)
+            if ext != ".md" && ext != ".rst" && ext != ".adoc" { non_doc = true }
+        }
+    }
+    (tests,non_doc)
+}
+
+priv fn f2p_check(root: str, base: str, test_cmd: Option<str>, worker: Option<str>, timeout: f64, mut result: F2pResult)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { UsageError } {
+    if timeout <= 0.0 || !std.f64.is_finite(timeout) { fail UsageError { message: "test timeout must be positive and finite" } }
+    let top = f2p_git_bytes(root,["rev-parse","--show-toplevel"])?
+    let actual = ws_real(std.text.from_utf8_lossy(top.view_of()).trim())
+    if (norm_compare_key(root) ?? root.clone()) != (norm_compare_key(actual) ?? actual.clone()) {
+        fail UsageError { message: "--root must be the Git worktree root" }
+    }
+    let frozen = f2p_load_frozen(root,worker)?
+    f2p_edited(root,frozen,"frozen-test-edited",mut result.violations)
+    if !result.violations.is_empty() { return }
+    let commit = f2p_git_bytes(root,["rev-parse","--verify","--end-of-options","$base^{commit}"])?
+    let sha = std.text.from_utf8_lossy(commit.view_of()).trim()
+    let (tests,non_doc) = f2p_changed_tests(root,sha)?
+    result.new_tests = tests.keys()
+    result.new_tests.sort()
+    if result.new_tests.is_empty() {
+        if non_doc { result.violations.push("no-new-tests: non-test changes have no added or modified tests") }
+        return
+    }
+    let override_words: Option<Vec<str>> = .None
+    if test_cmd is .Some(raw) { override_words = .Some(f2p_command_words(raw)?) }
+    let commands: Vec<F2pCommand> = []
+    let non_frozen = Map.new<str,str>()
+    for path in result.new_tests {
+        let data = tests.get_view(path) ?? { continue }
+        if frozen.get_view(path).is_none() { non_frozen.insert(path.clone(),std.enc.hex_32(std.crypto.sha256(data.view_of()))) }
+        if f2p_command_for(root,path,data,override_words)? is .Some(pair) {
+            let (runner,argv,expected) = pair
+            commands.push(F2pCommand { path: path.clone(), runner, argv, expected })
+        }
+    }
+    if commands.is_empty() { result.violations.push("no-new-tests: no runnable changed test files"); return }
+    let ws = f2p_temp(f2p_path_at(root,".scratch/tmp")?,"f2p-")?
+    defer { f2p_cleanup(ws) }
+    let red = f2p_base_phase(root,sha,ws,tests,commands,timeout)?
+    result.base_result = red.summary.clone()
+    if !red.error.is_empty() { result.violations.push("base-not-clean-failure: ${red.error}") }
+    else {
+        let green = f2p_phase(root,ws,commands,timeout,false,native_join(ws,"head-cargo-target"))
+        result.head_result = green.summary.clone()
+        if !green.error.is_empty() { result.violations.push("head-not-pass: ${green.error}") }
+        else if !f2p_same_ids(red,green) { result.violations.push("test-selection-changed: BASE and HEAD executed different test cases") }
+    }
+    f2p_edited(root,frozen,"frozen-test-edited",mut result.violations)
+    f2p_edited(root,non_frozen,"test-edited-during-verify",mut result.violations)
+}
+
+priv fn f2p_verify(root: str, base: str, test_cmd: Option<str>, worker: Option<str>, timeout: f64) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let result = F2pResult {}
+    f2p_check(ws_real(root),base,test_cmd,worker,timeout,mut result) catch {
+        UsageError { message } => result.violations.push("f2p-error: $message")
+    }
+    let ok = result.violations.is_empty()
+    std.json.Value.parse("{\"base_result\":${result.base_result.encode()},\"head_result\":${result.head_result.encode()},\"new_tests\":${std.json.encode(result.new_tests)},\"ok\":$ok,\"violations\":${std.json.encode(result.violations)}}") ?? .Null
+}
+
+priv fn f2p_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let action = args.get(0) ?? ""
+    let options = if action == "verify" || action == "freeze" { args.slice(1,args.len()) } else { args.clone() }
+    let usage = "<verify|freeze> [--root DIR] [--base REF] [--test-cmd CMD] [--worker ID] [--timeout SECONDS] [--json]"
+    let values: Vec<str> = ["--root","--base","--test-cmd","--worker","--timeout"]
+    let stop = gate_usage("f2p",options,usage,["--json"],values) ?? { return 2 }
+    if stop is .Some(code) { return code }
+    if args.is_empty() { std.sys.Stdio.eprintln("Usage: dmb-gate f2p <verify|freeze> --root DIR ..."); return 2 }
+    let root = "."
+    let base = ""
+    let worker: Option<str> = .None
+    let command: Option<str> = .None
+    let timeout = 60.0
+    let json = false
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--json" { json = true; continue }
+        let value = args.get(i) ?? { break }
+        i += 1
+        match flag {
+            "--root" => root = value
+            "--base" => base = value
+            "--worker" => worker = .Some(value)
+            "--test-cmd" => command = .Some(value)
+            "--timeout" => timeout = std.num.parse_f64(value) ?? 60.0
+            _ => {}
+        }
+    }
+    let report = match action {
+        "freeze" => {
+            let .Some(id) = worker else { std.sys.Stdio.eprintln("f2p freeze requires --worker"); return 2 }
+            f2p_freeze(ws_real(root),id) catch {
+                UsageError { message } => {
+                    let problem = "f2p-error: $message"
+                    std.json.Value.parse("{\"ok\":false,\"violations\":[${std.json.encode(problem)}]}") ?? .Null
+                }
+            }
+        }
+        "verify" => {
+            if base.is_empty() { std.sys.Stdio.eprintln("f2p verify requires --base"); return 2 }
+            f2p_verify(root,base,command,worker,timeout)
+        }
+        _ => { std.sys.Stdio.eprintln("dmb-gate f2p: unknown subcommand '$action' (expected verify or freeze)"); return 2 }
+    }
+    let ok = (report.get("ok") ?? .Null).as_bool() ?? false
+    if json { rules_print(ordered_json(report)) }
+    else if ok {
+        if action == "freeze" { rules_print("f2p: frozen ${board_display(report,"path")}") }
+        else { rules_print("f2p: ok") }
+    } else {
+        for violation in rules_rows(report,"violations") { std.sys.Stdio.eprintln(violation.as_str() ?? "") }
+    }
+    if ok { 0 } else { 1 }
+}
+
+test "F2P Cargo and pytest totals agree with test rows and filenames" {
+    let expected = Set.new<str>()
+    let cargo = "running 2 tests\ntest alpha ... ok\ntest beta ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+    let cases = f2p_executed("cargo",cargo,"tests/a.rs",expected) ?? []
+    assert cases.len() == 2 && cases[0].0 == "alpha" && !cases[0].1 && cases[1].1
+    assert f2p_executed("cargo",cargo.replace("1 passed","2 passed"),"tests/a.rs",expected).is_none()
+    let py = "tests/test_x.py::test_ok PASSED [ 50%]\ntests/test_x.py::test_bad FAILED [100%]\n=== 1 failed, 1 passed in 0.04s ===\n"
+    let rows = f2p_executed("pytest",py,"tests/test_x.py",expected) ?? []
+    assert rows.len() == 2 && rows[1].0 == "test_bad" && rows[1].1
+    assert f2p_executed("pytest",py,"other.py",expected).is_none()
+    assert f2p_executed("auto","$py$cargo","tests/test_x.py",expected).is_none()
+}
+
+test "F2P TAP rejects skipped tests and distinguishes missing exports from syntax errors" {
+    let tap = "TAP version 13\nok 1 - adds\nnot ok 2 - fails\n  ---\n  code: 'ERR_ASSERTION'\n  ...\n# tests 2\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n"
+    let rows = f2p_node(tap,"a.test.mjs") ?? []
+    assert rows.len() == 2 && rows[1].0 == "fails" && rows[1].1
+    assert f2p_node(tap.replace("skipped 0","skipped 1"),"a.test.mjs").is_none()
+    assert f2p_node_case_missing_count("  error: |-\n    TypeError: thing is not a function\n") == 1
+    let missing = "# SyntaxError: The requested module 'lib' does not provide an export named 'x'"
+    assert !f2p_syntax_broken(missing) && f2p_missing_symbol_failure("node",1,missing)
+    assert f2p_syntax_broken("# SyntaxError: unexpected token")
+    assert f2p_not_executed("FAIL x [build failed]")
+}
+
+test "F2P Go uses exact top-level tests and unittest accepts verbose descriptions" {
+    let expected = Set.new<str>()
+    let _ = expected.insert("TestSum")
+    let output = "{\"Action\":\"pass\",\"Test\":\"TestSum/positive\",\"Package\":\"calc\"}\n"
+    assert f2p_go(output,expected).is_some()
+    let _ = expected.insert("TestDiff")
+    assert f2p_go(output,expected).is_none()
+    assert f2p_missing_symbol_failure("go",1,"calc.go:10:12: undefined: Sum")
+    let unit = "test_one (test_a.Math.test_one)\nverifies addition ... ok\nRan 1 test in 0.003s\nOK\n"
+    assert f2p_unittest(unit,"test_a.py").is_some()
+    assert f2p_unittest(unit,"test_b.py").is_none()
+    assert f2p_python_missing("E   ModuleNotFoundError: missing")
+}
+
+test "F2P freeze receipts refuse replacement and detect changed files" {
+    provide { std.sys.MemFs } {
+        let folder = native_join("/repo",".scratch/f2p")
+        std.sys.Fs.make_dir_all(folder)?
+        let path = f2p_frozen_path("/repo","w1")?
+        assert (try f2p_frozen_path("/repo","../w1")).is_err()
+        let tests = Map.new<str,str>()
+        tests.insert("test_a.py",std.enc.hex_32(std.crypto.sha256("first")))
+        f2p_write_receipt(path,tests)?
+        assert (try f2p_write_receipt(path,tests)).is_err()
+        let frozen = f2p_load_frozen("/repo",.Some("w1"))?
+        let violations: Vec<str> = []
+        std.sys.write_text(native_join("/repo","test_a.py"),"first")?
+        f2p_edited("/repo",frozen,"edited",mut violations)
+        assert violations.is_empty()
+        std.sys.write_text(native_join("/repo","test_a.py"),"second")?
+        f2p_edited("/repo",frozen,"edited",mut violations)
+        assert violations.len() == 1 && violations[0] == "edited: test_a.py"
+    }
+}
+
+test "F2P compares test identities across clean failure and passing runs" {
+    let cmd = F2pCommand { path: "test_a.py", runner: "pytest", argv: [], expected: Set.new<str>() }
+    let red = F2pPhase { ids: Map.new<str,Vec<str>>() }
+    let green = F2pPhase { ids: Map.new<str,Vec<str>>() }
+    let cause: Option<str> = .Some("assertion")
+    let fail_text = "test_a.py::test_old FAILED\n=== 1 failed in 0.01s ==="
+    let pass_text = "test_a.py::test_other PASSED\n=== 1 passed in 0.01s ==="
+    let failure = f2p_classify(mut red,cmd,.Some(1),fail_text,true,mut cause)
+    assert red.error.is_empty() && board_display(std.json.Value.parse(failure)?,"cause") == "assertion"
+    let _ = f2p_classify(mut green,cmd,.Some(0),pass_text,false,mut cause)
+    assert green.error.is_empty() && !f2p_same_ids(red,green)
+    let _ = f2p_classify(mut green,cmd,.Some(0),pass_text.replace("test_other","test_old"),false,mut cause)
+    assert f2p_same_ids(red,green)
+    let _ = f2p_classify(mut green,cmd,.None,"",false,mut cause)
+    assert green.error == "test_a.py timed out"
+}

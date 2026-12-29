@@ -1,0 +1,139 @@
+namespace dmb
+
+// Match one path component at a time. Only a complete ** can span directories.
+priv fn wf_artifact_matches(pattern: str,path: str) -> bool {
+    let parts = path.split("/")
+    let state = Vec.filled<bool>(parts.len()+1,false)
+    state[0] = true
+    for segment in pattern.split("/") {
+        if segment == "**" {
+            for i in 0..parts.len() { state[i+1] = state[i+1] || state[i] }
+        } else {
+            let i = parts.len()
+            while i > 0 {
+                i -= 1
+                state[i+1] = state[i] && rules_glob_match(segment.replace("\\","/"),parts[i].replace("\\","/"))
+            }
+            state[0] = false
+        }
+    }
+    state[parts.len()]
+}
+
+priv struct WfIssue {
+    spec: bool = false,
+    ticket: bool = false,
+    parent: str = "",
+    complete: bool = false,
+    blockers: Set<str> = Set.new<str>(),
+}
+
+priv fn wf_probe_issue(body: str) -> WfIssue {
+    let fields = Map.new<str,str>()
+    let field = compile_rule(r"^(Status|Labels|Parent|Blocked by):[\t ]*(\S.*)$")
+    for line in body.replace("\r\n","\n").split("\n") {
+        if find_rule(field,line,0) is .Some(hit) { fields.insert(hit.groups[1].clone(),hit.groups[2].clone()) }
+    }
+    let row = WfIssue { parent:fields.get("Parent") ?? "",complete:fields.len() == 4 }
+    let labels = fields.get("Labels") ?? ""
+    for label in labels.split(",") {
+        if label.trim() == "spec" { row.spec = true }
+        if label.trim() == "ticket" { row.ticket = true }
+    }
+    let deps = fields.get("Blocked by") ?? ""
+    let ids = compile_rule(r"\b\d{4}\b")
+    let pos: u64 = 0
+    while pos < deps.len() {
+        let .Some(hit) = find_rule(ids,deps,pos) else { break }
+        let _ = row.blockers.insert(deps[hit.start..hit.end].clone())
+        pos = hit.end
+    }
+    row
+}
+
+priv fn wf_probe_graph(rows: Map<str,WfIssue>) -> bool {
+    let waiting = Map.new<str,u64>()
+    let dependents = Map.new<str,Vec<str>>()
+    let ready: Vec<str> = []
+    for id in rows.keys() {
+        let row = rows.get_view(id) ?? { return false }
+        waiting.insert(id.clone(),row.blockers.len())
+        if row.blockers.is_empty() { ready.push(id.clone()) }
+        for dep in row.blockers.items_view() {
+            let children = dependents.remove(dep) ?? []
+            children.push(id.clone())
+            dependents.insert(dep.clone(),children)
+        }
+    }
+    let resolved: u64 = 0
+    while !ready.is_empty() {
+        let id = ready.pop() ?? { break }
+        resolved += 1
+        for child in dependents.get(id) ?? [] {
+            let count = waiting.get(child) ?? { return false }
+            waiting.insert(child.clone(),count-1)
+            if count == 1 { ready.push(child.clone()) }
+        }
+    }
+    !rows.is_empty() && resolved == rows.len()
+}
+
+priv fn wf_planning_checks(source: str,hashes: Map<str,str>,mut checks: Map<str,bool>)
+    needs { std.sys.Fs } fails { UsageError } {
+    let id = compile_rule(r"^(\d{4})-")
+    let rows = Map.new<str,WfIssue>()
+    let unique = true
+    let names = hashes.keys()
+    names.sort()
+    for name in names {
+        if !wf_artifact_matches("docs/deepmodebot/issues/*.md",name) { continue }
+        let file = name.split("/")[3].clone()
+        let .Some(hit) = find_rule(id,file,0) else { unique = false; continue }
+        let key = hit.groups[1].clone()
+        if rows.get_view(key).is_some() { unique = false; continue }
+        let path = workflow_inside(source,name)?
+        let text = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+            std.Malformed { .. } => { fail UsageError { message:"stream did not contain valid UTF-8" } }
+        }
+        rows.insert(key,wf_probe_issue(text))
+    }
+    let specs: u64 = 0
+    let tickets: u64 = 0
+    let parents = true
+    let headers = true
+    for row in rows.values_view() {
+        if !row.complete { headers = false }
+        if row.spec { specs += 1 }
+        if row.ticket {
+            tickets += 1
+            let .Some(parent) = rows.get_view(row.parent) else { parents = false; continue }
+            if !parent.spec { parents = false }
+        }
+    }
+    checks.insert("unique_four_digit_issue_ids",unique && !rows.is_empty())
+    checks.insert("spec_and_vertical_ticket_count",specs > 0 && tickets >= 2)
+    checks.insert("required_tracker_headers",headers && !rows.is_empty())
+    checks.insert("ticket_parents_resolve_to_spec",tickets > 0 && parents)
+    checks.insert("blockers_resolve_without_cycles",wf_probe_graph(rows))
+}
+
+test "workflow artifact patterns match nested and root paths with component-local wildcards" {
+    assert wf_artifact_matches("**/test_reservations.blood","test_reservations.blood")
+    assert wf_artifact_matches("a/**/b/**/[A-C]?.md","a/x/y/b/Bz.md")
+    assert !wf_artifact_matches("docs/*.md","docs/sub/one.md")
+    assert !wf_artifact_matches("docs/[!a]*.md","docs/apple.md")
+}
+
+test "planning probe resolves duplicated edges but rejects unknown blockers and cycles" {
+    let rows = Map.new<str,WfIssue>()
+    rows.insert("0001",wf_probe_issue("Status: open\r\nLabels: spec\r\nParent: -\r\nBlocked by: -"))
+    let ticket = wf_probe_issue("Status: open\nLabels: frontend, ticket\nParent: 0001\nBlocked by: #0001, #0001")
+    assert ticket.complete && ticket.ticket && ticket.parent == "0001" && ticket.blockers.len() == 1
+    rows.insert("0002",ticket)
+    assert wf_probe_graph(rows)
+    rows.insert("0001",wf_probe_issue("Blocked by: 0002"))
+    assert !wf_probe_graph(rows)
+    rows.insert("0001",wf_probe_issue("Blocked by: 0999"))
+    assert !wf_probe_graph(rows)
+}

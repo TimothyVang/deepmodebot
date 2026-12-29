@@ -1,0 +1,115 @@
+namespace dmb
+
+priv fn isum_manifest(cases: std.json.Value,seed: std.json.Value) -> std.json.Value fails { UsageError } {
+    if !cases.is_object() { fail UsageError { message:"expected impact cases by ID" } }
+    let ids = omp_keys(cases)
+    let tasks: Vec<std.json.Value> = []
+    for id in ids { tasks.push(cockpit_str(id)) }
+    let assignments = impact_assignments(tasks,seed)?
+    let digests = Map.new<str,std.json.Value>()
+    for id in ids {
+        let data = hook_string(cases,id) ?? { fail UsageError { message:"expected canonical case JSON" } }
+        digests.insert(id.clone(),cockpit_str(std.enc.hex_32(std.crypto.sha256(data))))
+    }
+    cockpit_object([("schema",cockpit_num(1)),("seed",seed.clone()),("cases",rules_obj(digests)),("assignments",assignments)])
+}
+
+priv fn isum_validate(value: std.json.Value,cases: std.json.Value,pinned: std.json.Value) -> std.json.Value fails { UsageError } {
+    let changed = "changed corpus, runtime or assignments; start a fresh experiment"
+    let raw = value.as_str() ?? { fail UsageError { message:changed.clone() } }
+    if pinned.as_str() != .Some(std.enc.hex_32(std.crypto.sha256(raw))) { fail UsageError { message:changed.clone() } }
+    let plan = std.json.Value.parse(raw) ?? { fail UsageError { message:changed.clone() } }
+    if omp_keys(plan).len() != 5 || (plan.get("schema") ?? .Null).as_u64() != .Some(1) ||
+        (try plan.get("settings")).is_err() || (try plan.get("seed")).is_err() { fail UsageError { message:changed.clone() } }
+    let expected = isum_manifest(cases,plan.get("seed") ?? .Null) ?? { fail UsageError { message:changed.clone() } }
+    for key in ["cases","assignments"] {
+        if !eval_json_equal(plan.get(key) ?? .Null,expected.get(key) ?? .Null) { fail UsageError { message:changed.clone() } }
+    }
+    plan
+}
+
+priv fn isum_pinned(folder: str,prefix: str) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let data = impact_read_artifact(folder,"digest.json")? ?? { fail UsageError { message:"missing manifest pin" } }
+    let raw = std.text.from_utf8_slice(data.view_of()) ?? { fail UsageError { message:"${prefix}invalid UTF-8" } }
+    std.json.Value.parse(raw) catch { bad => { fail UsageError { message:"$prefix${guard_json_error(raw,bad)}" } } }
+}
+
+priv fn isum_bound_note(raw: str,digest: str,id: str,started: std.json.Value,note: std.json.Value) -> std.json.Value fails { UsageError } {
+    if std.enc.hex_32(std.crypto.sha256(raw)) != digest { fail UsageError { message:"impact plan does not match its pin" } }
+    let plan = std.json.Value.parse(raw) catch { bad => { fail UsageError { message:guard_json_error(raw,bad) } } }
+    let assignments = impact_summary_array(plan.get("assignments") ?? .Null,"expected impact assignments")?
+    let assignment: std.json.Value = .Null
+    for row in assignments {
+        if !row.is_object() { fail UsageError { message:"invalid assignment" } }
+        if board_display(row,"attempt") != id { continue }
+        if assignment.is_object() { fail UsageError { message:"duplicate pinned attempt ID" } }
+        assignment = row.clone()
+    }
+    if !assignment.is_object() { fail UsageError { message:"unknown attempt" } }
+    if board_display(started,"manifest") != digest || !impact_contains(started,assignment) {
+        fail UsageError { message:"started attempt does not match the pinned assignment" }
+    }
+    tour_put(tour_put(note,"attempt",cockpit_str(id)),"manifest",cockpit_str(digest))
+}
+
+priv fn isum_write_effort(root: str,packet: std.json.Value,note: std.json.Value)
+    needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    let _ = isum_note(note)?
+    let run = board_display(packet,"run_id")
+    if !impact_valid_id(run) { fail UsageError { message:"invalid impact run ID" } }
+    let id = board_display(packet,"attempt")
+    if id.len() != 4 || !id.starts_with("a") { fail UsageError { message:"invalid impact attempt ID" } }
+    for i in 1..4 { if id.byte(i) < 48 || id.byte(i) > 57 { fail UsageError { message:"invalid impact attempt ID" } } }
+    let relative = ".scratch/impact/$run"
+    let folder = impact_evidence_directory(root,"$relative/$id")?
+    let started = impact_read_object(folder,"started.json")? ?? { fail UsageError { message:"missing started attempt" } }
+    let digest = isum_pinned(native_join(root,relative),"")?.as_str() ?? { fail UsageError { message:"expected a string" } }
+    let raw = hook_string(packet,"expected_plan_json") ?? { fail UsageError { message:"missing pinned plan" } }
+    let data = isum_bound_note(raw,digest,id,started,note)?
+    impact_publish_marker(folder,"effort.json",data,"effort note")?
+}
+
+priv fn isum_disk(root: str,packet: std.json.Value,source: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let dir = source.as_str() ?? { fail UsageError { message:"expected evidence run directory" } }
+    let absolute = impact_evidence_directory(root,dir)?
+    let pin = isum_pinned(absolute,"reading manifest pin: ")?
+    let cases = packet.get("manifest_cases") ?? .Null
+    let plan = isum_validate(packet.get("expected_plan_json") ?? .Null,cases,pin)?
+    isum_frozen_report(root,ImpactFrozen { relative:dir,folder:absolute,plan,cases,digest:pin.as_str() ?? "" })?
+}
+
+priv fn isum_frozen_report(root:str,frozen:ImpactFrozen) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let (records,notes) = impact_trial_rows(root,frozen)?
+    isum_report(frozen.plan,records,notes,frozen.digest)?
+}
+
+priv fn impact_trial_rows(root:str,frozen:ImpactFrozen) -> (Vec<std.json.Value>,Map<str,std.json.Value>) needs { std.sys.Fs } fails { UsageError } {
+    let ImpactFrozen { relative:dir,folder:absolute,plan,cases,.. } = frozen
+    let settings = plan.get("settings") ?? .Null
+    if (try settings.get("mode")).is_err() { fail UsageError { message:"reading pinned report plan: missing field 'mode'" } }
+    let oracles = Map.new<str,str>()
+    for id in omp_keys(cases) {
+        let raw = board_display(cases,id)
+        let item = std.json.Value.parse(raw) catch { bad => { fail UsageError { message:guard_json_error(raw,bad) } } }
+        let oracle = hook_string(item,"oracle") ?? { fail UsageError { message:"missing field 'oracle'" } }
+        oracles.insert(id.clone(),oracle)
+    }
+    let attempts: Vec<str> = []
+    let entries = std.sys.Fs.list(absolute) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"reading evidence directory: ${gate_map_error(kind)}" } }
+    }
+    for entry in entries {
+        if entry.name.len() < 2 || entry.name.byte(1) < 48 || entry.name.byte(1) > 57 { continue }
+        if entry.name.starts_with("a") || (std.os.target() == .Windows && entry.name.starts_with("A")) { attempts.push(entry.name.clone()) }
+    }
+    attempts.sort()
+    let records: Vec<std.json.Value> = []
+    let notes = Map.new<str,std.json.Value>()
+    for name in attempts {
+        let (row,effort) = impact_read_attempt(root,native_join(dir,name),oracles)?
+        if effort is .Some(note) { notes.insert(isum_id(row)?,note.clone()) }
+        records.push(row)
+    }
+    (records,notes)
+}
+

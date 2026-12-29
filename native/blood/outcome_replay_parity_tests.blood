@@ -1,0 +1,57 @@
+namespace dmb
+
+test "legacy replay receipts retain float formatting, Unicode, CRLF and create-only behavior" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let expected = std.enc.hex_32(std.crypto.sha256(r#""caf\u00e9 \ud83d\ude00\r\n""#))
+        let canonical = r#"{"output":""#
+        canonical.push(expected)
+        canonical.push(r#"","schema":1,"stdout":"caf\u00e9 \ud83d\ude00\r\n","verdict":{"elapsed":1e-07,"samples":[1e+20,-0.0,{"elapsed":1e-08}]}}"#)
+        let seal = std.enc.hex_32(std.crypto.sha256(canonical))
+        let legacy = "{\n  \"seal\": \"$seal\",\n  "
+        legacy.push(canonical[1..])
+        let path = "/repo/receipt.json"
+        std.sys.write_text(path,legacy)?
+        let record = replay_parse(canonical)?
+        assert eval_json_equal(replay_read_receipt(path)?,record)
+        let .Err(err) = try replay_write_receipt(path,record) else { assert false; return }
+        assert err.message.contains("exist") && std.sys.Fs.read_text(path)? == legacy
+        let fresh = "/repo/native.json"
+        replay_write_receipt(fresh,record)?
+        assert eval_json_equal(replay_read_receipt(fresh)?,record)
+        assert board_display(replay_parse(std.sys.Fs.read_text(fresh)?)?,"seal") == seal
+    }
+}
+
+test "replay output digest removes elapsed time only on legacy matching lines" {
+    for (text,quoted) in [
+        ("",r#""""#),
+        ("TAP version 13\n# duration_ms 5.2\n",r#""TAP version 13\n# duration_ms <elapsed>""#),
+        ("ok 1 - café 😀\r\n  duration_ms: 10.2\r\n# other 42\r\n",r#""ok 1 - caf\u00e9 \ud83d\ude00\r\n  duration_ms: <elapsed>\n# other 42\r\n""#),
+        ("\u{1c}# duration_ms\u{1f}3.5\n\n  duration_ms: 8.9\n",r#""\u001c# duration_ms <elapsed>\n  duration_ms: <elapsed>""#),
+        ("# duration_ms 1a\n# unrelated duration_ms 2\n","\"# duration_ms 1a\\n# unrelated duration_ms 2\\n\"")
+    ] {
+        assert replay_hash_output(text) == std.enc.hex_32(std.crypto.sha256(quoted))
+    }
+}
+
+test "replay snapshots preserve original oracle bytes, reject links and require a pinned image" {
+    provide { std.sys.MemFs,std.sys.Random.Fixed,std.sys.Process.Test,std.sys.Clock.Fixed } {
+        let root = "/repo"
+        let target = ".scratch/tmp/replay-copy/candidate"
+        std.sys.Fs.make_dir_all("/repo/.scratch/tmp/replay-copy")?
+        std.sys.Fs.make_dir_all("/repo/oracle/real")?
+        std.sys.write_text("/repo/oracle/café-😀.mjs","original")?
+        let hashes = impact_summary_array(replay_inventory(root,["oracle","oracle"])?,"inventory")?
+        let digest = replay_digest(hashes[0])
+        let _ = replay_stage(root,["oracle",target.clone(),"oracle",digest.clone()])?
+        std.sys.write_text("/repo/oracle/café-😀.mjs","changed")?
+        assert std.sys.Fs.read_text(native_join(root,"$target/café-😀.mjs"))? == "original"
+        std.sys.Fs.remove_tree(native_join(root,target))?
+        assert (try replay_stage(root,["oracle",target.clone(),"oracle",digest])) is .Err(UsageError { message:"replay source bytes differ from the binding" })
+        std.sys.Fs.symlink("/repo/oracle/real","/repo/oracle/link")?
+        let .Err(err) = try replay_inventory(root,["oracle","oracle"]) else { assert false; return }
+        assert err.message.contains("nonregular replay input")
+        assert (try replay_isolated(root,[".",".","node:24-slim","30"])) is .Err(UsageError { message:"a full local image ID and timeout between 1 and 600 are required" })
+    }
+}

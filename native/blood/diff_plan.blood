@@ -1,0 +1,564 @@
+namespace dmb
+
+priv fn coverage_git(root: str, args: Vec<str>) -> (bool,str,str) needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C",root.clone(),"--no-pager"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let output = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => output
+        std.sys.IoError { kind,.. } => { return (false,"",gate_map_error(kind)) }
+    }
+    (output.status == (.Code { code:0 }),output.stdout,output.stderr)
+}
+
+priv fn coverage_git_root(dir: str) -> str needs { std.sys.Process } fails { DbError } {
+    let (ok,text,_) = coverage_git(dir,["rev-parse","--show-toplevel"])
+    if !ok || text.trim().is_empty() { fail DbError { message:"not inside a git repository: $dir" } }
+    text.trim().clone()
+}
+
+priv const DIFF_LOCKS: Vec<str> = ["package-lock.json","yarn.lock","pnpm-lock.yaml","cargo.lock","poetry.lock","uv.lock","gemfile.lock","composer.lock","go.sum"]
+priv const DIFF_GROUPS: Vec<str> = ["auth_security","backend_core","ui","config_ci","docs","tests"]
+
+priv struct DiffRules {
+    minified: Pattern = compile_rule(r"(?i)\.min\.(?:js|css|mjs)$"),
+    security: Pattern = compile_rule(r"(?i)(?:^|/)(?:\.env|auth|login|password|secret|credential|token|permission|security|rbac|oauth|crypto|migration)"),
+    config: Pattern = compile_rule(r"(?i)(?:^|/)(?:\.github/|\.gitlab-ci\.yml|jenkinsfile|dockerfile|docker-compose|pyproject\.toml|package\.json|tsconfig\.json|cargo\.toml|go\.mod|hooks\.json|mcp_config\.json)"),
+    tests: Pattern = compile_rule(r"(?i)(?:^|/)(?:tests?/|__tests__/|spec/|test_[^/]+|[^/]+(?:\.test|_test|\.spec)\.[^/]+$)"),
+    docs: Pattern = compile_rule(r"(?i)\.(?:md|mdx|rst|txt|adoc)$"),
+    ui: Pattern = compile_rule(r"(?i)\.(?:tsx|jsx|vue|svelte|css|scss|html|svg)$"),
+    generated: Pattern = compile_rule(r"(?i)(?:^|/)(?:__snapshots__/|generated/|gen/)|(?:\.snap|\.(?:pb\.go|g\.dart|generated\.[A-Za-z0-9]+))$"),
+}
+
+priv struct DiffChange {
+    path: str, status: str = "M", added: u64 = 0, deleted: u64 = 0, binary: bool = false,
+}
+
+@derive(std.Json)
+priv struct DiffReview {
+    path: str, status: str, added: u64, deleted: u64, binary: bool,
+    index: u64, rule_group: str, meaningful_code: bool,
+}
+
+@derive(std.Json)
+priv struct DiffExcluded {
+    path: str, status: str, added: u64, deleted: u64, binary: bool, reason: str,
+}
+
+@derive(std.Json)
+priv struct DiffLoc {
+    meaningful_added: u64, meaningful_deleted: u64, meaningful_lines: u64,
+    total_added: u64, total_deleted: u64, total_lines: u64, badge: str,
+}
+
+@derive(std.Json)
+priv struct DiffBatch {
+    batch_id: u64, rule_group: str, guide_title: str, files: Vec<str>, indices: Vec<u64>, changed_lines: u64, guide_step: str,
+}
+
+@derive(std.Json)
+priv struct DiffPlan {
+    repo: str, base: Option<str> = .None, head: Option<str> = .None, total_changed: u64, reviewable_count: u64,
+    excluded_count: u64, loc_summary: DiffLoc, reviewable: Vec<DiffReview>, excluded: Vec<DiffExcluded>, batches: Vec<DiffBatch>,
+}
+
+@derive(std.Json)
+priv struct DiffVerification {
+    ok: bool, total_files: u64, reviewed_files: u64, skipped_files: u64, excluded_files: u64, coverage_rate: f64,
+    missing_files: Vec<str>, skipped: Map<str,str>, position_errors: Vec<str>,
+}
+
+priv struct DiffOptions {
+    repo: Option<str> = .None, diff: Option<str> = .None, base: Option<str> = .None, head: Option<str> = .None,
+    untracked: bool = false, max_files: u64 = 10, max_lines: u64 = 400, max_file: u64 = 1500,
+    out: Option<str> = .None, json: bool = false,
+}
+
+priv fn diff_title(group: str) -> str {
+    match group {
+        "auth_security" => "Security, auth & trust boundaries"
+        "backend_core" => "Core domain & backend logic"
+        "ui" => "UI, interaction & styling"
+        "config_ci" => "Build, CI & configuration"
+        "docs" => "Documentation & specifications"
+        "tests" => "Verification & test suites"
+        _ => "Other changes"
+    }
+}
+
+priv fn diff_group(rules: DiffRules, path: str) -> str {
+    if find_rule(rules.security,path,0).is_some() { return "auth_security" }
+    if find_rule(rules.tests,path,0).is_some() { return "tests" }
+    if find_rule(rules.config,path,0).is_some() { return "config_ci" }
+    if find_rule(rules.docs,path,0).is_some() { return "docs" }
+    if find_rule(rules.ui,path,0).is_some() { return "ui" }
+    "backend_core"
+}
+
+// Oversized files still contribute to the meaningful line count.
+priv fn diff_classify(rules: DiffRules, row: DiffChange, limit: u64) -> (str,bool) {
+    if row.status.starts_with("D") { return ("deleted",false) }
+    if row.binary { return ("binary",false) }
+    let name = std.text.ascii_lower_str(std.path.file_name(row.path) ?? "")
+    if DIFF_LOCKS.contains(name) { return ("lockfile",false) }
+    if find_rule(rules.minified,row.path,0).is_some() { return ("minified",false) }
+    let meaningful = find_rule(rules.generated,row.path,0).is_none() && find_rule(rules.tests,row.path,0).is_none() && find_rule(rules.docs,row.path,0).is_none()
+    let count = row.added+row.deleted
+    if limit > 0 && count > limit { return ("oversized ($count > $limit changed lines)",meaningful) }
+    ("",meaningful)
+}
+
+priv fn diff_batch(group: str, id: u64) -> DiffBatch {
+    DiffBatch { batch_id:id,rule_group:group.clone(),guide_title:diff_title(group),files:[],indices:[],changed_lines:0,guide_step:"" }
+}
+
+priv fn diff_batches(files: Vec<DiffReview>, opts: DiffOptions) -> Vec<DiffBatch> {
+    let batches: Vec<DiffBatch> = []
+    for group in DIFF_GROUPS {
+        let batch = diff_batch(group,batches.len()+1)
+        for row in files {
+            if row.rule_group != group { continue }
+            let count = row.added+row.deleted
+            let full = batch.files.len() >= opts.max_files || (opts.max_lines > 0 && batch.changed_lines+count > opts.max_lines)
+            if !batch.files.is_empty() && full {
+                batches.push(batch)
+                batch = diff_batch(group,batches.len()+1)
+            }
+            batch.files.push(row.path.clone())
+            batch.indices.push(row.index)
+            batch.changed_lines += count
+        }
+        if !batch.files.is_empty() { batches.push(batch) }
+    }
+    let n = batches.len()
+    for i in 0..n { batches[i].guide_step = "${i+1} of $n" }
+    batches
+}
+
+priv fn diff_plan(root: str, records: Map<str,DiffChange>, opts: DiffOptions) -> DiffPlan {
+    let rules = DiffRules {}
+    let reviewable: Vec<DiffReview> = []
+    let excluded: Vec<DiffExcluded> = []
+    let added: u64 = 0
+    let deleted: u64 = 0
+    let ma: u64 = 0
+    let md: u64 = 0
+    let paths = records.keys()
+    paths.sort()
+    for path in paths {
+        let row = records.get_view(path) ?? { continue }
+        let (reason,meaningful) = diff_classify(rules,row,opts.max_file)
+        if !row.binary { added += row.added; deleted += row.deleted }
+        if meaningful { ma += row.added; md += row.deleted }
+        if !reason.is_empty() {
+            excluded.push(DiffExcluded { path:path.clone(),status:row.status.clone(),added:row.added,deleted:row.deleted,binary:row.binary,reason })
+        } else {
+            let index = reviewable.len()+1
+            reviewable.push(DiffReview { path:path.clone(),status:row.status.clone(),added:row.added,deleted:row.deleted,binary:row.binary,
+                index,rule_group:diff_group(rules,path),meaningful_code:meaningful })
+        }
+    }
+    let loc = DiffLoc { meaningful_added:ma,meaningful_deleted:md,meaningful_lines:ma+md,total_added:added,total_deleted:deleted,
+        total_lines:added+deleted,badge:"Meaningful code +$ma -$md · Total +$added -$deleted" }
+    let batches = diff_batches(reviewable,opts)
+    DiffPlan { repo:root.clone(),base:opts.base.clone(),head:opts.head.clone(),total_changed:paths.len(),reviewable_count:reviewable.len(),
+        excluded_count:excluded.len(),loc_summary:loc,reviewable,excluded,batches }
+}
+
+priv fn diff_patch(text: str) -> Map<str,DiffChange> {
+    let records = Map.new<str,DiffChange>()
+    let current = DiffChange { path:"" }
+    let active = false
+    for line in text.lines() {
+        if line.starts_with("diff --git ") {
+            if active { records.insert(current.path.clone(),current.clone()) }
+            active = false
+            let rest = line[11..line.len()]
+            let split = rest.find(" b/") ?? { continue }
+            let path = rest[split+3..rest.len()].trim().clone()
+            current = records.get(path) ?? DiffChange { path:path.clone() }
+            active = true
+        } else if active {
+            if line.starts_with("Binary files ") { current.binary = true }
+            else if line.starts_with("new file mode") { current.status = "A" }
+            else if line.starts_with("deleted file mode") { current.status = "D" }
+            else if line.starts_with("+") && !line.starts_with("+++") { current.added += 1 }
+            else if line.starts_with("-") && !line.starts_with("---") { current.deleted += 1 }
+        }
+    }
+    if active { records.insert(current.path.clone(),current) }
+    records
+}
+
+priv fn diff_status(raw: str) -> Map<str,DiffChange> {
+    let records = Map.new<str,DiffChange>()
+    let tokens: Vec<str> = []
+    for part in raw.split("\u{0}") { if !part.is_empty() { tokens.push(part.clone()) } }
+    let i: u64 = 0
+    while i+1 < tokens.len() {
+        let status = first_chars(tokens[i],1)
+        i += 1
+        if (status == "R" || status == "C") && i+1 < tokens.len() { i += 1 }
+        records.insert(tokens[i].clone(),DiffChange { path:tokens[i].clone(),status })
+        i += 1
+    }
+    records
+}
+
+// With -z, renamed and copied paths follow an empty third field as two
+// additional NUL-separated names. Tabs inside other filenames are literal.
+priv fn diff_numstat(mut records: Map<str,DiffChange>, raw: str) {
+    let tokens = raw.split("\u{0}")
+    let i: u64 = 0
+    while i < tokens.len() {
+        let entry = tokens[i]
+        i += 1
+        let first = entry.find("\t") ?? { continue }
+        let rest = entry[first+1..entry.len()]
+        let second = rest.find("\t") ?? { continue }
+        let added = entry[0..first]
+        let deleted = rest[0..second]
+        let path = rest[second+1..rest.len()].clone()
+        if path.is_empty() && i+1 < tokens.len() {
+            path = tokens[i+1].clone()
+            i += 2
+        }
+        let row = records.get(path) ?? DiffChange { path:path.clone() }
+        if added == "-" || deleted == "-" { row.binary = true }
+        else {
+            row.added = std.num.parse_u64(added) ?? 0
+            row.deleted = std.num.parse_u64(deleted) ?? 0
+        }
+        records.insert(path,row)
+    }
+}
+
+priv fn diff_untracked(root: str, path: str) -> DiffChange needs { std.sys.Fs } {
+    let row = DiffChange { path:path.clone(),status:"?" }
+    let file = native_join(root,path)
+    if !file_exists(file) { return row }
+    let raw = std.sys.Fs.read(file) ?? { return row }
+    for i in 0..std.num.min<u64>(raw.len(),8192) {
+        if raw[i] == 0 { row.binary = true; return row }
+    }
+    row.added = std.text.from_utf8_lossy(raw.view_of()).lines().len()
+    row
+}
+
+priv fn diff_range(root: str, opts: DiffOptions) -> Option<str> needs { std.sys.Process } {
+    if opts.base is .Some(base) {
+        if opts.head is .Some(head) { return .Some("$base...$head") }
+        return .Some(base.clone())
+    }
+    let (ok,_,_) = coverage_git(root,["rev-parse","--verify","HEAD"])
+    if ok { .Some("HEAD") } else { .None }
+}
+
+priv fn diff_collect(root: str, opts: DiffOptions) -> Map<str,DiffChange> needs { std.sys.Fs,std.sys.Process } fails { DbError } {
+    let records = Map.new<str,DiffChange>()
+    if diff_range(root,opts) is .Some(spec) {
+        let (ok,status,err) = coverage_git(root,["diff","--no-ext-diff","--no-textconv","--no-color","--name-status","-z",spec.clone()])
+        if !ok { fail DbError { message:"git diff --name-status failed: ${err.trim()}" } }
+        records = diff_status(status)
+        let (counted,stats,_) = coverage_git(root,["diff","--no-ext-diff","--no-textconv","--no-color","--numstat","-z",spec.clone()])
+        if counted { diff_numstat(mut records,stats) }
+    }
+    if opts.untracked {
+        let (ok,paths,_) = coverage_git(root,["ls-files","--others","--exclude-standard","-z"])
+        if ok {
+            for path in paths.split("\u{0}") {
+                if !path.is_empty() && records.get_view(path).is_none() { records.insert(path.clone(),diff_untracked(root,path)) }
+            }
+        }
+    }
+    records
+}
+
+priv fn diff_plan_args(args: Vec<str>) -> DiffOptions fails { DbError } {
+    let opts = DiffOptions {}
+    let pos: Option<str> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let key = args[i]
+        i += 1
+        if key == "--json" { opts.json = true; continue }
+        if key == "--include-untracked" { opts.untracked = true; continue }
+        if !key.starts_with("-") && pos.is_none() { pos = .Some(key.clone()); continue }
+        let err = "diff-coverage plan: unknown argument ${std.json.encode(key)}"
+        if i == args.len() { fail DbError { message:err } }
+        let value = args[i]
+        match key {
+            "--repo" => opts.repo = .Some(value.clone())
+            "--diff" => opts.diff = .Some(value.clone())
+            "--base" => opts.base = .Some(value.clone())
+            "--head" => opts.head = .Some(value.clone())
+            "--out" => opts.out = .Some(value.clone())
+            "--max-batch-files" => opts.max_files = std.num.parse_u64(value) ?? 10
+            "--max-batch-lines" => opts.max_lines = std.num.parse_u64(value) ?? 400
+            "--max-file-lines" => opts.max_file = std.num.parse_u64(value) ?? 1500
+            _ => { fail DbError { message:err } }
+        }
+        i += 1
+    }
+    if opts.repo.is_none() { opts.repo = pos }
+    opts
+}
+
+priv fn diff_generate(opts: DiffOptions) -> DiffPlan needs { std.sys.Fs,std.sys.Process } fails { DbError } {
+    let arg = opts.repo ?? "."
+    let root = real_path(arg) ?? arg.clone()
+    if opts.diff is .Some(path) {
+        let patch = std.sys.Fs.read_text(path) ?? { fail DbError { message:"cannot read diff file $path" } }
+        return diff_plan(coverage_git_root(root) ?? root.clone(),diff_patch(patch),opts)
+    }
+    let repo = coverage_git_root(root)?
+    diff_plan(repo,diff_collect(repo,opts)?,opts)
+}
+
+priv fn diff_save(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.path.parent_in(std.path.host_flavor(),path)) is .Ok(parent) {
+        if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    }
+    std.sys.Fs.write_atomic(path,"$content\n")?
+}
+
+priv fn diff_plan_text(plan: DiffPlan) -> str {
+    let text = "diff-plan: ${plan.reviewable_count} reviewable, ${plan.excluded_count} excluded, ${plan.batches.len()} guide section(s) — ${plan.loc_summary.badge}"
+    for b in plan.batches {
+        text.push("\n  guide ${b.guide_step} [${b.rule_group}: ${b.guide_title}] (${b.files.len()} files, ${b.changed_lines} lines): ${std.text.join(b.files,", ")}")
+    }
+    for ex in plan.excluded { text.push("\n  excluded: ${ex.path} (${ex.reason})") }
+    text
+}
+
+priv fn coverage_plan_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = diff_plan_args(args) catch {
+        DbError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+    }
+    let plan = diff_generate(opts) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("diff-coverage plan: $message"); return 1 }
+    }
+    let rendered = pretty_json(std.json.encode(plan))
+    if opts.out is .Some(path) {
+        diff_save(path,rendered) catch {
+            std.sys.IoError { kind,.. } => { std.sys.Stdio.eprintln("diff-coverage plan: failed writing $path: ${gate_map_error(kind)}"); return 1 }
+        }
+    }
+    let text = if opts.json { rendered } else { diff_plan_text(plan) }
+    std.sys.Stdio.write_out("$text\n")?
+    0
+}
+
+priv struct DiffVerifyOpts {
+    plan: str, repo: Option<str> = .None, reviewed: Set<str> = Set.new<str>(),
+    skipped: Map<str,str> = Map.new<str,str>(), all: bool = false, findings: Option<str> = .None, json: bool = false,
+}
+
+priv fn diff_skip(mut opts: DiffVerifyOpts, entry: str) fails { DbError } {
+    let i = entry.find("=") ?? { fail DbError { message:"--skipped expects <path>=<reason>, got: $entry" } }
+    let path = entry[0..i].clone()
+    let reason = entry[i+1..entry.len()].trim().clone()
+    if reason.is_empty() { fail DbError { message:"--skipped requires a non-empty reason for $path" } }
+    opts.skipped.insert(path,reason)
+}
+
+priv fn diff_verify_args(args: Vec<str>) -> DiffVerifyOpts fails { DbError } {
+    let opts = DiffVerifyOpts { plan:"" }
+    let positional = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--json" { opts.json = true }
+        else if arg == "--all-reviewed" { opts.all = true }
+        else if arg == "--reviewed" || arg == "--skipped" {
+            while i < args.len() && !args[i].starts_with("-") {
+                if arg == "--reviewed" { opts.reviewed.insert(args[i].clone()) }
+                else { diff_skip(mut opts,args[i])? }
+                i += 1
+            }
+        } else if arg == "--findings" && i < args.len() { opts.findings = .Some(args[i].clone()); i += 1 }
+        else if arg == "--repo" && i < args.len() { opts.repo = .Some(args[i].clone()); i += 1 }
+        else if !arg.starts_with("-") && !positional { opts.plan = arg.clone(); positional = true }
+        else { fail DbError { message:"diff-coverage verify: unknown argument ${std.json.encode(arg)}" } }
+    }
+    if !positional { fail DbError { message:"diff-coverage verify: missing <plan.json>" } }
+    opts
+}
+
+priv fn diff_outside(rel: str) -> bool {
+    if rel.starts_with("/") || rel.starts_with("\\") || std.path.OsPath.from_str(rel).is_absolute() { return true }
+    let path = rel.clone()
+    if std.os.target() == .Windows {
+        if rel.len() >= 2 && rel.byte(1) == 58 && std.text.is_ascii_alpha(rel.byte(0)) { return true }
+        path = rel.replace("\\","/")
+    }
+    for component in path.split("/") { if component == ".." { return true } }
+    false
+}
+
+priv fn diff_line_count(path: str) -> Option<u64> needs { std.sys.Fs } {
+    if !file_exists(path) { return .None }
+    let bytes = std.sys.Fs.read(path) ?? { return .None }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()).lines().len())
+}
+
+priv fn diff_position(root: str, item: std.json.Value, idx: u64, mut cache: Map<str,Option<u64>>, mut errors: Vec<str>) needs { std.sys.Fs } {
+    let rel = board_display(item,"path").trim().clone()
+    if rel.is_empty() { errors.push("finding #$idx: missing path"); return }
+    if diff_outside(rel) { errors.push("finding #$idx: path outside repo rejected: $rel"); return }
+    let target = native_join(root,rel)
+    if !(inside(target,root) ?? false) { errors.push("finding #$idx: path escapes repo: $rel"); return }
+    if cache.get_view(rel).is_none() { cache.insert(rel.clone(),diff_line_count(target)) }
+    let max_line = (cache.get(rel) ?? .None) ?? { errors.push("finding #$idx: file does not exist in repo: $rel"); return }
+    for key in ["line","start_line","end_line"] {
+        let value = item.get_view(key) ?? { continue }
+        if value is .Null { continue }
+        let num = value.as_i64() ?? -1
+        if num < 0 || num.to_u64() > max_line {
+            errors.push("finding #$idx: $rel:${std.json.encode(value)} out of range (1..$max_line)")
+        }
+    }
+    let start = board_render_score(item,"start_line")
+    let end = board_render_score(item,"end_line")
+    if end > 0 && start > end { errors.push("finding #$idx: $rel:$start-$end has end_line < start_line") }
+}
+
+priv fn diff_positions(root: str, path: str) -> Vec<str> needs { std.sys.Fs } fails { DbError } {
+    let raw = coverage_read(path,"findings ") catch {
+        DbError { message } => { fail DbError { message:message.replace("failed reading findings ","failed to read findings ") } }
+    }
+    let data = std.json.Value.parse(raw) catch {
+        bad => { fail DbError { message:"invalid findings JSON $path: ${guard_json_error(raw,bad)}" } }
+    }
+    let rows = if data.is_array() { data } else { data.get("findings") ?? .Null }
+    let errors: Vec<str> = []
+    let cache = Map.new<str,Option<u64>>()
+    if rows is .List { items } {
+        for i in 0..items.len() { diff_position(root,items[i],i+1,mut cache,mut errors) }
+    }
+    errors
+}
+
+priv fn diff_verify(opts: DiffVerifyOpts, plan: DiffPlan, positions: Vec<str>) -> DiffVerification {
+    let missing: Vec<str> = []
+    let reviewed: u64 = 0
+    let skipped: u64 = 0
+    for row in plan.reviewable {
+        if opts.reviewed.contains(row.path) { reviewed += 1 }
+        else if opts.skipped.get_view(row.path).is_some() { skipped += 1 }
+        else if opts.all { reviewed += 1 }
+        else { missing.push(row.path.clone()) }
+    }
+    let total = plan.reviewable.len()
+    let rate = if total == 0 { 1.0 } else { gap_round4(reviewed.to_f64()/total.to_f64()) }
+    let reasons = Map.new<str,str>()
+    let paths = opts.skipped.keys()
+    paths.sort()
+    for path in paths { reasons.insert(path.clone(),opts.skipped.get(path) ?? "") }
+    DiffVerification { ok:missing.is_empty() && positions.is_empty(),total_files:total,reviewed_files:reviewed,skipped_files:skipped,
+        excluded_files:plan.excluded_count,coverage_rate:rate,missing_files:missing,skipped:reasons,position_errors:positions.clone() }
+}
+
+priv fn diff_check(opts: DiffVerifyOpts) -> DiffVerification needs { std.sys.Fs } fails { DbError } {
+    let raw = std.sys.Fs.read_text(opts.plan) ?? { fail DbError { message:"cannot read ${opts.plan}" } }
+    let plan = std.json.decode<DiffPlan>(raw) catch {
+        bad => { fail DbError { message:"invalid plan JSON: ${guard_json_error(raw,bad)}" } }
+    }
+    let positions: Vec<str> = []
+    if opts.findings is .Some(path) {
+        let root = if opts.repo is .Some(dir) { real_path(dir) ?? dir.clone() } else { plan.repo.clone() }
+        positions = diff_positions(root,path)?
+    }
+    diff_verify(opts,plan,positions)
+}
+
+priv fn diff_verify_text(report: DiffVerification) -> str {
+    let pct = report.coverage_rate*100.0
+    let whole = pct.to_u64()
+    let rounded = if pct-whole.to_f64() == 0.5 && whole % 2 == 0 { whole } else { std.f64.round(pct).to_u64() }
+    let text = "coverage: ${report.reviewed_files}/${report.total_files} reviewable files (${report.excluded_files} excluded, ${report.skipped_files} skipped, rate=$rounded%)"
+    for path in report.missing_files { text.push("\n  MISSING: $path") }
+    for error in report.position_errors { text.push("\n  POSITION: $error") }
+    text
+}
+
+priv fn coverage_verify_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = diff_verify_args(args) catch {
+        DbError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+    }
+    let report = diff_check(opts) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("diff-coverage verify: $message"); return 1 }
+    }
+    let text = if opts.json { pretty_json(std.json.encode(report)) } else { diff_verify_text(report) }
+    std.sys.Stdio.write_out("$text\n")?
+    if report.ok { 0 } else { 1 }
+}
+
+test "diff plan groups sorted changes and preserves meaningful counts for oversized files" {
+    let patch = std.text.join([
+        "diff --git a/src/app.py b/src/app.py","--- a/src/app.py","+++ b/src/app.py","@@ -1 +1 @@","-old","+new",
+        "diff --git a/src/auth.py b/src/auth.py","new file mode 100644","+one","+two",
+        "diff --git a/tests/test_app.py b/tests/test_app.py","new file mode 100644","+test",
+        "diff --git a/package-lock.json b/package-lock.json","+{}",
+        "diff --git a/src/old.py b/src/old.py","deleted file mode 100644","-old",
+        "diff --git a/src/big.py b/src/big.py","+a","+b","+c",
+        "diff --git a/gen/code.rs b/gen/code.rs","+generated",
+        "diff --git a/bundle.min.mjs b/bundle.min.mjs","+min",
+    ],"\n")
+    let opts = diff_plan_args(["--max-file-lines","2","--max-batch-lines","2","--json"])?
+    let plan = diff_plan("/repo",diff_patch(patch),opts)
+    assert plan.reviewable_count == 4 && plan.excluded_count == 4
+    assert plan.batches.len() == 4 && plan.batches[0].rule_group == "auth_security"
+    assert plan.batches[0].guide_step == "1 of 4" && plan.batches[0].indices[0] == 3
+    assert plan.batches[3].rule_group == "tests" && !plan.reviewable[0].meaningful_code
+    assert plan.loc_summary.badge == "Meaningful code +6 -1 · Total +10 -2"
+    assert diff_plan_text(plan).contains("excluded: src/big.py (oversized (3 > 2 changed lines))")
+    let restored = std.json.decode<DiffPlan>(std.json.encode(plan))?
+    assert restored.reviewable_count == 4 && restored.excluded[0].reason == "minified"
+}
+
+test "diff plan handles NUL-delimited renames, binary changes, and literal tabs" {
+    let records = diff_status("R080\u{0}old\u{0}new\u{0}A\u{0}im\tge\u{0}")
+    diff_numstat(mut records,"4\t2\t\u{0}old\u{0}new\u{0}-\t-\tim\tge\u{0}")
+    assert records.get("new")?.status == "R" && records.get("new")?.added == 4
+    assert records.get("new")?.deleted == 2 && records.get("im\tge")?.binary
+    let plan = diff_plan("/repo",records,DiffOptions {})
+    assert plan.excluded[0].reason == "binary" && plan.batches[0].changed_lines == 6
+}
+
+test "diff verify counts reviewed paths once, validates reasons and tracks missing files" {
+    let plan = diff_plan("/repo",diff_patch("diff --git a/a b/a\ndiff --git a/b b/b\ndiff --git a/c b/c"),DiffOptions {})
+    let opts = diff_verify_args(["plan","--reviewed","b","b","unknown","--skipped","b=overridden","c=generated=local"])?
+    let report = diff_verify(opts,plan,[])
+    assert !report.ok && report.missing_files == ["a"] && report.reviewed_files == 1 && report.skipped_files == 1
+    assert report.coverage_rate == 0.3333 && report.skipped.get("c")? == "generated=local"
+    opts.all = true
+    let full = diff_verify(opts,plan,[])
+    assert full.ok && full.coverage_rate == 0.6667
+    assert diff_verify_text(full) == "coverage: 2/3 reviewable files (0 excluded, 1 skipped, rate=67%)"
+    assert (try diff_verify_args(["p","--skipped","x= "])) is .Err(_)
+    assert (try diff_verify_args(["p","--skipped","x"])) is .Err(_)
+}
+
+test "diff verify checks findings against repository paths and actual line counts" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/a.rs","one\ntwo\n")?
+        let plan = diff_plan("/repo",diff_patch("diff --git a/a.rs b/a.rs\n+one\n+two"),DiffOptions {})
+        diff_save("/repo/plans/change.json",pretty_json(std.json.encode(plan)))?
+        let opts = diff_verify_args(["/repo/plans/change.json","--all-reviewed","--findings","/repo/findings.json"])?
+        let raw = r#"{"findings":[{"path":"a.rs","line":0,"start_line":null},{"path":"a.rs","line":3,"start_line":2,"end_line":1},{"path":"../outside"},{"path":"missing"},{}]}"#
+        std.sys.write_text("/repo/findings.json",raw)?
+        let report = diff_check(opts)?
+        assert !report.ok && report.position_errors.len() == 5
+        assert report.position_errors[0] == "finding #2: a.rs:3 out of range (1..2)"
+        assert report.position_errors[1] == "finding #2: a.rs:2-1 has end_line < start_line"
+        assert report.position_errors[2] == "finding #3: path outside repo rejected: ../outside"
+        assert report.position_errors[3] == "finding #4: file does not exist in repo: missing"
+        assert report.position_errors[4] == "finding #5: missing path"
+        std.sys.write_text("/repo/findings.json",r#"[{"path":"a.rs","line":2}]"#)?
+        assert diff_check(opts)?.ok
+    }
+}
+

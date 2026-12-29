@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'"><title>Disposable workflow fuzz target</title>
+<body data-fuzz-target="disposable-v1"><label>Task <input id="text" maxlength="256"></label><button id="add">Add</button><button id="clear">Clear</button><button id="undo">Undo</button><output id="count">0</output><ul id="tasks"></ul>
+<script>
+'use strict';
+let tasks = [], history = [];
+const list = document.querySelector('#tasks');
+function render() {
+  list.replaceChildren();
+  for (let i = 0; i < tasks.length; i++) {
+    const row = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = tasks[i].text;
+    const toggle = document.createElement('button');
+    toggle.textContent = tasks[i].done ? 'Reopen' : 'Complete';
+    toggle.dataset.action = 'toggle';
+    toggle.setAttribute('aria-pressed', String(tasks[i].done));
+    toggle.onclick = () => change(() => { tasks[i].done = !tasks[i].done; });
+    const remove = document.createElement('button');
+    remove.textContent = 'Delete'; remove.dataset.action = 'delete';
+    remove.onclick = () => change(() => tasks.splice(i, 1));
+    row.append(label, toggle, remove); list.append(row);
+  }
+  document.querySelector('#count').textContent = String(tasks.length);
+  document.querySelector('#undo').disabled = history.length === 0;
+}
+function change(action) { history.push(structuredClone(tasks)); action(); render(); }
+document.querySelector('#add').onclick = () => {
+  const input = document.querySelector('#text');
+  if (input.value.trim()) change(() => tasks.push({text: input.value.trim(), done: false}));
+  input.value = '';
+};
+document.querySelector('#clear').onclick = () => change(() => { tasks = []; });
+document.querySelector('#undo').onclick = () => { if (history.length) { tasks = history.pop(); render(); } };
+render();
+</script></body></html>

@@ -1,0 +1,245 @@
+namespace dmb
+
+@derive(Copy)
+priv struct CmdMatch { terminal: bool, masked: bool }
+
+// Keep the preceding operator for each segment. Unlike the worker gate,
+// the transcript matcher splits && but treats a single & as ordinary text.
+priv fn trace_quoted(command:str,c:u8,mut i:u64,mut quote:u8) -> bool {
+    if c == 92 && quote != 39 && i+1 < command.len() {
+        i += 1 + std.text.decode_char(command,i+1).len
+        return true
+    }
+    if quote != 0 {
+        if c == quote { quote = 0 }
+        i += 1
+        return true
+    }
+    if c == 34 || c == 39 { quote = c; i += 1; return true }
+    false
+}
+
+priv fn trace_segments(command: str) -> Vec<(str,str)> {
+    let segments: Vec<(str,str)> = []
+    let sep = ""
+    let quote: u8 = 0
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < command.len() {
+        let c = command.byte(i)
+        if trace_quoted(command,c,mut i,mut quote) { continue }
+        let end = i
+        if c == 35 && (i == start || std.text.is_whitespace(std.text.decode_char(command,command.floor_char_boundary(i-1)).c)) {
+            while i < command.len() && command.byte(i) != 10 { i += 1 }
+        }
+        let double = (c == 38 || c == 124) && i+1 < command.len() && command.byte(i+1) == c
+        if i == end && !double && c != 59 && c != 124 && c != 10 { i += 1; continue }
+        let word = command[start..end].trim()
+        if !word.is_empty() { segments.push((word,sep.clone())) }
+        if i == command.len() { return segments }
+        start = i + (if double { 2 } else { 1 })
+        sep = command[i..start].clone()
+        i = start
+    }
+    let last = command[start..command.len()].trim()
+    if !last.is_empty() { segments.push((last,sep)) }
+    segments
+}
+
+// Protect Windows path separators before shlex processes escaping. Quoted
+// newlines survive, while an unquoted backslash-newline joins physical lines.
+priv fn trace_protected(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = std.text.decode_char(text,i)
+        i += ch.len
+        if ch.c == 92 && i < text.len() {
+            match text.byte(i) {
+                92 | 34 | 39 | 32 | 9 | 13 | 10 => {}
+                _ => { out.push("/"); continue }
+            }
+        }
+        std.text.push_char(mut out,ch.c)
+    }
+    out
+}
+
+priv fn trace_escape(input:str,quote:u32,mut i:u64,mut word:str) -> bool {
+    if quote != 39 && i < input.len() {
+        let next = std.text.decode_char(input,i)
+        let n = next.c
+        if quote == 0 || n == 34 || n == 92 || n == 36 || n == 96 || n == 10 {
+            if n != 10 || quote != 0 { std.text.push_char(mut word,n) }
+            i += next.len
+            return true
+        }
+    }
+    false
+}
+
+priv fn trace_strip_prefix(tokens:Vec<str>) -> Vec<str> {
+    let first: u64 = 0
+    while first < tokens.len() {
+        let t = tokens[first]
+        if t == "time" || t == "sudo" || t == "env" || receipt_assignment(t) { first += 1 }
+        else if t == "cd" && first+1 < tokens.len() { first += 2 }
+        else { break }
+    }
+    tokens.slice(first,tokens.len())
+}
+
+priv fn trace_tokens(text: str) -> Vec<str> {
+    let input = trace_protected(text)
+    let tokens: Vec<str> = []
+    let word = ""
+    let started = false
+    let quote: u32 = 0
+    let i: u64 = 0
+    while i < input.len() {
+        let current = std.text.decode_char(input,i)
+        i += current.len
+        let c = current.c
+        if quote == 0 && std.text.is_whitespace(c) {
+            if started { tokens.push(word); word = ""; started = false }
+            continue
+        }
+        started = true
+        if quote == 0 && (c == 34 || c == 39) { quote = if c == 34 { 34 } else { 39 }; continue }
+        if quote != 0 && c == quote { quote = 0; continue }
+        if c == 92 && trace_escape(input,quote,mut i,mut word) { continue }
+        std.text.push_char(mut word,c)
+    }
+    if quote != 0 { return [] }
+    if started { tokens.push(word) }
+    trace_strip_prefix(tokens)
+}
+
+priv fn trace_masking(tokens: Vec<str>, sep: str) -> bool {
+    if tokens.is_empty() { return false }
+    let head = board_cmd_base(tokens[0])
+    let exit_zero = head == "exit" && (tokens.get(1) ?? "0") == "0"
+    match sep {
+        "||" => exit_zero || trace_noop(head)
+        ";" | "\n" => exit_zero || head == "true" || head == ":" || head == "echo" || head == "printf"
+        "|" => match head {
+            "cat" | "tee" | "head" | "tail" | "true" | ":" | "wc" | "type" | "more" | "less" => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+priv fn trace_noop(head: str) -> bool {
+    match head {
+        "echo" | "printf" | "true" | ":" | "cat" | "type" => true
+        _ => false
+    }
+}
+
+priv struct TraceSegment { words: Vec<str>, noop: bool }
+
+priv fn trace_parse_command(command: str) -> (Vec<TraceSegment>,bool) {
+    let parsed: Vec<(Vec<str>,str)> = []
+    for (part,sep) in trace_segments(command) { parsed.push((trace_tokens(part),sep.clone())) }
+    let masked = false
+    while parsed.len() > 1 {
+        let (tokens,sep) = parsed[parsed.len()-1]
+        if !trace_masking(tokens,sep) { break }
+        masked = true
+        let _ = parsed.pop() ?? { break }
+    }
+    let out: Vec<TraceSegment> = []
+    for (tokens,_) in parsed {
+        if tokens.is_empty() { continue }
+        out.push(TraceSegment { words:worker_canonical(tokens),noop:trace_noop(board_cmd_base(tokens[0])) })
+    }
+    (out,masked)
+}
+
+priv fn trace_narrowing(token: str) -> str {
+    for flag in ["--help","-h","--version","-V","--no-run","--collect-only","--co","--list","-k","--deselect","--skip"] {
+        if token == flag || (flag.starts_with("--") && token.starts_with("$flag=")) { return flag.clone() }
+    }
+    if token.starts_with("-k") { "-k" } else { "" }
+}
+
+priv fn trace_runs(segment: TraceSegment, want: TraceSegment) -> bool {
+    if segment.noop || segment.words.len() < want.words.len() { return false }
+    for i in 0..want.words.len() {
+        if segment.words[i] != want.words[i] { return false }
+    }
+    for i in want.words.len()..segment.words.len() {
+        let flag = trace_narrowing(segment.words[i])
+        if flag.is_empty() { continue }
+        let known = for tok in want.words { if trace_narrowing(tok) == flag { break true } } else { false }
+        if !known { return false }
+    }
+    true
+}
+
+priv fn trace_match_command(claim: str, command: str) -> Option<CmdMatch> {
+    let (wanted,_) = trace_parse_command(claim)
+    let (ran,masked) = trace_parse_command(command)
+    if wanted.is_empty() || ran.is_empty() { return .None }
+    for want in wanted {
+        let found = for segment in ran { if trace_runs(segment,want) { break true } } else { false }
+        if !found { return .None }
+    }
+    let terminal = trace_runs(ran[ran.len()-1],wanted[wanted.len()-1])
+    .Some(CmdMatch { terminal,masked })
+}
+
+test "trace commands normalize Python launchers, prefixes, path separators and quoting" {
+    let .Some(win) = trace_match_command("python tests/test_x.py",r"py -3 tests\test_x.py") else { assert false; return }
+    assert win.terminal && !win.masked
+    let .Some(py) = trace_match_command("python 'tests/a b.py'",r#"cd project && time sudo env A=value "C:\bin\Python3.12.EXE" -I -B ".\tests\a b.py" -v"#) else { assert false; return }
+    assert py.terminal && !py.masked
+    assert trace_match_command("cargo test","cd project cargo test # ignored || true") is .Some(CmdMatch { terminal:true,.. })
+    assert trace_match_command("cargo test","cargo te\\\nst").is_some()
+    assert trace_match_command("echo test","echo test").is_none()
+    assert trace_match_command("cargo test","echo 'cargo test'").is_none()
+    assert trace_match_command("cargo test","cargo test 'unterminated").is_none()
+    assert trace_match_command("cargo test","cargo TEST").is_none()
+    assert trace_match_command("","cargo test").is_none()
+}
+
+test "trace commands preserve command boundaries and classify masking tails independently of terminal status" {
+    for command in ["pytest || true","pytest | tee log | head","pytest; exit 0","pytest\nprintf done","pytest || type log"] {
+        let .Some(hit) = trace_match_command("pytest",command) else { assert false; return }
+        assert hit.masked && hit.terminal
+    }
+    let .Some(nonterminal) = trace_match_command("pytest","pytest && cargo test || true") else { assert false; return }
+    assert !nonterminal.terminal && nonterminal.masked
+    for command in ["pytest; cat output","pytest && echo done","pytest || exit 1","pytest | grep success"] {
+        let .Some(hit) = trace_match_command("pytest",command) else { assert false; return }
+        assert !hit.masked && !hit.terminal
+    }
+    let .Some(literal) = trace_match_command("task 'a || b ; c # d'","task \"a || b ; c # d\" # ignored") else { assert false; return }
+    assert literal.terminal && !literal.masked
+    assert trace_match_command("run item#1","run item#1") is .Some(CmdMatch { terminal:true,.. })
+    assert trace_match_command("check && test","test && check") is .Some(CmdMatch { terminal:false,.. })
+    assert trace_match_command("check && test","check").is_none()
+    assert trace_match_command("test","check & test").is_none()
+}
+
+test "trace commands reject extra narrowing flags absent from the claim" {
+    for flag in ["--help","-h","--version","-V","--no-run","--collect-only","--co","--list","-k","-kunit","--deselect=slow","--skip","--skip=one"] {
+        assert trace_match_command("pytest","pytest $flag").is_none()
+    }
+    assert trace_match_command("pytest -kfoo","pytest -kfoo -k bar").is_some()
+    assert trace_match_command("pytest --skip=a","pytest --skip=a --skip=b").is_some()
+    assert trace_match_command("pytest","pytest --skipped -v").is_some()
+}
+
+test "trace commands clip Unicode and hash stable output after replacing volatile fields" {
+    let prefix = ""
+    for _ in 0..197 { prefix.push("界") }
+    assert worker_clip("${prefix}abc") == "${prefix}abc"
+    assert worker_clip("${prefix}abcd") == "$prefix..."
+    assert worker_norm(" a\t b\nc ") == "a b c"
+    assert worker_digest("abc") == "ba7816bf8f01cfea"
+    assert worker_digest("\u{1b}[31mfailed\u{1b}[0m 2026-01-01T00:00:00Z 0xff in 15ms") ==
+        worker_digest("failed 2026-02-03 03:04:05.123+0200 0xFF11 in 5 seconds")
+    assert worker_digest("failed 1") != worker_digest("failed 2")
+}

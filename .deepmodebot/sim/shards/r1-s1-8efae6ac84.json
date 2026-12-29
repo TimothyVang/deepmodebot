@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The release smoke test deletes the tarball before npm publish repacks the worktree",
+    "domain": "release",
+    "files": [
+      "test/pack-blood.mjs",
+      ".github/workflows/publish-npm.yml"
+    ],
+    "fixed": [
+      "release-archive"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "Publish exactly the tested offline install bytes",
+    "predicted": [
+      "release-archive"
+    ],
+    "proposal_sha256": "8efae6ac845781e41f92d6bbf4292b7c9ac6ad58982f07cb385afcb81f3ab6a5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Retain the verified Blood npm archive and publish it directly instead of packing the checkout twice"
+  },
+  "name": "The release smoke test deletes the tarball before npm publish repacks the worktree",
+  "opened_round": 1,
+  "problem_id": "P-53c3728c",
+  "proposal_id": "r1-s1-8efae6ac84",
+  "schema_version": 1
+}

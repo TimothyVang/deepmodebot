@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Expression complexity not computed",
+    "domain": "cli",
+    "files": [
+      "native/blood/quality_py_expr.blood"
+    ],
+    "fixed": [
+      "quality-python"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "quality-python"
+    ],
+    "proposal_sha256": "f16b910e655f6dbe7a705313046e1b0803551a2ddac3ad32797de9754c3c42bd",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Analyze Python comprehension branches and expressions in Blood"
+  },
+  "name": "Expression complexity not computed",
+  "opened_round": 1,
+  "problem_id": "P-3f237707",
+  "proposal_id": "r1-s1-f16b910e65",
+  "schema_version": 1
+}

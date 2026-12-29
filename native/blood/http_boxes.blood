@@ -1,0 +1,95 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct BoxRequest {
+    name: str = "", tier: str = "", repo_root: str = "", thread_id: str = "",
+    proxy_rules: std.json.Value = .Null,
+}
+
+@derive(std.Json)
+priv struct BoxCommand { command: str = "", timeout: u64 = 0 }
+
+priv fn box_valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.contains("..") || !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for b in std.bytes.of_str(name) {
+        if !std.text.is_ascii_alnum(b) && b != 46 && b != 45 && b != 95 { return false }
+    }
+    true
+}
+
+priv fn box_json(ws: StudioWorkspace) -> str {
+    let fields: Vec<str> = [
+        "\"id\":${std.json.encode(ws.id)}","\"name\":${std.json.encode(ws.name)}","\"tier\":${std.json.encode(ws.tier)}",
+        "\"root_path\":${std.json.encode(ws.dir)}","\"status\":\"running\"","\"created_at\":${std.json.encode(ws.created)}",
+    ]
+    if ws.proxy_port != 0 { fields.push("\"proxy_port\":${ws.proxy_port}") }
+    if !ws.thread.is_empty() { fields.push("\"thread_id\":${std.json.encode(ws.thread)}") }
+    if !ws.repo.is_empty() { fields.push("\"repo_root\":${std.json.encode(ws.repo)}") }
+    if !ws.base.is_empty() { fields.push("\"base_commit\":${std.json.encode(ws.base)}") }
+    if !ws.container_id.is_empty() { fields.push("\"container_id\":${std.json.encode(ws.container_id)}") }
+    if !ws.ssh_host.is_empty() { fields.push("\"ssh_host\":${std.json.encode(ws.ssh_host)}") }
+    "{${std.text.join(fields,",")}}"
+}
+
+priv fn box_create(mut server: StudioMcp, req: HttpRequest, proxy_port:u16 = 0, proxy_token:str = "") -> HttpResponse needs { Sqlite,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } fails { DbError } {
+    if req.body.len() > 2097152 { return http_error(400,"length limit exceeded") }
+    let input = std.json.decode<BoxRequest>(req.body) catch { bad => { return http_error(400,guard_json_error(req.body,bad)) } }
+    let name = input.name.clone()
+    if name.is_empty() { name = "dmb-${first_chars(live_id(server.db)?,8)}" }
+    let tier = if input.tier.is_empty() { "worktree" } else { input.tier.clone() }
+    let repo = if tier == "ssh" { input.repo_root.trim().clone() } else {
+        http_thread_repo(server.cfg,input.repo_root) catch { DbError { message } => { return http_error(403,message) } }
+    }
+    if !box_valid_name(name) { return http_error(400,"invalid sandbox name \"$name\"") }
+    if tier == "ssh" && !ssh_allowed() { return http_error(400,"ssh sandbox tier is disabled; set DEEPMODE_STUDIO_ALLOW_SSH=1 or allow_ssh_sandbox=true to opt in") }
+    if !ci_in(["local","worktree","docker","ssh"],tier) { return http_error(400,"unsupported sandbox tier \"$tier\"") }
+    if proxy_port == 0 && input.proxy_rules != .Null && input.proxy_rules.encode() != "{}" { return http_error(400,"sandbox proxy rules are unavailable") }
+    if (try server.workspaces.get(name)) is .Ok(existing) {
+        if proxy_port != 0 || existing.tier != tier || (!repo.is_empty() && existing.repo != repo) {
+            return http_error(400,"sandbox \"$name\" already exists with different configuration")
+        }
+        return http_json(201,box_json(existing))
+    }
+    let id = live_id(server.db)?
+    let sb = named_sandbox(repo,tier,name) catch { DbError { message } => { return http_error(400,message) } }
+    let ws = StudioWorkspace { proxy_port,proxy_token:proxy_token.clone(),id,name:name.clone(),tier,thread:input.thread_id.clone(),repo,dir:sb.root_path,base:sb.base_commit,created:box_time(),container_id:sb.container_id,ssh_host:sb.ssh_host }
+    let body = box_json(ws)
+    server.workspaces.insert(name,ws)
+    http_json(201,body)
+}
+
+priv fn http_boxes(mut server: StudioMcp, req: HttpRequest) -> Option<HttpResponse> needs { Sqlite,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } fails { DbError } {
+    let prefix = "/api/v2/sandboxes/boxes"
+    if req.path == prefix || req.path == "/api/sandbox" {
+        if req.method == "POST" { return .Some(box_create(mut server,req)?) }
+        if req.method != "GET" { return .Some(http_error(405,"GET or POST required")) }
+        let items: Vec<str> = []
+        for ws in server.workspaces.values_view() { items.push(box_json(ws)) }
+        return .Some(http_json(200,"{\"sandboxes\":[${std.text.join(items,",")}]}"))
+    }
+    if !req.path.starts_with("$prefix/") { return .None }
+    let parts = req.path.split("/")
+    if parts[5].is_empty() { return .None }
+    let name = parts[5].clone()
+    if parts.len() == 7 && parts[6] == "execute" {
+        if req.method != "POST" { return .Some(HttpResponse { status:405,content_type:"" }) }
+        if req.body.len() > 2097152 { return .Some(http_error(400,"length limit exceeded")) }
+        let input = std.json.decode<BoxCommand>(req.body) catch { bad => { return .Some(http_error(400,guard_json_error(req.body,bad))) } }
+        let ws = server.workspaces.get(name) ?? { return .Some(http_error(400,"sandbox \"$name\" not found")) }
+        let raw = mcp_exec(ws,input.command,input.timeout) catch { DbError { message } => { return .Some(http_error(400,message)) } }
+        return .Some(http_json(200,raw))
+    }
+    if parts.len() != 6 { return .None }
+    if req.method == "DELETE" {
+        box_forget(mut server,name)
+        return .Some(http_json(200,"{\"deleted\":${std.json.encode(name)}}"))
+    }
+    if req.method != "GET" { return .Some(http_error(405,"GET or DELETE required")) }
+    let ws = server.workspaces.get(name) ?? { return .Some(http_error(404,"sandbox not found")) }
+    .Some(http_json(200,box_json(ws)))
+}
+
+test "sandbox names are safe single components with ASCII alphanumeric prefixes" {
+    for name in ["","_name","-name",".git","x..y","x/y","x\\y","a:b","a b"] { assert !box_valid_name(name) }
+    assert box_valid_name("demo_1.v2-test")
+}

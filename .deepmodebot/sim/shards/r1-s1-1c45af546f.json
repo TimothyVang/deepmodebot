@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Schedule execution still invokes Python",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_scheduler.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_operator.blood",
+      "native/blood/impact_campaign.blood",
+      "native/blood/impact_schedule_run.blood",
+      "native/blood/impact_schedule_worker.blood",
+      "native/blood/impact_cli.blood",
+      "native/blood/ci_incremental.blood",
+      "native/blood/package.blood"
+    ],
+    "fixed": [
+      "launch"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "runtime",
+    "predicted": [
+      "launch"
+    ],
+    "proposal_sha256": "1c45af546f221013fcb54abb3fba118c84079f5dd3e96d4af8366a6d9dbe533d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Run approved finite schedules under monitored isolated child processes with storage deadline and cancellation checks"
+  },
+  "name": "Schedule execution still invokes Python",
+  "opened_round": 1,
+  "problem_id": "P-31510e9e",
+  "proposal_id": "r1-s1-1c45af546f",
+  "schema_version": 1
+}

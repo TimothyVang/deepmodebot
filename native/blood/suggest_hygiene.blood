@@ -1,0 +1,185 @@
+namespace dmb
+
+@derive(Copy)
+priv enum SuggestIssue {
+    Silent,
+    Performance,
+    Workaround,
+    Unwired,
+    Debt,
+}
+
+priv fn suggest_issue_text(issue: SuggestIssue, subsys: str, count: u64, preview: str) -> (str,str,str,str) {
+    match issue {
+        .Silent => ("P1","gap",
+            "[$subsys] Replace hollow stub functions and silent swallowed exceptions with real behavior",
+            "/deep [HARDCORE MODE] Full-scope elimination of $count hollow stub / silent error black-hole(s) in `$subsys` ($preview): 1. Replace every hollow no-op `pass` or empty function body with a complete production implementation or explicit ABC/Protocol contract. 2. Replace broad `except Exception: pass` and `.catch(() => {})` black-holes with narrow error handling and observable failure states. 3. Prove `dmb gate gap --root .` exits 0, add failure-path tests, and run self-grill.")
+        .Performance => ("P1","perf",
+            "[$subsys] Eliminate backend hot-path, database N+1, and high-scale server bottlenecks",
+            "/deep [HARDCORE MODE] Full-scope backend & systems performance optimization in `$subsys` across $count perf_audit finding(s) ($preview): 1. Load skill://domain-rules/references/high-scale-server-optimization.md and data-structures-and-cache-optimization.md, and capture baseline p50/p95/p99 latency + query counts via `dmb gate bench` or EXPLAIN ANALYZE. 2. Fix every N+1/await-in-loop waterfall, sync-in-async block, missing timeout, per-request pool, OFFSET scan, and framework/serialization bottleneck at the root. 3. Prove `dmb gate perf --fail-on-high` exits 0, verify before/after delta on the real harness, and run self-grill.")
+        .Workaround => ("P1","gardening",
+            "[$subsys] Replace imperative-timer, raw useEffect, or unsafe cast workarounds at the root",
+            "/deep Full-scope root-cause cleanup in `$subsys` for $count workaround smell(s) ($preview): 1. Eliminate each imperative timer, raw useEffect, or unsafe type cast at the root cause. 2. Add a deterministic lint or type check so the pattern cannot return. 3. Prove behavior with tests and `dmb self-grill check-diff`.")
+        .Unwired => ("P2","gap",
+            "[$subsys] Wire orphaned skill/tool scripts into active workflows or prune dead assets",
+            "/deep Full-scope dead-seam audit in `$subsys` for $count unwired script asset(s) ($preview): 1. Inspect each unreferenced script and either wire it into its owning SKILL.md / CLI dispatcher with end-to-end tests or delete dead code. 2. Prove `dmb gate gap --root .` reports 0 unwired assets and run self-grill.")
+        .Debt => ("P2","gardening",
+            "[$subsys] Triage and resolve TODO/FIXME/HACK markers via codebase gardening",
+            "/deep Full-scope codebase gardening in `$subsys` for $count TODO/FIXME/HACK marker(s) ($preview): 1. Group markers by shared root cause into a pattern buffer instead of patching one by one. 2. Fix valid items, delete obsolete markers/workarounds, and encode recurring rules as lints/types/tests. 3. Prove all tests pass and run self-grill.")
+    }
+}
+
+priv fn suggest_issue_ref(issue: SuggestIssue, item: std.json.Value, key: str) -> str {
+    let location = suggest_ref(item,key)
+    let marker = match issue {
+        .Workaround => { return "$location(${board_display(item,"kind")})" }
+        .Debt => board_display(item,"marker")
+        .Performance => board_display(item,"rule_id",board_display(item,"rule","perf"))
+        _ => board_display(item,"rule")
+    }
+    "$location ($marker)"
+}
+
+priv fn suggest_issues(mut list: SuggestList, issue: SuggestIssue, rows: Vec<std.json.Value>) {
+    let key = match issue { .Workaround => "path", .Debt => "path", _ => "file" }
+    for (subsys,items) in suggest_groups(rows,key) {
+        let refs: Vec<str> = []
+        let aux = !(issue is .Unwired)
+        for item in items {
+            let path = board_display(item,key)
+            if !suggest_aux(path) { aux = false }
+            refs.push(suggest_issue_ref(issue,item,key))
+        }
+        let (priority,kind,title,prompt) = suggest_issue_text(issue,subsys,items.len(),suggest_preview(refs,5))
+        suggest_add(mut list,priority,kind,title,refs,subsys,aux,prompt)
+    }
+}
+
+priv fn suggest_coverage_tasks(mut list: SuggestList, directories: Vec<str>) {
+    // Supply a leaf so a nested directory groups like its untested source files.
+    let rows: Vec<std.json.Value> = []
+    for dir in directories {
+        let fields = Map.new<str,std.json.Value>()
+        fields.insert("file",.Str { value: "$dir/x" })
+        fields.insert("dir",.Str { value: dir.clone() })
+        rows.push(rules_obj(fields))
+    }
+    for (subsys,items) in suggest_groups(rows,"file") {
+        let dirs: Vec<str> = []
+        let aux = true
+        for item in items {
+            let dir = board_display(item,"dir")
+            if !suggest_aux("$dir/") { aux = false }
+            dirs.push(dir.clone())
+        }
+        let preview = suggest_preview(dirs,6)
+        suggest_add(mut list,if aux { "P2" } else { "P1" },"gap",
+            "[$subsys] Close missing test coverage in code directories with no sibling tests",dirs,subsys,aux,
+            "/deep Full-scope gap audit and test hardening for `$subsys`: 1. Inspect untested code directories ($preview) and prioritize highest-risk public contracts and failure paths. 2. Add real behavioral tests (never tautological mocks) covering happy paths and edge failures. 3. Run all checks and self-grill to confirm zero regressions.")
+    }
+}
+
+priv fn suggest_core_groups(modules: Vec<(str,u64)>) -> Vec<(str,Vec<(str,u64)>)> {
+    let groups: Vec<(str,Vec<(str,u64)>)> = []
+    let seen = Set.new<str>()
+    let has_main = for (path,_) in modules {
+        if !suggest_aux(path) { break true }
+    } else { false }
+    for (path,lines) in modules {
+        if has_main && suggest_aux(path) { continue }
+        if lines < 220 && !groups.is_empty() { continue }
+        let sub = suggest_subsystem(path)
+        if !seen.insert(sub.clone()) { continue }
+        let members: Vec<(str,u64)> = []
+        for (p,n) in modules {
+            if (n >= 220 || groups.is_empty()) && suggest_subsystem(p) == sub {
+                members.push((p.clone(),n))
+                if members.len() == 4 { break }
+            }
+        }
+        groups.push((sub,members))
+    }
+    groups
+}
+
+priv fn suggest_core_tasks(mut list: SuggestList, modules: Vec<(str,u64)>) {
+    let groups = suggest_core_groups(modules)
+    for (sub,mods) in groups {
+        let refs: Vec<str> = []
+        let paths: Vec<str> = []
+        let aux = true
+        for (path,lines) in mods {
+            refs.push("$path ($lines lines)")
+            paths.push(path.clone())
+            if !suggest_aux(path) { aux = false }
+        }
+        let paths_csv = std.text.join(paths,", ")
+        let prefix = if groups.len() > 1 { "[$sub] " } else { "" }
+        suggest_add(mut list,"P1","hardcore",
+            "${prefix}Hardcore Mode architectural ceiling upgrade on core source modules",refs,sub,aux,
+            "/deep [HARDCORE MODE] First-principles architectural ceiling upgrade for `$sub` core module(s) ($paths_csv): 1. Inspect $paths_csv and identify every flat approximation, single-threaded bottleneck, shallow pass-through seam, or naive algorithm holding back the system ceiling. 2. Upgrade straight to the true first-principles architecture (batch query plans, bounded async concurrency, cache-friendly data structures, crisp native representations, and full integration). 3. Prove end-to-end behavior and measured gains on the real artifact, and run `dmb self-grill check-diff`.")
+    }
+}
+
+priv fn suggest_hygiene(mut list: SuggestList, info: SuggestCode, ctx: SuggestContext) needs { std.sys.Fs } {
+    let silent: Vec<std.json.Value> = []
+    let unwired: Vec<std.json.Value> = []
+    for item in ctx.gap_findings {
+        let rule = board_display(item,"rule")
+        if rule == "hollow-stub-body" || rule == "swallowed-exception" { silent.push(item.clone()) }
+        if rule == "unwired-script-asset" { unwired.push(item.clone()) }
+    }
+    suggest_issues(mut list,.Silent,silent)
+    suggest_issues(mut list,.Performance,ctx.perf_findings)
+    let smells = rules_rows(ctx.diff,"workaround_smells")
+    if smells.is_empty() { suggest_issues(mut list,.Workaround,info.repo_smells) }
+    else { suggest_issues(mut list,.Workaround,smells) }
+    let count = info.code_file_count
+    if ctx.verify_skills.is_empty() && count >= 3 {
+        suggest_add(mut list,"P1","verification",
+            "Create a project-local verify-<app> skill with control CLI and full feature map",
+            ["code_files=$count","verify_skills=0"],"root",false,
+            "/deep Full-scope verification setup: 1. Interview this repo and generate a project-local verify-<app> skill with a single control CLI (launch, doctor, inspect, drive, cleanup) and complete user-POV feature map across every route/command. 2. Prove the skill end-to-end on the real app and confirm evidence survives cleanup. 3. Wire it into repo instructions and audit for gaps or unverified steps.")
+    }
+    suggest_coverage_tasks(mut list,info.untested_dirs)
+    suggest_core_tasks(mut list,info.core_modules)
+    suggest_issues(mut list,.Unwired,unwired)
+    suggest_issues(mut list,.Debt,info.debt)
+    if count >= 10 && !file_exists(native_join(ctx.root,"GLOSSARY.md")) && !ws_is_dir(native_join(ctx.root,"docs/adr")) {
+        suggest_add(mut list,"P2","gardening","Establish domain glossary and architecture decision records",
+            ["code_files=$count","GLOSSARY.md=missing","docs/adr=missing"],"docs",false,
+            "/deep Full-scope domain modeling and architecture baseline: 1. Audit core domain terms and high-churn modules across the repo. 2. Create GLOSSARY.md and initial docs/adr/ records for non-obvious architectural choices. 3. Verify every entry cites real code paths with zero fabricated claims.")
+    }
+}
+
+test "suggest core tasks prefer product modules and bound each subsystem" {
+    let groups = suggest_core_groups([
+        ("examples/demo.rs",900),("src/net/parser.rs",600),("src/net/http.rs",500),
+        ("src/net/udp.rs",450),("src/net/tcp.rs",400),("src/net/dns.rs",380),
+        ("src/db/query.rs",220),("src/db/pool.rs",219),("src/misc/log.rs",160),
+    ])
+    assert groups.len() == 2
+    let (first,network) = groups[0]
+    let (second,db) = groups[1]
+    assert first == "src/net" && network.len() == 4
+    assert second == "src/db" && db.len() == 1
+    let small = suggest_core_groups([("src/app/ui.rs",100),("src/app/main.rs",90)])
+    let (_,members) = small[0]
+    assert members.len() == 2
+}
+
+test "suggest issue evidence preserves line numbers and category formatting" {
+    let row = std.json.Value.parse(r#"{"line":5,"kind":"timer","rule":"pool","file":"a.rs","path":"a.ts"}"#)?
+    assert suggest_issue_ref(.Performance,row,"file") == "a.rs:5 (pool)"
+    assert suggest_issue_ref(.Workaround,row,"path") == "a.ts:5(timer)"
+}
+
+test "suggest coverage groups untested directories and lowers auxiliary priority" {
+    let list = SuggestList { fan_in: Map.new<str,u64>(), churn: Map.new<str,u64>() }
+    suggest_coverage_tasks(mut list,["examples/ui","src/db/read","src/db/write"])
+    assert list.items.len() == 2
+    assert list.items[0].priority == "P1" && list.items[0].subsystem == "src/db"
+    assert list.items[0].evidence.len() == 2
+    assert list.items[0].prompt.contains("src/db/read, src/db/write")
+    assert list.items[1].priority == "P2" && list.items[1].subsystem == "examples"
+}

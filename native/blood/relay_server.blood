@@ -1,0 +1,149 @@
+namespace dmb
+
+priv linear struct RelayConnection {
+    client:HttpClient,
+    waiting:std.json.Value = .Null,
+    deadline:u64 = 0,
+}
+
+priv fn relay_close(move conn:RelayConnection) needs { std.sys.Net } {
+    let RelayConnection { client,.. } = move conn
+    http_close(move client)
+}
+
+priv fn relay_bad(message:str) -> HttpResponse {
+    http_json(400,"{\"ok\":false,\"error\":${std.json.encode(message)}}")
+}
+
+priv fn relay_deadline(args:std.json.Value,now:u64) -> u64 {
+    now + std.num.min<u64>(relay_demo_integer(args.get("timeoutMs") ?? .Null) ?? 5000,60000)*1000000
+}
+
+priv fn relay_rpc(mut app:RelayDemo,mut conn:RelayConnection,op:str,args:std.json.Value,now:u64) -> Option<HttpResponse> {
+    let result = relay_dispatch(mut app,op,args) catch {
+        UsageError {message} => { return .Some(relay_bad(message)) }
+    }
+    if op == "waitFor" && !mcp_bool(result,"matched") {
+        if conn.waiting is .Null {
+            conn.deadline = relay_deadline(args,now)
+            conn.waiting = args.clone()
+        }
+        if now < conn.deadline { return .None }
+    }
+    .Some(http_json(200,"{\"ok\":true,\"result\":${result.encode()}}"))
+}
+
+priv fn relay_request(mut app:RelayDemo,mut conn:RelayConnection,token:str,pid:u32,now:u64) -> Option<HttpResponse> {
+    let auth = conn.client.frame.req.headers.get("authorization") ?? ""
+    if !std.crypto.ct_eq(std.bytes.of_str(auth),std.bytes.of_str("Bearer $token")) {
+        return .Some(webhook_text(401,"unauthorized"))
+    }
+    let method = conn.client.frame.req.method.clone()
+    let path = conn.client.frame.req.path.clone()
+    if method == "GET" && path == "/healthz" {
+        return .Some(http_json(200,"{\"ok\":true,\"app\":\"demo-app\",\"pid\":$pid}"))
+    }
+    if method != "POST" || path != "/rpc" { return .Some(webhook_text(404,"not found")) }
+    let body = std.json.Value.parse(conn.client.frame.req.body) ?? { return .Some(relay_bad("Invalid JSON")) }
+    relay_rpc(mut app,mut conn,board_display(body,"op"),body.get("args") ?? .Null,now)
+}
+
+priv fn relay_receive(mut client:HttpClient) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    if std.sys.Net.recv_upto(client.fd,mut client.buf,65536)? == 0 { return 499 }
+    if client.buf.len() > 2097152 { return 413 }
+    let status = http_parse(mut client.frame,client.buf.view_of(),1048576)
+    if status == 0 && !client.sent_continue && client.frame.offset > 0 {
+        if std.text.ascii_lower_str(client.frame.req.headers.get("expect") ?? "") == "100-continue" {
+            client.output.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+            client.sent_continue = true
+        }
+    }
+    status
+}
+
+priv fn relay_step(mut conn:RelayConnection,mut app:RelayDemo,token:str,pid:u32) -> HttpProgress
+    needs { std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    if now-conn.client.start > 65000000000 { return .Close }
+    if conn.client.output.len() > 0 { return http_write(mut conn.client)? }
+    let reply:Option<HttpResponse> = if conn.waiting is .Null {
+        let status = relay_receive(mut conn.client)?
+        if status == 499 { return .Close }
+        if status == 0 { return .Pending }
+        conn.client.buf = std.bytes.Bytes.new()
+        conn.client.start = now
+        if status != 200 { .Some(http_error(status,"invalid HTTP request")) }
+        else { relay_request(mut app,mut conn,token,pid,now) }
+    } else {
+        let args = conn.waiting.clone()
+        relay_rpc(mut app,mut conn,"waitFor",args,now)
+    }
+    conn.client.frame = HttpFrame {}
+    let .Some(response) = reply else { return .Pending }
+    conn.client.output = http_wire(response,"",false)
+    conn.client.final_reply = true
+    http_write(mut conn.client)?
+}
+
+priv fn relay_poll(mut connections:Vec<RelayConnection>,mut app:RelayDemo,token:str,pid:u32)
+    needs { std.sys.Net,std.sys.Clock } {
+    let i:u64 = 0
+    while i < connections.len() {
+        let progress = relay_step(mut connections[i],mut app,token,pid) catch {
+            std.sys.IoError {kind:.WouldBlock,..} => HttpProgress.Pending
+            std.sys.IoError {..} => HttpProgress.Close
+        }
+        if progress is .Pending { i += 1; continue }
+        let conn = connections.swap_remove(i) ?? { break }
+        relay_close(move conn)
+    }
+}
+
+priv fn relay_endpoint(pid:u32,port:u16) -> str needs { std.sys.Env,std.sys.Fs } fails { std.sys.IoError } {
+    if (std.sys.Env.var("DMB_RELAY_EPHEMERAL") ?? "") == "1" { return "" }
+    let dir = home_dir()
+    for name in [".dmb-relays","demo-app"] {
+        dir = native_join(dir,name)
+        if (try std.sys.Fs.create_dir_mode(dir,448)) is .Err(err) {
+            if err.kind != .Exists { fail err.clone() }
+        }
+        if std.sys.Fs.lstat(dir)?.kind != .Dir { fail std.sys.IoError {kind:.Exists,path:dir.clone()} }
+    }
+    let path = native_join(dir,"$pid-$port")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384)?
+    errdefer { std.sys.Fs.remove(path) ?? () }
+    defer { std.sys.Fs.close(fd) ?? () }
+    std.sys.Fs.write_all(fd,"{\"pid\":$pid,\"port\":$port,\"app\":\"demo-app\",\"tokenRequired\":true}")?
+    path
+}
+
+priv fn relay_serve(token:str) -> u8
+    needs { std.sys.Signals,std.sys.Dns,std.sys.Net,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,LoopPid,std.Unsafe } fails { std.sys.IoError } {
+    let shutdown = studio_signals()?
+    defer { studio_signal_close(move shutdown) }
+    let sock = parse_address("127.0.0.1:0") ?? { return 1 }
+    let listener = std.sys.Net.listen(sock,std.sys.ListenOptions {})?
+    defer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Net.set_nonblocking(listener,true)?
+    let port = std.sys.Net.local_port(listener)?
+    let pid = if std.os.target() == .Windows { LoopPid.win() } else { LoopPid.posix().to_u32() }
+    let file = relay_endpoint(pid,port)?
+    defer { if !file.is_empty() { std.sys.Fs.remove(file) ?? () } }
+    std.sys.Stdio.write_out("{\"url\":\"http://127.0.0.1:$port\",\"port\":$port,\"endpointFile\":${std.json.encode(file)}}\n")?
+    let app = RelayDemo {}
+    let connections:Vec<RelayConnection> = []
+    defer { connections.drain_with(relay_close) }
+    while !std.sys.Signals.try_recv(shutdown)?.is_some() {
+        relay_poll(mut connections,mut app,token,pid)
+        let fd = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError {kind:.WouldBlock,..} => {
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            }
+            std.sys.IoError {kind,path} => { fail std.sys.IoError {kind,path} }
+        }
+        if connections.len() >= 64 { std.sys.Net.close_quiet(move fd); continue }
+        connections.push(RelayConnection {client:HttpClient {fd:move fd,start:std.sys.Clock.now()}})
+    }
+    0
+}

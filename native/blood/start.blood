@@ -1,0 +1,114 @@
+namespace dmb
+
+priv fn start_slug(title: str) -> str {
+    let slug = ""
+    for c in std.bytes.of_str(std.text.ascii_lower_str(title)) {
+        if std.text.is_ascii_alnum(c) { std.text.push_char(mut slug,std.text.Char(c.to_u32())) }
+        else if slug != "" && !slug.ends_with("-") { slug.push("-") }
+        if slug.len() >= 48 { break }
+    }
+    if slug == "" { return "deepwork" }
+    md_trim(slug,"-")
+}
+
+priv fn start_board(root: str, args: Vec<str>) -> (str,str,str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, Sqlite, std.Unsafe, std.sys.Stdio } fails { DbError } {
+    let chosen = board_option(args,"--session")
+    let session = board_implicit_session(native_join(native_join(root,".scratch"),"spec-rubric"),chosen)
+    let slug = board_option(args,"--slug")
+    let specs = board_multi(args,"--spec")
+    let file = board_option(args,"--specs-json")
+    if !specs.is_empty() || file is .Some(_) {
+        let title = board_option(args,"--title")
+        let id = slug ?? start_slug(title ?? "deepwork")
+        let init: Vec<str> = ["--slug",id.clone(),"--title",title ?? id,"--session",session]
+        if board_option(args,"--size") is .Some(size) { init.push("--size"); init.push(size.clone()) }
+        if file is .Some(path) { init.push("--specs-json"); init.push(path.clone()) }
+        for spec in specs { init.push("--spec"); init.push(spec.clone()) }
+        let state = board_json(board_create(root,board_setup(init)?)?)?
+        return ("init",ordered_json(state),board_banner(state))
+    }
+    let found = board_resolve(root,slug,.Some(session.clone())) ?? board_resolve(root,slug,.None) ?? {
+        return ("idle","null","")
+    }
+    // An explicit attach is best-effort. Resume the known board even if its pointer could not be written.
+    let binding: Option<str> = if chosen is .Some(sid) {
+        try {
+            let _ = board_attach(root,sid,.Some(found.clone()))?
+            .Some(session.clone())
+        } catch { DbError { .. } => .None }
+    } else { .Some(session.clone()) }
+    let resumed = board_resume(root,.Some(found),binding) ?? { return ("idle","null","") }
+    let state = board_json(resumed)?
+    ("resumed",ordered_json(state),board_banner(state))
+}
+
+priv fn start_map(root: str, force: bool) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, Sqlite, std.Unsafe, std.tasks.Tasks } {
+    let repo = ws_repo(root) ?? { return .None }
+    let path = ws_db_path(.None,false,.Some(repo.clone()))
+    if !force && !(std.sys.Fs.exists(path) ?? false) { return .None }
+    let opts = WsOpts { offline: true, no_orca: true, fast: true, max_bytes: 1200 }
+    let result = ws_overview(repo,path,opts) ?? { return .None }
+    .Some(result.overview_text.clone())
+}
+
+priv fn start_read(root: str, prompt: str, detailed: bool) -> (str,Vec<MemoryEntry>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe } {
+    let opts = Map.new<str,str>()
+    opts.insert("--no-touch","")
+    opts.insert("--query",prompt.clone())
+    opts.insert("--budget-tokens",if detailed { "600" } else { "200" })
+    opts.insert("--limit",if detailed { "12" } else { "3" })
+    let result = recall_notes(root,opts,board_now()) catch {
+        DbError { message } => { return ("{\"error\":${std.json.encode(message)},\"items\":[]}",[]) }
+        std.sys.IoError { path, .. } => { return ("{\"error\":${std.json.encode(path)},\"items\":[]}",[]) }
+    }
+    (std.json.encode(result),result.items.clone())
+}
+
+priv fn start_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, Sqlite, std.Unsafe, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.contains("--help") || (args.get(0) ?? "") == "-h" {
+        std.sys.Stdio.write_out("Usage: dmb start [--root DIR] [--slug S] [--title T] [--session ID] [--spec ID|TEXT|cmd:PROOF ...] [--specs-json FILE] [--size S|M|L] [--map] [--json]\n")?
+        return 0
+    }
+    let path = board_option(args,"--root") ?? real_path(".")?
+    let root = quota_root(path) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("ERROR: $message"); return 2 }
+    }
+    let (mode,board,banner) = start_board(root,args) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("ERROR: $message"); return 2 }
+    }
+    let prompt = board_option(args,"--title") ?? board_option(args,"--slug") ?? ""
+    let budget = auto_plan(root,prompt)
+    let force = args.contains("--map")
+    let json = args.contains("--json")
+    let detailed = force || json || budget.measured_size == "L"
+    let overview: Option<str> = if detailed { start_map(root,force) } else { .None }
+    let (memory,items) = start_read(root,prompt,detailed)
+    let intel: Option<TaskIntel> = if detailed && prompt != "" {
+        try { .Some(build_intel(root,prompt,4000,2)?) } catch { std.sys.IoError { .. } => .None }
+    } else { .None }
+    if json {
+        let raw = "{\"ok\":true,\"mode\":\"$mode\",\"quota_budget\":${std.json.encode(budget)},\"root\":${std.json.encode(path)},\"banner\":${std.json.encode(banner)},\"board\":$board,\"workspace_map\":${std.json.encode(overview)},\"workspace_intelligence\":${std.json.encode(intel)},\"memory\":$memory}"
+        std.sys.Stdio.write_out("${pretty_json(raw)}\n")?
+        return 0
+    }
+    let line = if banner != "" { banner.clone() } else { "Deepwork session ready at $path (no active spec board yet; pass --spec to initialize)." }
+    std.sys.Stdio.write_out("${quota_hint(budget)}\n$line\n")?
+    if overview is .Some(summary) { std.sys.Stdio.write_out("\n$summary\n")? }
+    if items.len() > 0 {
+        std.sys.Stdio.write_out("\nRecalled ${items.len()} project memory item(s) (budget 600 tokens):\n")?
+        for i in 0..std.num.min(items.len(),6) {
+            let item = items[i]
+            std.sys.Stdio.write_out("  - [${item.kind}] ${item.key}: ${first_chars(item.content,120)}\n")?
+        }
+    }
+    if intel is .Some(report) {
+        std.sys.Stdio.write_out("\nPre-edit predicted risk: ${report.risk_score}/100; effort: ${report.reasoning_effort}\n${report.context}")?
+    }
+    0
+}
+
+test "start derives a bounded ASCII board slug" {
+    assert start_slug("  One_two 123 !!") == "one-two-123"
+    assert start_slug("...") == "deepwork"
+    assert start_slug("12345678901234567890123456789012345678901234567--abc").len() == 47
+}

@@ -1,0 +1,11 @@
+Package {
+    name: "parity"
+    version: "1.0.0"
+    entry: "parity.main"
+    ffi: Ffi {
+        symbols: ["sqlite3_open_v2", "sqlite3_close_v2", "sqlite3_exec", "sqlite3_prepare_v2", "sqlite3_step", "sqlite3_finalize", "sqlite3_column_text", "sqlite3_column_bytes"]
+        windows: Link { libs: ["winsqlite3"] }
+        linux: Link { libs: ["sqlite3"] }
+        macos: Link { libs: ["sqlite3"] }
+    }
+}

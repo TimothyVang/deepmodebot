@@ -1,0 +1,41 @@
+namespace invoice
+
+priv fn init_exports(db:u64) needs { Sqlite,std.Unsafe } fails { DbError } {
+    execute(db,"CREATE TABLE IF NOT EXISTS exports (id INTEGER PRIMARY KEY CHECK (id = 1), ids_json TEXT NOT NULL, source_count INTEGER NOT NULL)")?
+}
+
+priv fn save_export(db:u64,ids:Vec<str>) -> Response needs { Sqlite,std.Unsafe } fails { DbError } {
+    let encoded = std.json.encode(export_invoice_ids(ids))
+    let count = ids.len()
+    let stmt = prepare(db,"INSERT OR REPLACE INTO exports VALUES (1, ?, ?)")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let data = std.bytes.of_str(encoded)
+    if Sqlite.bind_text(stmt,1,data,encoded.len().to_i32(),-1) != 0 { fail db_error(db) }
+    if Sqlite.bind_integer(stmt,2,count.to_i64()) != 0 { fail db_error(db) }
+    if next_row(db,stmt)? { fail DbError {message:"Unexpected row on write"} }
+    Response {status:200,body:"{\"ids\":$encoded,\"source_count\":$count}"}
+}
+
+priv fn read_export(db:u64) -> Response needs { Sqlite,std.Unsafe } fails { DbError } {
+    let stmt = prepare(db,"SELECT ids_json, source_count FROM exports WHERE id = 1")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { return page(404,r#"<h1>No export saved</h1><a href="/">Create an export</a>"#) }
+    let saved = std.json.Value.parse(column_text(stmt,0)) ?? .Null
+    let ids = identifiers(saved) ?? { fail DbError {message:"Invalid saved identifiers"} }
+    saved_page(ids,Sqlite.number(stmt,1))
+}
+
+test "saved export is escaped and replaced only by a new submission" {
+    provide { Sqlite,std.Unsafe } {
+        let db = open_db(":memory:")?
+        defer { let _ = Sqlite.close(db) }
+        init_exports(db)?
+        assert read_export(db)?.status == 404
+        assert save_export(db,["<a>","<a>","&"])?.status == 200
+        let saved = read_export(db)?
+        assert saved.body.contains("2 unique invoices from 3 identifiers")
+        assert saved.body.contains("<li>&lt;a&gt;</li><li>&amp;</li>")
+        assert save_export(db,[])?.status == 200
+        assert read_export(db)?.body.contains("0 unique invoices from 0 identifiers")
+    }
+}

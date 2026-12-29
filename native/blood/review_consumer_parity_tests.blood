@@ -1,0 +1,90 @@
+namespace dmb
+
+priv fn rv_fixture_seal(receipt:std.json.Value) -> std.json.Value {
+    let fields = decision_fields(receipt)
+    let _ = fields.remove("receipt_sha256")
+    tour_put(receipt,"receipt_sha256",cockpit_str(review_score_digest(rules_obj(fields))))
+}
+
+test "review evidence wide verifier output, mutation, invalid identity, output bounds and timeout" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,CiVolumes,std.Unsafe } {
+        let root = rv_fixture_root()?
+        defer { f2p_cleanup(root) }
+        let pair = rv_fixture_pair(root)?
+        let verifier = rv_fixture_verifier(pair)?
+        for id in ["wide","mutation","mismatch","oversize","timeout","constant"] {
+            let check = RV_FIX_CONSUMER.replace("reject-false",id)
+            let approved = tour_put(verifier,"test_id",cockpit_str(id))
+            if id == "wide" {
+                let receipt = rv_fixture_trial(pair,check,"reproduced",approved)?
+                assert mcp_bool(receipt,"actionable")
+            } else if id == "constant" {
+                let receipt = rv_fixture_trial(pair,"$check,$RV_FIX_CHECK","inconclusive",approved)?
+                assert receipt.get("base_outcomes")?.encode() == "[[true,true],[true,true]]"
+                assert receipt.get("head_outcomes")?.encode() == "[[true,false],[true,false]]"
+                assert !mcp_bool(receipt,"actionable")
+            } else {
+                let timeout = if id == "timeout" { "2" } else { "30" }
+                let receipt = rv_fixture_trial(pair,check,"blocked",approved,timeout)?
+                let blocker = receipt.get("blocker")?
+                assert blocker.is_object()
+                if id == "timeout" { assert board_display(blocker,"kind") == "timeout" }
+            }
+        }
+    }
+}
+
+test "review evidence only an authorized behavioral fix resolves an exact blocker" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,CiVolumes,std.Unsafe } {
+        let root = rv_fixture_root()?
+        defer { f2p_cleanup(root) }
+        let pair = rv_fixture_pair(root)?
+        let previous = rv_fixture_bind(pair)?
+        let regression = rv_fixture_trial(pair,RV_FIX_CHECK,"inconclusive")?
+        let base = pair.base.clone()
+        pair.base = pair.head.clone()
+        pair.head = base
+        let current = rv_fixture_bind(pair)?
+        let observation = rv_fixture_trial(pair,RV_FIX_CHECK,"inconclusive")?
+        let open:Vec<std.json.Value> = [pair.finding.clone()]
+        let rejected = rv_fixture_round(previous,current,open,[observation.clone()])
+        assert (try rv_convergence(rejected)) is .Err(UsageError {message:"resolution must prove a fixed blocker between the previous and current heads"})
+        let forged = rv_fixture_seal(tour_put(observation,"status",cockpit_str("fixed")))
+        assert (try rv_convergence(rv_fixture_round(previous,current,open,[forged]))) is .Err(UsageError {message:"reproduction status contradicts trial outcomes"})
+        let fixed = rv_fixture_trial(pair,RV_FIX_CONSUMER,"fixed",rv_fixture_verifier(pair)?)?
+        let result = rv_convergence(rv_fixture_round(previous,current,open,[fixed]))?
+        assert result.get("open_blockers")?.encode() == "[]" && !mcp_bool(result,"converged")
+        assert (try rv_convergence(rv_fixture_round(previous,current,open,[regression]))).is_err()
+    }
+}
+
+test "review evidence reliability requires bound scores and matching verified behavioral receipts" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,CiVolumes,std.Unsafe } {
+        let root = rv_fixture_root()?
+        defer { f2p_cleanup(root) }
+        let pair = rv_fixture_pair(root)?
+        let verifier = rv_fixture_verifier(pair)?
+        let receipt = rv_fixture_trial(pair,RV_FIX_CONSUMER,"reproduced",verifier)?
+        assert mcp_bool(receipt,"actionable")
+        let packet = rv_fixture_packet(rv_fixture_record(pair),["bug"],board_display(receipt,"run_sha256"))?
+        let request = tour_put(packet,"reproductions",tour_rows([receipt.clone()]))
+        let metrics = rv_reliability_packet(request)?
+        assert isum_number(metrics,"reproducibility")? == 1.0 && isum_count(metrics,"missed_expected_bugs")? == 0
+        for binding in rv_fixture_bad_bindings(pair) {
+            let run = tour_put(packet.get("run")?,"context_bindings",binding)
+            assert (try rv_reliability_packet(tour_put(request,"run",run))) is .Err(UsageError {message:"reproduction must match the pinned review context binding"})
+        }
+        let observation = rv_fixture_trial(pair,RV_FIX_CHECK,"inconclusive")?
+        let static_metrics = rv_reliability_packet(tour_put(packet,"reproductions",tour_rows([observation])))?
+        assert isum_count(static_metrics,"reproduced_positive_findings")? == 0 && isum_number(static_metrics,"reproducibility")? == 0.0
+        let stale = tour_put(packet.get("adjudication")?,"run_sha256",cockpit_str("other"))
+        assert (try rv_reliability_packet(tour_put(request,"adjudication",stale))).is_err()
+        let unknown = tour_put(receipt,"finding_sha256",cockpit_str("unknown"))
+        assert (try rv_reliability_packet(tour_put(packet,"reproductions",tour_rows([unknown])))).is_err()
+        let altered = tour_put(verifier,"finding_sha256",cockpit_str(std.text.repeat("0",64)))
+        let forged = tour_put(tour_put(receipt,"verifier",altered),"verifier_approval_sha256",cockpit_str(review_score_digest(altered)))
+        let binding = rv_fixture_bind(pair)?
+        let resolution = rv_fixture_round(binding,binding,[],[rv_fixture_seal(forged)])
+        assert (try rv_convergence(resolution)) is .Err(UsageError {message:"consumer execution requires matching independent verifier approval"})
+    }
+}

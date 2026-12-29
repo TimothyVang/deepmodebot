@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood lacks verify-proof and proof aliases",
+    "domain": "cli",
+    "files": [
+      "native/blood/proof.blood"
+    ],
+    "fixed": [
+      "verify-proof"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "verify-proof"
+    ],
+    "proposal_sha256": "1d5db1c0519256184424a090cd0d5b3eb9d71126076eeb88ae94bf89a7c310c1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Port general proof file checks, expected-failure validation and claim dependency ledgers to Blood"
+  },
+  "name": "Blood lacks verify-proof and proof aliases",
+  "opened_round": 1,
+  "problem_id": "P-6f79170a",
+  "proposal_id": "r1-s1-1d5db1c051",
+  "schema_version": 1
+}

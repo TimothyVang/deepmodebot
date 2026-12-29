@@ -1,0 +1,183 @@
+namespace dmb
+
+test "workflow protocol rejects approval of a failed process" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        assert wft_capture(root,"fail") == 1
+        assert wft_collect(root,true)? == 1
+        assert board_display(wf_load(native_join(folder,"result.json"))?,"status") == "failed"
+        assert wft_errors(folder)?.contains("phase 1: failed")
+    }
+}
+
+test "workflow protocol requires artifacts from a successful process" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        assert wft_capture(root,"plain") == 0
+        assert wft_collect(root,true)? == 1
+        assert wft_errors(folder)?.contains("missing artifact: review.md")
+    }
+}
+
+test "workflow protocol rejects changed input before capture" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        wft_write(folder,"project/ledger.blood","changed before run")?
+        assert wft_capture(root,"plain") == 2
+        assert !std.sys.Fs.exists(native_join(folder,"phase-1"))?
+    }
+}
+
+test "workflow protocol rejects changed output after capture" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        assert wft_capture(root,"review") == 0
+        wft_write(folder,"project/review.md","changed after run")?
+        assert wft_collect(root,true)? == 1
+        assert wft_errors(folder)?.contains("project changed after last capture")
+    }
+}
+
+test "workflow protocol records malformed capture and refuses recollection" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        assert wft_capture(root,"plain") == 0
+        let path = native_join(folder,"phase-1/capture.json")
+        std.sys.write_text(path,tour_put(wf_load(path)?,"input_snapshot",.Null).encode())?
+        assert wft_collect(root,false)? == 1
+        assert board_display(wf_load(native_join(folder,"result.json"))?,"status") == "failed"
+        assert std.text.join(wft_errors(folder)?,"|").contains("invalid capture record")
+        assert wft_collect(root,false)? == 2
+    }
+}
+
+test "workflow protocol requires an independent assessment" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        assert wft_capture(root,"review") == 0
+        assert wft_collect(root,false)? == 1
+        assert wft_errors(folder)?.contains("independent assessment not supplied")
+    }
+}
+
+test "workflow protocol invalidates passed journeys when raw stdout disappears" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        assert wft_capture(root,"review") == 0
+        assert wft_collect(root,true)? == 0
+        assert wft_report(root)?.get("outcomes")?.encode() == r#"{"passed":1}"#
+        std.sys.Fs.remove(native_join(folder,"phase-1/stdout.txt"))?
+        let journeys = wft_report(root)?
+        assert journeys.get("outcomes")?.encode() == r#"{"invalid":1}"#
+        assert board_display(rules_rows(journeys,"invalid_evidence")[0],"error").contains("stdout.txt")
+    }
+}
+
+test "workflow protocol preserves the first capture byte for byte" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        assert wft_capture(root,"plain") == 0
+        let path = native_join(folder,"phase-1/capture.json")
+        let before = wf_read(path)?
+        assert wft_capture(root,"review") == 2
+        assert wf_read(path)? == before
+    }
+}
+
+test "workflow protocol requires the explicit model argument" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        assert wft_capture(root,"no-model") == 2
+        assert !std.sys.Fs.exists(native_join(folder,"phase-1"))?
+    }
+}
+
+test "workflow protocol retains pending attempts in the denominator" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        assert file_exists(native_join(folder,"run.json"))
+        let result = wft_report(root)?
+        assert result.get("attempts_including_pending")?.as_u64() == .Some(1)
+        assert result.get("outcomes")?.encode() == r#"{"pending":1}"#
+        assert result.get("passed_per_attempt")?.as_f64() == .Some(0.0)
+    }
+}
+
+test "workflow protocol invalidates stale passes without hiding the attempt" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        assert wft_capture(root,"review") == 0
+        assert wft_collect(root,true)? == 0
+        assert file_exists(native_join(folder,"result.json"))
+        let path = native_join(root,"evals/workflows/scenarios.json")
+        let manifest = wf_load(path)?
+        let rows = rules_rows(manifest,"scenarios")
+        for i in 0..rows.len() {
+            if board_display(rows[i],"id") != "review" { continue }
+            let checks = rules_rows(rows[i],"checks")
+            checks.push(std.json.Value.parse(r#"{"id":"new-obligation","requirement":"A newly required observation"}"#)?)
+            rows[i] = tour_put(rows[i],"checks",tour_rows(checks))
+        }
+        std.sys.write_text(path,tour_put(manifest,"scenarios",tour_rows(rows)).encode())?
+        let result = wft_report(root)?
+        assert result.get("outcomes")?.encode() == r#"{"invalid":1}"#
+        assert result.get("attempts_including_pending")?.as_u64() == .Some(1)
+        assert result.get("passed_per_attempt")?.as_f64() == .Some(0.0)
+        assert board_display(rules_rows(result,"invalid_evidence")[0],"error").contains("stale or incomplete")
+    }
+}
+
+test "workflow protocol scrubs candidate credentials and contains temp" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"review")?
+        let vars = std.sys.Env.vars_bytes()
+        provide { std.sys.Env.Test } {
+            for pair in vars {
+                let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+                std.sys.Env.Test.set_bytes(key,pair.value.view_of())?
+            }
+            std.sys.Env.Test.set("GH_TOKEN","synthetic-token")
+            std.sys.Env.Test.set("OPENAI_API_KEY","synthetic-key")
+            assert wft_capture(root,"env") == 0
+            let lines = std.sys.Fs.read_text(native_join(folder,"phase-1/stdout.txt"))?
+            let tmp = lines.split("\n")[0].trim().clone()
+            assert real_path(tmp)? == real_path(native_join(folder,"project/.scratch/tmp"))?
+        }
+    }
+}
+
+test "workflow protocol rejects intervening edits before a second phase" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"handoff")?
+        assert wft_capture(root,"plain") == 0
+        wft_write(folder,"project/reservations.blood","external edit")?
+        assert wft_capture(root,"plain","2") == 2
+        assert !std.sys.Fs.exists(native_join(folder,"phase-2"))?
+    }
+}

@@ -1,0 +1,95 @@
+namespace dmb
+
+priv fn pt_vote_text(score: std.json.Value,ascii: bool) -> str {
+    let pips = "VOTE "
+    for vote in rules_rows(score,"votes") {
+        match vote.as_str() ?? "" {
+            "PASS" => { pips.push(if ascii { "*" } else { "●" }) }
+            "FAIL" => { pips.push(if ascii { "x" } else { "×" }) }
+            _ => { pips.push(if ascii { "o" } else { "○" }) }
+        }
+    }
+    pips
+}
+
+priv fn pt_score_bar(mut grid: PtGrid,score: std.json.Value,y: u64,width: u64) {
+    let open = (score.get("open") ?? .Null).as_u64() ?? 0
+    let peak = (score.get("peak") ?? .Null).as_u64() ?? 0
+    let ascii = grid.mode == .Ascii
+    let bar = if width > 6 { width-6 } else { 0 }
+    let fill: u64 = if peak == 0 { 0 } else { std.num.min<u64>(bar,(bar*open+peak/2)/peak) }
+    pt_text(mut grid,2,y+1,"OPEN ")
+    pt_text(mut grid,7,y+1,std.text.repeat(if ascii { "#" } else { "█" },fill))
+    pt_text(mut grid,7+fill,y+1,std.text.repeat(if ascii { "." } else { "░" },bar-fill),2)
+    pt_text(mut grid,2,y+2,"$open/$peak",2)
+    let v = if ascii { "|" } else { "│" }
+    pt_text(mut grid,0,y+1,v)
+    pt_text(mut grid,0,y+2,v)
+    let corner = if ascii { "+" } else { "└" }
+    pt_text(mut grid,0,y+3,"$corner${std.text.repeat(if ascii { "-" } else { "─" },width+1)}")
+}
+
+priv fn pt_frame_score(mut grid: PtGrid,t: std.json.Value,score: std.json.Value,final_turn: bool,box: (u64,u64)) {
+    let (y,width) = box
+    let pr = board_display(t,"kind") == "pr"
+    let state = board_display(t,"state")
+    let label = std.text.ascii_upper_str(pt_fold(board_display(t,"label")))
+    pt_text(mut grid,2,y,pt_cut(label,width))
+    let merged = mcp_bool(score,"merged")
+    if merged || (final_turn && state != "open") {
+        let status = if merged { "MERGED" } else { std.text.ascii_upper_str(state) }
+        pt_right(mut grid,2+width,if pr { y } else { y+2 },status)
+    }
+    pt_score_bar(mut grid,score,y,width)
+    if pr { pt_right(mut grid,2+width,y+2,pt_vote_text(score,grid.mode == .Ascii)) }
+}
+
+priv fn pt_speaker_info(mut grid: PtGrid,turn: std.json.Value,bottom: u64,width: u64) {
+    let ascii = grid.mode == .Ascii
+    let x = grid.w-width-2
+    let rows: Vec<(str,u64)> = [(pt_fold(board_display(turn,"name")),3)]
+    let detail = board_display(turn,"lens",board_display(turn,"agent"))
+    if !detail.is_empty() { rows.push((pt_fold(detail),2)) }
+    let model = board_display(turn,"model").split("/")
+    let short = model.pop() ?? ""
+    if !short.is_empty() { rows.push((pt_fold(short),2)) }
+    let head = board_display(turn,"head")
+    let sha = find_rule(compile_rule(r"^[0-9a-f]{7,40}$"),head,0).is_some()
+    let reference = if sha { "@${first_chars(head,7)}" } else { pt_fold(head) }
+    pt_text(mut grid,x+width,bottom,if ascii { "+" } else { "┘" })
+    pt_text(mut grid,x-1,bottom,std.text.repeat(if ascii { "-" } else { "─" },width+1))
+    pt_text(mut grid,x,bottom-1,pt_cut(reference,width-7),2)
+    let time = board_display(turn,"time")
+    if std.text.char_count(time) >= 16 {
+        let prefix = first_chars(time,11)
+        pt_right(mut grid,x+width-1,bottom-1,first_chars(time[prefix.len()..],5))
+    }
+    let v = if ascii { "|" } else { "│" }
+    pt_text(mut grid,x+width,bottom-1,v)
+    for i in 0..rows.len() {
+        let (line,fg) = rows[rows.len()-1-i]
+        pt_text(mut grid,x,bottom-2-i,pt_cut(line,width-1),fg)
+        pt_text(mut grid,x+width,bottom-2-i,v)
+    }
+}
+
+priv fn pt_scene(mut grid: PtGrid,t: std.json.Value,turn: std.json.Value,final_turn: bool,scene: u64) {
+    let scale: u64 = if grid.w >= 110 && scene >= 32 { 2 } else { 1 }
+    let sh = 8*scale
+    let sw = 16*scale
+    let plat: u64 = if scene >= 2*sh+2 { 1 } else { 0 }
+    let pad: u64 = if scene > 2*sh+2*plat { (scene-2*sh-2*plat)/3 } else { 0 }
+    let bottom = scene-pad-plat-sh
+    let x = std.num.max<u64>(2,grid.w/12)
+    let right = grid.w-sw-x
+    let width = std.num.min<u64>(34,right-6)
+    let kind = if board_display(t,"kind") == "pr" { "pr" } else { "issue" }
+    if plat > 0 {
+        pt_platform(mut grid,right+sw/2,pad+sh,sw/2+2)
+        pt_platform(mut grid,x+sw/2,bottom+sh,sw/2+2)
+    }
+    pt_sprite(mut grid,right,pad,kind,scale)
+    pt_frame_score(mut grid,t,turn.get("after") ?? .Null,final_turn,(pad+(sh-4)/2,width))
+    pt_sprite(mut grid,x,bottom,board_display(turn,"kind"),scale)
+    pt_speaker_info(mut grid,turn,bottom+sh-1,width)
+}

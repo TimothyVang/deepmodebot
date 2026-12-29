@@ -1,0 +1,243 @@
+namespace dmb
+
+priv fn cq_block_comment(text: str, start: u64, nested: bool) -> (u64,u64) {
+    let i = start+2
+    let depth: u64 = 1
+    let lines: u64 = 0
+    while i < text.len() && depth > 0 {
+        let c = text.byte(i)
+        let next = token_byte(text,i+1)
+        if c == 42 && next == 47 { depth -= 1; i += 2 }
+        else if nested && c == 47 && next == 42 { depth += 1; i += 2 }
+        else { if c == 10 { lines += 1 }; i += 1 }
+    }
+    (i,lines)
+}
+
+// The Rust scanner treats an apostrophe that doesn't form a character
+// literal as a lifetime marker and resumes scanning at the next byte.
+priv fn cq_rust_char(text: str, start: u64) -> Option<u64> {
+    let i = start+1
+    if i+1 >= text.len() { return .None }
+    let c = text.byte(i)
+    if c == 10 || c == 13 || c == 39 { return .None }
+    if c != 92 {
+        i += std.text.decode_char(text,i).len
+        if token_byte(text,i) == 39 { return .Some(i+1) }
+        return .None
+    }
+    i += 1
+    while i < text.len() && i < start+14 {
+        let b = text.byte(i)
+        if b == 10 || b == 13 { return .None }
+        if b == 39 && i > start+2 { return .Some(i+1) }
+        i += 1
+    }
+    return .None
+}
+
+priv fn cq_single_quote(text: str, start: u64, rust: bool) -> Option<u64> {
+    let i = start+1
+    if rust {
+        return cq_rust_char(text,start)
+    }
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 10 || c == 13 { return .None }
+        if c == 39 { return .Some(i+1) }
+        if c == 92 {
+            if i+1 >= text.len() || text.byte(i+1) == 10 { return .None }
+            i += 1
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn cq_regex_allowed(tokens: Vec<str>) -> bool {
+    if tokens.is_empty() { return true }
+    match tokens[tokens.len()-1] {
+        "=" | "(" | "[" | "{" | "," | ":" | ";" | "!" | "?" | "&&" | "||" |
+        "=>" | "return" | "case" | "throw" | "typeof" | "in" | "of" => true
+        _ => false
+    }
+}
+
+priv fn cq_regex_end(text: str, start: u64) -> Option<u64> {
+    let i = start+1
+    let bracket = false
+    while i < text.len() {
+        let b = text.byte(i)
+        i += 1
+        if b == 10 || b == 13 { return .None }
+        if b == 92 {
+            if i >= text.len() || text.byte(i) == 10 || text.byte(i) == 13 { return .None }
+            i += 1
+        } else if b == 91 { bracket = true }
+        else if b == 93 { bracket = false }
+        else if b == 47 && !bracket {
+            while i < text.len() {
+                let flag = text.byte(i)
+                if !(flag >= 65 && flag <= 90) && !(flag >= 97 && flag <= 122) { break }
+                i += 1
+            }
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn cq_number_end(text: str, start: u64) -> u64 {
+    let i = start+1
+    let radix = text.byte(start) == 48 && match token_byte(text,i) {
+        120 | 88 | 98 | 66 | 111 | 79 => true
+        _ => false
+    }
+    if radix { i += 1 }
+    let decimal = false
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 95 || (b >= 48 && b <= 57) || (radix && ((b >= 65 && b <= 70) || (b >= 97 && b <= 102))) {
+            i += 1
+            continue
+        }
+        let next = token_byte(text,i+1)
+        if b != 46 || radix || decimal || next < 48 || next > 57 { break }
+        decimal = true
+        i += 1
+    }
+    i
+}
+
+priv fn cq_operator(text: str, start: u64, tokens: Vec<str>, js: bool) -> u64 {
+    let c = text.byte(start)
+    if c >= 128 { return 0 }
+    if start+1 < text.len() && text.byte(start+1) < 128 {
+        match text[start..start+2] {
+            "=>" | "->" | "::" | "??" | "?." | "&&" | "||" | "==" | "!=" | "<=" | ">=" => { return 2 }
+            _ => {}
+        }
+    }
+    if c == 42 && js && !tokens.is_empty() && tokens[tokens.len()-1] == "function" { return 1 }
+    match text[start..start+1] {
+        "{" | "}" | "(" | ")" | "[" | "]" | ";" | "," | "?" | ":" | "=" | "." | "<" | ">" | "/" => 1
+        _ => 0
+    }
+}
+
+priv fn cq_track_bracket(mut out: CqTokens, mut stack: Vec<u64>, value: str) {
+    if value == "{" || value == "(" || value == "[" { stack.push(out.tokens.len()); return }
+    if stack.is_empty() { return }
+    let expected = match value { "}" => "{", ")" => "(", "]" => "[", _ => { return } }
+    let top = stack[stack.len()-1]
+    if out.tokens[top] == expected {
+        let _ = stack.pop() ?? 0
+        out.closes.insert(top,out.tokens.len())
+    }
+}
+
+priv fn cq_trivia(text: str, start: u64, nested: bool) -> Option<(u64,u64)> {
+    match text.byte(start) {
+        10 => .Some((start+1,1))
+        32 | 9 | 12 | 13 => .Some((start+1,0))
+        47 => match token_byte(text,start+1) {
+            47 => {
+                let i = start+2
+                while i < text.len() && text.byte(i) != 10 { i += 1 }
+                .Some((i,0))
+            }
+            42 => .Some(cq_block_comment(text,start,nested))
+            _ => .None
+        }
+        _ => .None
+    }
+}
+
+priv fn cq_literal_end(text: str, start: u64, ext: str, js: bool, tokens: Vec<str>) -> Option<u64> {
+    let c = text.byte(start)
+    if c == 39 { return cq_single_quote(text,start,ext == ".rs") }
+    if c == 34 && ext == ".blood" { return .Some(cq_blood_string(text,start)) }
+    if c == 114 {
+        let next = token_byte(text,start+1)
+        if next == 35 || (ext == ".blood" && next == 34) { return token_literal(text,start,"rs") }
+    }
+    if c == 34 || c == 96 { return token_literal(text,start,if ext == ".go" { "go" } else { "" }) }
+    if c >= 48 && c <= 57 { return .Some(cq_number_end(text,start)) }
+    if c == 47 && js && cq_regex_allowed(tokens) { return cq_regex_end(text,start) }
+    .None
+}
+
+priv fn cq_symbol_end(text: str, start: u64, js: bool, mut out: CqTokens, mut stack: Vec<u64>) -> u64 {
+    let c = text.byte(start)
+    if token_ident(c) || c == 36 {
+        let i = start+1
+        while i < text.len() && (token_ident(text.byte(i)) || text.byte(i) == 36) { i += 1 }
+        return i
+    }
+    let width = cq_operator(text,start,out.tokens,js)
+    if width == 1 { cq_track_bracket(mut out,mut stack,text[start..start+1]) }
+    start+width
+}
+
+priv fn cq_tokens(text: str, ext: str) -> CqTokens {
+    let out = CqTokens { closes: Map.new<u64,u64>() }
+    let stack: Vec<u64> = []
+    let js = cq_js(ext)
+    let nested = ext == ".rs" || ext == ".blood"
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < text.len() {
+        let start = i
+        if cq_trivia(text,start,nested) is .Some((end,added)) {
+            i = end
+            line += added
+            continue
+        }
+        if cq_literal_end(text,start,ext,js,out.tokens) is .Some(end) {
+            out.tokens.push("<lit>")
+            out.lines.push(line)
+            for j in start..end { if text.byte(j) == 10 { line += 1 } }
+            i = end
+            continue
+        }
+        i = cq_symbol_end(text,start,js,mut out,mut stack)
+        if i == start { i += 1; continue }
+        out.tokens.push(text[start..i].clone())
+        out.lines.push(line)
+    }
+    out
+}
+
+test "quality tokens distinguish Rust lifetimes and multiline raw strings from nested comments" {
+    let out = cq_tokens("/* a /*\n*/ b */ fn f('a) {\n r##\"} \"#\n )\"##; 'λ'; '\\u{7b}';\n}",".rs")
+    assert std.text.join(out.tokens," ") == "fn f ( a ) { <lit> ; <lit> ; <lit> ; }"
+    assert std.json.encode(out.lines) == "[2,2,2,2,2,2,3,4,4,4,4,4,5]"
+    assert out.closes.get(2)? == 4 && out.closes.get(5)? == 12
+}
+
+test "quality tokens recognize JS regexes after return and preserve division and generators" {
+    let out = cq_tokens("function* f(){ return /[/}]\\//gi; } x / y; let $$v = 0xff_ee ?? 12.3;",".js")
+    assert std.text.join(out.tokens," ") == "function * f ( ) { return <lit> ; } x / y ; let $$v = <lit> ?? <lit> ;"
+    assert out.closes.get(5)? == 9
+    let bad = cq_tokens("return /a\\\n/; ([)] )", ".ts")
+    assert std.text.join(bad.tokens," ") == "return / a / ; ( [ ) ] )"
+    assert bad.closes.get(6)? == 8 && bad.closes.get(5)? == 9
+}
+
+test "quality tokens handle Go backticks, JS template escapes, and unclosed quotes" {
+    let go = cq_tokens("`a\\` f() // [\n'bad\n{ 0b1_0 }",".go")
+    assert std.text.join(go.tokens," ") == "<lit> f ( ) bad { <lit> }"
+    assert go.lines[4] == 2 && go.lines[5] == 3
+    let js = cq_tokens("`a\\`\n}` => \"a\\\n}\"; x?.y",".tsx")
+    assert std.text.join(js.tokens," ") == "<lit> => <lit> ; x ?. y"
+    assert js.lines[1] == 2 && js.lines[3] == 3
+}
+
+test "quality tokens preserve line and pair positions around Blood literals and comments" {
+    let out = cq_tokens("{ /* nested /* ] */\n } */ r\"(\n[\"; // }\n x[0] }",".blood")
+    assert std.text.join(out.tokens," ") == "{ <lit> ; x [ <lit> ] }"
+    assert std.json.encode(out.lines) == "[1,2,3,4,4,4,4,4]"
+    assert out.closes.get(0)? == 7 && out.closes.get(4)? == 6
+    let plain = cq_tokens("/* nested /* ] */ x */ y",".c")
+    assert std.text.join(plain.tokens," ") == "x / y"
+}

@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Model ranking and campaign promotions still require Python checkout",
+    "domain": "runtime",
+    "files": [
+      "native/blood/impact_campaign.blood",
+      "native/blood/impact_strategy.blood",
+      "native/blood/impact_promotion.blood",
+      "native/blood/impact_trial_check.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_operator.blood",
+      "native/blood/impact_summary_disk.blood"
+    ],
+    "fixed": [
+      "strategy",
+      "campaign"
+    ],
+    "missed": [],
+    "passed": 1295,
+    "policy": "native",
+    "predicted": [
+      "strategy",
+      "campaign"
+    ],
+    "proposal_sha256": "5db1eb0b9fc0ec715bb991885275a5b9a59a3b82f747d55c1bccee10b827508c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1295,
+    "what": "Run paired model rankings and verify campaign decisions against pinned evidence in Blood"
+  },
+  "name": "Model ranking and campaign promotions still require Python checkout",
+  "opened_round": 1,
+  "problem_id": "P-f8cca23f",
+  "proposal_id": "r1-s1-5db1eb0b9f",
+  "schema_version": 1
+}

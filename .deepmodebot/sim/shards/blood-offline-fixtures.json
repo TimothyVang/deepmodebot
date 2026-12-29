@@ -1,0 +1,58 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Offline CLI verification recompiles individual C fixtures, including one embedded in JavaScript.",
+    "domain": "cli",
+    "files": [
+      "workspace.blood",
+      ".github/workflows/test.yml",
+      ".deepmodebot/ci.yml",
+      "native/blood/README.md",
+      "native/blood/fixture.mjs",
+      "test/fixtures/main.blood",
+      "test/fixtures/gh.blood",
+      "test/fixtures/tools.blood",
+      "test/fixtures/live.blood",
+      "test/fixtures/transport.blood",
+      "native/blood/live.test.mjs",
+      "native/blood/omp.test.mjs",
+      "native/blood/loop_run.test.mjs",
+      "native/blood/outcome_live.test.mjs",
+      "native/blood/review_live.test.mjs",
+      "native/blood/replay_fixture.test.mjs",
+      "native/blood/e2e.test.mjs",
+      "native/blood/recovery.test.mjs",
+      "native/blood/github_app.test.mjs",
+      "native/blood/workflows.test.mjs",
+      "native/blood/pr_thread.test.mjs",
+      "native/blood/repo_ops.test.mjs",
+      "native/blood/github_auth.test.mjs"
+    ],
+    "fixed": [
+      "tools",
+      "gh",
+      "live"
+    ],
+    "missed": [],
+    "passed": 13,
+    "policy": "blood",
+    "predicted": [
+      "tools",
+      "gh",
+      "live"
+    ],
+    "proposal_sha256": "a840d5d32ed87196cbceecc3bae6004f78748835b0650424de3ae2448d0a018a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 13,
+    "what": "Use one Blood executable with isolated fixture modes to replace the C helpers while preserving the original integration assertions."
+  },
+  "name": "Offline CLI verification recompiles individual C fixtures, including one embedded in JavaScript.",
+  "opened_round": 1,
+  "problem_id": "P-04b88d79",
+  "proposal_id": "blood-offline-fixtures",
+  "schema_version": 1
+}

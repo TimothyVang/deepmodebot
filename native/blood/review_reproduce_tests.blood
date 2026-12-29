@@ -1,0 +1,50 @@
+namespace dmb
+
+test "review regression plans require exact operator approval and one matching valid finding" {
+    let finding = std.json.Value.parse(r#"{"title":"The save button has the wrong label"}"#)?
+    let sha = review_score_digest(finding)
+    let base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let plan = cockpit_object([("schema",cockpit_num(1)),("case_id",cockpit_str("label")),
+        ("finding_sha256",cockpit_str(sha)),("base",cockpit_str(base)),("head",cockpit_str(head)),
+        ("commands",tour_rows([std.json.Value.parse(r#"{"type":"text_contains","path":"label.txt","text":"Save"}"#)?]))])
+    let binding = cockpit_object([("base",cockpit_str(base)),("head",cockpit_str(head))])
+    let bindings = cockpit_object([("label",binding)])
+    let row = cockpit_object([("case_id",cockpit_str("label")),("status",cockpit_str("valid")),("findings",tour_rows([finding]))])
+    let record = cockpit_object([("results",tour_rows([row.clone()])),("context_bindings",bindings.clone())])
+    let approval = review_score_digest(plan)
+    let fields = rv_approved_plan(plan,approval,record)?
+    assert fields.get("status")? == cockpit_str("blocked")
+    let legacy = std.json.Value.parse(r#"{"type":"python_compiles","path":"labels.py"}"#)?
+    assert rv_receipt_test_ids([legacy.clone()])?.is_empty()
+    let old_plan = tour_put(plan,"commands",tour_rows([legacy]))
+    assert (try rv_approved_plan(old_plan,review_score_digest(old_plan),record)) is .Err(UsageError { message:"use blood_compiles with a standalone Blood source" })
+    assert (try rv_approved_plan(plan,"incorrect",record)) is .Err(_)
+    let duplicate = cockpit_object([("results",tour_rows([row.clone(),row])),("context_bindings",bindings)])
+    assert (try rv_approved_plan(plan,approval,duplicate)) is .Err(_)
+}
+
+test "review snapshot accepts only regular blobs with canonical case-distinct paths" {
+    let paths = Set.new<str>()
+    let oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let (path,hash,mode) = rv_repro_entry("100644 blob $oid\tlabels/Title.txt",mut paths)?
+    assert path == "labels/Title.txt" && hash == oid && mode == 420
+    assert (try rv_repro_entry("100644 blob $oid\tlabels/title.txt",mut paths)) is .Err(_)
+    assert (try rv_repro_entry("120000 blob $oid\tlink",mut paths)) is .Err(_)
+    assert (try rv_repro_entry("100644 blob $oid\t../other",mut paths)) is .Err(_)
+}
+
+test "review regression options accept inline values but reject unknown or incomplete switches" {
+    let (run,flags) = rv_repro_options(["--repo=demo","review.json","--timeout","1.5"])?
+    assert run == "review.json" && flags.get("--repo")? == "demo" && flags.get("--timeout")? == "1.5"
+    assert (try rv_repro_options(["review.json","--unknown"])) is .Err(_)
+    assert (try rv_repro_options(["review.json","--repo","--timeout","3"])) is .Err(_)
+}
+
+test "review regression JSON checks distinguish numbers and enforce canonical pointers" {
+    let command = std.json.Value.parse(r#"{"type":"json_equals","path":"options.json","pointer":"/theme","expected":"light"}"#)?
+    assert rv_json_equals(std.bytes.of_str(r#"{"theme":"light"}"#),command)
+    assert !rv_json_equals(std.bytes.of_str(r#"{"theme":"dark"}"#),command)
+    assert !rv_json_equals(std.bytes.of_str("invalid JSON"),command)
+    assert rv_pointer(std.json.Value.parse("[1]")?,"/00").is_none()
+}

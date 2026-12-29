@@ -1,0 +1,141 @@
+namespace dmb
+
+// Use byte offsets into the original text. Each managed range includes the
+// final marker's line ending so CRLF and unrelated bytes survive splicing.
+priv fn agents_fenced(line:str,mut fence:str) -> bool {
+    let marker = if line.starts_with("```") { "```" } else if line.starts_with("~~~") { "~~~" } else { "" }
+    if !fence.is_empty() {
+        if marker == fence { fence = "" }
+        return true
+    }
+    if !marker.is_empty() { fence = marker.clone(); return true }
+    false
+}
+
+priv fn agents_scan_managed_spans(text: str) -> (Vec<SlopRange>,u64) fails { UsageError } {
+    let spans: Vec<SlopRange> = []
+    let nested: u64 = 0
+    let depth: u64 = 0
+    let start: u64 = 0
+    let offset: u64 = 0
+    let fence = ""
+    while offset < text.len() {
+        let n = text[offset..text.len()].find("\n") ?? (text.len()-offset)
+        let line = text[offset..offset+n].trim()
+        let begin = offset
+        offset += n
+        if offset < text.len() { offset += 1 }
+        if depth == 0 {
+            if agents_fenced(line,mut fence) { continue }
+        }
+        if line.starts_with("<!-- deepmodebot:begin") && line.ends_with("-->") {
+            if depth == 0 { start = begin } else { nested += 1 }
+            depth += 1
+        } else if line == AGENTS_END {
+            if depth == 0 {
+                fail UsageError { message: "found a deepmodebot end marker without a matching begin marker; fix or remove it, then rerun" }
+            }
+            depth -= 1
+            if depth == 0 { spans.push(SlopRange { start, end: offset }) }
+        }
+    }
+    if depth > 0 {
+        fail UsageError { message: "found a deepmodebot begin marker without its end marker; fix or remove it, then rerun" }
+    }
+    (spans,nested)
+}
+
+priv fn agents_marker_issue(name: str, text: str) -> Option<str> {
+    let (spans,nested) = agents_scan_managed_spans(text) catch {
+        UsageError { message } => { return .Some("$name: $message") }
+    }
+    if spans.len() > 1 || nested > 0 {
+        return .Some("$name has duplicate or nested deepmodebot block markers (${spans.len()} block(s), $nested nested); run `dmb gate agents build`")
+    }
+    .None
+}
+
+priv fn agents_has_import(text: str) -> bool {
+    for line in text.lines() {
+        if line.starts_with("@AGENTS.md") && line.trim() == "@AGENTS.md" { return true }
+    }
+    false
+}
+
+priv fn agents_splice(text: str, spans: Vec<SlopRange>, block: str) -> str {
+    let result = ""
+    let cursor: u64 = 0
+    for span in spans {
+        result.push(text[cursor..span.start])
+        if cursor == 0 { result.push(block) }
+        cursor = span.end
+    }
+    result.push(text[cursor..text.len()])
+    result
+}
+
+// The legacy fallback applies only when looking for an external import.
+// Upsert always rejects unmatched markers before touching any content.
+priv fn agents_legacy_spans(text: str) -> Vec<SlopRange> {
+    let spans: Vec<SlopRange> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let offset = text[i..text.len()].find("<!-- deepmodebot:begin") ?? { break }
+        let start = i+offset
+        let n = text[start..text.len()].find("\n") ?? { break }
+        i = start+n+1
+        let end = i-1
+        if text.byte(end-1) == 13 { end -= 1 }
+        let header = text[start..end]
+        if !header.ends_with("-->") || header.contains("\r") { continue }
+        let close = text[i..text.len()].find(AGENTS_END) ?? { break }
+        i += close + AGENTS_END.len()
+        if text[i..text.len()].starts_with("\r\n") { i += 2 }
+        else if text[i..text.len()].starts_with("\n") { i += 1 }
+        spans.push(SlopRange { start, end: i })
+    }
+    spans
+}
+
+priv fn agents_strip_managed_spans(text: str) -> str {
+    let (spans,_) = agents_scan_managed_spans(text) ?? (agents_legacy_spans(text),0)
+    agents_splice(text,spans,"")
+}
+
+priv fn agents_upsert(text: str, block: str) -> str fails { UsageError } {
+    let (spans,_) = agents_scan_managed_spans(text)?
+    if !spans.is_empty() { return agents_splice(text,spans,block) }
+    if text.trim().is_empty() { return block.clone() }
+    let end = text.len()
+    while end > 0 && text.byte(end-1) == 10 { end -= 1 }
+    "${text[0..end]}\n\n$block"
+}
+
+test "managed spans retain non-ASCII prose and fenced marker examples" {
+    let prose = "é\r\n```md\r\n$AGENTS_BEGIN\r\n$AGENTS_END\r\n```\r\n~~~\n$AGENTS_END\n~~~\n"
+    let current = "$prose$AGENTS_BEGIN\r\n@AGENTS.md\r\n$AGENTS_END\r\nKeep `$AGENTS_END`.\n"
+    let (spans,nested) = agents_scan_managed_spans(current)?
+    assert spans.len() == 1 && spans[0].start == prose.len() && nested == 0
+    assert agents_upsert(current,"next\n")? == "${prose}next\nKeep `$AGENTS_END`.\n"
+    assert !agents_has_import(agents_strip_managed_spans(current))
+    assert agents_has_import("heading\n@AGENTS.md \t\r\n")
+    assert !agents_has_import("  @AGENTS.md\n")
+}
+
+test "managed spans replace duplicate and nested blocks once" {
+    let block = "$AGENTS_BEGIN\n$AGENTS_BEGIN\nold\n$AGENTS_END\n$AGENTS_END\n"
+    let current = "$block\nuser\n$block"
+    let issue = agents_marker_issue("A",current) ?? ""
+    assert issue.contains("2 block(s), 2 nested")
+    assert agents_upsert(current,"new\n")? == "new\n\nuser\n"
+    assert agents_upsert("notes\n\n\n","new\n")? == "notes\n\nnew\n"
+    assert agents_upsert(" \t\n","new\n")? == "new\n"
+}
+
+test "managed spans reject malformed updates while stripping complete legacy imports" {
+    let malformed = "$AGENTS_BEGIN\n@AGENTS.md\n$AGENTS_END\n$AGENTS_END"
+    assert agents_strip_managed_spans(malformed) == AGENTS_END
+    assert agents_marker_issue("A",malformed).is_some()
+    assert agents_marker_issue("A",AGENTS_BEGIN).is_some()
+    assert (try agents_upsert(malformed,"new")) is .Err(_)
+}

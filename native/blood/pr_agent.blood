@@ -1,0 +1,103 @@
+namespace dmb
+
+priv fn pr_validate_value(oauth:bool,flag:str,value:str,missing:bool) fails { UsageError } {
+    if oauth {
+        if (flag != "--model" && flag != "--agent-dir") || missing {
+            fail UsageError { message:"unknown argument or missing value in check-oauth" }
+        }
+    } else {
+        if !ci_in(["--model","--agent-dir","--executable","--expected-sha256","--diff","--timeout","--max-cost"],flag) {
+            fail UsageError { message:"unknown sealed-review argument" }
+        }
+        if value.is_empty() || value.starts_with("-") { fail UsageError { message:"$flag requires a value" } }
+    }
+}
+
+priv fn pr_validate_review(args:Vec<str>,flags:Map<str,str>) fails { UsageError } {
+    if !flags.contains("--model") { fail UsageError { message:"--model PROVIDER/MODEL is required" } }
+    let timeout = std.num.parse_u64(flags.get("--timeout") ?? "180") ?? 0
+    if timeout == 0 || timeout > 3600 { fail UsageError { message:"--timeout must be 1..=3600 seconds" } }
+    let cost = std.num.parse_f64(flags.get("--max-cost") ?? "0.25") ?? 0.0
+    if !std.f64.is_finite(cost) || !(cost > 0.0) { fail UsageError { message:"--max-cost must be finite and positive" } }
+    if args[0] == "preflight" && (flags.contains("--diff") || flags.contains("--timeout") || flags.contains("--max-cost")) {
+        fail UsageError { message:"dispatch options require review-sealed" }
+    }
+    if (try flags.get("--expected-sha256")) is .Ok(hash) && !rv_hex_id(cockpit_str(hash),[64]) {
+        fail UsageError { message:"--expected-sha256 must be 64 lowercase hexadecimal digits" }
+    }
+    if args[0] == "review-sealed" && !flags.contains("--diff") { fail UsageError { message:"--diff FILE is required" } }
+}
+
+priv fn pr_agent_options(args:Vec<str>) -> Map<str,str> fails { UsageError } {
+    let oauth = args[0] == "check-oauth"
+    let flags = Map.new<str,str>()
+    let i:u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        if flags.contains(flag) { fail UsageError { message:if oauth { "duplicate check-oauth flag" } else { "duplicate $flag" } } }
+        i += 1
+        if flag == "--json" { flags.insert("--json","true"); continue }
+        let value = args.get(i) ?? ""
+        pr_validate_value(oauth,flag,value,i >= args.len())?
+        flags.insert(flag.clone(),move value)
+        i += 1
+    }
+    if oauth {
+        for name in ["--agent-dir","--model"] {
+            let value = option_value(flags,name)
+            if value.is_empty() || value.starts_with("-") { fail UsageError { message:"check-oauth requires --agent-dir DIR and --model PROVIDER/MODEL" } }
+        }
+        return flags
+    }
+    pr_validate_review(args,flags)?
+    flags
+}
+
+priv fn pr_agent_error(stage:str,message:str,status:u8) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data = cockpit_object([("ok",.Bool { value:false }),("error",cockpit_str(message))])
+    if stage != "check-oauth" { data = tour_put(data,"stage",cockpit_str(stage)) }
+    std.sys.Stdio.write_out("${ordered_json(data)}\n")?
+    status
+}
+
+priv fn pr_agent_cli(args:Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    let stage = args.get(0) ?? "help"
+    if ci_in(["help","-h","--help"],stage) {
+        std.sys.Stdio.write_out("dmb pr-agent — local PR review, describe, improve, and ask workflow orchestrator\nUsage:\ndmb pr-agent <pr-url> [review|describe|improve|ask <question>] [--diff FILE] [--model M] [--dry-run] [--json]\ndmb pr-agent check-oauth --agent-dir DIR --model PROVIDER/MODEL\ndmb pr-agent preflight --model PROVIDER/MODEL [--agent-dir DIR] [--executable PATH] [--expected-sha256 HASH] [--json]\ndmb pr-agent review-sealed --model PROVIDER/MODEL --diff FILE [--agent-dir DIR] [--executable PATH] [--expected-sha256 HASH] [--timeout 180] [--max-cost 0.25] [--json]\nSealed review prints verified JSON only and never posts to GitHub. Preflight never dispatches a model.\n")?
+        return 0
+    }
+    if !ci_in(["check-oauth","preflight","review-sealed"],stage) { return pr_workflow(args)? }
+    let flags = pr_agent_options(args) catch {
+        UsageError { message } => { return pr_agent_error(stage,message,2)? }
+    }
+    let diff:Option<str> = .None
+    if (try flags.get("--diff")) is .Ok(path) {
+        let invalid = "--diff must contain 1 byte through 8 MiB of UTF-8 text"
+        let info = std.sys.Fs.lstat(path) ?? { return pr_agent_error(stage,"cannot read --diff FILE",1)? }
+        if info.len == 0 || info.len > 8388608 { return pr_agent_error(stage,invalid,2)? }
+        let raw = std.sys.Fs.read_regular_bounded(path,8388608) ?? { return pr_agent_error(stage,"cannot read --diff FILE",1)? }
+        let text = raw.to_str() ?? { return pr_agent_error(stage,"cannot read UTF-8 diff",1)? }
+        if text.is_empty() { return pr_agent_error(stage,invalid,2)? }
+        diff = .Some(text)
+    }
+    let result = try {
+        if stage == "check-oauth" {
+            let model = option_value(flags,"--model")
+            let ids = pr_verify_oauth_store(option_value(flags,"--agent-dir"),model,[])?
+            cockpit_object([("ok",.Bool { value:true }),("model",cockpit_str(model)),("credentials",model_list(ids))])
+        } else { pr_review_run(flags,diff)? }
+    } catch {
+        UsageError { message } => { return pr_agent_error(stage,message,1)? }
+    }
+    std.sys.Stdio.write_out("${pretty_json(ordered_json(result))}\n")?
+    0
+}
+
+test "sealed review rejects ambiguous options and nonfinite costs before dispatch" {
+    for pair in [["--timeout","0"],["--max-cost","NaN"],["--model","duplicate"],["--expected-sha256","abcdef"]] {
+        assert (try pr_agent_options(["review-sealed","--model","a/b","--diff","file",pair[0].clone(),pair[1].clone()])) is .Err(_)
+    }
+    assert (try pr_agent_options(["preflight","--model","a/b","--diff","x"])) is .Err(_)
+    assert (try pr_agent_options(["check-oauth","--agent-dir","path","--model","a/b"])) is .Ok(_)
+}

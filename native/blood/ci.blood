@@ -1,0 +1,100 @@
+namespace dmb
+
+priv struct CiStep {
+    name: str = "",
+    run: str = "",
+    continue_on_error: bool = false,
+    allow_zero_tests: bool = false,
+}
+
+priv struct CiJob {
+    needs: Vec<str> = [],
+    inputs: Vec<str> = [],
+    steps: Vec<CiStep> = [],
+    timeout_minutes: Option<u64> = .None,
+    allow_soft_fail: bool = false,
+}
+
+priv struct CiWorkflow {
+    name: str = "",
+    jobs: Map<str,CiJob>,
+    allow_soft_fail: bool = false,
+}
+
+priv struct CiOptions {
+    root: str = ".",
+    action: str = "run",
+    cached: bool = false,
+    full: bool = false,
+    rerun: bool = false,
+    json: bool = false,
+    jobs: Set<str>,
+    parallelism: u64 = std.u64.MAX,
+    memory_mb: Option<u64> = .None,
+    job_memory_mb: u64 = 512,
+    build_worktree: Option<str> = .None,
+}
+
+priv struct CiResult {
+    id: str,
+    status: str,
+    seconds: f64 = 0.0,
+    hash: Option<str> = .None,
+    tail: str = "",
+}
+
+priv fn ci_load_cache(path: str) -> Map<str,str> needs { std.sys.Fs } {
+    let out = Map.new<str,str>()
+    let info = std.sys.Fs.lstat(path) ?? { return out }
+    if info.kind != .File { return out }
+    for line in (std.sys.Fs.read_text(path) ?? "").split("\n") {
+        let tokens = std.text.splitn(line,"=",2)
+        if tokens.len() == 2 { out.insert(tokens[0].trim(),tokens[1].trim()) }
+    }
+    out
+}
+
+priv fn ci_save_cache(path: str, cache: Map<str,str>) needs { std.sys.Fs } {
+    let parent = std.path.parent_in(std.path.host_flavor(),path) ?? { return }
+    if cq_symlink(parent) || cq_symlink(path) { return }
+    std.sys.Fs.make_dir_all(parent) ?? { return }
+    let keys = cache.keys()
+    keys.sort()
+    let raw = ""
+    for key in keys {
+        let value = cache.get_view(key) ?? { continue }
+        raw.push("$key=$value\n")
+    }
+    std.sys.Fs.write_atomic(path,raw) ?? ()
+}
+
+priv fn ci_job_debug(job: CiJob) -> str {
+    let rows: Vec<str> = []
+    for step in job.steps {
+        rows.push("Step { name: ${sim_debug(step.name)}, run: ${sim_debug(step.run)}, continue_on_error: ${step.continue_on_error}, allow_zero_tests: ${step.allow_zero_tests} }")
+    }
+    let timeout = if job.timeout_minutes is .Some(n) { ", timeout_minutes: $n" } else { "" }
+    "Job { needs: ${sim_debug_list(job.needs)}, inputs: ${sim_debug_list(job.inputs)}, steps: [${std.text.join(rows,", ")}], allow_soft_fail: ${job.allow_soft_fail}$timeout }"
+}
+
+priv fn ci_workflow_debug(wf: CiWorkflow) -> str {
+    let ids = wf.jobs.keys()
+    ids.sort()
+    let rows: Vec<str> = []
+    for id in ids {
+        let job = wf.jobs.get_view(id) ?? { continue }
+        rows.push("${sim_debug(id)}: ${ci_job_debug(job)}")
+    }
+    "Workflow { name: ${sim_debug(wf.name)}, jobs: {${std.text.join(rows,", ")}}, allow_soft_fail: ${wf.allow_soft_fail} }"
+}
+
+test "CI cache roundtrips sorted, trimmed entries with embedded equals" {
+    provide { std.sys.MemFs } {
+        let cache = Map.new<str,str>()
+        cache.insert("z","other")
+        cache.insert("a","a=b")
+        ci_save_cache("/job/cache",cache)
+        assert std.sys.Fs.read_text("/job/cache")? == "a=a=b\nz=other\n"
+        assert ci_load_cache("/job/cache").get("a")? == "a=b"
+    }
+}

@@ -1,0 +1,189 @@
+namespace dmb
+
+priv const MAX_STDIO_FRAME_BYTES: u64 = 16777216
+priv const MAX_STDIO_HEADERS: u64 = 64
+
+priv struct StudioFrame {
+    raw: str,
+    headers: bool,
+}
+
+priv struct FrameReader {
+    chunk: std.bytes.Bytes = std.bytes.Bytes.new(),
+    offset: u64 = 0,
+}
+
+priv struct FrameState {
+    data: std.bytes.Bytes = std.bytes.Bytes.new(),
+    count: u64 = 0,
+    length: Option<u64> = .None,
+    body: u64 = 0,
+}
+
+priv fn frame_length(value: str) -> u64 fails { DbError } {
+    for i in 0..value.len() {
+        if value.byte(i) < 48 || value.byte(i) > 57 {
+            fail DbError { message: "invalid Content-Length header" }
+        }
+    }
+    std.num.parse_u64(value) ?? { fail DbError { message: "invalid Content-Length header" } }
+}
+
+priv fn frame_header(line: str) -> Option<str> {
+    if line.starts_with("{") || line.starts_with("[") { return .None }
+    let end = line.find(":") ?? { return .None }
+    let name = line[0..end].trim()
+    if name.is_empty() { return .None }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == 45 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { continue }
+        return .None
+    }
+    .Some(std.text.ascii_lower_str(name))
+}
+
+priv fn frame_line(mut state: FrameState, line: str, limit: u64) -> Option<StudioFrame> fails { DbError } {
+    if line.is_empty() {
+        if state.count == 0 { return .None }
+        let n = state.length ?? { fail DbError { message: "missing Content-Length header" } }
+        if n > limit { fail DbError { message: "stdio Content-Length $n exceeds $limit byte limit" } }
+        state.body = n
+        state.count = 0
+        state.length = .None
+        return .None
+    }
+    if state.count >= MAX_STDIO_HEADERS { fail DbError { message: "too many stdio frame headers" } }
+    let .Some(name) = frame_header(line) else {
+        if state.count > 0 { fail DbError { message: "malformed stdio frame header" } }
+        return .Some(StudioFrame { raw: line.clone(), headers: false })
+    }
+    state.count += 1
+    if name == "content-length" {
+        let start = (line.find(":") ?? 0) + 1
+        let n = frame_length(line[start..line.len()].trim())?
+        if state.length is .Some(prev) {
+            if prev != n { fail DbError { message: "conflicting duplicate Content-Length headers" } }
+        }
+        state.length = .Some(n)
+    }
+    .None
+}
+
+// Stop at exactly one frame, retaining any unread bytes from the same stdin read.
+priv fn frame_body(bytes:[u8],mut offset:u64,mut state:FrameState,eof:bool) -> Option<StudioFrame> fails { DbError } {
+    let start = offset
+    let need = state.body - state.data.len()
+    let take = if need < bytes.len() - start { need } else { bytes.len() - start }
+    offset += take
+    state.data.push_bytes(bytes[start..offset])
+    if state.data.len() == state.body {
+        // Invalid UTF-8 in a sized body is a JSON parse error, not a framing error.
+        return .Some(StudioFrame { raw: state.data.to_str() ?? "", headers: true })
+    }
+    if eof { fail DbError { message: "early eof" } }
+    return .None
+}
+
+priv fn frame_line_end(bytes:[u8],mut offset:u64) {
+    while offset < bytes.len() {
+        offset += 1
+        if bytes[offset-1] == 10 { break }
+    }
+}
+
+priv fn consume_frame(mut reader: FrameReader, mut state: FrameState, eof: bool, limit: u64) -> Option<StudioFrame> fails { DbError } {
+    let bytes = reader.chunk.view_of()
+    loop {
+        let start = reader.offset
+        if state.body > 0 {
+            return frame_body(bytes,mut reader.offset,mut state,eof)?
+        }
+        frame_line_end(bytes,mut reader.offset)
+        if state.data.len() + (reader.offset - start) > limit {
+            fail DbError { message: "stdio line exceeds $limit byte limit" }
+        }
+        state.data.push_bytes(bytes[start..reader.offset])
+        if !eof && (start == reader.offset || bytes[reader.offset-1] != 10) { return .None }
+        if state.data.len() == 0 {
+            if state.count > 0 { fail DbError { message: "unexpected EOF in stdio frame headers" } }
+            return .None
+        }
+        let line = state.data.to_str() ?? { fail DbError { message: prompt_utf8_error(state.data.view_of()) } }
+        state.data.clear()
+        if frame_line(mut state,line.trim(),limit)? is .Some(frame) { return .Some(frame) }
+    }
+}
+
+priv fn next_frame(mut reader: FrameReader) -> Option<StudioFrame> needs { std.sys.Stdio } fails { DbError } {
+    let state = FrameState {}
+    let eof = false
+    loop {
+        if consume_frame(mut reader,mut state,eof,MAX_STDIO_FRAME_BYTES)? is .Some(frame) { return .Some(frame) }
+        if eof { return .None }
+        reader.chunk.clear()
+        reader.offset = 0
+        let n = std.sys.Stdio.read_in(mut reader.chunk) ?? { fail DbError { message: "stdin read failed" } }
+        eof = n == 0
+    }
+}
+
+priv fn framed_payload(raw: str, headers: bool) -> str {
+    if headers { "Content-Length: ${raw.len()}\r\n\r\n$raw" } else { "$raw\n" }
+}
+
+priv fn send_frame(raw: str, headers: bool) needs { std.sys.Stdio } fails { DbError } {
+    std.sys.Stdio.write_out(framed_payload(raw,headers)) catch {
+        std.sys.IoError { .. } => { fail DbError { message: "stdout write failed" } }
+    }
+}
+
+test "MCP framing preserves unread bytes and counts UTF-8 bytes" {
+    let reader = FrameReader {}
+    let state = FrameState {}
+    reader.chunk.push_bytes("\nContent-Type: application/json\r\nX-A: 1\r\nCONTENT-LEN")
+    assert consume_frame(mut reader,mut state,false,128)?.is_none()
+    reader.chunk.clear()
+    reader.offset = 0
+    reader.chunk.push_bytes("GTH: 5\r\nContent-Length: 5\r\n\r\n\"")
+    assert consume_frame(mut reader,mut state,false,128)?.is_none()
+    reader.chunk.clear()
+    reader.offset = 0
+    reader.chunk.push_bytes("猫\"  {\"id\":1}  \n[]")
+    let .Some(first) = consume_frame(mut reader,mut state,false,128)? else { assert false; return }
+    assert first.raw == "\"猫\"" && first.headers
+    assert framed_payload(first.raw,true) == "Content-Length: 5\r\n\r\n\"猫\""
+    let later = FrameState {}
+    let .Some(second) = consume_frame(mut reader,mut later,false,128)? else { assert false; return }
+    assert !second.headers && framed_payload(second.raw,false) == "{\"id\":1}\n"
+    let last = FrameState {}
+    let .Some(third) = consume_frame(mut reader,mut last,true,128)? else { assert false; return }
+    assert !third.headers && third.raw == "[]"
+}
+
+test "MCP framing rejects oversize, conflicting and truncated frames" {
+    let headers = ""
+    for _ in 0..65 { headers.push("X: y\n") }
+    for bad in ["Content-Length: 10\r\nContent-Length: 20\r\n\r\n", "Content-Length: 129\n\n",
+                "Content-Length: 10\n\n{}", "Content-Length: +2\n\n", "X: y\n", "X: y\n\n",
+                "X: y\nbad\n", headers] {
+        let reader = FrameReader {}
+        reader.chunk.push_bytes(bad)
+        let state = FrameState {}
+        assert (try consume_frame(mut reader,mut state,true,128)) is .Err(_)
+    }
+    let reader = FrameReader {}
+    reader.chunk.push_bytes("1234\n")
+    let state = FrameState {}
+    assert (try consume_frame(mut reader,mut state,true,4)) is .Err(_)
+}
+
+test "MCP skips empty bodies and rejects nondecimal or overflowing lengths" {
+    let reader = FrameReader {}
+    let state = FrameState {}
+    reader.chunk.push_bytes("Content-Length: 0\r\n\r\n\n  []\n")
+    let .Some(frame) = consume_frame(mut reader,mut state,false,128)? else { assert false; return }
+    assert frame.raw == "[]" && !frame.headers
+    for value in ["", "1e2", "18446744073709551616"] {
+        assert (try frame_length(value)) is .Err(_)
+    }
+}

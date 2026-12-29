@@ -1,0 +1,101 @@
+namespace dmb
+
+priv const BENCH_USAGE: str = "http --url URL [--concurrency N] [--duration SECONDS] [--warmup SECONDS] [--gzip] [--json] | cmd [--runs N] [--warmup N] [--max-peak-mb MB] [--json] [--] COMMAND [ARG...]"
+
+priv fn bench_ms(times: Vec<u64>, percent: u64) -> f64 {
+    if times.is_empty() { return 0.0 }
+    let index = if percent == 0 { 0 } else { (times.len()*percent-1)/100 }
+    ((times[index]+500)/1000).to_f64()/1000.0
+}
+
+priv fn bench_one(value: f64) -> f64 { (value*10.0+0.5).to_u64().to_f64()/10.0 }
+
+priv fn bench_display(n:f64) -> str {
+    let s = "$n"
+    if s.ends_with(".0") { s[0..s.len()-2].clone() } else { s }
+}
+
+priv fn bench_settings(args:Vec<str>,end:u64,mut runs:u64,mut warmup:u64,mut limit:f64) -> bool needs { std.sys.Stdio } {
+    let i: u64 = 0
+    while i < end {
+        let key = args[i]
+        i += 1
+        if key == "--json" { continue }
+        let value = args[i]
+        i += 1
+        if key == "--runs" { runs = std.num.parse_u64(value) ?? runs }
+        if key == "--warmup" { warmup = std.num.parse_u64(value) ?? warmup }
+        if key == "--max-peak-mb" {
+            limit = std.num.parse_f64(value) ?? 0.0
+            if !std.f64.is_finite(limit) || limit <= 0.0 {
+                std.sys.Stdio.eprintln("bench cmd: --max-peak-mb needs a positive number, got '$value'")
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn bench_cmd(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Process,std.sys.Clock,BenchHost,CiVolumes,std.Unsafe } fails { std.sys.IoError } {
+    let values: Vec<str> = ["--runs","--warmup","--max-peak-mb"]
+    let end: u64 = 0
+    while end < args.len() && args[end].starts_with("-") && args[end] != "--" {
+        let value = values.contains(args[end])
+        end += 1
+        if value && end < args.len() && !args[end].starts_with("-") { end += 1 }
+    }
+    let opts = args.slice(0,end)
+    if gate_usage("bench cmd",opts,BENCH_USAGE,["--json"],values)? is .Some(code) { return code }
+    let runs: u64 = 10
+    let warmup: u64 = 2
+    let limit: f64 = 0.0
+    if !bench_settings(args,end,mut runs,mut warmup,mut limit) { return 2 }
+    if end < args.len() && args[end] == "--" { end += 1 }
+    if end == args.len() { std.sys.Stdio.eprintln("bench cmd: a command is required after --"); return 2 }
+    let argv = args.slice(end,args.len())
+    for _ in 0..warmup { let _ = bench_measure(argv) }
+    let times: Vec<u64> = []
+    let peak: u64 = 0
+    let errors: u64 = 0
+    for _ in 0..runs {
+        let start = std.sys.Clock.now()
+        let (ok,bytes) = bench_measure(argv)
+        times.push(std.sys.Clock.now()-start)
+        if !ok { errors += 1 }
+        if bytes > peak { peak = bytes }
+    }
+    times.sort()
+    let min = bench_ms(times,0)
+    let p50 = bench_ms(times,50)
+    let p95 = bench_ms(times,95)
+    let max = bench_ms(times,100)
+    let mb = peak.to_f64()/1048576.0
+    let shown = bench_one(mb)
+    if opts.contains("--json") {
+        rules_print("{\"mode\":\"cmd\",\"runs\":$runs,\"errors\":$errors,\"min_ms\":$min,\"p50_ms\":$p50,\"p95_ms\":$p95,\"max_ms\":$max,\"peak_mb\":$shown}")
+    } else {
+        rules_print("CMD runs=$runs min=${bench_display(min)}ms p50=${bench_display(p50)}ms p95=${bench_display(p95)}ms max=${bench_display(max)}ms peak=${bench_display(shown)}MB errors=$errors")
+    }
+    if limit > 0.0 && mb > limit {
+        std.sys.Stdio.eprintln("bench cmd: peak memory ${ci_duration(mb,true)}MB is over the ${bench_display(limit)}MB budget")
+        return 1
+    }
+    if errors > 0 { 1 } else { 0 }
+}
+
+priv fn bench_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Process,std.sys.Clock,std.sys.Net,std.sys.Dns,std.tasks.Tasks,BenchHost,CiVolumes,std.Unsafe } fails { std.sys.IoError } {
+    if args.is_empty() { std.sys.Stdio.eprintln("Usage: dmb-gate bench <http|cmd> ..."); return 2 }
+    let sub = args[0]
+    if sub == "cmd" { return bench_cmd(args.slice(1,args.len()))? }
+    if sub == "http" { return bench_http(args.slice(1,args.len()))? }
+    if args.len() == 1 && ci_in(["-h","--help","help"],sub) { rules_print("Usage: dmb gate bench $BENCH_USAGE"); return 0 }
+    std.sys.Stdio.eprintln("dmb-gate bench: unknown subcommand '$sub' (expected http or cmd)")
+    2
+}
+
+test "benchmark ranks use nearest rank, rounded only for display" {
+    assert bench_ms([],50) == 0.0
+    assert bench_ms([1000500,2000000],50) == 1.001
+    assert bench_ms([1000500,2000000],95) == 2.0
+    assert bench_one(1.01) == 1.0
+}

@@ -1,0 +1,193 @@
+namespace dmb
+
+priv const BRAND_DEMO_ALT: str = "Illustrated walk-through of a PR conversation: kickoff, conflict merge, review, answer, re-review, a three-verifier panel, and the merge gate."
+priv const BRAND_DEMO_CAPTION: str = "How a PR moves through the bots. Every turn is a comment in the PR thread, and only a panel pass merges it."
+
+priv fn brand_plugin_fields(mut fields: Map<str,std.json.Value>, d: BrandSpec) {
+    fields.insert("name",.Str { value:d.slug.clone() })
+    fields.insert("description",.Str { value:d.description.clone() })
+    fields.insert("homepage",.Str { value:d.homepage.clone() })
+    fields.insert("repository",.Str { value:"https://github.com/${d.repo}" })
+}
+
+priv fn brand_marketplace(obj: std.json.Value, d: BrandSpec) -> std.json.Value {
+    let fields = decision_fields(obj)
+    fields.insert("name",.Str { value:d.slug.clone() })
+    let owner = Map.new<str,std.json.Value>()
+    owner.insert("name",.Str { value:d.author.name.clone() })
+    fields.insert("owner",rules_obj(owner))
+    let metadata = obj.get("metadata") ?? .Null
+    if metadata.is_object() {
+        let meta = decision_fields(metadata)
+        meta.insert("description",.Str { value:"${d.name}: ${d.tagline}" })
+        fields.insert("metadata",rules_obj(meta))
+    }
+    if (obj.get("plugins") ?? .Null) is .List { .. } {
+        let updated: Vec<std.json.Value> = []
+        for item in rules_rows(obj,"plugins") {
+            if !item.is_object() { updated.push(item.clone()); continue }
+            let plugin = decision_fields(item)
+            brand_plugin_fields(mut plugin,d)
+            plugin.insert("source",.Str { value:"./plugins/${d.slug}" })
+            updated.push(rules_obj(plugin))
+        }
+        fields.insert("plugins",std.json.Value.parse(std.json.encode(updated)) ?? .Null)
+    }
+    rules_obj(fields)
+}
+
+priv fn brand_manifest_value(obj: std.json.Value, d: BrandSpec, kind: str) -> std.json.Value {
+    if !obj.is_object() { return obj.clone() }
+    if kind == "marketplace" { return brand_marketplace(obj,d) }
+    let fields = decision_fields(obj)
+    if kind == "runtime" {
+        fields.insert("name",.Str { value:d.slug.clone() })
+        fields.insert("description",.Str { value:d.description.clone() })
+        fields.insert("homepage",.Str { value:d.homepage.clone() })
+        fields.insert("mention",.Str { value:d.botTrigger.clone() })
+        fields.insert("branchPrefix",.Str { value:d.slug.clone() })
+        fields.insert("repoConfigFile",.Str { value:".${d.slug}.json" })
+        fields.insert("configDirName",.Str { value:d.slug.clone() })
+        fields.insert("autostartId",.Str { value:"${d.slug}-bot" })
+        fields.insert("repo",.Str { value:d.repo.clone() })
+    } else {
+        brand_plugin_fields(mut fields,d)
+        if kind == "antigravity" { fields.insert("displayName",.Str { value:d.displayName.clone() }) }
+        fields.insert("author",std.json.Value.parse(std.json.encode(d.author)) ?? .Null)
+    }
+    rules_obj(fields)
+}
+
+priv fn brand_example_readme(text: str) -> str {
+    let image = compile_rule(r"^!\[[^\]\n]*\]\(docs/images/pr-19-thread\.gif\)$")
+    let lines = text.split("\n")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        i += 1
+        if line.starts_with("**Has it merged a real PR on its own?**") && i+1 < lines.len() && lines[i].is_empty() {
+            i += 1
+            continue
+        }
+        if line.starts_with("A real run, not a mock-up:") { out.push(BRAND_DEMO_CAPTION.clone()) }
+        else if line.starts_with("![") && find_rule(image,line,0).is_some() {
+            out.push("![$BRAND_DEMO_ALT](docs/images/how-it-works.gif)")
+        } else if line.starts_with("![A real run of ") && line.contains("]") {
+            let tail = line["![A real run of ".len()..].clone()
+            out.push("![Example output of $tail")
+        } else { out.push(line.clone()) }
+    }
+    std.text.join(out,"\n")
+}
+
+priv fn brand_cast_field(text: str, regex: str, replacement: str, suffix: bool = false) -> str {
+    let pattern = compile_rule(regex)
+    let pos: u64 = 0
+    let out = ""
+    while pos < text.len() {
+        let hit = find_rule(pattern,text,pos) ?? { break }
+        out.push(text[pos..hit.start])
+        out.push(hit.groups[1])
+        out.push(replacement)
+        if suffix { out.push(hit.groups[2]) }
+        pos = hit.end
+    }
+    out.push(text[pos..])
+    out
+}
+
+priv fn brand_example_cast(text: str, slug: str) -> str {
+    let title = brand_cast_field(text,r#"("title": "(?:install\.py|dmb github-app install) --check )\([^)"]*\)"#,"(example output)")
+    let login = brand_cast_field(title,r#"(gh logged in as )[^\\"]+"#,"<login>")
+    let app = brand_cast_field(login,r#"(\[ok\] app )[^\\" ]+( already configured)"#,"$slug-<login>",true)
+    brand_cast_field(app,r#"(installed on )[^\\"]+"#,"<login>")
+}
+
+priv fn brand_manifests(out: str, d: BrandSpec) needs { std.sys.Fs } fails { DbError } {
+    let plugin = "plugins/${d.slug}"
+    let files: Vec<(str,str)> = [
+        ("$plugin/.claude-plugin/plugin.json","claude"),
+        ("$plugin/.antigravity-plugin/plugin.json","antigravity"),
+        (".omp-plugin/marketplace.json","marketplace"),
+        (".claude-plugin/marketplace.json","marketplace"),
+        ("$plugin/skills/${d.mainSkillName}/assets/github-app/brand.json","runtime"),
+        ("README.md","readme"),
+        ("docs/images/install.cast","cast"),
+    ]
+    for (rel,kind) in files {
+        let path = native_join(out,rel)
+        if !file_exists(path) { continue }
+        let safe = board_contained(out,rel)?
+        let raw = std.sys.Fs.read_text(safe) ?? { continue }
+        let rewritten = match kind {
+            "readme" => brand_example_readme(raw)
+            "cast" => brand_example_cast(raw,d.slug)
+            _ => {
+                let value = std.json.Value.parse(raw) ?? { continue }
+                let updated = brand_manifest_value(value,d,kind)
+                "${pretty_json(ordered_json(updated))}\n"
+            }
+        }
+        setup_write(safe,rewritten)?
+    }
+}
+
+test "brand manifests preserve plugin settings, metadata, and non-object marketplace entries" {
+    provide { std.sys.MemFs } {
+        let d = BrandSpec {
+            name:"Example",displayName:"Example Tools",slug:"demo",commandName:"go",mainSkillName:"inspect",
+            stackSkillName:"stack",envPrefix:"DEMO",botTrigger:"@demo",tagline:"A local fixture",description:"Review tools",
+            author:BrandAuthor { name:"Demo Team",url:"https://example.org/team" },homepage:"https://example.org/",
+            repo:"owner/demo",supportUrl:"https://example.org/help",logo:"logo.svg",favicon:"favicon.svg",
+            colors:BrandColors { primary:"#123456",accent:"#aabbcc",background:"#000000",surface:"#000000",text:"#ffffff",muted:"#aaaaaa" },
+        }
+        let root = "/out"
+        let claude = "/out/plugins/demo/.claude-plugin/plugin.json"
+        let agy = "/out/plugins/demo/.antigravity-plugin/plugin.json"
+        let runtime = "/out/plugins/demo/skills/inspect/assets/github-app/brand.json"
+        let market = "/out/.omp-plugin/marketplace.json"
+        let broken = "/out/.claude-plugin/marketplace.json"
+        for file in [claude.clone(),agy.clone(),runtime.clone()] {
+            setup_write(file,r#"{"name":"old","version":"1","other":true}"#)?
+        }
+        setup_write(market,r#"{"metadata":{"version":"1"},"plugins":[{"source":"old","extra":true},7]}"#)?
+        setup_write(broken,"invalid")?
+        brand_manifests(root,d)?
+        let plugin = std.json.Value.parse(std.sys.Fs.read_text(claude)?)?
+        assert board_display(plugin,"name") == "demo" && board_display(plugin,"version") == "1"
+        assert board_display(plugin,"repository") == "https://github.com/owner/demo"
+        assert board_display(plugin.get("author")?,"url") == "https://example.org/team"
+        assert plugin.get_view("displayName").is_none()
+        assert board_display(std.json.Value.parse(std.sys.Fs.read_text(agy)?)?,"displayName") == "Example Tools"
+        let app = std.json.Value.parse(std.sys.Fs.read_text(runtime)?)?
+        assert board_display(app,"mention") == "@demo" && board_display(app,"autostartId") == "demo-bot"
+        assert board_display(app,"repoConfigFile") == ".demo.json" && board_display(app,"branchPrefix") == "demo"
+        let mp = std.json.Value.parse(std.sys.Fs.read_text(market)?)?
+        assert board_display(mp.get("metadata")?,"description") == "Example: A local fixture"
+        assert board_display(mp.get("owner")?,"name") == "Demo Team"
+        let plugins = rules_rows(mp,"plugins")
+        assert plugins.len() == 2 && plugins[1].as_i64() == .Some(7)
+        assert board_display(plugins[0],"source") == "./plugins/demo" && mcp_bool(plugins[0],"extra")
+        assert std.sys.Fs.read_text(broken)? == "invalid"
+        std.sys.Fs.symlink("/out/.omp-plugin/marketplace.json","/out/README.md")?
+        assert (try brand_manifests(root,d)).is_err()
+    }
+}
+
+test "brand README converts original run claims to illustrative examples exactly once" {
+    let raw = "![Old](docs/images/pr-19-thread.gif)\nA real run, not a mock-up: old\n\n**Has it merged a real PR on its own?** Yes\n\n![A real run of install](sample.gif)\n"
+    let expected = "![$BRAND_DEMO_ALT](docs/images/how-it-works.gif)\n$BRAND_DEMO_CAPTION\n\n![Example output of install](sample.gif)\n"
+    assert brand_example_readme(raw) == expected
+    assert brand_example_readme(expected) == expected
+}
+
+test "brand cast replaces login identifiers and preserves terminal escape sequences" {
+    for cmd in ["install.py","dmb github-app install"] {
+        let text = "{\"title\": \"$cmd --check (real run)\"}\n[0,\"o\",\"gh logged in as sample\\r\\n[ok] app old-sample already configured\\r\\ninstalled on sample\\r\\n\"]"
+        let expected = "{\"title\": \"$cmd --check (example output)\"}\n[0,\"o\",\"gh logged in as <login>\\r\\n[ok] app demo-<login> already configured\\r\\ninstalled on <login>\\r\\n\"]"
+        assert brand_example_cast(text,"demo") == expected
+        assert brand_example_cast(expected,"demo") == expected
+    }
+}
+

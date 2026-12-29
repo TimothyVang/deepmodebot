@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The script runtime still owns state exploration and report generation",
+    "domain": "runtime",
+    "files": [
+      "native/blood/chart_pipeline.blood",
+      "native/blood/chart_loop.blood",
+      "plugins/deepmodebot/skills/statechart/scripts/worker.ts"
+    ],
+    "fixed": [
+      "chart-pipeline"
+    ],
+    "missed": [],
+    "passed": 33,
+    "policy": "Compare native projection with all checked in models",
+    "predicted": [
+      "chart-pipeline"
+    ],
+    "proposal_sha256": "275246b86e5ee31fbee98dd16fd963a8cd4d7bcafcdff739f0b19e44121f477b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 33,
+    "what": "Run statechart reachability, labeling, consistency checks and rendering in Blood while keeping JS view callbacks"
+  },
+  "name": "The script runtime still owns state exploration and report generation",
+  "opened_round": 1,
+  "problem_id": "P-2cfbc6c7",
+  "proposal_id": "r1-s1-275246b86e",
+  "schema_version": 1
+}

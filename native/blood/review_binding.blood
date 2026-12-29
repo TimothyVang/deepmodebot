@@ -1,0 +1,115 @@
+namespace dmb
+
+priv fn rv_evidence(root:str,output:str,result:std.json.Value) needs { std.sys.Fs } fails { UsageError } {
+    let error = UsageError { message:"evidence output must remain under .scratch" }
+    let scratch = real_path(native_join(root,".scratch")) ?? { fail error }
+    let path = real_path(native_join(root,output)) ?? { fail error }
+    if same_workspace(path,scratch) || !(inside(path,scratch) ?? false) ||
+        same_workspace(scratch,real_path(root) ?? { fail error }) || !(inside(scratch,root) ?? false) { fail error }
+    let parent = std.path.parent_in(std.path.host_flavor(),path) ?? { fail UsageError { message:"missing output directory" } }
+    std.sys.Fs.make_dir_all(parent) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    let fd = std.sys.Fs.open(path,.CreateNew) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    defer { std.sys.Fs.close(fd) ?? () }
+    std.sys.Fs.write_all(fd,"${pretty_json(ordered_json(result))}\n") catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn rv_binding_context(items:Vec<std.json.Value>,base:Map<str,std.json.Value>,head:Map<str,std.json.Value>) -> std.json.Value fails { UsageError } {
+    let context = Map.new<str,std.json.Value>()
+    for item in items {
+        let path = rv_portable(rv_text(item,"context path")?)?
+        if !base.contains(path) && !head.contains(path) {
+            fail UsageError { message:"context input absent from both pinned trees: $path" }
+        }
+        if context.contains(path) { fail UsageError { message:"context must be a unique list of repository paths" } }
+        let pair = cockpit_object([("base",base.get(path) ?? .Null),("head",head.get(path) ?? .Null)])
+        context.insert(path,pair)
+    }
+    rules_obj(context)
+}
+
+priv fn rv_declared(spec:std.json.Value,base:Map<str,std.json.Value>,head:Map<str,std.json.Value>) -> Map<str,std.json.Value> fails { UsageError } {
+    let declared = Map.new<str,std.json.Value>()
+    if spec is .Null { return declared }
+    if !spec.is_object() { fail UsageError { message:"file_dependencies must map paths to dependency lists" } }
+    for path in omp_keys(spec) {
+        let _ = rv_portable(path)?
+        if !base.contains(path) && !head.contains(path) { fail UsageError { message:"reviewed file absent from pinned trees: $path" } }
+        let bindings = Map.new<str,std.json.Value>()
+        for item in rv_array(spec.get(path) ?? .Null,"file dependencies")? {
+            let dep = rv_portable(rv_text(item,"dependency path")?)?
+            if !base.contains(dep) && !head.contains(dep) { fail UsageError { message:"declared dependency absent from pinned trees: $dep" } }
+            if bindings.contains(dep) { fail UsageError { message:"file dependency paths must be unique lists" } }
+            let value = head.get(dep) ?? .Null
+            bindings.insert(dep,value)
+        }
+        declared.insert(path.clone(),rules_obj(bindings))
+    }
+    declared
+}
+
+priv fn rv_binding_files(spec:std.json.Value,base:Map<str,std.json.Value>,head:Map<str,std.json.Value>) -> (std.json.Value,Vec<str>) fails { UsageError } {
+    let declared = rv_declared(spec,base,head)?
+    let paths = base.keys()
+    for path in head.keys() { if !base.contains(path) { paths.push(path.clone()) } }
+    paths.sort()
+    let files = Map.new<str,std.json.Value>()
+    let changed:Vec<str> = []
+    for path in paths {
+        let before = base.get(path) ?? .Null
+        let after = head.get(path) ?? .Null
+        if before != after { changed.push(path.clone()) }
+        files.insert(path.clone(),cockpit_object([("base_blob",before.get("blob") ?? .Null),("head_blob",after.get("blob") ?? .Null),
+            ("base_mode",before.get("mode") ?? .Null),("head_mode",after.get("mode") ?? .Null),("dependencies",declared.get(path) ?? .Null)]))
+    }
+    (rules_obj(files),changed)
+}
+
+priv fn rv_bind_options(args:Vec<str>) -> (Map<str,str>,Vec<std.json.Value>) fails { UsageError } {
+    let flags = Map.new<str,str>()
+    let context:Vec<std.json.Value> = []
+    let i:u64 = 0
+    while i+1 < args.len() {
+        let flag = args[i].clone()
+        if flag == "--context" { context.push(cockpit_str(args[i+1])) }
+        else if ci_in(["--repo","--base","--head","--dependencies","--file-dependencies","--out"],flag) {
+            if flags.contains(flag) { fail UsageError { message:"repeated argument: $flag" } }
+            flags.insert(flag,args[i+1].clone())
+        } else { fail UsageError { message:"unexpected argument: $flag" } }
+        i += 2
+    }
+    if i != args.len() { fail UsageError { message:"expected a value after each option" } }
+    for key in ["--repo","--base","--head","--dependencies"] {
+        if !flags.contains(key) { fail UsageError { message:"$key is required" } }
+    }
+    (flags,context)
+}
+
+priv fn rv_bind_change(root:str,args:Vec<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env } fails { UsageError } {
+    let (flags,items) = rv_bind_options(args)?
+    let repo = native_join(root,flags.get("--repo") ?? "")
+    let base = flags.get("--base") ?? ""
+    let head = flags.get("--head") ?? ""
+    let deps = rv_load(native_join(root,flags.get("--dependencies") ?? ""))?
+    let error = UsageError { message:"dependencies must map names to exact nonempty version or digest bindings" }
+    if !deps.is_object() { fail error }
+    for key in omp_keys(deps) { if key.is_empty() || (hook_string(deps,key) ?? "").is_empty() { fail error } }
+    let spec:std.json.Value = .Null
+    if (try flags.get("--file-dependencies")) is .Ok(path) { spec = rv_load(native_join(root,path))? }
+    let before = rv_binding_tree(repo,base)?
+    let after = rv_binding_tree(repo,head)?
+    let context = rv_binding_context(items,before,after)?
+    let (files,changed) = rv_binding_files(spec,before,after)?
+    let sha = rv_patch_sha(repo,base,head)?
+    let result = cockpit_object([("schema",cockpit_num(1)),("base",cockpit_str(base)),("head",cockpit_str(head)),
+        ("patch_sha256",cockpit_str(sha)),("changed_paths",model_list(changed)),("context",context),("dependencies",deps),("files",files)])
+    if (try flags.get("--out")) is .Ok(output) { rv_evidence(root,output,result)? }
+    result
+}
+

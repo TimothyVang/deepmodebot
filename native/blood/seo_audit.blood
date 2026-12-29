@@ -1,0 +1,299 @@
+namespace dmb
+
+priv fn seo_error(rel: str, rule: str, message: str) -> SeoFinding {
+    SeoFinding { file: rel.clone(), severity: "error", rule: rule.clone(), message: message.clone() }
+}
+
+priv fn seo_warning(rel: str, rule: str, message: str) -> SeoFinding {
+    SeoFinding { file: rel.clone(), severity: "warning", rule: rule.clone(), message: message.clone() }
+}
+
+priv fn seo_metadata(text: str, mut page: HtmlInspector) {
+    if !text.contains("export const metadata") { return }
+    if page.titles.is_empty() {
+        let pattern = compile_rule("\\btitle\\s*:\\s*['\"]([^'\"]+)['\"]")
+        if find_rule(pattern,text,0) is .Some(hit) { page.titles.push(hit.groups[1].trim().clone()) }
+    }
+    let described = for meta in page.metas {
+        if std.text.ascii_lower_str(meta.get("name") ?? "") == "description" { break true }
+    } else { false }
+    if !described {
+        let pattern = compile_rule("\\bdescription\\s*:\\s*['\"]([^'\"]+)['\"]")
+        if find_rule(pattern,text,0) is .Some(hit) {
+            let meta = Map.new<str,str>()
+            meta.insert("name","description")
+            meta.insert("content",hit.groups[1].trim().clone())
+            page.metas.push(meta)
+        }
+    }
+    if find_rule(compile_rule(r"\bopenGraph\s*:\s*\{"),text,0).is_some() {
+        for key in ["og:title","og:description","og:image"] {
+            let meta = Map.new<str,str>()
+            meta.insert("property",key.clone())
+            meta.insert("content","metadata.openGraph")
+            page.metas.push(meta)
+        }
+    }
+}
+
+priv fn seo_title(page: HtmlInspector, rel: str, mut out: Vec<SeoFinding>) {
+    if !page.has_lang { out.push(seo_error(rel,"html-lang","<html> is missing a non-empty lang attribute")) }
+    if page.titles.is_empty() || page.titles[0].is_empty() {
+        out.push(seo_error(rel,"title-missing","Missing or empty <title>"))
+    } else {
+        let n = std.text.char_count(page.titles[0])
+        if n < 15 || n > 70 { out.push(seo_warning(rel,"title-length","<title> length is $n chars (aim for 30-60)")) }
+    }
+}
+
+priv fn seo_canonical(page: HtmlInspector, rel: str, mut out: Vec<SeoFinding>) {
+    if page.canonicals.is_empty() {
+        out.push(seo_warning(rel,"canonical-missing","Missing <link rel='canonical'>"))
+    } else if page.canonicals.len() > 1 || (!page.canonicals[0].starts_with("https://") && !page.canonicals[0].starts_with("http://")) {
+        let names: Vec<str> = []
+        for url in page.canonicals { names.push(std.json.encode(url)) }
+        out.push(seo_error(rel,"canonical-invalid","Invalid or duplicate canonical URL(s): [${std.text.join(names,", ")}]"))
+    }
+}
+
+priv fn seo_head(page: HtmlInspector, rel: str, mut out: Vec<SeoFinding>) {
+    seo_title(page,rel,mut out)
+    let description: Option<str> = .None
+    let viewport = false
+    let props = Map.new<str,str>()
+    for meta in page.metas {
+        let name = std.text.ascii_lower_str(meta.get("name") ?? "")
+        if name == "viewport" { viewport = true }
+        if name == "description" && description.is_none() {
+            if meta.get_view("content") is .Some(content) { description = .Some(content.trim().clone()) }
+        }
+        if (try meta.get("property")) is .Ok(key) {
+            props.insert(std.text.ascii_lower_str(key),(meta.get("content") ?? "").trim().clone())
+        }
+    }
+    let desc = description ?? ""
+    if desc.is_empty() {
+        out.push(seo_error(rel,"meta-description","Missing or empty <meta name='description'>"))
+    } else {
+        let n = std.text.char_count(desc)
+        if n < 50 || n > 170 { out.push(seo_warning(rel,"meta-description-length","Meta description is $n chars (aim for 70-160)")) }
+    }
+    if !viewport { out.push(seo_error(rel,"viewport","Missing <meta name='viewport'>")) }
+    seo_canonical(page,rel,mut out)
+    for key in ["og:title","og:description","og:image"] {
+        if (props.get(key) ?? "").is_empty() { out.push(seo_warning(rel,"opengraph","Missing OpenGraph tag $key")) }
+    }
+}
+
+priv fn seo_body(page: HtmlInspector, rel: str, mut out: Vec<SeoFinding>) {
+    let count: u64 = 0
+    for heading in page.headings { if heading.0 == 1 { count += 1 } }
+    if count == 0 { out.push(seo_error(rel,"h1-missing","No <h1> heading found")) }
+    else if count > 1 {
+        out.push(seo_warning(rel,"h1-multiple","Found $count <h1> headings; keep exactly one primary <h1>"))
+    }
+    let previous: u64 = 0
+    for heading in page.headings {
+        if previous > 0 && heading.0 > previous+1 {
+            out.push(seo_warning(rel,"heading-skip","Heading hierarchy skips from h$previous to h${heading.0}"))
+            break
+        }
+        previous = heading.0
+    }
+    if page.imgs_missing_alt > 0 {
+        out.push(seo_error(rel,"img-alt","${page.imgs_missing_alt} <img> element(s) missing alt attribute"))
+    }
+    if page.imgs_missing_dims > 0 {
+        out.push(seo_warning(rel,"img-cls-dims","${page.imgs_missing_dims} <img> element(s) missing explicit width/height (CLS risk)"))
+    }
+    if page.vague_links > 0 {
+        out.push(seo_warning(rel,"anchor-text","${page.vague_links} link(s) use non-descriptive anchor text (e.g. 'click here')"))
+    }
+    let missing: u64 = 0
+    for control in page.inputs_needing_label {
+        if !control.1 && (control.0.is_empty() || !page.label_fors.contains(control.0)) { missing += 1 }
+    }
+    if missing > 0 {
+        out.push(seo_warning(rel,"agentic-form-labels","$missing form control(s) lack an associated <label for> or aria-label (breaks Agentic Browsing)"))
+    }
+}
+
+priv fn seo_ld_item(item: std.json.Value, rel: str, number: u64, mut out: Vec<SeoFinding>) {
+    if !item.is_object() {
+        out.push(seo_error(rel,"json-ld-shape","JSON-LD block #$number item must be an object"))
+        return
+    }
+    let context = if item.get_view("@context") is .Some(value) { value.as_str() ?? value.encode() } else { "" }
+    if !context.contains("schema.org") {
+        out.push(seo_error(rel,"json-ld-context","JSON-LD block #$number missing https://schema.org @context"))
+    }
+    let typed = if item.get_view("@type") is .Some(value) { value != .Null && value.as_str() != .Some("") } else { false }
+    let graph = if item.get_view("@graph") is .Some(value) { value != .Null } else { false }
+    if !typed && !graph {
+        out.push(seo_error(rel,"json-ld-type","JSON-LD block #$number missing @type or @graph"))
+    }
+}
+
+priv fn seo_audit_html_text(text: str, rel: str) -> Vec<SeoFinding> {
+    let out: Vec<SeoFinding> = []
+    let page = seo_inspect_html(text)
+    match std.text.ascii_lower_str(std.path.extension(rel) ?? "") {
+        "jsx" | "tsx" | "astro" => seo_metadata(text,mut page)
+        _ => {}
+    }
+    seo_head(page,rel,mut out)
+    seo_body(page,rel,mut out)
+    for i in 0..page.ld_blocks.len() {
+        let raw = page.ld_blocks[i]
+        let doc = match try std.json.Value.parse(raw) {
+            .Ok(value) => value
+            .Err(bad) => {
+                out.push(seo_error(rel,"json-ld-parse","JSON-LD block #${i+1} failed to parse: ${seo_json_error(raw,bad)}"))
+                continue
+            }
+        }
+        if doc is .List { items } {
+            for j in 0..items.len() { seo_ld_item(items[j],rel,i+1,mut out) }
+        } else { seo_ld_item(doc,rel,i+1,mut out) }
+    }
+    out
+}
+
+test "SEO enriches only supported templates from static Next metadata" {
+    let source = "export const metadata = {title: 'A descriptive page title', description: \"A useful and detailed page description with enough characters for this test.\", openGraph: {}};\n<html lang='en'><head><meta name='viewport'><link rel='canonical' href='https://example.org/'></head><body><h1>Hello</h1></body></html>"
+    assert seo_audit_html_text(source,"page.TSX").is_empty()
+    let plain = seo_audit_html_text(source,"page.html")
+    assert plain.len() == 5 && plain[0].rule == "title-missing" && plain[1].rule == "meta-description"
+    let duplicate = source.replace("<head>","<head><title>猫</title><meta name='Description' content=''>")
+    let hits = seo_audit_html_text(duplicate,"page.astro")
+    assert hits.len() == 2 && hits[0].message == "<title> length is 1 chars (aim for 30-60)"
+    assert hits[1].rule == "meta-description"
+}
+
+test "SEO reports JSON-LD shape, context, type and syntax in block order" {
+    let html = "<script type='application/ld+json'>[null,{}, {\"@context\":\"https://schema.org\",\"@graph\":[]}]</script><script type='application/ld+json'>{bad</script>"
+    let hits = seo_audit_html_text(html,"bad.html")
+    let n = hits.len()
+    assert n >= 4 && hits[n-4].rule == "json-ld-shape" && hits[n-3].rule == "json-ld-context"
+    assert hits[n-2].rule == "json-ld-type" && hits[n-1].rule == "json-ld-parse"
+    assert hits[n-1].message == "JSON-LD block #2 failed to parse: key must be a string at line 1 column 2"
+}
+
+test "SEO groups unlabeled inputs and reports the first heading gap" {
+    let page = seo_inspect_html("<h1>A</h1><h3>B</h3><h6>C</h6><h1>D</h1><input id='a'><label for='a'>A</label><input aria-label='B'><input>")
+    let findings: Vec<SeoFinding> = []
+    seo_body(page,"index.html",mut findings)
+    assert findings.len() == 3
+    assert findings[0].rule == "h1-multiple" && findings[1].message == "Heading hierarchy skips from h1 to h3"
+    assert findings[2].rule == "agentic-form-labels" && findings[2].message.starts_with("1 form")
+}
+
+// Track the last significant token and its innermost container. Quoted
+// punctuation belongs to the string, including escaped quotes.
+@derive(Copy)
+priv struct SeoJsonPrefix { container: u8, last: u8, key: bool }
+
+priv fn seo_after_string(raw: str, start: u64, limit: u64) -> u64 {
+    let i = start+1
+    while i < limit {
+        let c = raw.byte(i)
+        i += 1
+        if c == 34 { break }
+        if c == 92 && i < limit { i += 1 }
+    }
+    i
+}
+
+priv fn seo_json_prefix(raw: str, limit: u64) -> SeoJsonPrefix {
+    let stack: Vec<u8> = []
+    let key = false
+    let last: u8 = 0
+    let i: u64 = 0
+    while i < limit {
+        let c = raw.byte(i)
+        i += 1
+        match c {
+            32 | 9 | 10 | 13 => { continue }
+            34 => {
+                key = !stack.is_empty() && stack[stack.len()-1] == 123 && (last == 123 || last == 44)
+                i = seo_after_string(raw,i-1,limit)
+                last = c
+                continue
+            }
+            123 | 91 => stack.push(c)
+            125 | 93 => { let _ = stack.pop() ?? 0 }
+            _ => {}
+        }
+        key = false
+        last = c
+    }
+    SeoJsonPrefix { container:stack.pop() ?? 0,last,key }
+}
+
+priv fn seo_json_delimiter(container: u8, eof: bool) -> str {
+    match container {
+        123 => if eof { "EOF while parsing an object" } else { "expected `,` or `}`" }
+        91 => if eof { "EOF while parsing a list" } else { "expected `,` or `]`" }
+        _ => "trailing characters"
+    }
+}
+
+priv fn seo_json_literal_end(raw: str, at: u64) -> Option<u64> {
+    let expected = match raw.byte(at) { 110 => "null", 116 => "true", 102 => "false", _ => { return .None } }
+    let j: u64 = 0
+    while j < expected.len() && at+j < raw.len() && raw.byte(at+j) == expected.byte(j) { j += 1 }
+    if at+j >= raw.len() { return .None }
+    .Some(at+j+1)
+}
+
+priv fn seo_json_diagnostic(raw: str, bad: std.json.Bad) -> Option<(str,u64)> {
+    let prefix = seo_json_prefix(raw,bad.at)
+    let eof = bad.found == .End
+    let end = if eof { raw.len() } else { bad.at+1 }
+    if prefix.key { return .Some((if eof { "EOF while parsing an object" } else { "expected `:`" },end)) }
+    let object = prefix.container == 123
+    match prefix.last {
+        44 => {
+            let close = if object { std.json.Token.Close } else { std.json.Token.CloseList }
+            if bad.found == close { return .Some(("trailing comma",end)) }
+        }
+        0 | 91 | 123 | 58 => {}
+        _ => { return .Some((seo_json_delimiter(prefix.container,eof),end)) }
+    }
+    if eof { return .None }
+    if object && (prefix.last == 123 || prefix.last == 44) { return .Some(("key must be a string",end)) }
+    let .Some(pos) = seo_json_literal_end(raw,bad.at) else { return .None }
+    .Some(("expected ident",pos))
+}
+
+priv fn seo_json_error(raw: str, bad: std.json.Bad) -> str {
+    let .Some((reason,end)) = seo_json_diagnostic(raw,bad) else { return guard_json_error(raw,bad) }
+    let line: u64 = 1
+    let column: u64 = 0
+    for i in 0..end {
+        if raw.byte(i) == 10 { line += 1; column = 0 } else { column += 1 }
+    }
+    "$reason at line $line column $column"
+}
+
+test "SEO JSON-LD syntax errors include container and position" {
+    for (raw,expected) in [("[1,\n]","trailing comma at line 2 column 1"),("{\"a\":1","EOF while parsing an object at line 1 column 6"),("not json","expected ident at line 1 column 2")] {
+        let hits = seo_audit_html_text("<script type='application/ld+json'>$raw</script>","bad.html")
+        assert hits[hits.len()-1].message.ends_with(expected)
+    }
+}
+
+test "SEO JSON diagnostics distinguish missing delimiters in nested containers" {
+    for (raw,expected) in [
+        ("{\"a\" 1}","expected `:` at line 1 column 6"),
+        ("{\"a\":1\ntrue}","expected `,` or `}` at line 2 column 1"),
+        ("[{\"k\":\"a\\\"}b\"}\nfalse]","expected `,` or `]` at line 2 column 1"),
+        ("[1","EOF while parsing a list at line 1 column 2"),
+        ("{\"a\":1,}","trailing comma at line 1 column 8"),
+        ("{} []","trailing characters at line 1 column 4"),
+        ("{\"a\":","EOF while parsing a value at line 1 column 5"),
+    ] {
+        let .Err(bad) = try std.json.Value.parse(raw) else { assert false; continue }
+        assert seo_json_error(raw,bad) == expected
+    }
+}

@@ -1,0 +1,179 @@
+namespace dmb
+
+priv fn isum_number(row: std.json.Value,key: str) -> f64 fails { UsageError } {
+    let n = (row.get(key) ?? .Null).as_f64() ?? -1.0
+    if n < 0.0 || !std.f64.is_finite(n) { fail UsageError { message:"invalid measurement: $key" } }
+    n
+}
+
+priv fn isum_count(row: std.json.Value,key: str) -> u64 fails { UsageError } {
+    (row.get(key) ?? .Null).as_u64() ?? { fail UsageError { message:"invalid measurement: $key" } }
+}
+
+priv fn isum_plus(total: u64,value: u64,key: str) -> u64 fails { UsageError } {
+    if total > std.u64.MAX-value { fail UsageError { message:"measurement overflow: $key" } }
+    total+value
+}
+
+priv fn isum_finite(n: f64,key: str) -> f64 fails { UsageError } {
+    if !std.f64.is_finite(n) { fail UsageError { message:"measurement overflow: $key" } }
+    n
+}
+
+priv fn isum_rate(passed: u64,seconds: f64,complete: bool) -> std.json.Value fails { UsageError } {
+    if !complete || seconds == 0.0 { return .Null }
+    dl_real(isum_finite(3600.0*passed.to_f64()/seconds,"hourly rate")?)
+}
+
+@derive(Copy)
+priv struct ImpactMeasure {
+    count: u64 = 0,
+    integer: u64 = 0,
+    real: Option<f64> = .None,
+}
+
+priv fn isum_measure(mut m: ImpactMeasure,row: std.json.Value,key: str) fails { UsageError } {
+    let value = row.get(key) ?? .Null
+    if value is .Null { return }
+    m.count += 1
+    if m.real.is_none() && value.as_u64().is_some() {
+        m.integer = isum_plus(m.integer,isum_count(row,key)?,key)?
+    } else {
+        if key == "tokens" { fail UsageError { message:"invalid measurement: tokens" } }
+        m.real = .Some(isum_finite((m.real ?? m.integer.to_f64())+isum_number(row,key)?,key)?)
+    }
+}
+
+priv fn isum_total(m: ImpactMeasure,needed: u64 = 1) -> std.json.Value {
+    if m.count < needed { return .Null }
+    if m.real is .Some(n) { return dl_real(n) }
+    cockpit_num(m.integer)
+}
+
+priv fn isum_tokens(group: std.json.Value) -> std.json.Value fails { UsageError } {
+    let rows = impact_summary_array(group,"expected rows in token group")?
+    let m = ImpactMeasure {}
+    for row in rows { isum_measure(mut m,row,"tokens")? }
+    if rows.is_empty() { return .Null }
+    isum_total(m,rows.len())
+}
+
+@derive(Copy)
+priv struct ImpactEffort {
+    active: f64 = 0.0,
+    review: f64 = 0.0,
+    rework: f64 = 0.0,
+    turns: u64 = 0,
+    manual: u64 = 0,
+    recorded: u64 = 0,
+}
+
+priv fn isum_note(note: std.json.Value) -> ImpactEffort fails { UsageError } {
+    let fields = decision_fields(note)
+    for key in ["active_seconds","review_seconds","rework_seconds","correction_turns","interventions"] {
+        if fields.len() != 5 || !fields.contains(key) {
+            fail UsageError { message:"record every effort field, using explicit zero for no intervention" }
+        }
+    }
+    ImpactEffort { active:isum_number(note,"active_seconds")?,review:isum_number(note,"review_seconds")?,
+        rework:isum_number(note,"rework_seconds")?,turns:isum_count(note,"correction_turns")?,manual:isum_count(note,"interventions")? }
+}
+
+priv fn isum_id(row: std.json.Value) -> str fails { UsageError } {
+    hook_string(row,"attempt") ?? { fail UsageError { message:"missing attempt ID" } }
+}
+
+priv fn isum_effort(rows: Vec<std.json.Value>,notes: Map<str,std.json.Value>,passed: u64) -> std.json.Value fails { UsageError } {
+    let e = ImpactEffort {}
+    for row in rows {
+        let id = isum_id(row)?
+        let note = notes.get(id) ?? { continue }
+        let n = isum_note(note)?
+        e.active = isum_finite(e.active+n.active,"active_seconds")?
+        e.review = isum_finite(e.review+n.review,"review_seconds")?
+        e.rework = isum_finite(e.rework+n.rework,"rework_seconds")?
+        e.turns = isum_plus(e.turns,n.turns,"correction_turns")?
+        e.manual = isum_plus(e.manual,n.manual,"interventions")?
+        e.recorded += 1
+    }
+    let total = isum_finite(e.active+e.review+e.rework,"operator seconds")?
+    let complete = e.recorded == rows.len()
+    let ratio: std.json.Value = if complete && passed > 0 { dl_real(e.turns.to_f64()/passed.to_f64()) } else { .Null }
+    cockpit_object([("active_seconds",dl_real(e.active)),("review_seconds",dl_real(e.review)),("rework_seconds",dl_real(e.rework)),
+        ("correction_turns",cockpit_num(e.turns)),("interventions",cockpit_num(e.manual)),("recorded",cockpit_num(e.recorded)),
+        ("complete",.Bool { value:complete }),("corrections_per_verified",ratio),("accepted_per_operator_hour",isum_rate(passed,total,complete)?)])
+}
+
+priv struct ImpactArm {
+    statuses: Map<str,u64> = Map.new<str,u64>(),
+    successes: Map<str,u64> = Map.new<str,u64>(),
+    retried: Set<str> = Set.new<str>(),
+    first: u64 = 0,
+    first_passed: u64 = 0,
+    durations: Vec<f64> = [],
+    counts: Map<str,u64> = Map.new<str,u64>(),
+    tokens: ImpactMeasure = ImpactMeasure {},
+    cost: ImpactMeasure = ImpactMeasure {},
+    verification: ImpactMeasure = ImpactMeasure {},
+}
+
+priv fn isum_observe(mut arm: ImpactArm,row: std.json.Value) fails { UsageError } {
+    let status = hook_string(row,"status") ?? { fail UsageError { message:"missing attempt status" } }
+    let task = hook_string(row,"task") ?? { fail UsageError { message:"missing task ID" } }
+    let first = isum_count(row,"trial")? == 1
+    let count = arm.statuses.get(status) ?? 0
+    arm.statuses.insert(status.clone(),count+1)
+    if first { arm.first += 1 }
+    if status == "passed" {
+        if first { arm.first_passed += 1 }
+        let old = arm.successes.get(task) ?? 0
+        arm.successes.insert(task.clone(),old+1)
+    }
+    if !((row.get("wall_seconds") ?? .Null) is .Null) { arm.durations.push(isum_number(row,"wall_seconds")?) }
+    for key in ["tool_calls","helper_calls","retries","tool_denials"] {
+        if (try row.get(key)).is_err() { continue }
+        let value = isum_count(row,key)?
+        let old = arm.counts.get(key) ?? 0
+        arm.counts.insert(key.clone(),isum_plus(old,value,key)?)
+        if key == "retries" && value != 0 { let _ = arm.retried.insert(task.clone()) }
+    }
+    isum_measure(mut arm.tokens,row,"tokens")?
+    isum_measure(mut arm.cost,row,"cost")?
+    isum_measure(mut arm.verification,row,"verification_seconds")?
+}
+
+priv fn isum_arm(rows: Vec<std.json.Value>,notes: Map<str,std.json.Value>) -> std.json.Value fails { UsageError } {
+    let a = ImpactArm {}
+    for row in rows { isum_observe(mut a,row)? }
+    if a.first == 0 { fail UsageError { message:"impact arm has no first trials" } }
+    a.durations.sort_by(|x,y| { if x < y { .Less } else if x > y { .Greater } else { .Equal } })
+    let timed = a.durations.len()
+    // Rust's floating-point Sum uses negative zero as the additive identity.
+    let total = -0.0
+    for duration in a.durations { total = isum_finite(total+duration,"worker_seconds")? }
+    let passed = a.statuses.get("passed") ?? 0
+    let assigned = rows.len()
+    let median: std.json.Value = .Null
+    let p95: std.json.Value = .Null
+    if timed > 0 {
+        median = dl_real((a.durations[(timed-1)/2]+a.durations[timed/2])/2.0)
+        if timed == 1 { median = dl_real(a.durations[0]) }
+        p95 = dl_real(a.durations[timed-timed/20-1])
+    }
+    let three: u64 = 0
+    for key in a.successes.keys() { if (a.successes.get(key) ?? 0) == 3 { three += 1 } }
+    let ratio: std.json.Value = .Null
+    if a.tokens.count == assigned && passed > 0 { ratio = dl_real(a.tokens.integer.to_f64()/passed.to_f64()) }
+    let statuses = std.json.Value.parse(std.json.encode(a.statuses)) ?? .Null
+    cockpit_object([("assigned",cockpit_num(assigned)),("statuses",statuses),("pass_rate",dl_real(passed.to_f64()/assigned.to_f64())),
+        ("first_run",dl_real(a.first_passed.to_f64()/a.first.to_f64())),("all_three",dl_real(three.to_f64()/a.first.to_f64())),
+        ("observed_cost",isum_total(a.cost)),("observed_tokens",isum_total(a.tokens)),("observed_verification_seconds",isum_total(a.verification)),
+        ("timed",cockpit_num(timed)),("worker_seconds",outcome_judge_real(total)),("p50_seconds",median),("p95_seconds",p95),
+        ("accepted_per_worker_hour",isum_rate(passed,total,timed == assigned)?),
+        ("tool_calls",cockpit_num(a.counts.get("tool_calls") ?? 0)),("helper_calls",cockpit_num(a.counts.get("helper_calls") ?? 0)),
+        ("retries",cockpit_num(a.counts.get("retries") ?? 0)),("tool_denials",cockpit_num(a.counts.get("tool_denials") ?? 0)),
+        ("cost_estimate",isum_total(a.cost,assigned)),("verification_seconds",isum_total(a.verification,assigned)),
+        ("tokens",isum_total(a.tokens,assigned)),("tokens_per_verified",ratio),("retried_tasks",cockpit_num(a.retried.len())),
+        ("effort",isum_effort(rows,notes,passed)?)])
+}
+

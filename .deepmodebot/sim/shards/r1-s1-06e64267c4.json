@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The parity check increased cognitive complexity in the reference entrypoint from 500 to 507",
+    "domain": "cli",
+    "files": [
+      "native/crates/dmb-tools/src/dev_tools.rs"
+    ],
+    "fixed": [
+      "reference-check"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "Preserve reference diagnostics and verified identity behavior",
+    "predicted": [
+      "reference-check"
+    ],
+    "proposal_sha256": "06e64267c4afcc2282613c327f8910536ab139dc3ed70b8802579f00e847d908",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Extract the Rust reference name scanner so the parity change does not increase run_repo_check nesting"
+  },
+  "name": "The parity check increased cognitive complexity in the reference entrypoint from 500 to 507",
+  "opened_round": 1,
+  "problem_id": "P-391d0822",
+  "proposal_id": "r1-s1-06e64267c4",
+  "schema_version": 1
+}

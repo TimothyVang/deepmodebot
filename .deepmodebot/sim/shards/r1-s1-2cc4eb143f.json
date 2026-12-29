@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Blood linker retained a Windows API call inside a conditional alias result on Linux",
+    "domain": "blood",
+    "files": [
+      "native/blood/ci_cache.blood"
+    ],
+    "fixed": [
+      "posix"
+    ],
+    "missed": [],
+    "passed": 1335,
+    "policy": "preserve",
+    "predicted": [
+      "posix"
+    ],
+    "proposal_sha256": "2cc4eb143fb5835b4cdc55bd77fc38fca981a47a3103998ec1350cd78d72f7d0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1335,
+    "what": "Gate Windows application alias cache identities by target so Linux and macOS link without GetFileAttributesW"
+  },
+  "name": "The Blood linker retained a Windows API call inside a conditional alias result on Linux",
+  "opened_round": 1,
+  "problem_id": "P-e3bdb909",
+  "proposal_id": "r1-s1-2cc4eb143f",
+  "schema_version": 1
+}

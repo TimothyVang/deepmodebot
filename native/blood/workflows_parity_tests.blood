@@ -1,0 +1,132 @@
+namespace dmb
+
+// These fixtures exercise the evidence protocol. They never count as agent runs.
+priv const WFT_RUN:str = ".scratch/workflows/synthetic"
+
+priv fn wft_write(root:str,name:str,text:str) needs { std.sys.Fs } fails { UsageError,std.sys.IoError } {
+    let path = workflow_inside(root,name)?
+    std.sys.Fs.make_dir_all(std.path.parent_in(std.path.host_flavor(),path) ?? root.clone())?
+    std.sys.write_text(path,text)?
+}
+
+priv fn wft_inventory(repo:str,root:str) needs { std.sys.Fs } fails { UsageError,std.sys.IoError } {
+    let here = native_join(root,"evals/workflows")
+    let source = native_join(repo,"evals/workflows")
+    for name in ["matrix.json","scenarios.json"] {
+        wft_write(here,name,std.sys.Fs.read_text(native_join(source,name)) ?? { fail UsageError {message:"invalid $name"} })?
+    }
+    for name in ["sources","seeds"] {
+        let _ = wf_snapshot(native_join(source,name),.Some(native_join(here,name)))?
+    }
+    for row in rules_rows(wf_load(native_join(here,"matrix.json"))?,"entries") {
+        for route in cockpit_strings(row,"routes") { wft_write(root,route,"Local route fixture\n")? }
+    }
+    for item in rules_rows(wf_load(native_join(here,"scenarios.json"))?,"scenarios") {
+        if board_display(item,"runner") == "outcome" {
+            wft_write(root,board_display(item,"manifest"),"Organic request\n")?
+        }
+    }
+}
+
+priv fn wft_root() -> str needs { std.sys.Fs,std.sys.Random } fails { UsageError,std.sys.IoError } {
+    let repo = local_repo_root("")?
+    let nonce = std.sys.Random.bytes(12) ?? { fail UsageError {message:"missing workflow fixture nonce"} }
+    let root = workflow_inside(repo,".scratch/workflow-tests-${std.enc.hex_32(std.crypto.sha256(nonce))}")?
+    std.sys.Fs.make_dir_all(native_join(repo,".scratch"))?
+    std.sys.Fs.create_dir(root)?
+    errdefer { std.sys.Fs.remove_tree(root) ?? () }
+    wft_inventory(repo,root)?
+    root
+}
+
+priv fn wft_prepare(root:str,id:str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let here = native_join(root,"evals/workflows")
+    let scenario = wf_suite(here)?.get(id) ?? { fail UsageError {message:"missing scenario $id"} }
+    let seed = wf_load(native_join(here,"seeds/${board_display(scenario,"seed")}.json"))?
+    let folder = workflow_inside(root,WFT_RUN)?
+    let project = workflow_inside(folder,"project")?
+    f2p_mkdir(project)?
+    let hashes = wf_prepare_seed(project,seed)?
+    let (prompts,_) = wf_prepare_prompts(folder,WFT_RUN,scenario,"synthetic")?
+    let meta = cockpit_object([("scenario",cockpit_str(id)),("scenario_digest",cockpit_str(wf_digest(scenario))),
+        ("seed_digest",cockpit_str(wf_digest(seed))),("skill_commit",cockpit_str(std.text.repeat("1",40))),
+        ("skill_digest",cockpit_str(wf_digest(cockpit_object([])))),("prompts",prompts),("initial_files",wf_snapshot_json(hashes))])
+    wf_write_record(native_join(folder,"run.json"),meta)?
+    folder
+}
+
+priv fn wft_approve(root:str,folder:str) needs { std.sys.Fs } fails { UsageError } {
+    let id = board_display(wf_load(native_join(folder,"run.json"))?,"scenario")
+    let scenario = wf_suite(native_join(root,"evals/workflows"))?.get(id) ?? { fail UsageError {message:"missing scenario"} }
+    let checks:Vec<std.json.Value> = []
+    for check in rules_rows(scenario,"checks") {
+        checks.push(cockpit_object([("id",check.get("id") ?? .Null),("passed",.Bool {value:true}),
+            ("rationale",cockpit_str("Synthetic collector test only.")),("evidence",model_list(["$WFT_RUN/phase-1/stdout.txt"]))]))
+    }
+    let assessment = cockpit_object([("reviewer",cockpit_str("Synthetic protocol fixture")),("checks",tour_rows(checks))])
+    wf_write_record(native_join(folder,"assessment.json"),assessment)?
+}
+
+priv fn wft_code(root:str,action:str,args:Vec<str>) -> i32 needs { HostCalendar,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random } {
+    let (code,_,_) = wf_command(root,"workflows-$action",args)
+    code
+}
+
+priv fn wft_capture(root:str,kind:str,phase:str="1") -> i32 needs { HostCalendar,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random } {
+    let args:Vec<str> = ["--id","synthetic","--phase",phase.clone(),"--timeout","10","--model","synthetic-not-agent","--"]
+    let win = std.os.target() == .Windows
+    if win {
+        args.push("powershell.exe")
+        args.push("-NoProfile")
+        args.push("-NonInteractive")
+        args.push("-Command")
+    } else { args.push("/bin/sh"); args.push("-c") }
+    let body = if win { "Write-Output synthetic; " } else { "echo synthetic; " }
+    if kind == "review" || kind == "fail" { body.push("echo synthetic > review.md; ") }
+    if kind == "planning" {
+        body.push(if win { "Copy-Item .scratch/fixtures/docs/* docs -Recurse -Force; " }
+            else { "cp -R .scratch/fixtures/docs/. docs/; " })
+    }
+    if kind == "fail" { body.push("exit 3; ") }
+    if kind == "env" {
+        body = if win { r#"if ((Test-Path Env:GH_TOKEN) -or (Test-Path Env:OPENAI_API_KEY)) { exit 4 }; Write-Output $env:TMP; "# }
+            else { r#"test -z "${GH_TOKEN+x}${OPENAI_API_KEY+x}" || exit 4; echo "$TMP"; "# }
+    }
+    if win { body.push("Write-Output") }
+    args.push(body)
+    if kind != "no-model" { args.push("synthetic-not-agent") }
+    wft_code(root,"capture",args)
+}
+
+priv fn wft_collect(root:str,approved:bool) -> i32 needs { HostCalendar,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random } fails { UsageError } {
+    let args:Vec<str> = ["--id","synthetic"]
+    if approved {
+        wft_approve(root,native_join(root,WFT_RUN))?
+        args.push("--assessment")
+        args.push("$WFT_RUN/assessment.json")
+    }
+    wft_code(root,"collect",args)
+}
+
+priv fn wft_report(root:str) -> std.json.Value needs { HostCalendar,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random } fails { UsageError } {
+    let (code,text,err) = wf_command(root,"workflows-report",[])
+    if code != 0 { fail UsageError {message:err} }
+    wf_parse(std.bytes.of_str(text),"report")?.get("local_journeys") ?? { fail UsageError {message:"missing report"} }
+}
+
+priv fn wft_errors(folder:str) -> Vec<str> needs { std.sys.Fs } fails { UsageError } {
+    cockpit_strings(wf_load(native_join(folder,"result.json"))?,"errors")
+}
+
+test "workflow protocol accepts a shared capture without double counting" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let _ = wft_prepare(root,"review")?
+        assert wft_capture(root,"review") == 0
+        assert wft_collect(root,true)? == 0
+        let result = wft_report(root)?
+        assert result.get("outcomes")?.encode() == r#"{"passed":1}"#
+        assert result.get("passed_per_attempt")?.as_f64() == .Some(1.0)
+    }
+}

@@ -1,7 +1,7 @@
 {
   "name": "deepmodebot",
   "version": "0.11.14",
-  "description": "Install and auto-update the pure-Rust deepmodebot plugin in Claude Code, omp, Codex, and Google Antigravity from one npm package.",
+  "description": "Install and auto-update the Blood-powered deepmodebot plugin in Claude Code, omp, Codex, and Google Antigravity from one npm package.",
   "license": "MIT",
   "type": "module",
   "repository": {
@@ -19,7 +19,7 @@
     "antigravity",
     "omp",
     "plugin",
-    "rust"
+    "blood"
   ],
   "bin": {
     "deepmode": "bin/deepmode.mjs",
@@ -36,12 +36,10 @@
     ".omp-plugin",
     ".agents/plugins",
     "plugins/deepmodebot",
-    "native/Cargo.toml",
-    "native/Cargo.lock",
-    "native/dmb-gate/Cargo.toml",
-    "native/dmb-gate/src",
-    "native/dmb-gate/data",
-    "native/crates",
+    "native/blood/*.blood",
+    "native/data",
+    "evals/impact/dashboard",
+    "evals/impact/corpus.json",
     "!**/target",
     "!**/__pycache__",
     "!**/*.pyc",
@@ -53,6 +51,8 @@
     "node": ">=20"
   },
   "scripts": {
+    "test:package": "node test/pack-blood.mjs",
+    "test:blood": "cd native/blood && blood check && blood lint && blood test",
     "test": "node --test --test-concurrency=1 \"test/*.test.mjs\""
   },
   "publishConfig": {

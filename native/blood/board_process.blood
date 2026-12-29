@@ -1,0 +1,158 @@
+namespace dmb
+
+priv const BOARD_PIPE_CAP: u64 = 1048576
+
+// Keep the last MiB of each pipe without repeatedly shifting previously read bytes.
+priv struct BoardTail {
+    data: std.bytes.Bytes = std.bytes.Bytes.new(),
+    head: u64 = 0,
+}
+
+priv fn board_tail_push(mut tail: BoardTail, chunk: [u8]) {
+    let n = chunk.len()
+    if n >= BOARD_PIPE_CAP {
+        tail.data.clear()
+        tail.data.push_bytes(chunk[n-BOARD_PIPE_CAP..n])
+        tail.head = 0
+        return
+    }
+    let fill = std.num.min<u64>(n,BOARD_PIPE_CAP-tail.data.len())
+    if fill > 0 { tail.data.push_bytes(chunk[0..fill]) }
+    if n == fill { return }
+    let first = std.num.min<u64>(n-fill,BOARD_PIPE_CAP-tail.head)
+    tail.data.copy_from_slice(tail.head,chunk,fill,first)
+    if n > fill+first { tail.data.copy_from_slice(0,chunk,fill+first,n-fill-first) }
+    tail.head = (tail.head + n-fill) % BOARD_PIPE_CAP
+}
+
+priv fn board_tail_text(tail: BoardTail) -> str {
+    let data = tail.data.view_of()
+    if tail.head == 0 { return std.text.from_utf8_lossy(data) }
+    let ordered = std.bytes.Bytes.new()
+    ordered.push_bytes(data[tail.head..data.len()])
+    ordered.push_bytes(data[0..tail.head])
+    std.text.from_utf8_lossy(ordered.view_of())
+}
+
+priv fn board_shell(root: str, command: str) -> std.sys.Command needs { std.sys.Env } {
+    let windows = std.os.target() == .Windows
+    let cmd = std.sys.command(if windows { native_join(std.sys.Env.var("SystemRoot") ?? "C:\\Windows","System32/cmd.exe") } else { "sh" })
+    if windows { cmd.raw_win_args = .Some("/d /s /c \"$command\"") }
+    else { cmd.args = ["-c",command.clone()] }
+    cmd.cwd = root.clone()
+    let env: Vec<str> = ["PYTHONDONTWRITEBYTECODE=1"]
+    for pair in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+        if child_key(key) == child_key("PYTHONDONTWRITEBYTECODE") { continue }
+        let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { continue }
+        env.push("$key=$value")
+    }
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv fn board_read_pipe(mut child: std.sys.IoChild, wait: u64, stderr: bool, mut chunk: std.bytes.Bytes, mut tail: BoardTail) -> bool fails { std.sys.IoError } {
+    chunk.clear()
+    let read = if stderr { try std.sys.IoChild.read_stderr_within(mut child,mut chunk,wait) }
+        else { try std.sys.IoChild.read_stdout_within(mut child,mut chunk,wait) }
+    match read {
+        .Ok(0) => { return true }
+        .Ok(_) => board_tail_push(mut tail,chunk.view_of())
+        .Err(e) => { if e.kind != .TimedOut { fail e.clone() } }
+    }
+    false
+}
+
+priv fn board_pipes(mut child: std.sys.IoChild, deadline: u64, bounded:bool = false) -> (str,str) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let out = BoardTail {}
+    let err = BoardTail {}
+    let chunk = std.bytes.Bytes.new()
+    let stdout_done = false
+    let stderr_done = false
+    let exited:Option<u64> = .None
+    loop {
+        let remaining = pipe_budget(mut child,deadline,mut exited,bounded)?
+        if remaining == 0 { break }
+        let wait = std.num.min<u64>(remaining,if exited.is_some() { 1000000 } else { 25000000 })
+        if stdout_done && stderr_done {
+            if std.sys.IoChild.wait_within(mut child,wait)? is .Some(_) { break }
+            continue
+        }
+        // Either read can buffer bytes from its sibling. Poll both even on timeout.
+        if !stdout_done { stdout_done = board_read_pipe(mut child,wait,false,mut chunk,mut out)? }
+        if !stderr_done { stderr_done = board_read_pipe(mut child,if stdout_done { wait } else { 0 },true,mut chunk,mut err)? }
+    }
+    (board_tail_text(out),board_tail_text(err))
+}
+
+priv fn board_drain(mut child: std.sys.IoChild, deadline: u64) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let (stdout,stderr) = board_pipes(mut child,deadline)?
+    "$stdout\n$stderr".trim()
+}
+
+priv fn board_process_error(kind: std.sys.IoKind, timeout: u64) -> (i32,str) {
+    if kind == .TimedOut { return (124,"timed out after ${timeout}s") }
+    (1,gate_map_error(kind))
+}
+
+priv fn board_process(root: str, command: str, timeout: u64) -> (i32,str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    board_execute_shell(board_shell(root,command),timeout)
+}
+
+priv fn board_execute_shell(cmd: std.sys.Command, timeout: u64) -> (i32,str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let failed: (i32,str) = (127,"failed to spawn proof command")
+    let info = std.sys.Fs.stat(cmd.cwd) ?? { return failed }
+    if info.kind != .Dir { return failed }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd,options) ?? { return failed }
+    let now = std.sys.Clock.now()
+    let seconds = std.num.max<u64>(timeout,1)
+    let deadline = if seconds > (std.u64.MAX-now)/1000000000 { std.u64.MAX } else { now+seconds*1000000000 }
+    let text = board_drain(mut child,deadline) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.IoChild.abort(move child)
+            return board_process_error(kind,timeout)
+        }
+    }
+    let status = std.sys.IoChild.close_exit(move child) catch {
+        std.sys.IoError { kind, .. } => { return board_process_error(kind,timeout) }
+    }
+    let code = match status {
+        .Code { code } => code.to_i32()
+        _ => 1
+    }
+    (code,text)
+}
+
+test "board process capture retains only the latest MiB across wrap and oversized writes" {
+    let tail = BoardTail {}
+    board_tail_push(mut tail,"12345")
+    let fill = Vec.filled<u8>(BOARD_PIPE_CAP-2,97)
+    board_tail_push(mut tail,fill.view_of())
+    let first = board_tail_text(tail)
+    assert first.len() == BOARD_PIPE_CAP && first.starts_with("45a")
+    board_tail_push(mut tail,"end")
+    let next = board_tail_text(tail)
+    assert next.len() == BOARD_PIPE_CAP && next.starts_with("aaa") && next.ends_with("end")
+    let big = Vec.filled<u8>(BOARD_PIPE_CAP+1,98)
+    big[0] = 99
+    board_tail_push(mut tail,big.view_of())
+    let last = board_tail_text(tail)
+    assert last.len() == BOARD_PIPE_CAP && last.starts_with("bbb") && last.ends_with("bbb")
+}
+
+test "board process uses native shell syntax and overrides bytecode setting" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PYTHONDONTWRITEBYTECODE","0")
+        std.sys.Env.Test.set("CUSTOM","yes")
+        let cmd = board_shell("/root","run \"a b\"")
+        let env = cmd.env ?? []
+        assert cmd.cwd == "/root" && env.contains("CUSTOM=yes") && env.contains("PYTHONDONTWRITEBYTECODE=1")
+        assert !env.contains("PYTHONDONTWRITEBYTECODE=0")
+        if std.os.target() == .Windows {
+            assert cmd.program == native_join("C:\\Windows","System32/cmd.exe") && cmd.raw_win_args == .Some("/d /s /c \"run \"a b\"\"")
+        } else {
+            assert cmd.program == "sh" && cmd.args[0] == "-c" && cmd.args[1] == "run \"a b\""
+        }
+    }
+}

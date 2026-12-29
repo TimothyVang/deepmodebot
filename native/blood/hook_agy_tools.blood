@@ -1,0 +1,197 @@
+namespace dmb
+
+@derive(Copy,std.Eq)
+priv enum AgyKind { Write, OmpEdit, Shell, Eval, Read, Spawn, Workflow, Swarm, Other }
+
+priv struct AgyCall {
+    name: str,
+    kind: AgyKind,
+    args: std.json.Value,
+    cwd: str,
+    command: str = "",
+    script: str = "",
+    targets: Vec<str> = [],
+    raw_count: u64 = 0,
+}
+
+priv fn agy_first(args: std.json.Value,keys: Vec<str>,fallback: str = "") -> str {
+    for key in keys {
+        if (try args.get(key)) is .Ok(val) { return val.as_str() ?? fallback }
+    }
+    fallback.clone()
+}
+
+priv fn agy_kind(name: str,mcp: bool) -> AgyKind {
+    match name {
+        "write_file" | "edit_file" | "write_to_file" | "replace_file_content" | "multi_replace_file_content" => { return .Write }
+        "run_command" | "execute_command" | "bash" => { return .Shell }
+        "read_file" | "view_file" | "grep_search" | "find_by_name" | "list_dir" => { return .Read }
+        "invoke_subagent" => { return .Spawn }
+        "run_workflow" => { return .Workflow }
+        "swarm" => { return .Swarm }
+        _ => {}
+    }
+    if !mcp { return .Other }
+    let low = std.text.ascii_lower_str(name)
+    if low == "edit" || (low.ends_with("_edit") && !low.ends_with("_ast_edit")) { return .OmpEdit }
+    if low == "write" || low == "ast_edit" || low.ends_with("_write") || low.ends_with("_ast_edit") || low.ends_with("_write_file") || low.ends_with("_edit_file") { return .Write }
+    if ci_in(["sh","exec","command"],low) || low.ends_with("_sh") || low.ends_with("_bash") || low.ends_with("_exec") || low.ends_with("_command") { return .Shell }
+    if low == "eval" || low.ends_with("_eval") { return .Eval }
+    if ci_in(["read","grep","glob"],low) || low.ends_with("_read") || low.ends_with("_grep") || low.ends_with("_glob") { return .Read }
+    .Other
+}
+
+priv fn agy_targets(args: std.json.Value,edit: bool,mcp: bool) -> (Vec<str>,u64) {
+    let raw: Vec<str> = []
+    for key in ["Path","TargetFile","path","targetFile","file_path"] {
+        if hook_string(args,key) is .Some(path) { raw.push(path.trim().clone()) }
+    }
+    for path in visual_strings(args,"paths") { raw.push(path.trim().clone()) }
+    if edit {
+        for path in hook_extract_omp_edit_targets(board_display(args,"input"),true) { raw.push(path.clone()) }
+    }
+    let seen = Set.new<str>()
+    let targets: Vec<str> = []
+    for item in raw {
+        let path = if edit || mcp { hook_strip_omp_target_wrappers(item) } else { item.clone() }
+        if path.is_empty() || seen.contains(path) { continue }
+        seen.insert(path.clone())
+        if !(edit || mcp) || !hook_is_session_url(path) { targets.push(path) }
+    }
+    (targets,seen.len())
+}
+
+priv fn agy_call(tool: std.json.Value,cwd: str) -> AgyCall needs { std.sys.Env } {
+    let raw = board_display(tool,"name")
+    let name = raw.clone()
+    let args = tool.get("args") ?? .Null
+    if !args.is_object() { args = cockpit_object([]) }
+    if raw == "call_mcp_tool" {
+        name = agy_first(args,["ToolName","toolName","tool_name"],raw)
+        let inner = args.get("Arguments") ?? args.get("arguments") ?? .Null
+        if inner.is_object() { args = inner }
+    }
+    let mcp = raw == "call_mcp_tool" || name.starts_with("mcp_") || name.starts_with("omp_")
+    let kind = agy_kind(name,mcp)
+    let call = AgyCall { name,kind,args,cwd:cwd.clone() }
+    if kind == .Shell || kind == .Eval || kind == .Workflow {
+        let override_dir = agy_first(call.args,["Cwd","cwd"]).trim()
+        if !override_dir.is_empty() { call.cwd = hook_absolute(override_dir,cwd) }
+        if kind == .Shell { call.command = agy_first(call.args,["CommandLine","command","cmd"]) }
+        if kind == .Eval { call.command = agy_first(call.args,["code","Code"]) }
+        if kind == .Workflow {
+            call.command = agy_first(call.args,["Script","script"])
+            call.script = agy_first(call.args,["ScriptPath","scriptPath","script_path"]).trim().clone()
+        }
+    } else if kind == .Write || kind == .OmpEdit {
+        let (targets,count) = agy_targets(call.args,kind == .OmpEdit,mcp)
+        call.targets = targets
+        call.raw_count = count
+    }
+    call
+}
+
+priv fn agy_lines(text: str) -> u64 {
+    if text.is_empty() { return 0 }
+    text.split("\n").len()
+}
+
+priv fn agy_written(args: std.json.Value,edit: bool) -> (u64,str) {
+    if edit {
+        let text = board_display(args,"input")
+        let added: u64 = 0
+        for line in text.lines() { if line.starts_with("+") { added += 1 } }
+        return (added,text)
+    }
+    let keys: Vec<str> = ["Content","CodeContent","Replacement","ReplacementContent","content","rewrite"]
+    let count = agy_lines(agy_first(args,keys))
+    let parts: Vec<str> = []
+    for key in keys { if hook_string(args,key) is .Some(text) { parts.push(text.clone()) } }
+    for (key,field) in [("Edits","Replacement"),("ReplacementChunks","ReplacementContent")] {
+        for row in rules_rows(args,key) {
+            if hook_string(row,field) is .Some(text) { count += agy_lines(text); parts.push(text.clone()) }
+        }
+    }
+    (count,std.text.join(parts,"\n"))
+}
+
+priv fn agy_roots(session: AgySession,event: std.json.Value) -> Vec<str> needs { std.sys.Fs,std.sys.Env } {
+    let roots = session.roots.clone()
+    if !hook_cwd(event,"").is_empty() { return roots }
+    let seen = Set.new<str>()
+    for root in roots { seen.insert(loop_normcase_key(root)) }
+    let items = rules_rows(event,"workspacePaths")
+    for i in 1..items.len() {
+        let path = (items[i].as_str() ?? "").trim()
+        if path.is_empty() { continue }
+        for root in hook_resolve_project_roots(hook_expand_user_path(path)) {
+            let key = loop_normcase_key(root)
+            if !seen.contains(key) { seen.insert(key); roots.push(root.clone()) }
+        }
+    }
+    roots
+}
+
+priv fn agy_allowed(roots: Vec<str>,event: std.json.Value) -> Vec<str> needs { std.sys.Fs,std.sys.Env } {
+    let allowed: Vec<str> = []
+    for root in roots { allowed.push(ws_real(root)) }
+    for surface in ["antigravity","antigravity-cli","antigravity-ide"] {
+        allowed.push(ws_real(native_join(home_dir(),".gemini/$surface/brain")))
+    }
+    let art = board_display(event,"artifactDirectoryPath").trim()
+    if !art.is_empty() { allowed.push(ws_real(hook_expand_user_path(art))) }
+    for dir in hook_extra_write_roots_for(roots) { allowed.push(ws_real(dir)) }
+    allowed
+}
+
+priv fn agy_prefix(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError,DbError } {
+    let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    if meta.kind != .File { fail DbError { message:"not a regular file" } }
+    let fd = std.sys.Fs.open(path,.Read)?
+    defer { std.sys.Fs.close(fd) ?? () }
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 65536 {
+        let n = std.sys.Fs.read_some_max(fd,mut bytes,65536-bytes.len())?
+        if n == 0 { break }
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+priv fn agy_workflow(mut call: AgyCall,allowed: Vec<str>) -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    if call.script.is_empty() { return .None }
+    let path = ws_real(hook_absolute(call.script,call.cwd))
+    let label = "deepmodebot: run_workflow ScriptPath `${call.script}`"
+    if !hook_path_inside_any(path,allowed) { return .Some("$label resolves outside allowed roots; blocking fail-closed.") }
+    let body = agy_prefix(path) catch {
+        std.sys.IoError { kind,.. } => { return .Some("$label could not be read for safety inspection (${gate_map_error(kind)}); blocking fail-closed.") }
+        DbError { message } => { return .Some("$label could not be read for safety inspection ($message); blocking fail-closed.") }
+    }
+    call.command = if call.command.is_empty() { body } else { "${call.command}\n$body" }
+    .None
+}
+
+test "AGY distinguishes MCP writes, edits and commands" {
+    assert agy_kind("edit",false) == .Other
+    assert agy_kind("mcp_a_ast_edit",true) == .Write
+    assert agy_kind("omp_edit",true) == .OmpEdit
+    assert agy_kind("omp_exec",true) == .Shell
+    assert agy_kind("invoke_subagent",false) == .Spawn
+    let input = std.json.Value.parse(r#"{"Path":"one","paths":["one","artifact://a","three"],"input":"[two#ABC1]\nMV four\n+add"}"#)?
+    let (paths,count) = agy_targets(input,true,true)
+    assert paths == ["one","three","two","four"] && count == 5
+    assert agy_written(input,true) == (1,"[two#ABC1]\nMV four\n+add")
+}
+
+test "AGY counts direct replacement once but checks every supplied text sample" {
+    let args = std.json.Value.parse(r#"{"Content":"one\n","rewrite":"two","Edits":[{"Replacement":"three"}],"ReplacementChunks":[{"ReplacementContent":"four\nfive"}]}"#)?
+    assert agy_written(args,false) == (5,"one\n\ntwo\nthree\nfour\nfive")
+}
+
+test "AGY workflow inspection caps the file prefix" {
+    provide { std.sys.MemFs } {
+        let text = "abcdefgh"
+        while text.len() < 66000 { text = "$text$text" }
+        std.sys.write_text("/workflow",text)?
+        assert agy_prefix("/workflow")?.len() == 65536
+    }
+}

@@ -1,0 +1,148 @@
+namespace dmb
+
+@derive(Copy)
+priv struct DlMeasurement {
+    mean: f64 = 0.0,
+    deviation: f64 = 0.0,
+    absmax: f64 = 0.0,
+    zero_pct: f64 = 0.0,
+    l2_norm: f64 = 0.0,
+    rank: Option<f64> = .None,
+}
+
+priv fn dl_measure(tensor: DlTensor, ranks: bool) -> DlMeasurement {
+    let stats = DlMeasurement {}
+    if ranks && tensor.shape.len() == 2 && tensor.shape[0] <= 1024 && tensor.shape[1] <= 1024 {
+        if (try dl_eff_rank(tensor)) is .Ok(rank) { stats.rank = .Some(rank) }
+    }
+    if tensor.data.is_empty() { return stats }
+    let count = tensor.data.len().to_f64()
+    let zeros: u64 = 0
+    let sum = 0.0
+    let norm = 0.0
+    for value in tensor.data {
+        let x = value.to_f64()
+        sum += x
+        norm += x*x
+        if x == 0.0 { zeros += 1 }
+        if std.f64.abs(x) > stats.absmax { stats.absmax = std.f64.abs(x) }
+    }
+    stats.mean = sum/count
+    stats.zero_pct = 100.0*zeros.to_f64()/count
+    stats.l2_norm = std.f64.sqrt(norm)
+    let variance = 0.0
+    for value in tensor.data {
+        let delta = value.to_f64()-stats.mean
+        variance += delta*delta
+    }
+    stats.deviation = std.f64.sqrt(variance/count)
+    stats
+}
+
+priv fn dl_sha16(tensor: DlTensor) -> str {
+    let hash = std.crypto.Sha256.new()
+    let chunk = std.bytes.Bytes.new()
+    for value in tensor.data {
+        chunk.push_u32_le(std.f32.to_bits(value))
+        if chunk.len() == 65536 {
+            hash.update(chunk.view_of())
+            chunk.clear()
+        }
+    }
+    hash.update(chunk.view_of())
+    let hex = std.enc.hex_32(hash.finish())
+    hex[0..16].clone()
+}
+
+priv fn dl_weight_json(name: str,tensor: DlTensor,stats: DlMeasurement) -> std.json.Value {
+    let er: std.json.Value = if stats.rank is .Some(rank) { dl_real(rank) } else { .Null }
+    let shape = std.json.Value.parse(std.json.encode(tensor.shape)) ?? .Null
+    cockpit_object([
+        ("name",cockpit_str(name)),("shape",shape),("size",cockpit_num(tensor.data.len())),
+        ("mean",dl_real(stats.mean)),("std",dl_real(stats.deviation)),("absmax",dl_real(stats.absmax)),
+        ("zero_pct",dl_real(stats.zero_pct)),("eff_rank",er),("sha16",cockpit_str(dl_sha16(tensor))),
+    ])
+}
+
+priv fn dl_weight_line(fields: Vec<str>) -> str {
+    let widths: Vec<u64> = [48,16,9,9,9,6,8]
+    let line = ""
+    for i in 0..fields.len() {
+        let len = std.text.char_count(fields[i])
+        let pad = if len >= widths[i] { "" } else { std.text.repeat(" ",widths[i]-len) }
+        if i != 0 { line.push(" "); line.push(pad) }
+        line.push(fields[i])
+        if i == 0 { line.push(pad) }
+    }
+    line
+}
+
+priv fn dl_weight_text(name: str,tensor: DlTensor,stats: DlMeasurement) -> str {
+    let dims: Vec<str> = []
+    for dim in tensor.shape { dims.push("$dim") }
+    let shape = std.text.join(dims,", ")
+    let er = if stats.rank is .Some(rank) { std.text.fmt_f64_fixed_ties_even(rank,1) } else { "" }
+    dl_weight_line([first_chars(name,48),"($shape)",std.text.fmt_f64_fixed_ties_even(stats.mean,4),
+        std.text.fmt_f64_fixed_ties_even(stats.deviation,4),std.text.fmt_f64_fixed_ties_even(stats.absmax,4),
+        std.text.fmt_f64_fixed_ties_even(stats.zero_pct,1),er])
+}
+
+priv fn dl_inspect_report(weights: Map<str,DlTensor>,ranks: bool,json: bool) -> str {
+    let names = weights.keys()
+    names.sort()
+    let lines: Vec<str> = [dl_weight_line(["name","shape","mean","std","absmax","zero%","effrank"])]
+    let rows: Vec<std.json.Value> = []
+    let total: u64 = 0
+    for name in names {
+        let tensor = weights.get_view(name) ?? { continue }
+        let stats = dl_measure(tensor,ranks)
+        if json { rows.push(dl_weight_json(name,tensor,stats)) }
+        else {
+            lines.push(dl_weight_text(name,tensor,stats))
+            total += tensor.data.len()
+        }
+    }
+    if json { return pretty_json(ordered_json(cockpit_object([("tensors",tour_rows(rows))]))) }
+    lines.push("total parameters: $total")
+    std.text.join(lines,"\n")
+}
+
+priv fn dl_inspect_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    let target = ""
+    for arg in args {
+        if !arg.starts_with("-") && target == "" { target = arg.clone() }
+    }
+    if target == "" {
+        std.sys.Stdio.eprintln("dl wsp inspect: missing checkpoint path")
+        return 2
+    }
+    let weights = dl_load_weights(target) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dl wsp inspect: $message"); return 1 }
+    }
+    let report = dl_inspect_report(weights,!args.contains("--no-ranks"),args.contains("--json"))
+    std.sys.Stdio.write_out("$report\n")?
+    0
+}
+
+test "weights report population deviation, effective rank and little-endian fingerprint" {
+    let eye = DlTensor { shape:[2,2],data:[1.0,0.0,0.0,1.0] }
+    let stats = dl_measure(eye,true)
+    assert stats.mean == 0.5 && stats.deviation == 0.5 && stats.absmax == 1.0
+    assert stats.zero_pct == 50.0 && stats.rank == .Some(2.0)
+    assert std.f64.abs(stats.l2_norm-std.f64.sqrt(2.0)) < 1e-10
+    assert dl_sha16(eye) == "a666c95f0822c64e"
+    let weights = Map.new<str,DlTensor>()
+    weights.insert("layer.weight",eye)
+    let text = dl_inspect_report(weights,true,false)
+    assert text.ends_with("(2, 2)    0.5000    0.5000    1.0000   50.0      2.0\ntotal parameters: 4")
+    let json = std.json.Value.parse(dl_inspect_report(weights,false,true))?
+    let rows = rules_rows(json,"tensors")
+    assert rows.len() == 1 && rows[0].get("eff_rank")? is .Null
+}
+
+test "inspection skips rank for vectors and dimensions exceeding the cutoff" {
+    let empty = dl_measure(DlTensor { shape:[0],data:[] },true)
+    assert empty.zero_pct == 0.0 && empty.deviation == 0.0 && empty.rank is .None
+    let wide = DlTensor { shape:[1,1025],data:Vec.filled<f32>(1025,0.0) }
+    assert dl_measure(wide,true).rank is .None
+}

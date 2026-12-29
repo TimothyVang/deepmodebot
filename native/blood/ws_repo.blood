@@ -1,0 +1,179 @@
+namespace dmb
+
+// RepoInfo paths are resolved once at discovery. Keep formatting independent
+// of the filesystem so the same keys can be used when reading cached rows.
+priv fn ws_display(path: str) -> str { strip_win_namespace(path).replace("\\","/") }
+
+priv fn ws_key(path: str) -> str {
+    let normalized = ws_display(path)
+    let end = normalized.len()
+    while end > 0 && normalized.byte(end-1) == 47 { end -= 1 }
+    if end == 0 { return "/" }
+    fence_case(normalized[0..end].clone())
+}
+
+priv fn ws_absolute(path: str) -> str needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let full = if std.path.OsPath.from_str(path).is_absolute() { path.clone() }
+        else { std.path.join_in(flavor,std.sys.Fs.resolve(".") ?? ".",path) }
+    std.path.normalize_in(flavor,full)
+}
+
+priv fn ws_real(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "" }
+    real_path(path) ?? ws_absolute(path)
+}
+
+priv fn ws_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? { return false }
+    info.kind == .Dir
+}
+
+priv fn ws_global_db_path() -> str needs { std.sys.Env } {
+    native_join(home_dir(),".cache/deepmodebot/workspace-map.db")
+}
+
+priv fn ws_db_path(db: Option<str>, global: bool, repo: Option<WsRepo>) -> str needs { std.sys.Fs, std.sys.Env } {
+    if db is .Some(explicit) {
+        if !explicit.trim().is_empty() { return ws_absolute(explicit) }
+    }
+    if global { return ws_global_db_path() }
+    let override = (std.sys.Env.var("DEEPMODEBOT_MAP_DB") ?? "").trim()
+    if !override.is_empty() { return ws_absolute(override) }
+    if repo is .Some(info) { return native_join(info.main_checkout,".scratch/workspace-map.db") }
+    ws_global_db_path()
+}
+
+priv fn ws_git_text(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C",root.clone()]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let output = std.sys.Process.run(cmd) ?? { return .None }
+    if output.status != (.Code { code: 0 }) { return .None }
+    .Some(output.stdout.trim())
+}
+
+priv fn ws_remote_slug(url: str) -> str {
+    let remote = url.trim()
+    if remote.is_empty() { return "" }
+    let pat = compile_rule(r"(?i)(?:github\.com[:/]|[:/])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+    let .Some(hit) = find_rule(pat,remote,0) else { return "" }
+    hit.groups[1].clone()
+}
+
+priv fn ws_origin(common: str) -> Option<str> needs { std.sys.Fs } {
+    let config = std.sys.Fs.read_text(native_join(common,"config")) ?? { return .None }
+    let origin = false
+    let includes = false
+    for raw in config.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") { continue }
+        if line.starts_with("[") && line.ends_with("]") {
+            let header = std.text.ascii_lower_str(line[1..line.len()-1].trim())
+            origin = header == "remote \"origin\""
+            if header.starts_with("include") { includes = true }
+            continue
+        }
+        if origin {
+            let eq = line.find("=") ?? { continue }
+            if std.text.ascii_lower_str(line[0..eq].trim()) == "url" { return .Some(line[eq+1..line.len()].trim()) }
+        }
+    }
+    if includes { .None } else { .Some("") }
+}
+
+priv fn ws_branch(path: str, prefix: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? { return .None }
+    if text.is_empty() { return .None }
+    let line = text[0..text.find("\n") ?? text.len()].trim()
+    if !line.starts_with(prefix) { return .Some("") }
+    .Some(line[prefix.len()..line.len()].trim())
+}
+
+priv fn ws_git_dirs(probe: str) -> Option<(str,str,str)> needs { std.sys.Fs, std.sys.Process } {
+    let rev = ws_git_text(probe,["rev-parse","--path-format=absolute","--show-toplevel","--git-common-dir","--git-dir"]) ?? ""
+    let paths: Vec<str> = []
+    for line in rev.lines() {
+        if !line.trim().is_empty() { paths.push(ws_real(line.trim())) }
+    }
+    if paths.len() >= 3 { return .Some((paths[0].clone(),paths[1].clone(),paths[2].clone())) }
+    // Older Git versions report the metadata directories relative to the checkout.
+    let top = ws_git_text(probe,["rev-parse","--show-toplevel"]) ?? { return .None }
+    if top.is_empty() { return .None }
+    let co = ws_real(top)
+    let shared = ws_git_text(co,["rev-parse","--git-common-dir"]) ?? { return .None }
+    if shared.is_empty() { return .None }
+    let local = ws_git_text(co,["rev-parse","--git-dir"]) ?? ""
+    let common = ws_real(native_join(co,shared))
+    let gitdir = ws_real(native_join(co,if local.is_empty() { ".git" } else { local }))
+    .Some((co,common,gitdir))
+}
+
+priv fn ws_repo_info(checkout: str, common: str, gitdir: str) -> WsRepo needs { std.sys.Fs, std.sys.Process } {
+    let flavor = std.path.host_flavor()
+    let base = std.path.file_name_in(flavor,common) ?? ""
+    let main = if std.text.ascii_lower_str(base) == ".git" {
+        ws_real(std.path.parent_in(flavor,common) ?? common.clone())
+    } else { common.clone() }
+    let url = ws_origin(common) ?? (ws_git_text(checkout,["config","--get","remote.origin.url"]) ?? "")
+    let slug = ws_remote_slug(url)
+    let branch = ws_branch(native_join(gitdir,"HEAD"),"ref: refs/heads/") ??
+        (ws_git_text(checkout,["symbolic-ref","--short","HEAD"]) ?? "")
+    let default_branch = ws_branch(native_join(common,"refs/remotes/origin/HEAD"),"ref: refs/remotes/origin/") ?? ""
+    let name = if !slug.is_empty() { slug.clone() } else { std.path.file_name_in(flavor,main) ?? "repo" }
+    WsRepo { repo_key: ws_key(main), name, checkout_root: checkout.clone(), worktree_key: ws_key(checkout),
+        main_checkout: main, common_dir: common.clone(), remote_url: url, remote_slug: slug,
+        default_branch: if default_branch.is_empty() { branch.clone() } else { default_branch }, current_branch: branch }
+}
+
+priv fn ws_repo(path: str) -> Option<WsRepo> needs { std.sys.Fs, std.sys.Process } {
+    let probe = ws_absolute(path)
+    if !ws_is_dir(probe) {
+        probe = std.path.parent_in(std.path.host_flavor(),probe) ?? { return .None }
+    }
+    while !(std.sys.Fs.exists(probe) ?? false) {
+        let parent = std.path.parent_in(std.path.host_flavor(),probe) ?? { return .None }
+        if parent == probe { return .None }
+        probe = parent
+    }
+    if !ws_is_dir(probe) { return .None }
+    let .Some((checkout,common,gitdir)) = ws_git_dirs(probe) else { return .None }
+    .Some(ws_repo_info(checkout,common,gitdir))
+}
+
+test "workspace map linked checkout shares the main key and reads its own HEAD" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/main/.git/worktrees/feature")?
+        std.sys.Fs.make_dir_all("/main/.git/refs/remotes/origin")?
+        std.sys.Fs.make_dir_all("/feature")?
+        std.sys.write_text("/main/.git/config","[remote \"other\"]\nurl = ignore\n[remote \"origin\"]\n URL = git@github.com:Team/Repo.git\n")?
+        std.sys.write_text("/main/.git/HEAD","ref: refs/heads/main\n")?
+        std.sys.write_text("/main/.git/worktrees/feature/HEAD","ref: refs/heads/topic/feature\n")?
+        std.sys.write_text("/main/.git/refs/remotes/origin/HEAD","ref: refs/remotes/origin/main\n")?
+        let main = ws_repo_info("/main","/main/.git","/main/.git")
+        let linked = ws_repo_info("/feature","/main/.git","/main/.git/worktrees/feature")
+        assert main.repo_key == linked.repo_key && main.worktree_key != linked.worktree_key
+        assert linked.current_branch == "topic/feature" && linked.default_branch == "main"
+        assert linked.remote_slug == "Team/Repo" && linked.name == "Team/Repo"
+        assert ws_db_path(.None,false,.Some(linked)) == native_join(main.main_checkout,".scratch/workspace-map.db")
+        std.sys.write_text("/main/.git/HEAD","abc123\n")?
+        assert (ws_branch("/main/.git/HEAD","ref: refs/heads/") ?? "missing") == ""
+        std.sys.write_text("/main/.git/config","[includeIf \"gitdir:/main/\"]\npath = /other\n")?
+        assert ws_origin("/main/.git").is_none()
+    }
+}
+
+test "workspace map database precedence is explicit then global then environment" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME","/user")
+        std.sys.Env.Test.set("DEEPMODEBOT_MAP_DB"," env.db ")
+        assert ws_db_path(.Some("dir/../manual.db"),true,.None) == ws_absolute("manual.db")
+        assert ws_db_path(.Some(" "),true,.None) == native_join("/user",".cache/deepmodebot/workspace-map.db")
+        assert ws_db_path(.None,false,.None) == ws_absolute("env.db")
+        std.sys.Env.Test.set("DEEPMODEBOT_MAP_DB"," ")
+        assert ws_db_path(.None,false,.None) == ws_global_db_path()
+        assert ws_key("") == "/" && ws_key("/") == "/"
+        assert ws_remote_slug("https://git.example.net/a-b/lib.2.git/") == "a-b/lib.2"
+        assert ws_remote_slug("local") == ""
+    }
+}

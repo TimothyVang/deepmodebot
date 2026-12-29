@@ -1,0 +1,176 @@
+namespace dmb
+
+// Check each component before descending. A resolved internal link is safe,
+// but a broken link must not be treated as a missing directory for writes.
+priv fn direct_validate_component(part:str,windows:bool) fails { DbError } {
+    if part.is_empty() || part == "." || part == ".." || (windows && (part.contains(":") || part.ends_with(".") || part.ends_with(" "))) {
+        fail DbError {message:"invalid path component"}
+    }
+}
+
+priv fn direct_follow(cursor_path:str,windows:bool,prefix:str,start:str,mut hops:u64) -> str needs { std.sys.Fs } fails { DbError } {
+    hops += 1
+    if hops > 32 { fail DbError {message:"too many symlink hops"} }
+    let cursor = strip_win_namespace(std.sys.Fs.resolve(cursor_path) ?? { fail DbError {message:"dangling symlink rejected"} })
+    let resolved = if windows { cursor.replace("\\","/") } else { cursor.clone() }
+    if resolved != prefix && !resolved.starts_with(start) { fail DbError {message:"path escapes workspace via symlink"} }
+    cursor
+}
+
+priv fn direct_target(root:str,raw:str) -> str needs { std.sys.Fs } fails { DbError } {
+    let base = strip_win_namespace(std.sys.Fs.resolve(root) ?? { fail DbError {message:"cannot resolve workspace root"} })
+    let windows = std.os.target() == .Windows
+    let target = if windows { raw.replace("\\","/") } else { raw.clone() }
+    if target.contains("\u{0}") { fail DbError {message:"invalid path"} }
+    let absolute = std.path.OsPath.from_str(target).is_absolute() || target.starts_with("/")
+    let path = std.path.normalize_in(std.path.host_flavor(),if absolute { target.clone() } else { native_join(base,target) })
+    let prefix = if windows { base.replace("\\","/") } else { base.clone() }
+    let full = if windows { path.replace("\\","/") } else { path.clone() }
+    if full == prefix { fail DbError {message:"expected a file"} }
+    let start = if prefix.ends_with("/") { prefix.clone() } else { "$prefix/" }
+    if !full.starts_with(start) { fail DbError {message:"path escapes workspace root"} }
+    let parts = full[start.len()..].clone().split("/")
+    let cursor = base.clone()
+    let hops:u64 = 0
+    for i in 0..parts.len() {
+        let part = parts[i]
+        direct_validate_component(part,windows)?
+        cursor = native_join(cursor,part)
+        let info = std.sys.Fs.lstat(cursor) catch {
+            std.sys.IoError {kind:.NotFound,..} => { continue }
+            std.sys.IoError {kind,..} => { fail DbError { message:gate_map_error(kind) } }
+        }
+        let kind = info.kind
+        if info.kind == .Symlink || (try std.sys.Fs.read_link(cursor)).is_ok() {
+            cursor = direct_follow(cursor,windows,prefix,start,mut hops)?
+            kind = (std.sys.Fs.lstat(cursor) ?? { fail DbError {message:"cannot inspect target"} }).kind
+        }
+        if i+1 == parts.len() {
+            if kind != .File { fail DbError {message:"expected a file"} }
+        } else if kind != .Dir { fail DbError {message:"expected a directory"} }
+    }
+    cursor
+}
+
+priv fn direct_file_text(path:str,limit:u64) -> str needs { std.sys.Fs } fails { DbError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,limit) catch {
+        std.sys.IoError {kind,..} => { fail DbError {message:gate_map_error(kind)} }
+    }
+    std.text.from_utf8_slice(bytes.view_of()) ?? { fail DbError {message:"stream did not contain valid UTF-8"} }
+}
+
+priv fn direct_lines(raw:str,input:std.json.Value) -> str {
+    let line:u64 = 1
+    let begin:u64 = 0
+    let start = (input.get("start_line") ?? .Null).as_u64() ?? 1
+    let last = (input.get("end_line") ?? .Null).as_u64() ?? 0
+    while line < start {
+        let next = raw.find_from("\n",begin) ?? { return "" }
+        begin = next+1
+        line += 1
+    }
+    let end = raw.len()
+    let pos = begin
+    while line <= last && pos-begin <= 32768 {
+        let next = raw.find_from("\n",pos) ?? { break }
+        if line == last { end = next; break }
+        pos = next+1
+        line += 1
+    }
+    if end-begin <= 32768 { return raw[begin..end].clone() }
+    let cut = begin+32768
+    while !raw.is_char_boundary(cut) { cut -= 1 }
+    "${raw[begin..cut]}\n...[truncated]"
+}
+
+priv fn direct_match(root:str,name:str,filter:str,grep:bool,mut hits:Vec<str>) needs { std.sys.Fs } {
+    if !grep {
+        if filter.is_empty() || http_catalog_lower(name).contains(filter) { hits.push(name.clone()) }
+        return
+    }
+    let safe = direct_target(root,name) ?? { return }
+    let text = direct_file_text(safe,524288) ?? { return }
+    let index:u64 = 0
+    for line in text.lines() {
+        index += 1
+        if line.contains(filter) {
+            hits.push("$name:$index:${line.trim()}")
+            if hits.len() >= 100 { return }
+        }
+    }
+}
+
+priv fn direct_walk(root:str,rel:str,depth:u64,filter:str,grep:bool,mut hits:Vec<str>) needs { std.sys.Fs } {
+    if depth >= 32 { return }
+    let dir = if rel.is_empty() { root.clone() } else { native_join(root,rel) }
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        if hits.len() >= (if grep { 100 } else { 200 }) { return }
+        let path = native_join(dir,entry.name)
+        if entry.kind == .Symlink || (try std.sys.Fs.read_link(path)).is_ok() { continue }
+        let name = if rel.is_empty() { entry.name.clone() } else { "$rel/${entry.name}" }
+        if entry.kind == .Dir {
+            if ci_in([".git","node_modules",".venv"],entry.name) { continue }
+            direct_walk(root,name,depth+1,filter,grep,mut hits)
+        } else if entry.kind == .File {
+            direct_match(root,name,filter,grep,mut hits)
+        }
+    }
+}
+
+priv fn direct_search(root:str,name:str,input:std.json.Value) -> str needs { std.sys.Fs } fails { DbError } {
+    if root.is_empty() { fail DbError {message:"no workspace attached"} }
+    let filter = stream_string(input,["query"])
+    if name == "glob" {
+        let pattern = http_catalog_lower(stream_string(input,["pattern"]))
+        let left:u64 = 0
+        let right = pattern.len()
+        while left < right && pattern.byte(left) == 42 { left += 1 }
+        while left < right && pattern.byte(right-1) == 42 { right -= 1 }
+        filter = pattern[left..right].clone()
+    }
+    let hits:Vec<str> = []
+    direct_walk(root,"",0,filter,name == "grep",mut hits)
+    std.text.join(hits,"\n")
+}
+
+priv fn direct_workspace(root:str,name:str,input:std.json.Value) -> str
+    needs { std.sys.Fs,std.sys.Clock } fails { DbError } {
+    if name == "glob" || name == "grep" {
+        return direct_search(root,name,input)?
+    }
+    if !ci_in(["read_file","write_file","edit_file"],name) { fail DbError {message:"unknown tool $name"} }
+    if root.is_empty() { fail DbError {message:"no workspace directory attached"} }
+    let rel = stream_string(input,["path"])
+    let path = direct_target(root,rel) catch {
+        DbError {message} => { fail DbError {message:"path \"$rel\" rejected: $message"} }
+    }
+    let updated = stream_string(input,["content"])
+    if name == "write_file" {
+        let parent = std.path.parent_in(std.path.host_flavor(),path) ?? { fail DbError {message:"missing parent"} }
+        std.sys.Fs.make_dir_all(parent) catch {
+            std.sys.IoError {kind,..} => { fail DbError {message:gate_map_error(kind)} }
+        }
+    } else {
+        let stat = std.sys.Fs.lstat(path) catch {
+            std.sys.IoError {kind,..} => { fail DbError {message:gate_map_error(kind)} }
+        }
+        let text = direct_file_text(path,stat.len)?
+        if name == "read_file" { return direct_lines(text,input) }
+        let target = stream_string(input,["target"])
+        let at = if target.is_empty() { 0 } else { text.find(target) ?? { fail DbError {message:"target text not found in $rel"} } }
+        let replacement = stream_string(input,["replacement"])
+        updated = "${text[0..at]}$replacement${text[at+target.len()..]}"
+    }
+    // Replace via a new sibling so writes cannot modify another hard link.
+    if direct_target(root,rel)? != path { fail DbError {message:"workspace path changed"} }
+    let mode:u32 = 438
+    if (try std.sys.Fs.lstat(path)) is .Ok(existing) {
+        if existing.kind != .File { fail DbError {message:"expected a file"} }
+        if std.os.target() != .Windows { mode = (existing.mode & 511u16).to_u32() }
+    }
+    let destination = board_contained(root,path)?
+    board_replace(destination,updated,mode) catch {
+        std.sys.IoError {kind,..} => { fail DbError {message:gate_map_error(kind)} }
+    }
+    if name == "write_file" { "OK: wrote $rel" } else { "OK: edited $rel" }
+}

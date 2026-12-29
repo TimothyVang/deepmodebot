@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "CI step validation and timeout validation share nested branches in ci_validate.",
+    "domain": "ci",
+    "files": [
+      "native/blood/ci_parse.blood"
+    ],
+    "fixed": [
+      "no ci_parse complexity finding",
+      "preserve workflow semantics"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-validation",
+    "predicted": [
+      "no ci_parse complexity finding",
+      "preserve workflow semantics"
+    ],
+    "proposal_sha256": "bce826b03dfc44b37694a68048883542352ecce11dbf0d527b41694bbef44cc9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Validate step requirements separately from workflow timeout and ID checks, preserving error precedence."
+  },
+  "name": "CI step validation and timeout validation share nested branches in ci_validate.",
+  "opened_round": 1,
+  "problem_id": "P-88ab3fd8",
+  "proposal_id": "blood-ci-deadlines-32l2myt-validation",
+  "schema_version": 1
+}

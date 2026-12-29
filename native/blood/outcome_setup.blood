@@ -1,0 +1,252 @@
+namespace dmb
+
+priv struct OutcomeSetup {
+    task: str = "billsplit",
+    run_id: Option<str> = .None,
+    reference: str = "HEAD",
+    compare_ref: Option<str> = .None,
+    per_variant: u64 = 2,
+    seed: i64 = 7,
+}
+
+priv struct OutcomeSetupPaths {
+    home: str,
+    project: str,
+    scratch: str,
+    prefix: str,
+    runs: str,
+}
+
+priv fn outcome_setup_options(args: Vec<str>) -> OutcomeSetup fails { UsageError } {
+    let fields = Map.new<str,str>()
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i].clone()
+        if i+1 == args.len() { fail UsageError { message:"missing value for $flag" } }
+        if !ci_in(["--task","--run-id","--ref","--compare-ref","--per-variant","--seed"],flag) || fields.get_view(flag).is_some() {
+            fail UsageError { message:"unexpected or repeated setup option: $flag" }
+        }
+        fields.insert(flag,args[i+1].clone())
+        i += 2
+    }
+    let per = fields.get("--per-variant") ?? "2"
+    let per_variant = std.num.parse_u64(if per.starts_with("+") { per[1..].clone() } else { per.clone() }) ?? {
+        fail UsageError { message:"per-variant must be positive" }
+    }
+    let raw = fields.get("--seed") ?? "7"
+    let signed = if raw.starts_with("+") && !raw.starts_with("+-") { raw[1..].clone() } else { raw.clone() }
+    let seed = std.num.parse_i64(signed) ?? { fail UsageError { message:"seed must be a signed 64-bit integer" } }
+    let opts = OutcomeSetup { task:fields.get("--task") ?? "billsplit",reference:fields.get("--ref") ?? "HEAD",per_variant,seed }
+    if (try fields.get("--run-id")) is .Ok(id) { opts.run_id = .Some(id) }
+    if (try fields.get("--compare-ref")) is .Ok(reference) { opts.compare_ref = .Some(reference) }
+    opts
+}
+
+priv fn outcome_setup_paths(root: str,opts: OutcomeSetup,compare: bool) -> OutcomeSetupPaths needs { std.sys.Fs } fails { UsageError } {
+    let (task,prefix) = outcome_judge_task(opts.task,opts.run_id)?
+    if opts.per_variant == 0 { fail UsageError { message:"per-variant must be positive" } }
+    let home = workflow_inside(root,"evals/outcome/tasks/$task")?
+    let project = workflow_inside(home,"project")?
+    if !ws_is_dir(project) { fail UsageError { message:"no task ${std.json.encode(task)}: project is missing" } }
+    let scratch = workflow_inside(root,".scratch")?
+    let runs = workflow_inside(scratch,"$prefix-runs")?
+    let variants: u64 = if compare { 3 } else { 2 }
+    if opts.per_variant > 4294967295/variants { fail UsageError { message:"too many candidates" } }
+    if std.sys.Fs.exists(runs) ?? false {
+        fail UsageError { message:"$runs exists; choose a new --run-id to preserve its evidence" }
+    }
+    // Check every destination before fetching snapshots or creating the first run.
+    for i in 0..(opts.per_variant*variants) {
+        let folder = workflow_inside(scratch,"$prefix-${i+1}")?
+        if std.sys.Fs.exists(folder) ?? false { fail UsageError { message:"$folder exists" } }
+    }
+    OutcomeSetupPaths { home,project,scratch,prefix,runs }
+}
+
+priv fn outcome_setup_shuffle(mut variants: Vec<str>,seed: i64) fails { UsageError } {
+    let value = std.json.Value.parse("$seed") ?? { fail UsageError { message:"seed must be a signed 64-bit integer" } }
+    let rng = impact_random(value)?
+    let n = variants.len()
+    while n > 1 {
+        let j = impact_below(mut rng,n)
+        n -= 1
+        variants.swap(n,j)
+    }
+}
+
+priv fn outcome_setup_dir(path: str) needs { std.sys.Fs } fails { UsageError } {
+    std.sys.Fs.create_dir(path) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn outcome_setup_read(root: str,name: str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let path = workflow_inside(root,name)?
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    outcome_git_text(bytes)?
+}
+
+priv fn outcome_setup_message(project: str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let raw = outcome_setup_read(project,"package.json")?
+    let package = std.json.Value.parse(raw) catch {
+        bad => { fail UsageError { message:guard_json_error(raw,bad) } }
+    }
+    let name = (package.get("name") ?? .Null).as_str() ?? { fail UsageError { message:"missing package name" } }
+    let version = (package.get("version") ?? .Null).as_str() ?? { fail UsageError { message:"missing package version" } }
+    "$name $version"
+}
+
+priv fn outcome_setup_base(project: str,folder: str,message: str) -> str
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env } fails { UsageError } {
+    outcome_setup_dir(folder)?
+    outcome_copy_tree(project,folder)?
+    let _ = workflow_git(folder,["init","-q","-b","main"])?
+    let _ = workflow_git(folder,["add","-A"])?
+    let _ = workflow_git(folder,["-c","user.name=Sam Rivera","-c","user.email=sam@example.com","commit","-q","-m",message.clone()])?
+    let path = workflow_inside(folder,".git/info/exclude")?
+    std.sys.write_text(path,workflow_local_text(".omp/\n")) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    let base = outcome_git_text(workflow_git(folder,["rev-parse","HEAD"])?)?
+    base.trim().clone()
+}
+
+priv fn outcome_setup_names(hashes: Map<str,str>) -> Vec<str> {
+    let names: Vec<str> = []
+    let suffix = "/SKILL.md"
+    for file in hashes.keys() {
+        if !file.ends_with(suffix) { continue }
+        let name = file[0..file.len()-suffix.len()].clone()
+        if !name.contains("/") { names.push(name) }
+    }
+    names.sort()
+    names
+}
+
+priv struct OutcomeSetupCandidate {
+    folder: str,
+    run: str,
+    variant: str,
+    base: str,
+}
+
+priv fn outcome_setup_candidate(candidate: OutcomeSetupCandidate,snapshots: Map<str,OutcomeSkills>,request: str)
+    -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let names: Vec<str> = []
+    let prompt = request.clone()
+    let reference: std.json.Value = .Null
+    if snapshots.get_view(candidate.variant) is .Some(source) {
+        let hashes = workflow_extract_skills(candidate.folder,source.prefix,source.archive)?
+        names = outcome_setup_names(hashes)
+        prompt = source.command.replace("$$ARGUMENTS",request)
+        reference = cockpit_str(source.commit)
+    }
+    outcome_setup_dir(candidate.run)?
+    workflow_write_new(workflow_inside(candidate.run,"prompt.txt")?,workflow_local_text("$prompt\n"))?
+    cockpit_object([("variant",cockpit_str(candidate.variant)),("folder",cockpit_str(candidate.folder)),("ref",reference),
+        ("skills",std.json.Value.parse(std.json.encode(names)) ?? .Null),("base",cockpit_str(candidate.base))])
+}
+
+priv fn outcome_setup_run(root: str,opts: OutcomeSetup) -> str
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } fails { UsageError } {
+    let compare = opts.compare_ref ?? ""
+    let paths = outcome_setup_paths(root,opts,!compare.is_empty())?
+    let snapshots = Map.new<str,OutcomeSkills>()
+    snapshots.insert("deepmodebot",outcome_snapshot(root,opts.reference)?)
+    if !compare.is_empty() { snapshots.insert("previous",outcome_snapshot(root,compare)?) }
+    let request = outcome_trim(outcome_setup_read(paths.home,"prompt.txt")?)
+    let message = outcome_setup_message(paths.project)?
+    let variants: Vec<str> = []
+    let refs = Map.new<str,std.json.Value>()
+    for variant in ["deepmodebot","previous","plain"] {
+        if variant == "previous" && compare.is_empty() { continue }
+        if snapshots.get_view(variant) is .Some(source) { refs.insert(variant.clone(),cockpit_str(source.commit)) }
+        for _ in 0..opts.per_variant { variants.push(variant.clone()) }
+    }
+    outcome_setup_shuffle(mut variants,opts.seed)?
+    let oracle = outcome_freeze(root,paths.home)?
+    outcome_setup_dir(paths.runs)?
+    let out = ""
+    let candidates = Map.new<str,std.json.Value>()
+    for i in 0..variants.len() {
+        let number = "${i+1}"
+        let leaf = "${paths.prefix}-$number"
+        let folder = workflow_inside(paths.scratch,leaf)?
+        let base = outcome_setup_base(paths.project,folder,message)?
+        let run = workflow_inside(paths.runs,number)?
+        let candidate = OutcomeSetupCandidate { folder,run,variant:variants[i].clone(),base }
+        let row = outcome_setup_candidate(candidate,snapshots,request)?
+        candidates.insert(number,row)
+        out.push("${native_join(".scratch",leaf)}  ${candidate.variant}\n")
+    }
+    let run_id: std.json.Value = if opts.run_id is .Some(id) { cockpit_str(id) } else { .Null }
+    let seed = std.json.Value.parse("${opts.seed}") ?? .Null
+    let key = cockpit_object([("task",cockpit_str(opts.task)),("run_id",run_id),("seed",seed),
+        ("refs",rules_obj(refs)),("candidates",rules_obj(candidates)),("oracle",oracle)])
+    workflow_write_new(workflow_inside(paths.runs,"key.json")?,"${pretty_json(ordered_json(key))}\n")?
+    out
+}
+
+priv fn outcome_setup(root: str,args: Vec<str>) -> str
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } fails { UsageError } {
+    if args.len() == 1 && ci_in(["--help","-h"],args[0]) {
+        return "Usage: dmb verify-control outcome-setup [--task TASK] [--run-id ID] [--ref REF] [--compare-ref REF] [--per-variant N] [--seed N]\n"
+    }
+    outcome_setup_run(root,outcome_setup_options(args)?)?
+}
+
+test "outcome setup shuffles with the original signed and multiword seeds" {
+    let cases: Vec<(i64,str)> = [(7,"405312"),(-42,"312405"),(4294967297,"250341")]
+    for (seed,expected) in cases {
+        let variants: Vec<str> = ["0","1","2","3","4","5"]
+        outcome_setup_shuffle(mut variants,seed)?
+        assert std.text.join(variants,"") == expected
+    }
+}
+
+test "outcome setup rejects repeated options, collisions and excessive candidate counts before creating runs" {
+    assert (try outcome_setup_options(["--seed","1","--seed","2"])) is .Err(UsageError { message:"unexpected or repeated setup option: --seed" })
+    assert (try outcome_setup_options(["--task"])) is .Err(UsageError { message:"missing value for --task" })
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/evals/outcome/tasks/demo/project")?
+        let opts = outcome_setup_options(["--task","demo","--run-id","check","--per-variant","1","--seed","-42"])?
+        assert opts.seed == -42 && opts.reference == "HEAD"
+        std.sys.Fs.make_dir_all("/repo/.scratch/demo-check-3")?
+        assert (try outcome_setup_paths("/repo",opts,true)).is_err()
+        let paths = outcome_setup_paths("/repo",opts,false)?
+        assert !std.sys.Fs.exists(paths.runs)?
+        opts.per_variant = 2147483648
+        assert (try outcome_setup_paths("/repo",opts,false)) is .Err(UsageError { message:"too many candidates" })
+    }
+}
+
+test "outcome setup records only top-level skills and writes each plain prompt once" {
+    let hashes = Map.new<str,str>()
+    for name in ["b/SKILL.md","a/other.md","a/SKILL.md","a/nested/SKILL.md"] { hashes.insert(name.clone(),"hash") }
+    assert std.text.join(outcome_setup_names(hashes),",") == "a,b"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/runs")?
+        let candidate = OutcomeSetupCandidate { folder:"/candidate",run:"/runs/1",variant:"plain",base:"abc" }
+        let snapshots = Map.new<str,OutcomeSkills>()
+        let row = outcome_setup_candidate(candidate,snapshots,"request")?
+        assert row.get("ref")?.is_null() && row.get("skills")?.encode() == "[]"
+        assert std.sys.Fs.read_text("/runs/1/prompt.txt")? == workflow_local_text("request\n")
+        assert (try outcome_setup_candidate(candidate,snapshots,"replacement")).is_err()
+    }
+}
+
+test "outcome setup substitutes the request into the selected snapshot command" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/runs")?
+        let archive: Vec<u8> = []
+        let _ = archive.push_hex_decoded("504b0506000000000000000000000000000000000000")?
+        let snapshots = Map.new<str,OutcomeSkills>()
+        snapshots.insert("previous",OutcomeSkills { archive,prefix:"",commit:"earlier",command:"run $$ARGUMENTS now" })
+        let candidate = OutcomeSetupCandidate { folder:"/candidate",run:"/runs/2",variant:"previous",base:"abc" }
+        let row = outcome_setup_candidate(candidate,snapshots,"hello")?
+        assert board_display(row,"ref") == "earlier"
+        assert std.sys.Fs.read_text("/runs/2/prompt.txt")? == workflow_local_text("run hello now\n")
+    }
+}

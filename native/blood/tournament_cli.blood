@@ -1,0 +1,188 @@
+namespace dmb
+
+priv struct TourArgs {
+    cmd: str,
+    flags: Map<str,str>,
+    receipts: Vec<str> = [],
+    count: u64 = 12,
+}
+
+priv fn tour_option(mut opts:TourArgs,cmd:str,flag:str,args:Vec<str>,mut i:u64) fails { DbError } {
+    match flag {
+        "--json" | "--has-factory" | "--empty-dir" | "--stdin" | "--prompt-stdin" | "--force" => opts.flags.insert(flag.clone(),"1")
+        _ => {
+            let value = args.get(i) ?? { fail DbError { message:"missing value for $flag" } }
+            i += 1
+            if flag == "--entrants" { opts.count = std.num.parse_u64(value) ?? { fail DbError { message:"invalid --entrants" } } }
+            if flag == "--receipt" && cmd == "pitch" { opts.receipts.push(value.clone()) }
+            else { opts.flags.insert(flag.clone(),value.clone()) }
+        }
+    }
+}
+
+priv fn tour_require(opts:TourArgs,cmd:str,required:Vec<str>) fails { DbError } {
+    for key in required {
+        if !opts.flags.contains(key) {
+            let names = std.text.join(required,", ")
+            if cmd == "init" { names = "--root and --slug" }
+            if cmd == "pitch" { names.push(", --receipt") }
+            fail DbError { message:"tournament $cmd requires $names" }
+        }
+    }
+}
+
+priv fn tour_parse(raw: str, args: Vec<str>) -> TourArgs fails { DbError } {
+    let cmd = match raw {
+        "submit" => "pitch"
+        "advance" => "judge"
+        "rank" => "status"
+        "report" => "render"
+        _ => raw.clone()
+    }
+    let required: Vec<str> = match cmd {
+        "route" => []
+        "init" => ["--root","--slug"]
+        "pitch" => ["--dir","--entrant","--title","--thesis","--gap-kind"]
+        "rebut" => ["--dir","--match","--entrant","--target","--attack","--receipt"]
+        "dropout" => ["--dir","--entrant","--reason"]
+        "judge" => ["--dir","--match","--winner","--judge-model","--verified-receipt","--rationale"]
+        "status" | "render" => ["--dir"]
+        _ => { fail DbError { message:"tournament: unknown subcommand ${sim_debug(raw)}" } }
+    }
+    let optional: Vec<str> = match cmd {
+        "route" => ["--root","--prompt","--stdin","--has-factory","--empty-dir","--json"]
+        "init" => ["--prompt","--prompt-stdin","--entrants","--force","--json"]
+        "pitch" => ["--receipt","--counter-risk"]
+        "judge" => ["--graft-from","--graft"]
+        "status" => ["--json"]
+        "render" => ["--out","--json"]
+        _ => []
+    }
+    let opts = TourArgs { cmd:cmd.clone(),flags:Map.new<str,str>() }
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if !required.contains(flag) && !optional.contains(flag) {
+            if cmd == "route" && !flag.starts_with("--") && (opts.flags.get("--prompt") ?? "").is_empty() {
+                opts.flags.insert("--prompt",flag.clone())
+                continue
+            }
+            fail DbError { message:"tournament $cmd: unknown arg ${sim_debug(flag)}" }
+        }
+        tour_option(mut opts,cmd,flag,args,mut i)?
+    }
+    tour_require(opts,cmd,required)?
+    opts
+}
+
+priv fn tour_route(f: Map<str,str>, prompt: str) -> str needs { std.sys.Fs } fails { DbError } {
+    let clean = prompt.clone()
+    while clean.starts_with("\u{feff}") { clean = clean[3..].clone() }
+    if clean.trim().is_empty() { fail DbError { message:"prompt must be non-empty" } }
+    let factory = f.contains("--has-factory")
+    let empty = f.contains("--empty-dir")
+    if (try f.get("--root")) is .Ok(root) {
+        factory = factory || file_exists(native_join(root,"factory.json"))
+        if (try std.sys.Fs.list(root)) is .Ok(entries) {
+            let found = for entry in entries {
+                if entry.name != ".scratch" && entry.name != ".DS_Store" { break true }
+            } else { false }
+            empty = empty || !found
+        }
+    }
+    let result = classify_prompt(clean.trim(),factory,empty)
+    if f.contains("--json") { return pretty_json(ordered_json(std.json.Value.parse(std.json.encode(result)) ?? .Null)) }
+    let gate = if result.checkpoint_before_code { "checkpoint" } else { "direct" }
+    "mode=${result.mode} intent=${result.intent} vagueness=${result.vagueness} gate=$gate\nreason: ${result.reason}"
+}
+
+priv fn tour_execute(opts: TourArgs) -> str needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let f = opts.flags
+    let dir = f.get("--dir") ?? ""
+    let entrant = f.get("--entrant") ?? ""
+    let id = f.get("--match") ?? ""
+    let json = f.contains("--json")
+    match opts.cmd {
+        "init" => {
+            let v = tour_init(f.get("--root") ?? "",f.get("--slug") ?? "",f.get("--prompt") ?? "",opts.count,f.contains("--force"))?
+            if json { return pretty_json(ordered_json(v)) }
+            "initialized ${json_field(v,"entrant_count")}-entrant tournament at ${board_display(v,"dir")}"
+        }
+        "pitch" => {
+            let n = tour_pitch(dir,TourPitch {
+                entrant:entrant.clone(),title:f.get("--title") ?? "",thesis:f.get("--thesis") ?? "",
+                gap_kind:f.get("--gap-kind") ?? "",receipts:opts.receipts.clone(),counter_risk:f.get("--counter-risk") ?? "",
+            })?
+            let noun = if n == 1 { "receipt" } else { "receipts" }
+            "recorded pitch for $entrant ($n submitted $noun)"
+        }
+        "rebut" => {
+            let target = f.get("--target") ?? ""
+            tour_rebut(dir,TourRebut {
+                match_id:id.clone(),entrant:entrant.clone(),target:target.clone(),
+                attack:f.get("--attack") ?? "",receipt:f.get("--receipt") ?? "",
+            })?
+            "recorded rebuttal in $id: $entrant against $target"
+        }
+        "dropout" => {
+            tour_dropout(dir,entrant,f.get("--reason") ?? "")?
+            "marked $entrant as dropout"
+        }
+        "judge" => {
+            let winner = f.get("--winner") ?? ""
+            let next = tour_judge(dir,TourJudge {
+                match_id:id.clone(),winner:winner.clone(),judge_model:f.get("--judge-model") ?? "",
+                verified_receipt:f.get("--verified-receipt") ?? "",rationale:f.get("--rationale") ?? "",
+                graft_from:f.get("--graft-from") ?? "",graft_insight:f.get("--graft") ?? "",
+            })?
+            "match $id: winner=$winner (advanced to ${next ?? "champion"})"
+        }
+        "status" => {
+            let v = tour_status(dir)?
+            if json { return pretty_json(ordered_json(v)) }
+            "slug=${board_display(v,"slug")} champion=${json_field(v,"champion")} pending_pitches=${rules_rows(v,"pending_pitches").len()} ready_matches=${json_field(v,"ready_matches")}"
+        }
+        _ => {
+            let out: Option<str> = try f.get("--out")
+            let (path,md) = tour_render(dir,out)?
+            if json { pretty_json(ordered_json(cockpit_object([("out",cockpit_str(path)),("markdown",cockpit_str(md))]))) } else { md }
+        }
+    }
+}
+
+priv fn tour_command(args: Vec<str>) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { DbError } {
+    let help = "tournament <route|init|pitch|submit|rebut|dropout|judge|advance|status|rank|render|report>"
+    let raw = args.get(0) ?? { fail DbError { message:"usage: $help ..." } }
+    if raw == "-h" || raw == "--help" || raw == "help" { return "$help\n" }
+    let opts = tour_parse(raw,args.slice(1,args.len()))?
+    let cmd = opts.cmd
+    if opts.flags.contains("--stdin") || opts.flags.contains("--prompt-stdin") || (opts.flags.get("--prompt") ?? "") == "-" {
+        let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? { fail DbError { message:"failed to read stdin" } }
+        opts.flags.insert("--prompt",bytes.to_str() ?? { fail DbError { message:"failed to read stdin: stream did not contain valid UTF-8" } })
+    }
+    if cmd == "route" { return "${tour_route(opts.flags,opts.flags.get("--prompt") ?? "")?}\n" }
+    let text = tour_execute(opts) catch {
+        DbError { message } => { fail DbError { message:"tournament $cmd: $message" } }
+    }
+    if cmd == "render" && !opts.flags.contains("--json") { return text }
+    "$text\n"
+}
+
+priv fn tournament_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { std.sys.IoError } {
+    let output = tour_command(args) catch {
+        DbError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+    }
+    std.sys.Stdio.write_out(output)?
+    0
+}
+
+test "tournament CLI resolves aliases and preserves duplicate pitch receipts" {
+    let opts = tour_parse("submit",["--dir","d","--entrant","a","--title","t","--thesis","idea","--gap-kind","research","--receipt","r1","--receipt","r2"])?
+    assert opts.cmd == "pitch" && std.text.join(opts.receipts,",") == "r1,r2"
+    assert tour_parse("rank",["--dir","d"])?.cmd == "status"
+    assert (try tour_parse("rebut",["--dir","d"])) is .Err(_)
+    assert (try tour_parse("init",["--entrants","invalid"])) is .Err(_)
+    assert (try tour_parse("route",["foo","bar"])) is .Err(_)
+}
+

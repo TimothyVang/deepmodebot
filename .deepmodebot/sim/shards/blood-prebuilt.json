@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Release staging required a Node implementation",
+    "domain": "runtime",
+    "files": [
+      "native/blood/prebuilt.blood",
+      "native/blood/install_stage.blood",
+      "native/blood/dispatch.blood",
+      "native/blood/front.blood",
+      "bin/prebuilt.mjs",
+      "test/pack-blood.mjs",
+      "test/prebuilt.test.mjs",
+      ".github/workflows/publish-npm.yml"
+    ],
+    "fixed": [
+      "staging"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "blood",
+    "predicted": [
+      "staging"
+    ],
+    "proposal_sha256": "56b5582fe1a7933510ebb34533bc252040f80e70f5a37a01e2ff1d116573b86e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Move release staging, marker checks and manifest verification to the Blood CLI"
+  },
+  "name": "Release staging required a Node implementation",
+  "opened_round": 1,
+  "problem_id": "P-777d7a2f",
+  "proposal_id": "blood-prebuilt",
+  "schema_version": 1
+}

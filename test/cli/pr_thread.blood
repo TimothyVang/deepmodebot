@@ -1,0 +1,214 @@
+namespace parity
+
+priv const THREAD_OWNER:str = "local/notes"
+priv const THREAD_PR:str = "https://github.com/local/notes/pull/12"
+priv const THREAD_ISSUE:str = "https://github.com/local/notes/issues/7"
+priv const THREAD_EMPTY:str = "https://github.com/local/notes/issues/8"
+priv const THREAD_MISSING:str = "https://github.com/local/notes/issues/99"
+
+priv struct ThreadCase {
+    local:GitFixture, exe:str, gh:str, digest:str, records:Vec<std.json.Value> = []
+}
+
+// Keep the surrounding HTML, spacing and JSON bytes intact.
+priv fn thread_normalize(raw:str) -> str fails {Failure} {
+    let marker = "\"generated\""
+    let parts = raw.split(marker)
+    if parts.len() == 1 { return raw.clone() }
+    let result = parts[0].clone()
+    for i in 1..parts.len() {
+        result.push(marker)
+        let part = parts[i].clone()
+        let first = part.find("\"") ?? { result.push(part); continue }
+        if part[0..first].trim() != ":" { result.push(part); continue }
+        let rest = part[first+1..].clone()
+        let end = rest.find("\"") ?? { fail Failure {message:"unterminated generation date"} }
+        let _ = std.time.parse_rfc3339(rest[0..end]) ?? { fail Failure {message:"invalid thread generation date"} }
+        result.push(part[0..first+1])
+        result.push("<generated>")
+        result.push(rest[end..])
+    }
+    result
+}
+
+test "thread timestamps are validated without changing the rendered page" {
+    assert thread_normalize(r#"<script>{"generated": "2026-01-01T12:00:00Z","title":"notes"}</script>"#)? == r#"<script>{"generated": "<generated>","title":"notes"}</script>"#
+    assert (try thread_normalize(r#"{"generated":"missing"}"#)) is .Err(_)
+}
+
+priv fn thread_check(c:ThreadCase) needs {std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let bytes = std.sys.Fs.read(c.gh)?
+    require(std.enc.hex_32(std.crypto.sha256(bytes.view_of())) == c.digest,"thread fixture changed")?
+}
+
+priv fn thread_cli(mut c:ThreadCase,command:str,args:Vec<str>,status:u8 = 0) -> std.json.Value
+    needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    thread_check(c)?
+    let r = isolated_run(c.exe,extended([command.clone()],args),c.local.repo,c.local.env,30000000000)?
+    require(r.status == status,"$command ${std.json.encode(args)} exited ${r.status}: ${r.err}")?
+    let text = thread_normalize(r.out)?
+    let json = args.contains("--json") && (text.trim().starts_with("[") || text.trim().starts_with("{"))
+    let output = if json { parse(text)? } else { parse(std.json.encode(text))? }
+    c.records.push(parse(std.json.encode(r.err))?)
+    c.records.push(output.clone())
+    output
+}
+
+priv fn thread_suite(pair:Pair,base:str,program:str)
+    needs {std.sys.Fs,std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Process,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    let tools = fixture(base,"tools")?
+    let assets = fixture(fixture(tools,"native")?,"data")?
+    for name in ["arena.html","font8x8_basic.hex"] {
+        let _ = std.sys.Fs.copy_file(join("native/data",name),join(assets,name))?
+    }
+    let gh = join(tools,"gh${std.os.EXE_SUFFIX}")
+    stage_worker(program,gh)?
+    let image = std.sys.Fs.read(gh)?
+    let digest = std.enc.hex_32(std.crypto.sha256(image.view_of()))
+    let programs:Vec<str> = []
+    for exe in [pair.reference.clone(),pair.candidate.clone()] {
+        let dest = join(tools,"dmb-thread-${programs.len()}${std.os.EXE_SUFFIX}")
+        let _ = std.sys.Fs.copy_file(exe,dest)?
+        if std.os.target() != .Windows { let _ = success(run("/bin/chmod",["700",dest.clone()])?)? }
+        programs.push(dest)
+    }
+    for label in ["voices","battles","render","errors","loopback"] {
+        let expected:Vec<std.json.Value> = []
+        for i in 0..programs.len() {
+            let home = fixture(base,"$label-$i")?
+            let local = git_fixture(home)?
+            local.env = isolated_env(base,home,tools)
+            local.env.push("DMB_PR_THREAD_FIXTURE=1")
+            require(success(isolated_run(gh,["--fixture-probe"],local.repo,local.env)?)?.trim() == "offline-pr-thread-v1","wrong thread fixture")?
+            thread_seed(local.repo)?
+            let c = ThreadCase {local,exe:programs[i].clone(),gh:gh.clone(),digest:digest.clone()}
+            if label == "loopback" { thread_loopback(mut c)? } else { thread_cases(mut c,label)? }
+            if i == 0 { expected = c.records.clone() } else { compare_records(label,expected,c.records)? }
+        }
+        std.sys.Stdio.write_out("ok: PR thread $label\n")?
+    }
+}
+
+
+priv fn thread_gh(args:Vec<str>) -> u8
+    needs {std.sys.Env,std.sys.Fs,std.sys.Stdio} {
+    if (std.sys.Env.var("DMB_PR_THREAD_FIXTURE") ?? "") != "1" { return 64 }
+    if args.len() == 1 && args[0] == "--fixture-probe" { gh_out("offline-pr-thread-v1\n"); return 0 }
+    if args.len() < 2 || args[0] != "api" { return 65 }
+    let endpoint = args[args.len() - 1]
+    let base = "repos/local/notes/issues"
+    if !endpoint.starts_with(base) { return 66 }
+    let path = endpoint[base.len()..]
+    if args.len() == 2 {
+        let file = if path == "?state=all&sort=updated&direction=desc&per_page=4" { "list.json" }
+            else if path == "/12" { "pull.json" }
+            else if path == "/7" { "issue.json" }
+            else if path == "/8" { "empty.json" }
+            else { "" }
+        if file.is_empty() { gh_err("no synthetic thread\n"); return 67 }
+        let page = std.sys.Fs.read_text(file) ?? { return 70 }
+        gh_out(page)
+        return 0
+    }
+    if args.len() == 5 && args[1] == "--paginate" && args[2] == "--jq" && args[3] == ".[]" {
+        let file = if path == "/12/comments" { "pull.jsonl" }
+            else if path == "/7/comments" { "issue.jsonl" }
+            else if path == "/8/comments" { "" }
+            else { "?" }
+        if file == "" { return 0 }
+        if file == "?" { gh_err("no synthetic thread\n"); return 67 }
+        let page = std.sys.Fs.read_text(file) ?? { return 70 }
+        gh_out(page)
+        return 0
+    }
+    gh_err("no synthetic thread\n")
+    67
+}
+
+priv fn thread_seed(repo:str) needs {std.sys.Fs} fails {Failure,std.sys.IoError} {
+    write_json(repo,"pull.json",r###"{"number":12,"html_url":"https://github.com/local/notes/pull/12","title":"Restore <sum> & notes","state":"closed","comments":7,"pull_request":{"merged_at":"2026-01-01T12:00:00Z"}}"###)?
+    write_json(repo,"issue.json",r###"{"number":7,"html_url":"https://github.com/local/notes/issues/7","title":"Improve labels","state":"open","comments":2}"###)?
+    write_json(repo,"empty.json",r###"{"number":8,"html_url":"https://github.com/local/notes/issues/8","title":"No comments","state":"closed","comments":0}"###)?
+    write_json(repo,"list.json",r###"[{"number":7,"html_url":"https://github.com/local/notes/issues/7","title":"Improve labels","state":"open","comments":2},{"number":8,"html_url":"https://github.com/local/notes/issues/8","title":"No comments","state":"closed","comments":0},{"number":12,"html_url":"https://github.com/local/notes/pull/12","title":"Restore <sum> & notes","state":"closed","comments":7,"pull_request":{"merged_at":"2026-01-01T12:00:00Z"}}]"###)?
+    write_json(repo,"pull.jsonl",r###"{"id":10,"body":"**deepmodebot reviewer** · head `aaaaaaa`\n\nIgnored voice","created_at":"2026-01-01T12:00:00Z","html_url":"https://github.com/local/notes/pull/12#issuecomment-10","user":{"type":"User"},"author_association":"NONE"}
+{"id":11,"body":"**deepmodebot reviewer · arithmetic · omp (fixture)** · head `aaaaaaa`\n\n```json\n{\"findings\":[{\"id\":\"F1\",\"file\":\"sum.js\",\"line\":1,\"severity\":\"P1\",\"claim\":\"Total subtracts the second value\"},{\"id\":\"F2\",\"file\":\"notes.js\",\"line\":9,\"severity\":\"P2\",\"claim\":\"Empty note after reload\"}]}\n```","created_at":"2026-01-01T12:00:00Z","html_url":"https://github.com/local/notes/pull/12#issuecomment-11","user":{"type":"Bot"},"author_association":"NONE"}
+{"id":12,"body":"**deepmodebot author** · head `bbbbbbb`\n\nAnswers to round 1:\n\n1. **Empty note: fixed.** Reload retains it.","created_at":"2026-01-01T12:00:00Z","html_url":"https://github.com/local/notes/pull/12#issuecomment-12","user":{"type":"User"},"author_association":"OWNER"}
+{"id":13,"body":"**deepmodebot verifier 1 · edges · codex** · head `bbbbbbb`\n\n```json\n{\"vote\":\"PASS\",\"evidence\":\"Sum is correct.\"}\n```","created_at":"2026-01-01T12:00:00Z","html_url":"https://github.com/local/notes/pull/12#issuecomment-13","user":{"type":"Bot"},"author_association":"NONE"}
+{"id":14,"body":"**deepmodebot author** · head `ccccccc`\n\n```json\n{\"responses\":[{\"id\":\"F1\",\"action\":\"fixed\",\"reason\":\"Restored addition.\"}]}\n```","created_at":"2026-01-01T12:00:00Z","html_url":"https://github.com/local/notes/pull/12#issuecomment-14","user":{"type":"Bot"},"author_association":"NONE"}
+{"id":15,"body":"**deepmodebot coordinator · bot.py** · head `ccccccc`\n\nMerged `ccccccc` (squash). Panel 3/3.","created_at":"2026-01-01T12:00:00Z","html_url":"https://github.com/local/notes/pull/12#issuecomment-15","user":{"type":"Bot"},"author_association":"NONE"}
+{"id":16,"body":"Unrelated note","created_at":"2026-01-01T12:00:00Z","html_url":"https://github.com/local/notes/pull/12#issuecomment-16","user":{"type":"User"},"author_association":"MEMBER"}
+"###)?
+    write_json(repo,"issue.jsonl",r###"{"id":21,"body":"## PR Reviewer Guide\n<strong>Labels &amp; descriptions</strong>\nNo major issues detected.","created_at":"2026-01-01T12:00:00Z","html_url":"https://github.com/local/notes/issues/7#issuecomment-21","user":{"type":"Bot"},"author_association":"NONE"}
+{"id":22,"body":"**deepmodebot trunk check · claude** · head `1234567`\n\nVERDICT: DONE\n\nAll labels match.","created_at":"2026-01-01T12:00:00Z","html_url":"https://github.com/local/notes/issues/7#issuecomment-22","user":{"type":"User"},"author_association":"COLLABORATOR"}
+"###)?
+}
+
+priv fn thread_refresh(repo:str) needs {std.sys.Fs} fails {Failure,std.sys.IoError} {
+    write_json(repo,"pull.json",r###"{"number":12,"html_url":"https://github.com/local/notes/pull/12","title":"New title after refresh","state":"closed","comments":7,"pull_request":{"merged_at":"2026-01-01T12:00:00Z"}}"###)?
+}
+
+
+priv fn thread_cases(mut c:ThreadCase,label:str) needs {std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    if label == "voices" {
+        let voices=array_of(thread_cli(mut c,"show-thread",["${THREAD_PR}/files","--json"])?)?
+        require(voices.len() == 5,"wrong voice count")?
+        let ids=[11i64,12,13,14,15]
+        for i in 0..ids.len() { require(field(voices[i],"id")?.as_i64() == .Some(ids[i]),"wrong voice id")? }
+        require(field(voices[0],"lens")?.as_str() == .Some("arithmetic"),"wrong lens")?
+        require(field(voices[0],"model")?.as_str() == .Some("fixture"),"wrong model")?
+        count(voices[2],"number",1)?
+        require(field(voices[2],"agent")?.as_str() == .Some("codex"),"wrong agent")?
+        let _ = thread_cli(mut c,"show-thread",[THREAD_PR])?
+        let _ = thread_cli(mut c,"show-thread",[THREAD_PR,"--full","--since","12"])?
+        let _ = thread_cli(mut c,"show-thread",[THREAD_PR,"--since","999"])?
+        let extra=array_of(thread_cli(mut c,"show-thread",["${THREAD_ISSUE}#issuecomment-22","--json"])?)?
+        require(extra.len() == 2,"wrong issue voice count")?
+        require(field(extra[0],"kind")?.as_str() == .Some("pr-agent") && field(extra[1],"kind")?.as_str() == .Some("verifier"),"wrong issue voice kinds")?
+        let _ = thread_cli(mut c,"show-thread",[THREAD_ISSUE])?
+        let _ = thread_cli(mut c,"show-thread",[THREAD_EMPTY])?
+    } else if label == "battles" {
+        let data=thread_cli(mut c,"pr-thread",[THREAD_PR,THREAD_ISSUE,THREAD_EMPTY,"--json"])?
+        require(field(data,"live")?.as_bool() == .Some(false),"thread unexpectedly live")?
+        let threads=array_of(field(data,"threads")?)?
+        require(threads.len() == 3,"wrong thread count")?
+        require(field(threads[0],"state")?.as_str() == .Some("merged"),"wrong thread state")?
+        let turns=array_of(field(threads[0],"turns")?)?
+        require(turns.len() >= 5,"missing thread turns")?
+        count(field(turns[0],"after")?,"open",2)?
+        let votes=array_of(field(field(turns[2],"after")?,"votes")?)?
+        require(votes.len() > 0 && votes[0].as_str() == .Some("PASS"),"wrong verifier vote")?
+        count(field(turns[4],"after")?,"open",0)?
+        require(field(field(turns[4],"after")?,"merged")?.as_bool() == .Some(true),"thread not merged")?
+        let list=thread_cli(mut c,"pr-thread",["--repo",THREAD_OWNER,"--limit","4","--json"])?
+        let listed=array_of(field(list,"threads")?)?
+        require(listed.len() == 2 && field(listed[0],"number")?.as_i64() == .Some(7) && field(listed[1],"number")?.as_i64() == .Some(12),"wrong thread listing")?
+        let _ = thread_cli(mut c,"pr-thread",["--repo",THREAD_OWNER,"--pr","#12"])?
+        let _ = thread_cli(mut c,"pr-thread",[THREAD_PR,THREAD_ISSUE,"--full","--since","11","--last","2"])?
+        let _ = thread_cli(mut c,"pr-thread",[THREAD_PR,THREAD_MISSING,"--json"])?
+    } else if label == "render" {
+        let frame=thread_cli(mut c,"arena-tui",[THREAD_PR,"--ascii","--width","80","--last","2"])?
+        let frame_text=frame.as_str() ?? ""
+        require(frame_text.contains("TURN 5/5") && frame_text.contains("newest comment 15"),"arena frame missing details")?
+        let _ = thread_cli(mut c,"pr-thread",[THREAD_ISSUE,"--frames","--since","21"])?
+        let _ = thread_cli(mut c,"pr-thread",[THREAD_PR,"--frames","--color","--last","1"])?
+        let _ = thread_cli(mut c,"arena-tui",[THREAD_PR,THREAD_MISSING,"--last","1"],1)?
+        let html=thread_cli(mut c,"pr-thread",[THREAD_PR,"--format","html"])?
+        let html_text=html.as_str() ?? ""
+        require(html_text.contains("\\u003csum>"),"HTML escaping changed")?
+        let _ = thread_cli(mut c,"arena-tui",[THREAD_PR,"--out","report.html"])?
+        let saved=thread_normalize(std.sys.Fs.read_text(join(c.local.repo,"report.html")) ?? { fail Failure {message:"missing report.html"} })?
+        require(saved == html_text,"saved HTML differs")?
+        c.records.push(parse(std.json.encode(saved))?)
+    } else if label == "errors" {
+        for command in ["pr-thread","show-thread","arena-tui"] {
+            let _ = thread_cli(mut c,command,["--help"])?
+            let _ = thread_cli(mut c,command,[])?
+        }
+        let _ = thread_cli(mut c,"show-thread",["https://example.invalid/a/b/pull/12"],2)?
+        let _ = thread_cli(mut c,"show-thread",[THREAD_MISSING],1)?
+        let _ = thread_cli(mut c,"pr-thread",[THREAD_MISSING,"--json"],1)?
+        let _ = thread_cli(mut c,"arena-tui",[THREAD_MISSING],1)?
+        let invalid:Vec<Vec<str>> = [ ["--repo","invalid"], ["--last","0"], ["--width","5"], ["--unknown"], ["--ascii","--color"], ["--format","xml"], ["not-a-thread"] ]
+        for args in invalid { let _ = thread_cli(mut c,"pr-thread",args,2)? }
+    }
+}

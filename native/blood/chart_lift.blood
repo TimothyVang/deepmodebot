@@ -1,0 +1,123 @@
+namespace dmb
+
+// Preserve insertion order for equal-depth parents and equal-label transitions.
+priv struct ChartLiftParent {
+    path:Vec<str>,
+    leaves:u64 = 0,
+    leaving:Vec<u64> = [],
+}
+
+priv fn chart_lift_parents(states:Vec<std.json.Value>,steps:Vec<std.json.Value>) -> Vec<ChartLiftParent> {
+    let index = Map.new<str,u64>()
+    let parents:Vec<ChartLiftParent> = []
+    for state in states {
+        let path = cockpit_strings(state,"path")
+        for depth in 1..path.len() {
+            let prefix = path.slice(0,depth)
+            let key = std.json.encode(prefix)
+            let i = index.get(key) ?? parents.len()
+            if i == parents.len() {
+                index.insert(key,i)
+                parents.push(ChartLiftParent { path:prefix.clone() })
+            }
+            parents[i].leaves += 1
+        }
+    }
+    if parents.is_empty() { return parents }
+    for i in 0..steps.len() {
+        let source = cockpit_strings(steps[i],"from")
+        let target = cockpit_strings(steps[i],"to")
+        let same:u64 = 0
+        while same < source.len() && same < target.len() && source[same] == target[same] { same += 1 }
+        for depth in 1..source.len() {
+            if depth <= same && depth < target.len() { continue }
+            let n = index.get(std.json.encode(source.slice(0,depth))) ?? { continue }
+            parents[n].leaving.push(i)
+        }
+    }
+    parents
+}
+
+priv fn chart_lift_groups(parent:ChartLiftParent,steps:Vec<std.json.Value>,removed:Vec<bool>) -> Vec<Vec<u64>> {
+    let groups:Vec<Vec<u64>> = []
+    let index = Map.new<str,u64>()
+    for i in parent.leaving {
+        if removed[i] { continue }
+        let step = steps[i]
+        let parts:Vec<std.json.Value> = [step.get("label") ?? .Null,step.get("when") ?? .Null,step.get("to") ?? .Null]
+        let key = std.json.encode(parts)
+        let n = index.get(key) ?? groups.len()
+        if n == groups.len() {
+            index.insert(key,n)
+            groups.push([])
+        }
+        groups[n].push(i)
+    }
+    groups
+}
+
+priv fn chart_lift_to_parents(states:Vec<std.json.Value>,steps:Vec<std.json.Value>) -> Vec<std.json.Value> {
+    let parents = chart_lift_parents(states,steps)
+    let order:Vec<ChartRank> = []
+    for n in 0..parents.len() {
+        if parents[n].leaves >= 2 {
+            order.push(ChartRank { first:parents[n].path.len(),second:0,pos:n })
+        }
+    }
+    order.sort_by(chart_rank_order)
+    let removed = Vec.filled<bool>(steps.len(),false)
+    let lifted:Vec<std.json.Value> = []
+    for rank in order {
+        let parent = parents[rank.pos]
+        for group in chart_lift_groups(parent,steps,removed) {
+            if group.len() < parent.leaves { continue }
+            for i in group { removed[i] = true }
+            lifted.push(tour_put(steps[group[0]],"from",model_list(parent.path)))
+        }
+    }
+    let kept:Vec<std.json.Value> = []
+    for i in 0..steps.len() { if !removed[i] { kept.push(steps[i].clone()) } }
+    for step in lifted { kept.push(step.clone()) }
+    kept
+}
+
+priv fn chart_lift_steps(area:std.json.Value) -> std.json.Value {
+    let steps = chart_lift_to_parents(rules_rows(area,"states"),rules_rows(area,"steps"))
+    let merged:Vec<std.json.Value> = []
+    let index = Map.new<str,u64>()
+    for step in steps {
+        // Value keys replace JS path interning, keeping absent conditions distinct from strings.
+        let parts:Vec<std.json.Value> = [step.get("from") ?? .Null,step.get("to") ?? .Null,step.get("when") ?? .Null]
+        let key = std.json.encode(parts)
+        let i = index.get(key) ?? merged.len()
+        if i < merged.len() {
+            let prior = board_display(merged[i],"label")
+            let label = board_display(step,"label")
+            merged[i] = tour_put(merged[i],"label",cockpit_str("$prior or $label"))
+        } else {
+            index.insert(key,merged.len())
+            merged.push(step.clone())
+        }
+    }
+    tour_put(area,"steps",tour_rows(merged))
+}
+
+priv fn chart_lift(chart:std.json.Value) -> std.json.Value {
+    let regions:Vec<std.json.Value> = []
+    for r in rules_rows(chart,"regions") { regions.push(chart_lift_steps(r)) }
+    tour_put(chart,"regions",tour_rows(regions))
+}
+
+test "statechart lifts common exits at the shallowest parent and retains local actions" {
+    let chart = std.json.Value.parse(r#"{"regions":[{"states":[{"path":["P","Q","a"]},{"path":["P","Q","b"]},{"path":["P","c"]}],"steps":[{"from":["P","Q","a"],"to":["X"],"label":"quit"},{"from":["P","Q","b"],"to":["X"],"label":"quit"},{"from":["P","c"],"to":["X"],"label":"quit"},{"from":["P","c"],"to":["P","Q","a"],"label":"enter"}]}]}"#)?
+    let steps = rules_rows(rules_rows(chart_lift(chart),"regions")[0],"steps")
+    assert steps.len() == 2 && board_display(steps[0],"label") == "enter"
+    assert std.text.join(cockpit_strings(steps[1],"from"),"/") == "P"
+}
+
+test "statechart combines arrows only when paths and conditions agree" {
+    let r = std.json.Value.parse(r#"{"states":[],"steps":[{"from":["A"],"to":["B"],"label":"go"},{"from":["A"],"to":["B"],"label":"skip","when":"ok"},{"from":["A"],"to":["B"],"label":"move"}]}"#)?
+    let steps = rules_rows(chart_lift_steps(r),"steps")
+    assert steps.len() == 2 && board_display(steps[0],"label") == "go or move"
+    assert board_display(steps[1],"when") == "ok"
+}

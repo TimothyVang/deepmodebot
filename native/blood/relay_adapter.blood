@@ -1,0 +1,118 @@
+namespace dmb
+
+// Editable adapter for both transports. Keep IDs scoped to one target and
+// revision. An external state change must also advance the revision.
+priv struct RelayDemo {
+    revision:u64 = 1,
+    query:str = "",
+    submitted:bool = false,
+}
+
+priv struct RelayTarget { id:str, title:str, location:str, owned:bool }
+priv enum RelayValue { Text { value:str }, Number { value:f64 } }
+priv struct RelayControl {
+    id:u64,
+    role:str,
+    name:str = "",
+    states:Vec<str> = [],
+    value:Option<RelayValue> = .None,
+    description:Option<str> = .None,
+    keyshortcuts:Option<str> = .None,
+    bounds:Option<[i64;4]> = .None,
+}
+priv struct RelayObservation {
+    target:RelayTarget,
+    revision:u64,
+    width:u64,
+    height:u64,
+    scale:u64 = 1,
+    elements:Vec<RelayControl>,
+    text:Option<str> = .None,
+}
+priv struct RelayAction {
+    target:str,
+    revision:u64,
+    id:u64,
+    op:str,
+    value:str = "",
+    key:str = "",
+}
+
+priv struct RelayAdapterError { message:str }
+
+priv fn relay_demo_status(app:RelayDemo) -> str {
+    if app.submitted { "Submitted: ${app.query}" } else { "Ready" }
+}
+
+priv fn relay_demo_info() -> RelayTarget {
+    RelayTarget {id:"win-1",title:"Demo App",location:"app://main",owned:true}
+}
+
+priv fn relay_demo_targets(filter:str) -> Vec<RelayTarget> {
+    let target = relay_demo_info()
+    if !std.text.ascii_lower_str(target.title).contains(std.text.ascii_lower_str(filter)) { return [] }
+    [move target]
+}
+
+priv fn relay_demo_target(target:str) fails { RelayAdapterError } {
+    if target != relay_demo_info().id { fail RelayAdapterError {message:"Unknown targetId: $target"} }
+}
+
+priv fn relay_demo_observe(app:RelayDemo,target:str,include_text:bool) -> RelayObservation fails { RelayAdapterError } {
+    relay_demo_target(target)?
+    let state = if app.query.is_empty() { "disabled" } else { "enabled" }
+    let elements:Vec<RelayControl> = [
+        RelayControl {id:1,role:"textbox",name:"Query",value:.Some(.Text {value:app.query.clone()}),states:["enabled"]},
+        RelayControl {id:2,role:"button",name:"Submit",states:[state]}
+    ]
+    if app.submitted { elements.push(RelayControl {id:3,role:"status",name:relay_demo_status(app)}) }
+    RelayObservation {target:relay_demo_info(),revision:app.revision,width:1280,height:800,elements:move elements,
+        text:if include_text { .Some(relay_demo_status(app)) } else { .None }}
+}
+
+priv fn relay_demo_apply(mut app:RelayDemo,request:RelayAction) -> u64 fails { RelayAdapterError } {
+    relay_demo_target(request.target)?
+    if request.revision != app.revision {
+        fail RelayAdapterError {message:"STALE_REVISION: expected ${app.revision}, got ${request.revision} \u{2014} re-observe first"}
+    }
+    if request.id == 1 && request.op == "fill" {
+        app.query = request.value.clone()
+        app.submitted = false
+    } else if request.id == 2 && (request.op == "click" || request.op == "invoke") {
+        if app.query.is_empty() { fail RelayAdapterError {message:"Submit is disabled"} }
+        app.submitted = true
+    } else {
+        fail RelayAdapterError {message:"Unsupported action ${request.op} on element id=${request.id}"}
+    }
+    app.revision += 1
+    app.revision
+}
+
+// One nonblocking sample. The transport owns retries and the deadline so
+// another client can submit an action while this request waits.
+priv fn relay_demo_sample(app:RelayDemo,target:str,text:str) -> (bool,u64) fails { RelayAdapterError } {
+    relay_demo_target(target)?
+    (relay_demo_status(app).contains(text),app.revision)
+}
+
+test "adapter rejects stale and foreign actions and resets the form on refill" {
+    let app = RelayDemo {}
+    let target = relay_demo_targets("demo")[0].id.clone()
+    let first = relay_demo_observe(app,target,false)?
+    assert first.text.is_none() && first.elements[1].states[0] == "disabled"
+    let fill = RelayAction {target:target.clone(),revision:first.revision,id:1,op:"fill",value:"one"}
+    assert relay_demo_apply(mut app,fill)? == 2
+    assert (try relay_demo_apply(mut app,fill)).is_err()
+    let submit = RelayAction {target:"other",revision:2,id:2,op:"invoke"}
+    assert (try relay_demo_apply(mut app,submit)).is_err()
+    submit.target = target.clone()
+    assert relay_demo_apply(mut app,submit)? == 3
+    let (matched,revision) = relay_demo_sample(app,target,"Submitted: one")?
+    assert matched && revision == 3
+    fill.revision = revision
+    fill.value = "two"
+    assert relay_demo_apply(mut app,fill)? == 4
+    let last = relay_demo_observe(app,target,true)?
+    assert last.text == .Some("Ready") && last.elements.len() == 2
+    assert last.elements[0].value is .Some(.Text {value:"two"})
+}

@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Noncontrol impact comparisons still use the Python runner",
+    "domain": "runtime",
+    "files": [
+      "native/blood/impact_plan.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_agent.blood"
+    ],
+    "fixed": [
+      "agent"
+    ],
+    "missed": [],
+    "passed": 1287,
+    "policy": "blood",
+    "predicted": [
+      "agent"
+    ],
+    "proposal_sha256": "fa858d2e46564a71582c9a5096f1515864e4e40866e2b1b07be75a4d07b334d2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1287,
+    "what": "Plan and dispatch revision comparisons in Blood using existing isolated preflight and consent checks"
+  },
+  "name": "Noncontrol impact comparisons still use the Python runner",
+  "opened_round": 1,
+  "problem_id": "P-686774b7",
+  "proposal_id": "r1-s1-fa858d2e46",
+  "schema_version": 1
+}

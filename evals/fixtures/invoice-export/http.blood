@@ -1,0 +1,107 @@
+namespace invoice
+
+priv struct Response {
+    status:u16,
+    body:str,
+    mime:str = "application/json",
+}
+
+priv fn reply_error(status:u16,message:str) -> Response {
+    Response {status,body:"{\"error\":${std.json.encode(message)}}"}
+}
+
+priv fn wire(reply:Response) -> std.bytes.Bytes {
+    let reason = match reply.status {
+        200 => "OK"
+        204 => "No Content"
+        400 => "Bad Request"
+        403 => "Forbidden"
+        404 => "Not Found"
+        501 => "Not Implemented"
+        _ => "Internal Server Error"
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.0 ${reply.status} $reason\r\nContent-Type: ${reply.mime}\r\nContent-Length: ${reply.body.len()}\r\n")
+    out.push_str("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")
+    out.push_str(reply.body)
+    out
+}
+
+priv fn get_page(db:u64,path:str) -> Response needs { Sqlite,std.Unsafe } fails { DbError } {
+    match path {
+        "/" => page(200,FORM)
+        "/saved" => read_export(db)?
+        "/popup" => page(200,r#"<h1>Popup boundary fixture</h1><a id="popup" href="/" target="_blank" rel="noopener">Open another tab</a>"#)
+        "/favicon.ico" => Response {status:204,body:"",mime:"text/html; charset=utf-8"}
+        _ => page(404,"<h1>Not found</h1>")
+    }
+}
+
+priv fn parse_headers(lines:Vec<str>) -> Option<Map<str,str>> {
+    let headers = Map.new<str,str>()
+    for i in 1..lines.len() {
+        let pair = std.text.splitn(lines[i],":",2)
+        if pair.len() != 2 { return .None }
+        let name = std.text.ascii_lower_str(pair[0])
+        if headers.get_view(name).is_some() || name == "transfer-encoding" { return .None }
+        headers.insert(name,pair[1].trim().clone())
+    }
+    .Some(headers)
+}
+
+priv fn post_export(db:u64,host:str,headers:Map<str,str>,body:[u8]) -> Option<Response>
+    needs { Sqlite,std.Unsafe } fails { DbError } {
+    if (headers.get("host") ?? "") != host || (headers.get("origin") ?? "http://$host") != "http://$host" {
+        return .Some(reply_error(403,"Loopback fixture origin required"))
+    }
+    let size = std.num.parse_u64(headers.get("content-length") ?? "") ?? 0
+    let mime = std.text.splitn(headers.get("content-type") ?? "",";",2)
+    if size == 0 || size > 32768 || std.text.ascii_lower_str(mime[0].trim()) != "application/json" {
+        return .Some(reply_error(400,"Expected bounded JSON"))
+    }
+    if body.len() < size { return .None }
+    let text = std.text.from_utf8_slice(body[0..size]) ?? ""
+    let request = std.json.Value.parse(text) ?? { return .Some(reply_error(400,"Invalid JSON")) }
+    let ids = identifiers(request.get("ids") ?? .Null) ?? {
+        return .Some(reply_error(400,"Expected at most 100 nonempty identifiers, each at most 256 characters"))
+    }
+    .Some(save_export(db,ids)?)
+}
+
+priv fn request(db:u64,host:str,data:[u8]) -> Option<Response> needs { Sqlite,std.Unsafe } fails { DbError } {
+    let invalid = reply_error(400,"Invalid request")
+    let pos = std.text.from_utf8_lossy(data).find("\r\n\r\n") ?? {
+        if data.len() > 32768 { return .Some(invalid) }
+        return .None
+    }
+    if pos > 32768 || pos+4 > data.len() { return .Some(invalid) }
+    let head = std.text.from_utf8_slice(data[0..pos]) ?? { return .Some(invalid) }
+    let lines = head.split("\r\n")
+    let start = lines[0].split(" ")
+    if start.len() != 3 { return .Some(invalid) }
+    let headers = parse_headers(lines) ?? { return .Some(invalid) }
+    if start[0] == "GET" { return .Some(get_page(db,start[1])?) }
+    if start[0] != "POST" { return .Some(reply_error(501,"Unsupported method")) }
+    if start[1] != "/exports" { return .Some(reply_error(404,"Unknown endpoint")) }
+    post_export(db,host,headers,data[pos+4..data.len()])?
+}
+
+test "invalid and partial HTTP submissions leave the stored export untouched" {
+    provide { Sqlite,std.Unsafe } {
+        let db = open_db(":memory:")?
+        defer { let _ = Sqlite.close(db) }
+        init_exports(db)?
+        let host = "127.0.0.1:18991"
+        let head = "POST /exports HTTP/1.1\r\nHost: $host\r\nContent-Type: application/json\r\n"
+        let partial = std.bytes.of_str("${head}Content-Length: 20\r\n\r\n{}")
+        assert request(db,host,partial)?.is_none()
+        let cases:Vec<(str,u16)> = [("Origin: http://other\r\nContent-Length: 2",403),("Content-Length: 32769",400),
+            ("Content-Length: 0",400),("Content-Length: 2",400),("Host: $host",400)]
+        for (extra,code) in cases {
+            let data = std.bytes.of_str("$head$extra\r\n\r\n{}")
+            let response = request(db,host,data)? ?? { assert false; return }
+            assert response.status == code
+        }
+        assert read_export(db)?.status == 404
+    }
+}

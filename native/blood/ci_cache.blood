@@ -1,0 +1,358 @@
+namespace dmb
+
+priv fn ci_frame(mut data: std.bytes.Bytes, value: str) {
+    data.push_u64_le(value.len())
+    data.push_bytes(value)
+}
+
+priv fn ci_file_identity(path: str) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs } {
+    if std.os.target() == .Windows && ci_app_alias(path) is .Some((target,alias)) {
+        let digest = board_digest(target)
+        if digest.len() != 64 { return .None }
+        return .Some("${ci_readonly(path)}:$alias:$digest")
+    }
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? { return .None }
+    if stat.kind != .File { return .None }
+    // Shells and other tools on PATH can be links. Hash the same target as stat_follow_os.
+    let digest = file_content_digest(path)
+    if digest.len() != 64 { return .None }
+    let mode = if std.os.target() == .Windows { ci_readonly(path) } else { stat.mode }
+    .Some("$mode:$digest")
+}
+
+priv fn ci_is_file(path: str) -> bool needs { CiVolumes,std.Unsafe,std.sys.Fs } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? { return ci_app_alias(path) is .Some(_) }
+    stat.kind == .File || ci_app_alias(path) is .Some(_)
+}
+
+priv fn ci_resolve_tool(root: str, token: str) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env } {
+    if token.contains("/") || token.contains("\\") {
+        let candidate = native_join(root,token)
+        if ci_is_file(candidate) { return .Some(candidate) }
+        return .None
+    }
+    let windows = std.os.target() == .Windows
+    let suffixes: Vec<str> = [""]
+    if windows {
+        for ext in (std.sys.Env.var("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";") { suffixes.push(ext.clone()) }
+    }
+    let paths = std.sys.Env.var("PATH") ?? { return .None }
+    for dir in paths.split(if windows { ";" } else { ":" }) {
+        let base = if windows { dir.replace("\"","") } else { dir.clone() }
+        for ext in suffixes {
+            let candidate = native_join(base,"$token$ext")
+            if ci_is_file(candidate) { return .Some(candidate) }
+        }
+    }
+    .None
+}
+
+priv fn ci_installed(rel: str) -> bool {
+    for part in rel.split("/") {
+        if ci_in(["node_modules",".venv","venv","site-packages"],part) { return true }
+    }
+    false
+}
+
+priv fn ci_shared_config(rel: str) -> bool {
+    let parts = rel.split("/")
+    let name = parts.pop() ?? ""
+    ci_installed(rel) || rel.starts_with(".deepmodebot/") || name.starts_with(".") ||
+        ci_in(["package.blood","Cargo.toml","Cargo.lock","package.json","package-lock.json","pnpm-lock.yaml","yarn.lock",
+         "pyproject.toml","poetry.lock","uv.lock","requirements.txt","go.mod","go.sum","pom.xml",
+         "build.gradle","settings.gradle","tsconfig.json","Makefile","Dockerfile"],name)
+}
+
+priv fn ci_skip_input(rel: str, name: str, dir: bool, patterns: Option<Vec<str>>) -> bool {
+    if ci_installed(rel) { return false }
+    if name == ".scratch" || name == ".git" { return true }
+    if patterns is .Some(inputs) {
+        if name == ".worktrees" { return true }
+        if dir && GATE_SKIP_DIRS.contains(name) {
+            for pattern in inputs { if pattern.starts_with("$rel/") { return false } }
+            return true
+        }
+        return false
+    }
+    for suffix in ["~",".swp",".swo",".tmp",".temp"] { if name.ends_with(suffix) { return true } }
+    name == ".DS_Store" || name.starts_with(".#") || (dir && GATE_SKIP_DIRS.contains(name))
+}
+
+priv struct CiScan {
+    patterns: Option<Vec<str>> = .None,
+    data: std.bytes.Bytes,
+    files: Map<str,str>,
+    cache: CiDependencies,
+}
+
+priv fn ci_scan_file(root: str, rel: str, source: bool, mut scan: CiScan) -> bool needs { CiVolumes,std.Unsafe,std.sys.Fs } {
+    let path = native_join(root,rel)
+    let identity = if !source && ci_installed(rel) {
+        ci_dep_identity(path,rel,mut scan.cache)
+    } else { ci_file_identity(path) }
+    let .Some(value) = identity else { return false }
+    if source {
+        ci_frame(mut scan.data,"file")
+        ci_frame(mut scan.data,value)
+    } else { scan.files.insert(rel.clone(),value) }
+    true
+}
+
+priv fn ci_scan_inputs(root: str, prefix: str, mut scan: CiScan) -> bool needs { CiVolumes,std.Unsafe,std.sys.Fs } {
+    let dir = if prefix.is_empty() { root.clone() } else { native_join(root,prefix) }
+    let entries = std.sys.Fs.list(dir) ?? { return false }
+    entries.sort_by(|a,b| gate_path_order(a.name,b.name))
+    for entry in entries {
+        let rel = if prefix.is_empty() { entry.name.clone() } else { "$prefix/${entry.name}" }
+        if ci_skip_input(rel,entry.name,entry.kind == .Dir,scan.patterns) { continue }
+        let source = scan.patterns is .None
+        if source { ci_frame(mut scan.data,rel) }
+        if entry.kind == .Dir {
+            if source { ci_frame(mut scan.data,"directory") }
+            if !ci_scan_inputs(root,rel,mut scan) { return false }
+        } else if entry.kind == .File || ci_app_alias(native_join(root,rel)) is .Some(_) {
+            if !ci_scan_file(root,rel,source,mut scan) { return false }
+        } else { return false }
+    }
+    true
+}
+
+priv fn ci_source_digest(root: str) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs } {
+    let scan = CiScan { data: std.bytes.Bytes.new(), files: Map.new<str,str>(), cache: CiDependencies {} }
+    if !ci_scan_inputs(root,"",mut scan) { return .None }
+    .Some(std.enc.hex_32(std.crypto.sha256(scan.data.view_of())))
+}
+
+priv fn ci_cache_update(mut cache: Map<str,str>, results: Vec<CiResult>, after: Map<str,str>) {
+    for result in results {
+        let _ = cache.remove(result.id) ?? ""
+        if result.status != "passed" && result.status != "cached" { continue }
+        if result.hash is .Some(hash) {
+            if (after.get(result.id) ?? { continue }) == hash { cache.insert(result.id.clone(),hash.clone()) }
+        }
+    }
+}
+
+priv struct CiTools {
+    paths: Map<str,Option<str>>,
+    identities: Map<str,str>,
+}
+
+priv fn ci_tool_path(root:str,token:str,mut cache:CiTools) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env } {
+    if (try cache.paths.get(token)) is .Ok(path) { return path.clone() }
+    let resolved = ci_resolve_tool(root,token)
+    cache.paths.insert(token.clone(),resolved.clone())
+    resolved
+}
+
+priv fn ci_tool_identity(path:str,mut cache:CiTools) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs } {
+    if (try cache.identities.get(path)) is .Ok(value) { return .Some(value.clone()) }
+    let value = ci_file_identity(path) ?? { return .None }
+    cache.identities.insert(path.clone(),value.clone())
+    .Some(value)
+}
+
+priv fn ci_step_tools(root: str, run: str, mut tools: Map<str,str>,mut cache:CiTools) -> bool needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env } {
+    for marker in ["$$","`","%",".scratch",".git"] { if run.contains(marker) { return false } }
+    for part in run.replace(";","\n").replace("&","\n").replace("|","\n").split("\n") {
+        let first = std.text.split_whitespace(part).get(0) ?? { continue }
+        let token = md_trim(first,"'\"()")
+        if ci_in(["curl","wget","git","ssh","scp","date","time"],token) { return false }
+        if ci_in(["echo","true","false","test",":","cd","exit","set","if","then","else","fi"],token) { continue }
+        let path = ci_tool_path(root,token,mut cache) ?? { return false }
+        let value = ci_tool_identity(path,mut cache) ?? { return false }
+        tools.insert(path,value)
+    }
+    for word in std.text.split_whitespace(run) {
+        let path = ci_tool_path(root,md_trim(word,"'\"();"),mut cache) ?? { continue }
+        let key = if fence_relative(root,path) is .Some(rel) {
+            if std.os.target() == .Windows { rel.replace("/","\\") } else { rel.clone() }
+        } else { path.clone() }
+        let value = ci_tool_identity(path,mut cache) ?? { return false }
+        tools.insert(key,value)
+    }
+    true
+}
+
+priv fn ci_tool_signature(root: str, job: CiJob,mut cache:CiTools) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env } {
+    let shell = if std.os.target() == .Windows { "cmd" } else { "sh" }
+    let tools = Map.new<str,str>()
+    let exe = ci_tool_path(root,shell,mut cache) ?? { return .None }
+    let identity = ci_tool_identity(exe,mut cache) ?? { return .None }
+    tools.insert(exe,identity)
+    for step in job.steps {
+        if !ci_step_tools(root,step.run,mut tools,mut cache) { return .None }
+    }
+    let keys = tools.keys()
+    keys.sort_by(gate_path_order)
+    let items: Vec<str> = []
+    for key in keys { items.push("${sim_debug(key)}: ${sim_debug(tools.get(key) ?? "")}") }
+    .Some("{${std.text.join(items,", ")}}")
+}
+
+priv struct CiSnapshot { digest: str, portable: str, files: Map<str,str>, paths: Vec<str> }
+
+priv fn ci_matches(patterns: Vec<str>, path: str) -> bool {
+    for pattern in patterns { if slop_glob(pattern,path) { return true } }
+    false
+}
+
+priv fn ci_snapshot(root: str, wf: CiWorkflow) -> Option<CiSnapshot> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let payload = rules_bytes("ci-selective-v5")
+    ci_frame(mut payload,if std.os.target() == .Windows { "windows" } else if std.os.target() == .Linux { "linux" } else { "macos" })
+    ci_frame(mut payload,if std.os.host_cpu() == .Aarch64 { "aarch64" } else { "x86_64" })
+    let env = Map.new<str,str>()
+    for pair in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { return .None }
+        let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { return .None }
+        if env.contains(key) { return .None }
+        env.insert(key,value)
+    }
+    let names = env.keys()
+    names.sort()
+    for key in names {
+        ci_frame(mut payload,key)
+        ci_frame(mut payload,env.get(key) ?? { return .None })
+    }
+    let exe = studio_executable() ?? { return .None }
+    ci_frame(mut payload,ci_file_identity(exe) ?? { return .None })
+    ci_frame(mut payload,ci_build_identity(root) ?? { return .None })
+    let patterns: Vec<str> = []
+    for key in wf.jobs.keys_view() {
+        let job = wf.jobs.get_view(key) ?? { return .None }
+        for p in job.inputs { patterns.push(p.clone()) }
+    }
+    let scan = CiScan { patterns: .Some(patterns.clone()), data: std.bytes.Bytes.new(), files: Map.new<str,str>(), cache: ci_dep_load(root) }
+    if !ci_scan_inputs(root,"",mut scan) { return .None }
+    ci_dep_save(root,scan.cache)
+    let portable = rules_bytes(std.enc.hex_32(std.crypto.sha256(payload.view_of())))
+    ci_frame(mut payload,root)
+    let paths = scan.files.keys()
+    paths.sort()
+    for rel in paths {
+        let identity = scan.files.get(rel) ?? { return .None }
+        ci_frame(mut portable,rel)
+        ci_frame(mut portable,identity)
+        if ci_shared_config(rel) || !ci_matches(patterns,rel) {
+            ci_frame(mut payload,rel)
+            ci_frame(mut payload,identity)
+        }
+    }
+    .Some(CiSnapshot { digest: std.enc.hex_32(std.crypto.sha256(payload.view_of())),
+        portable: std.enc.hex_32(std.crypto.sha256(portable.view_of())), files: scan.files, paths })
+}
+
+priv fn ci_valid_inputs(patterns: Vec<str>, paths: Vec<str>) -> bool {
+    if patterns.is_empty() { return false }
+    for pattern in patterns {
+        if pattern.starts_with("/") || pattern.contains("..") || pattern.contains("\\") { return false }
+        let found = for path in paths { if slop_glob(pattern,path) { break true } } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn ci_job_data(snapshot: CiSnapshot, shared: Option<CiShared>, id: str, tools: str, job: CiJob, soft: bool) -> std.bytes.Bytes {
+    let data = rules_bytes(snapshot.digest)
+    if shared is .Some(session) {
+        if session.jobs.contains(id) {
+            data = rules_bytes(snapshot.portable)
+            ci_frame(mut data,session.head)
+        }
+    }
+    ci_frame(mut data,id)
+    ci_frame(mut data,tools)
+    ci_frame(mut data,"${ci_job_debug(job)};soft=${soft}")
+    for rel in snapshot.paths {
+        if ci_matches(job.inputs,rel) {
+            ci_frame(mut data,rel)
+            ci_frame(mut data,snapshot.files.get(rel) ?? "")
+        }
+    }
+    data
+}
+
+priv fn ci_hashes(root: str, wf: CiWorkflow, waves: Vec<Vec<str>>, shared: Option<CiShared>) -> Map<str,str>
+    needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let hashes = Map.new<str,str>()
+    let base = real_path(root) ?? { return hashes }
+    let snapshot = ci_snapshot(base,wf) ?? { return hashes }
+    let cache = CiTools { paths:Map.new<str,Option<str>>(),identities:Map.new<str,str>() }
+    for wave in waves {
+        for id in wave {
+            let job = wf.jobs.get(id) ?? { continue }
+            if !ci_valid_inputs(job.inputs,snapshot.paths) { continue }
+            let tools = ci_tool_signature(base,job,mut cache) ?? { continue }
+            let data = ci_job_data(snapshot,shared,id,tools,job,wf.allow_soft_fail)
+            let ready = for dep in job.needs {
+                let .Some(hash) = hashes.get_view(dep) else { break false }
+                ci_frame(mut data,dep)
+                ci_frame(mut data,hash)
+            } else { true }
+            if ready { hashes.insert(id.clone(),std.enc.hex_32(std.crypto.sha256(data.view_of()))) }
+        }
+    }
+    hashes
+}
+
+priv fn ci_in(values: Vec<str>, candidate: str) -> bool { values.contains(candidate) }
+
+test "CI file identities use platform file modes and the current digest" {
+    provide { CiVolumes,std.Unsafe,std.sys.MemFs } {
+        let path = "/dmb-ci-identity-fixture"
+        std.sys.write_text(path,"first")?
+        let mode = if std.os.target() == .Windows { ci_readonly(path) } else { std.sys.Fs.stat(path)?.mode }
+        let expected = "$mode:${board_digest(path)}"
+        assert ci_file_identity(path) == .Some(expected)
+        std.sys.write_text(path,"second")?
+        assert ci_file_identity(path) == .Some("$mode:${board_digest(path)}")
+        assert ci_file_identity("/") == .None
+    }
+}
+
+test "CI source fingerprints include installed editor and generated files" {
+    provide { CiVolumes,std.Unsafe,std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/node_modules/pkg")?
+        std.sys.Fs.make_dir_all("/repo/.venv/pkg/__pycache__")?
+        std.sys.Fs.make_dir_all("/repo/nested/.scratch")?
+        std.sys.write_text("/repo/node_modules/pkg/cache.tmp","a")?
+        std.sys.write_text("/repo/.venv/pkg/__pycache__/a.pyc","a")?
+        let first = ci_source_digest("/repo")
+        assert first is .Some(_)
+        std.sys.write_text("/repo/nested/.scratch/cache","b")?
+        std.sys.write_text("/repo/cache.tmp","b")?
+        assert ci_source_digest("/repo") == first
+        std.sys.write_text("/repo/node_modules/pkg/cache.tmp","b")?
+        let second = ci_source_digest("/repo")
+        assert first != second
+        std.sys.write_text("/repo/.venv/pkg/__pycache__/a.pyc","b")?
+        assert second != ci_source_digest("/repo")
+        std.sys.Fs.symlink("/repo/nested","/repo/link")?
+        assert ci_source_digest("/repo") is .None
+    }
+}
+
+test "CI cache invalidates failed and drifting jobs" {
+    let cache = Map.new<str,str>()
+    let after = Map.new<str,str>()
+    for id in ["stable","failed","changed","untouched"] {
+        cache.insert(id.clone(),"old")
+        after.insert(id.clone(),"new")
+    }
+    ci_cache_update(mut cache,[
+        CiResult { id:"stable",status:"cached",hash:.Some("new") },
+        CiResult { id:"failed",status:"failed",hash:.Some("new") },
+        CiResult { id:"changed",status:"passed",hash:.Some("old") },
+    ],after)
+    assert cache.len() == 2 && cache.get("stable")? == "new" && cache.get("untouched")? == "old"
+}
+
+test "CI cache requires every declared input and explicit generated paths" {
+    assert ci_valid_inputs(["src/*.rs"],["src/main.rs"])
+    assert !ci_valid_inputs(["../foo"],["../foo"])
+    assert !ci_valid_inputs(["src/*.rs","other/*.rs"],["src/main.rs"])
+    assert ci_skip_input("target","target",true,.Some(["**"]))
+    assert !ci_skip_input("target","target",true,.Some(["target/**"]))
+    assert ci_shared_config("native/blood/package.blood")
+    assert ci_shared_config("src/package.json") && ci_shared_config("nested/node_modules/x")
+}

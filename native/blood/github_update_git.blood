@@ -1,0 +1,139 @@
+namespace dmb
+
+priv const GHU_CANONICAL:str = "https://github.com/TimothyVang/deepmodebot.git"
+priv const GHU_CACHES:Vec<str> = ["__pycache__",".pytest_cache",".mypy_cache",".ruff_cache"]
+priv struct GhuSource { path:str, sha:str }
+priv struct GhuResult { action:str, record:std.json.Value }
+
+priv fn ghu_canonical(url:str) -> bool {
+    let rule = compile_rule(r"(?i)^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)TimothyVang/(?:deepmodebot|deep-mode)(?:\.git)?/?$")
+    find_rule(rule,url.trim(),0).is_some()
+}
+
+priv fn ghu_generated(name:str) -> bool {
+    for part in name.split("/") { if GHU_CACHES.contains(part) { return true } }
+    false
+}
+
+priv fn ghu_linked(path:str) -> bool needs { std.sys.Fs,CiVolumes,std.Unsafe } {
+    let cwd = std.sys.Fs.resolve(".") ?? { return true }
+    let absolute = if std.path.OsPath.from_str(path).is_absolute() { path.clone() } else { native_join(cwd,path) }
+    let walk = std.path.resolve_start_in(std.path.host_flavor(),cwd,absolute)
+    loop {
+        let .Some(part) = std.path.resolve_next(mut walk) else { break }
+        let stat = std.sys.Fs.lstat(part) catch {
+            std.sys.IoError { kind:.NotFound,.. } => { continue }
+            std.sys.IoError { .. } => { return true }
+        }
+        if stat.kind == .Symlink { return true }
+        if std.os.target() == .Windows {
+            let flags = CiVolumes.attributes(ci_wide(part))
+            if flags == std.u32.MAX || ((flags & 0x400) != 0 && (flags & 0x400000) == 0) { return true }
+        }
+    }
+    false
+}
+
+priv fn ghu_git(path:str,args:Vec<str>,check:bool=true,discover_copy:bool=false) -> F2pOutput
+    needs { std.sys.Env,std.sys.Fs,std.sys.Process } fails { UsageError } {
+    let git = doctor_tool("git") ?? { fail UsageError { message:"failed running git: executable not found" } }
+    let cmd = std.sys.command(git)
+    cmd.args = ["-c","core.hooksPath=","-c","core.fsmonitor=false","-C",path.clone()]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let env:Vec<str> = ["LC_ALL=C","GIT_TERMINAL_PROMPT=0","GIT_OPTIONAL_LOCKS=0","MIMALLOC_EAGER_COMMIT=0","GIT_NO_REPLACE_OBJECTS=1","GIT_LITERAL_PATHSPECS=1"]
+    // Standalone copies respect the caller's repository discovery boundary.
+    // Keep repository and worktree overrides isolated for all Git operations.
+    if discover_copy {
+        if std.sys.Env.var("GIT_CEILING_DIRECTORIES") is .Some(ceiling) { env.push("GIT_CEILING_DIRECTORIES=$ceiling") }
+    }
+    for pair in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+        if std.text.ascii_lower_str(key).starts_with("git_") || child_key(key) == child_key("MIMALLOC_EAGER_COMMIT") || child_key(key) == child_key("LC_ALL") { continue }
+        let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { continue }
+        env.push("$key=$value")
+    }
+    cmd.env = .Some(env)
+    let out = f2p_capture(cmd) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"failed running git: ${gate_map_error(kind)}" } }
+    }
+    if check && out.status != (.Code { code:0 }) {
+        let stderr = std.text.from_utf8_lossy(out.stderr.view_of()).trim()
+        fail UsageError { message:if stderr.is_empty() { "git failed" } else { stderr.clone() } }
+    }
+    out
+}
+
+priv fn ghu_text(path:str,args:Vec<str>) -> str needs { std.sys.Env,std.sys.Fs,std.sys.Process } fails { UsageError } {
+    let out = ghu_git(path,args)?
+    std.text.from_utf8_lossy(out.stdout.view_of()).trim().clone()
+}
+
+priv fn ghu_ancestor(source:GhuSource,sha:str) -> bool needs { std.sys.Env,std.sys.Fs,std.sys.Process } {
+    if !rv_hex_id(cockpit_str(sha),[40]) { return false }
+    let out = ghu_git(source.path,["merge-base","--is-ancestor",sha.clone(),source.sha.clone()],false) ?? { return false }
+    out.status == (.Code { code:0 })
+}
+
+priv fn ghu_clean_status(rows:str,ignored:bool) fails { UsageError } {
+    for row in rows.split("\u{0}") {
+        if row.is_empty() { continue }
+        if ignored {
+            if ghu_generated(row) { continue }
+            fail UsageError { message:"checkout has unknown ignored files; preserved" }
+        }
+        if row.starts_with("?? ") && ghu_generated(row[3..]) { continue }
+        fail UsageError { message:"dirty checkout; tracked edits or unknown untracked files are preserved" }
+    }
+}
+
+priv fn ghu_checkout_check(path:str) -> str
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,CiVolumes,std.Unsafe } fails { UsageError } {
+    if ghu_linked(path) { fail UsageError { message:"linked checkout is not managed" } }
+    let raw = ghu_text(path,["remote","get-url","--all","origin"])?
+    let count:u64 = 0
+    for url in raw.lines() {
+        if url.trim().is_empty() { continue }
+        if !ghu_canonical(url) { count = 0; break }
+        count += 1
+    }
+    if count != 1 { fail UsageError { message:"origin is a fork or unknown source (canonical upstream does not override origin)" } }
+    let top = ghu_text(path,["rev-parse","--show-toplevel"])?
+    let invalid = UsageError { message:"path is inside another checkout" }
+    if (norm_compare_key(top) ?? { fail invalid }) != (norm_compare_key(path) ?? { fail invalid }) { fail invalid }
+    let branch = ghu_git(path,["symbolic-ref","--quiet","--short","HEAD"],false)?
+    if branch.status != (.Code { code:0 }) { fail UsageError { message:"detached HEAD; no branch switch is permitted" } }
+    if std.text.from_utf8_lossy(branch.stdout.view_of()).trim() != "main" {
+        fail UsageError { message:"not on main; feature branches are preserved" }
+    }
+    let index = ghu_text(path,["ls-files","-v"])?
+    for row in index.lines() {
+        if !row.is_empty() && !row.starts_with("H") {
+            fail UsageError { message:"index has sparse, skip-worktree, or assume-unchanged entries" }
+        }
+    }
+    let status = ghu_git(path,["status","--porcelain=v1","-z","--untracked-files=all"])?
+    ghu_clean_status(std.text.from_utf8_lossy(status.stdout.view_of()),false)?
+    let ignored = ghu_git(path,["ls-files","--others","--ignored","--exclude-standard","-z"])?
+    ghu_clean_status(std.text.from_utf8_lossy(ignored.stdout.view_of()),true)?
+    ghu_text(path,["rev-parse","HEAD"])?
+}
+
+priv fn ghu_checkout(path:str,source:GhuSource,dry:bool) -> GhuResult
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,CiVolumes,std.Unsafe } fails { UsageError } {
+    let before = ghu_checkout_check(path)?
+    if !ghu_ancestor(source,before) {
+        fail UsageError { message:"local commits or diverged history; no reset, stash, or branch switch" }
+    }
+    let action = "current"
+    if before != source.sha {
+        action = "would fast-forward"
+        if !dry {
+            let _ = ghu_git(path,["fetch","--no-tags",GHU_CANONICAL,"refs/heads/main"])?
+            if ghu_checkout_check(path)? != before { fail UsageError { message:"checkout changed during update; preserved" } }
+            let _ = ghu_git(path,["merge","--ff-only",source.sha.clone()])?
+            action = "fast-forwarded"
+        }
+    }
+    GhuResult { action,record:cockpit_object([("kind",cockpit_str("checkout")),("sha",cockpit_str(source.sha)),("origin",cockpit_str(GHU_CANONICAL))]) }
+}
+

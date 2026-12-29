@@ -1,0 +1,12 @@
+{
+  "regions": [
+    {
+      "name": "Session",
+      "path": "session"
+    },
+    {
+      "name": "Tries",
+      "path": "wrongTries"
+    }
+  ]
+}

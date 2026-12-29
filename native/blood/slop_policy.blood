@@ -1,0 +1,316 @@
+namespace dmb
+
+priv fn slop_xml_attr(tag: str, key: str) -> Option<str> {
+    for quote in ["\"","'"] {
+        let needle = "$key=$quote"
+        let i = tag.find(needle) ?? { continue }
+        let start = i + needle.len()
+        let size = tag[start..tag.len()].find(quote) ?? { continue }
+        return .Some(tag[start..start+size].clone())
+    }
+    .None
+}
+
+priv fn slop_strip_comments(xml: str) -> str {
+    let out = ""
+    let pos: u64 = 0
+    while pos < xml.len() {
+        let start = xml[pos..xml.len()].find("<!--") ?? { out.push(xml[pos..xml.len()]); break }
+        out.push(xml[pos..pos+start])
+        pos += start+4
+        let end = xml[pos..xml.len()].find("-->") ?? { break }
+        for i in pos..(pos+end) { if xml.byte(i) == 10 { out.push("\n") } }
+        pos += end+3
+    }
+    out
+}
+
+priv fn slop_policy_xml(root: str, staged: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+    let path = ".deepmodebot/policy.xml"
+    if staged {
+        if slop_source(root,path,true,67108864) is .Some(xml) { return slop_strip_comments(xml) }
+    }
+    slop_strip_comments(slop_source(root,path,false,67108864) ?? "")
+}
+
+priv fn slop_suppression_paths(xml: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    for raw in xml.split("\n") {
+        let line = raw.trim()
+        if !line.starts_with("<allow-suppression ") { continue }
+        if (slop_xml_attr(line,"reason") ?? "").trim().is_empty() { continue }
+        let .Some(path) = slop_xml_attr(line,"path") else { continue }
+        if !paths.contains(path) { paths.push(path.clone()) }
+    }
+    paths.sort()
+    paths
+}
+
+priv fn slop_allowed_suppressions(root: str, staged: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    slop_suppression_paths(slop_policy_xml(root,staged))
+}
+
+priv fn policy_blood(xml:str) -> bool {
+    let rule = compile_rule(r#"(?i)<runtime\b[^>]*\blanguage\s*=\s*["']blood["']"#)
+    find_rule(rule,slop_strip_comments(xml),0).is_some()
+}
+
+priv fn slop_no_python(xml: str) -> bool {
+    let start: u64 = 0
+    while start < xml.len() {
+        let i = xml[start..xml.len()].find("<runtime") ?? { break }
+        start += i
+        let end = xml[start..xml.len()].find(">") ?? { break }
+        let value = slop_xml_attr(xml[start..start+end],"no-python") ?? ""
+        match std.text.ascii_lower_str(value.trim()) {
+            "yes" | "true" | "1" => { return true }
+            _ => {}
+        }
+        start += end+1
+    }
+    false
+}
+
+priv fn slop_python_exempt(rel: str) -> bool {
+    let path = std.text.ascii_lower_str(rel.replace("\\","/"))
+    let start: u64 = if path.starts_with("./") { 2 } else { 0 }
+    let low = path[start..path.len()]
+    low.starts_with("evals/") || low.starts_with("docs/evidence/") || low.starts_with("fixtures/") || low.starts_with("tests/fixtures/")
+}
+
+priv fn slop_python_shebang(text: str) -> bool {
+    let start: u64 = if text.len() >= 3 && text.byte(0) == 239 && text.byte(1) == 187 && text.byte(2) == 191 { 3 } else { 0 }
+    let first = std.text.splitn(text[start..text.len()].clone(),"\n",2)[0].trim()
+    first.starts_with("#!") && std.text.ascii_lower_str(first).contains("python")
+}
+
+priv fn slop_python_target(root: str, rel: str, staged: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if slop_python_exempt(rel) { return false }
+    let parts = rel.replace("\\","/").split("/")
+    let name = parts[parts.len()-1]
+    let fields = name.split(".")
+    let ext = if fields.len() < 2 || (fields.len() == 2 && fields[0].is_empty()) { "" }
+        else { std.text.ascii_lower_str(fields[fields.len()-1]) }
+    match ext {
+        "py" | "pyw" | "pyi" | "pyx" | "pxd" | "ipynb" => true
+        "" => slop_python_shebang(slop_source(root,rel,staged,4096) ?? "")
+        _ => false
+    }
+}
+
+priv fn slop_quoted_spec(raw: str) -> Option<str> {
+    let text = raw.trim()
+    if !text.starts_with("'") && !text.starts_with("\"") { return .None }
+    let size = text[1..text.len()].find(text[0..1]) ?? { return .None }
+    let spec = text[1..1+size].trim()
+    if spec.is_empty() { return .None }
+    let start: u64 = 0
+    while spec[start..spec.len()].starts_with("./") { start += 2 }
+    .Some(spec[start..spec.len()].clone())
+}
+
+priv fn slop_from_spec(line: str) -> Option<str> {
+    let pos: u64 = 0
+    while pos < line.len() {
+        let i = line[pos..line.len()].find("from") ?? { break }
+        pos += i+4
+        if pos == 4 || pos == line.len() { continue }
+        let b = line.byte(pos-5)
+        if b != 32 && b != 9 && b != 125 && b != 42 { continue }
+        let c = line.byte(pos)
+        if c != 32 && c != 39 && c != 34 && c != 9 && c != 10 && c != 12 && c != 13 { continue }
+        if slop_quoted_spec(line[pos..line.len()]) is .Some(spec) { return .Some(spec) }
+    }
+    .None
+}
+
+priv fn slop_module(raw: str) -> str {
+    let name = std.text.split_whitespace(raw).get(0) ?? ""
+    let end = name.len()
+    while end > 0 && (name.byte(end-1) == 44 || name.byte(end-1) == 59) { end -= 1 }
+    name[0..end].clone().replace(".","/")
+}
+
+priv fn slop_imports(raw: str) -> Vec<str> {
+    let line = raw.trim()
+    if line.starts_with("from ") {
+        let name = slop_module(line[5..line.len()])
+        if !name.is_empty() { return [name] }
+    }
+    if !line.starts_with("import ") && !line.starts_with("export ") { return [] }
+    if slop_from_spec(line) is .Some(spec) { return [spec] }
+    if line.starts_with("export ") { return [] }
+    let rest = line[7..line.len()].clone()
+    if slop_quoted_spec(rest) is .Some(spec) { return [spec] }
+    let names: Vec<str> = []
+    for part in rest.split("#")[0].split(",") {
+        let name = slop_module(part)
+        if !name.is_empty() && !name.starts_with("{") && !name.starts_with("*") { names.push(name) }
+    }
+    names
+}
+
+priv fn slop_glob_segment(pattern: str, text: str) -> bool {
+    let p: u64 = 0
+    let t: u64 = 0
+    let star: u64 = 0
+    let retry: u64 = 0
+    while t < text.len() {
+        let ch = std.text.decode_char(text,t)
+        if p < pattern.len() {
+            let token = std.text.decode_char(pattern,p)
+            if token.c == 63 || token.c == ch.c {
+                p += token.len
+                t += ch.len
+                continue
+            }
+            if token.c == 42 {
+                while p < pattern.len() && pattern.byte(p) == 42 { p += 1 }
+                star = p
+                retry = t
+                continue
+            }
+        }
+        if star == 0 { return false }
+        retry += std.text.decode_char(text,retry).len
+        p = star
+        t = retry
+    }
+    while p < pattern.len() && pattern.byte(p) == 42 { p += 1 }
+    p == pattern.len()
+}
+
+priv fn slop_glob(pattern: str, path: str) -> bool {
+    let parts = path.replace("\\","/").split("/")
+    let current = Vec.filled<bool>(parts.len()+1,false)
+    current[0] = true
+    for seg in pattern.replace("\\","/").split("/") {
+        let next = Vec.filled<bool>(parts.len()+1,false)
+        if seg == "**" { next[0] = current[0] }
+        for i in 0..parts.len() {
+            next[i+1] = if seg == "**" { current[i+1] || next[i] }
+                else { current[i] && slop_glob_segment(seg,parts[i]) }
+        }
+        current = move next
+    }
+    current[parts.len()]
+}
+
+priv struct SlopBoundary { from: str, to: str, reason: str }
+
+priv fn slop_budget(mut out: Vec<SlopFinding>, path: str, tag: str, text: str) {
+    let bytes: Option<u64> = try std.num.parse_u64(slop_xml_attr(tag,"max-bytes") ?? "")
+    if bytes is .Some(limit) {
+        if text.len() > limit {
+            out.push(SlopFinding { severity: "P1", rule: "budget-max-bytes", file: path.clone(), line: 1,
+                message: "$path is ${text.len()} B > budget $limit B.", fix: "Trim file or split into references." })
+        }
+    }
+    let lines: Option<u64> = try std.num.parse_u64(slop_xml_attr(tag,"max-lines") ?? "")
+    if lines is .Some(limit) {
+        let count: u64 = 0
+        for _ in text.lines() { count += 1 }
+        if count > limit {
+            out.push(SlopFinding { severity: "P1", rule: "budget-max-lines", file: path.clone(), line: 1,
+                message: "$path is $count L > budget $limit L.", fix: "Trim file to stay within policy.xml budget." })
+        }
+    }
+}
+
+priv fn slop_check_imports(mut out: Vec<SlopFinding>, rel: str, text: str, rules: Vec<SlopBoundary>) {
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        for target in slop_imports(line) {
+            for rule in rules {
+                if slop_glob(rule.to,target) {
+                    out.push(SlopFinding { severity: "P1", rule: "arch-boundary", file: rel.clone(), line: number,
+                        message: "Forbidden import `$target` violates policy.xml (${rule.reason}).",
+                        fix: "Route through an allowed interface/service layer." })
+                }
+            }
+        }
+    }
+}
+
+priv fn slop_policy(root: str, changed: Vec<str>, staged: bool) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process } {
+    let xml = slop_policy_xml(root,staged)
+    let out: Vec<SlopFinding> = []
+    let rules: Vec<SlopBoundary> = []
+    for line in xml.lines() {
+        let tag = line.trim()
+        if tag.starts_with("<file ") {
+            let .Some(path) = slop_xml_attr(tag,"path") else { continue }
+            let .Some(text) = slop_source(root,path,staged,67108864) else { continue }
+            slop_budget(mut out,path,tag,text)
+        } else if tag.starts_with("<forbid ") {
+            let .Some(from) = slop_xml_attr(tag,"from") else { continue }
+            let .Some(to) = slop_xml_attr(tag,"to") else { continue }
+            let reason = slop_xml_attr(tag,"reason") ?? "$from must not import $to"
+            rules.push(SlopBoundary { from, to, reason })
+        }
+    }
+    if slop_no_python(xml) {
+        for rel in changed {
+            if slop_python_target(root,rel,staged) {
+                if policy_blood(xml) {
+                    out.push(SlopFinding { severity:"P0", rule:"blood-only-no-python", file:rel.clone(), line:1,
+                        message:"Python runtime script `$rel` violates the Blood runtime policy.",
+                        fix:"Implement runtime logic in Blood under `native/blood/`." })
+                    continue
+                }
+                out.push(SlopFinding { severity: "P0", rule: "rust-only-no-python", file: rel.clone(), line: 1,
+                    message: "Python runtime script `$rel` added or modified under Rust-only policy (`no-python=\"true\"` in `.deepmodebot/policy.xml`).",
+                    fix: "Implement runtime logic in the Rust workspace (`native/`) instead of adding or editing Python scripts." })
+            }
+        }
+    }
+    if rules.is_empty() { return out }
+    for rel in changed {
+        let active: Vec<SlopBoundary> = []
+        for rule in rules {
+            if slop_glob(rule.from,rel) { active.push(rule.clone()) }
+        }
+        if active.is_empty() { continue }
+        let .Some(text) = slop_source(root,rel,staged,4194304) else { continue }
+        slop_check_imports(mut out,rel,text,active)
+    }
+    out
+}
+
+test "policy comments and suppression reasons" {
+    let xml = slop_strip_comments("<!--\n<runtime no-python='true'/>\n-->\n<allow-suppression path='b' reason='generated'/>\n<allow-suppression path='a' reason=' '/>")
+    assert xml.starts_with("\n\n\n")
+    assert !slop_no_python(xml)
+    assert policy_blood("<runtime language='blood' no-python='true'/>")
+    assert !policy_blood("<!-- <runtime language='blood'/> -->")
+    assert slop_no_python("<runtime\n no-python=\"Yes\"/>")
+    assert std.text.join(slop_suppression_paths(xml),",") == "b"
+    assert slop_python_exempt("./tests\\fixtures\\script.py")
+    assert !slop_python_exempt("src/fixtures/script.py")
+    let script = ""
+    std.text.push_char(mut script,std.text.Char(0xfeff))
+    script.push("#!/usr/bin/env python3\n")
+    assert slop_python_shebang(script)
+    assert !slop_python_shebang("echo python")
+}
+
+test "policy imports cover JS reexports and Python aliases" {
+    assert slop_glob("src/**/*.?s","src\\one.ts")
+    assert slop_glob("src/**/*.?s","src/a/b/one.ts")
+    assert !slop_glob("src/*.ts","src/a/one.ts")
+    assert slop_imports("export {value}from'./internal/db'")[0] == "internal/db"
+    assert slop_imports("import './internal/db'")[0] == "internal/db"
+    assert std.text.join(slop_imports("import a.b as b, c.d # ignore"),",") == "a/b,c/d"
+    let out: Vec<SlopFinding> = []
+    slop_check_imports(mut out,"app.py","# comment\nfrom a.b import c\n", [SlopBoundary { from: "*.py", to: "a/**", reason: "internal" }])
+    assert out.len() == 1 && out[0].line == 2
+}
+
+test "file budgets use UTF-8 bytes and logical lines" {
+    let out: Vec<SlopFinding> = []
+    slop_budget(mut out,"x","<file max-bytes='2' max-lines='1'/>","é\n")
+    assert out.len() == 1 && out[0].rule == "budget-max-bytes"
+    slop_budget(mut out,"x","<file max-lines='1'/>","a\r\nb\r\n")
+    assert out.len() == 2 && out[1].message == "x is 2 L > budget 1 L."
+}

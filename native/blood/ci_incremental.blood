@@ -1,0 +1,221 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct CiEntry { stamp: str, identity: str }
+
+@derive(std.Json)
+priv struct CiDepStore { version: u32, root: str, entries: Map<str,CiEntry> }
+
+@derive(std.Json)
+priv struct CiEnvelope { data: str, checksum: str }
+
+priv struct CiDependencies {
+    old: Map<str,CiEntry> = Map.new<str,CiEntry>(),
+    current: Map<str,CiEntry> = Map.new<str,CiEntry>(),
+}
+
+priv const CI_DEP_FILE: str = ".scratch/dmb-ci-dependencies-v1.json"
+
+priv fn ci_dep_valid(identity: str) -> bool {
+    let pieces = identity.split(":")
+    if pieces.len() != 2 || pieces[1].len() != 64 { return false }
+    let _ = std.num.parse_u32(pieces[0]) ?? { return false }
+    for c in pieces[1].chars() {
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn ci_dep_load(root: str) -> CiDependencies needs { std.sys.Fs } {
+    let empty = CiDependencies {}
+    let path = native_join(root,CI_DEP_FILE)
+    if cq_symlink(path) || cq_symlink(native_join(root,".scratch")) { return empty }
+    let raw = std.sys.Fs.read_text(path) ?? { return empty }
+    let envelope = std.json.decode<CiEnvelope>(raw) ?? { return empty }
+    if std.enc.hex_32(std.crypto.sha256(envelope.data)) != envelope.checksum { return empty }
+    let store = std.json.decode<CiDepStore>(envelope.data) ?? { return empty }
+    if store.version != 1 || store.root != root { return empty }
+    for key in store.entries.keys_view() {
+        let entry = store.entries.get_view(key) ?? { return empty }
+        if !ci_dep_valid(entry.identity) { return empty }
+    }
+    CiDependencies { old: store.entries }
+}
+
+priv fn ci_dep_save(root: str, cache: CiDependencies) needs { std.sys.Fs } {
+    let path = native_join(root,CI_DEP_FILE)
+    if cq_symlink(path) || cq_symlink(native_join(root,".scratch")) { return }
+    let _ = scratch_dir(root) ?? { return }
+    let data = std.json.encode(CiDepStore { version: 1, root: root.clone(), entries: cache.current.clone() })
+    let raw = std.json.encode(CiEnvelope { checksum: std.enc.hex_32(std.crypto.sha256(data)), data })
+    std.sys.Fs.write_atomic(path,raw) ?? ()
+}
+
+priv fn ci_dep_identity(path: str, rel: str, mut cache: CiDependencies) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs } {
+    let .Some(before) = ci_stamp(path) else { return ci_file_identity(path) }
+    if cache.old.get_view(rel) is .Some(entry) {
+        if entry.stamp == before {
+            let identity = entry.identity.clone()
+            cache.current.insert(rel.clone(),CiEntry { stamp: before, identity: identity.clone() })
+            return .Some(identity)
+        }
+    }
+    let identity = ci_file_identity(path) ?? { return .None }
+    if (ci_stamp(path) ?? { return .None }) != before { return .None }
+    if ci_dep_valid(identity) { cache.current.insert(rel.clone(),CiEntry { stamp: before, identity: identity.clone() }) }
+    .Some(identity)
+}
+
+priv extern service CiVolumes {
+    fn limit_resource(kind:i32,@ptr limits:[u64]) -> i32 = "setrlimit"
+    fn disk_free(@ptr path:[u16], @ptr mut available:[u64], total:u64, free:u64) -> i32 = "GetDiskFreeSpaceExW"
+    fn statvfs(path:std.ffi.CStr, @ptr mut data:[u64]) -> i32 = "statvfs"
+    fn current_process() -> u64 = "GetCurrentProcess"
+    fn create_job(sa:u64,name:u64) -> u64 = "CreateJobObjectW"
+    fn job_limits(job:u64,kind:u32,@ptr data:[u64],size:u32) -> i32 = "SetInformationJobObject"
+    fn assign_job(job:u64,process:u64) -> i32 = "AssignProcessToJobObject"
+    fn ioctl(fd: u64, code: u32, input: u64, len: u32, @ptr mut out: [u8], size: u32, @ptr mut written: [u32], overlapped: u64) -> i32 = "DeviceIoControl"
+    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    fn root(@ptr path: [u16], @ptr mut buffer: [u16], len: u32) -> i32 = "GetVolumePathNameW"
+    fn drive_type(@ptr root: [u16]) -> u32 = "GetDriveTypeW"
+    fn info(@ptr root: [u16], name: u64, len: u32, serial: u64, max: u64, flags: u64, @ptr mut fs: [u16], size: u32) -> i32 = "GetVolumeInformationW"
+    fn open(@ptr path: [u16], access: u32, share: u32, sa: u64, disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn basic(fd: u64, class: u32, @ptr mut buf: [u64], size: u32) -> i32 = "GetFileInformationByHandleEx"
+    fn id(fd: u64, @ptr mut buf: [u32]) -> i32 = "GetFileInformationByHandle"
+    fn close(fd: u64) -> i32 = "CloseHandle"
+    fn statfs(path: std.ffi.CStr, @ptr mut data: [u64]) -> i32 = "statfs"
+}
+
+priv fn ci_wide(path: str) -> Vec<u16> {
+    let data: Vec<u16> = []
+    for c in path.chars() {
+        if c < 65536 { data.push(c.to_u16()) }
+        else {
+            data.push((0xd800+(c-65536)/1024).to_u16())
+            data.push((0xdc00+(c-65536)%1024).to_u16())
+        }
+    }
+    data.push(0)
+    data
+}
+
+priv fn ci_readonly(path: str) -> u16 needs { CiVolumes,std.Unsafe } {
+    let attrs = CiVolumes.attributes(ci_wide(path))
+    if attrs == std.u32.MAX { return 0 }
+    (attrs%2).to_u16()
+}
+
+priv fn ci_ntfs_stamp(path: str) -> Option<str> needs { CiVolumes,std.Unsafe } {
+    let name = ci_wide(path)
+    let volume = Vec.filled<u16>(32768,0)
+    if CiVolumes.root(name,mut volume,32768) == 0 || CiVolumes.drive_type(volume) != 3 { return .None }
+    let fs = Vec.filled<u16>(32,0)
+    if CiVolumes.info(volume,0,0,0,0,0,mut fs,32) == 0 { return .None }
+    if fs[0] != 78 || fs[1] != 84 || fs[2] != 70 || fs[3] != 83 || fs[4] != 0 { return .None }
+    let fd = CiVolumes.open(name,128,7,0,3,0,0)
+    if fd == std.u64.MAX { return .None }
+    defer { let _ = CiVolumes.close(fd) }
+    let id = Vec.filled<u32>(13,0)
+    let basic = Vec.filled<u64>(5,0)
+    if CiVolumes.id(fd,mut id) == 0 || CiVolumes.basic(fd,0,mut basic,40) == 0 { return .None }
+    .Some("${id[7]}:${id[11]}:${id[12]}:${id[8]}:${id[9]}:${basic[4]%4294967296}:${basic[0]}:${basic[2]}:${basic[3]}")
+}
+
+priv fn ci_stamp(path: str) -> Option<str> needs { CiVolumes,std.Unsafe,std.sys.Fs } {
+    let meta = std.sys.Fs.lstat(path) ?? { return .None }
+    if meta.kind != .File || meta.changed.ns == 0 || meta.dev == 0 { return .None }
+    if std.os.target() == .Windows { return ci_ntfs_stamp(path) }
+    if std.os.target() != .Linux { return .None }
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? { return .None }
+        let data = Vec.filled<u64>(32,0)
+        if CiVolumes.statfs(name,mut data) != 0 { return .None }
+        let magic = data[0]
+        if magic != 0xef53 && magic != 0x58465342 && magic != 0x9123683e && magic != 0x01021994 { return .None }
+    }
+    let m = meta.modified.ns
+    let c = meta.changed.ns
+    .Some("${meta.dev}:${meta.inode}:${meta.mode}:${meta.len}:${m/1000000000}:${m%1000000000}:${c/1000000000}:${c%1000000000}")
+}
+
+test "CI dependency cache verifies the envelope, identity and root" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let cache = CiDependencies {}
+        let digest = std.enc.hex_32(std.crypto.sha256("example"))
+        cache.current.insert("pkg", CiEntry { stamp: "local", identity: "0:$digest" })
+        ci_dep_save("/repo",cache)
+        assert ci_dep_load("/repo").old.contains("pkg")
+        let path = native_join("/repo",CI_DEP_FILE)
+        let raw = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path,raw.replace("local","other"))?
+        assert ci_dep_load("/repo").old.is_empty()
+        cache.current.insert("pkg", CiEntry { stamp: "local", identity: "0:bogus" })
+        ci_dep_save("/repo",cache)
+        assert ci_dep_load("/repo").old.is_empty()
+        std.sys.Fs.make_dir_all("/other/.scratch")?
+        std.sys.write_text(native_join("/other",CI_DEP_FILE),raw)?
+        assert ci_dep_load("/other").old.is_empty()
+    }
+}
+
+priv fn ci_alias_char(data: [u8], unit: u32, end: u64, mut i: u64, mut out: str) -> bool {
+    if unit >= 0xd800 && unit <= 0xdbff {
+        if i == end { return false }
+        let low = data[i].to_u32() + data[i+1].to_u32()*256
+        i += 2
+        if low < 0xdc00 || low > 0xdfff { return false }
+        std.text.push_char(mut out,std.text.Char(65536 + (unit-0xd800)*1024 + (low-0xdc00)))
+    } else if unit >= 0xdc00 && unit <= 0xdfff { return false }
+    else { std.text.push_char(mut out,std.text.Char(unit)) }
+    true
+}
+
+priv fn ci_alias_target(data: [u8]) -> Option<str> {
+    if data.len() < 12 || data[0] != 27 || data[1] != 0 || data[2] != 0 || data[3] != 128 { return .None }
+    let end = 8 + data[4].to_u64() + 256*data[5].to_u64()
+    if end > data.len() || end%2 != 0 { return .None }
+    let fields: u64 = 0
+    let out = ""
+    let i: u64 = 12
+    while i < end {
+        let unit = data[i].to_u32() + data[i+1].to_u32()*256
+        i += 2
+        if unit == 0 {
+            if fields == 2 { break }
+            fields += 1
+        } else if fields == 2 {
+            if !ci_alias_char(data,unit,end,mut i,mut out) { return .None }
+        }
+    }
+    if out.is_empty() { return .None }
+    .Some(out)
+}
+
+priv fn ci_app_alias(path: str) -> Option<(str,str)> needs { CiVolumes,std.Unsafe,std.sys.Fs } {
+    if std.os.target() != .Windows { return .None }
+    let name = ci_wide(path)
+    let attrs = CiVolumes.attributes(name)
+    if attrs == std.u32.MAX || (attrs/1024)%2 == 0 { return .None }
+    let fd = CiVolumes.open(name,0,7,0,3,0x00200000,0)
+    if fd == std.u64.MAX { return .None }
+    defer { let _ = CiVolumes.close(fd) }
+    let bytes = Vec.filled<u8>(16384,0)
+    let count = Vec.filled<u32>(1,0)
+    if CiVolumes.ioctl(fd,0x900a8,0,0,mut bytes,16384,mut count,0) == 0 { return .None }
+    let size = count[0].to_u64()
+    if size > bytes.len() { return .None }
+    let target = ci_alias_target(bytes[0..size]) ?? { return .None }
+    if !std.path.OsPath.from_str(target).is_absolute() { return .None }
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(target)) ?? { return .None }
+    if info.kind != .File { return .None }
+    .Some((target,std.enc.hex_32(std.crypto.sha256(bytes[0..size]))))
+}
+
+test "CI Windows alias parser requires the application tag and complete UTF-16" {
+    let data: Vec<u8> = [27,0,0,128,16,0,0,0,0,0,0,0,0,0,0,0,67,0,58,0,92,0,0,0]
+    assert ci_alias_target(data) == .Some("C:\\")
+    assert ci_alias_target(data[0..23]) is .None
+    data[0] = 12
+    assert ci_alias_target(data) is .None
+}

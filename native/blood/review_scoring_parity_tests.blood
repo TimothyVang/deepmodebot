@@ -1,0 +1,196 @@
+namespace dmb
+
+priv fn rv_scoring_fixture() -> (std.json.Value,std.json.Value,std.json.Value) fails { UsageError,std.json.Bad } {
+    let corpus = std.json.Value.parse(r#"{"cases":[
+        {"id":"bug","kind":"bug","expected_bugs":["b1","b2"]},
+        {"id":"clean","kind":"clean","expected_bugs":[]},
+        {"id":"failed","kind":"bug","expected_bugs":["b3"]},
+        {"id":"failed-clean","kind":"clean","expected_bugs":[]}] }"#)?
+    let raw = std.json.Value.parse(r#"{"model_requested":"model-a","model_observed":["provider/model-a"],
+        "cli":{"version":"18.19.0","sha256":"cli-hash"},"mode":"diff-only","settings":["--no-tools"],
+        "results":[{"case_id":"bug","status":"valid","model_observed":"provider/model-a","findings":[
+            {"id":"F1","file":"src/a.py","line":12,"claim":"a behavior is wrong"},
+            {"id":"F2","file":"src/a.py","line":30,"claim":"a behavior is wrong"},
+            {"id":"F3","file":"src/a.py","line":40,"claim":"a behavior is wrong"}]},
+            {"case_id":"clean","status":"valid","findings":[{"id":"F1","file":"src/clean.py","line":12,"claim":"a behavior is wrong"}]},
+            {"case_id":"failed","status":"failed","error":"timeout","findings":[]},
+            {"case_id":"failed-clean","status":"failed","error":"malformed JSON","findings":[]}]}"#)?
+    let run = tour_put(raw,"corpus_sha256",cockpit_str(review_score_digest(corpus)))
+    let sheet = rv_worksheet(run,corpus,"run-hash")?
+    let cases = rules_rows(sheet,"cases")
+    for i in 0..2 {
+        let findings = rules_rows(cases[i],"findings")
+        for j in 0..findings.len() {
+            let hit = i == 0 && j == 0
+            let row = tour_put(findings[j],"adjudication",cockpit_str(if hit { "true_positive" } else { "false_positive" }))
+            if hit { row = tour_put(row,"maps_to",cockpit_str("b1")) }
+            findings[j] = tour_put(row,"rationale",cockpit_str(if hit { "matches b1" } else { "unsupported claim" }))
+        }
+        cases[i] = tour_put(cases[i],"findings",tour_rows(findings))
+    }
+    (run,tour_put(sheet,"cases",tour_rows(cases)),corpus)
+}
+
+priv fn rv_scoring_findings(sheet:std.json.Value,findings:Vec<std.json.Value>) -> std.json.Value {
+    let cases = rules_rows(sheet,"cases")
+    cases[0] = tour_put(cases[0],"findings",tour_rows(findings))
+    tour_put(sheet,"cases",tour_rows(cases))
+}
+
+test "review scoring counts failed bugs, failed controls and repeated claims separately" {
+    let (run,sheet,corpus) = rv_scoring_fixture()?
+    let score = rv_score(run,sheet,corpus,"run-hash")?
+    assert isum_count(score,"true_positives")? == 1 && isum_count(score,"false_positives")? == 3
+    assert isum_count(score,"missed_expected_bugs")? == 2
+    assert isum_number(score,"bug_recall")? == 1.0/3.0
+    assert isum_number(score,"clean_case_false_positive_rate")? == 1.0
+    assert isum_count(score,"expected_bug_denominator_including_failures")? == 3
+    assert isum_count(score,"failed_bug_cases")? == 1 && isum_count(score,"failed_clean_cases")? == 1
+    let invalid = std.json.Value.parse(r#"[{"case_id":"failed","error":"timeout"},{"case_id":"failed-clean","error":"malformed JSON"}]"#)?
+    assert eval_json_equal(score.get("invalid_cases") ?? .Null,invalid)
+    let findings = rules_rows(rules_rows(sheet,"cases")[0],"findings")
+    findings[1] = tour_put(tour_put(findings[1],"maps_to",cockpit_str("b1")),"adjudication",cockpit_str("true_positive"))
+    let duplicate = rv_score(run,rv_scoring_findings(sheet,findings),corpus,"run-hash")?
+    assert isum_count(duplicate,"true_positives")? == 1 && isum_count(duplicate,"false_positives")? == 3
+}
+
+test "review scoring rejects pending, removed, added and edited findings" {
+    let (run,sheet,corpus) = rv_scoring_fixture()?
+    let cases = rules_rows(sheet,"cases")
+    let rows = rules_rows(cases[0],"findings")
+    let first = rows[0].clone()
+    rows[0] = tour_put(first,"adjudication",cockpit_str(""))
+    assert (try rv_score(run,rv_scoring_findings(sheet,rows),corpus,"run-hash")) is .Err(UsageError { message:"pending or unsupported adjudication for bug" })
+    let original = first.get("finding") ?? .Null
+    rows[0] = tour_put(first,"finding",tour_put(original,"claim",cockpit_str("changed")))
+    assert (try rv_score(run,rv_scoring_findings(sheet,rows),corpus,"run-hash")) is .Err(UsageError { message:"adjudication changed model finding for bug" })
+    rows[0] = first
+    let invented = tour_put(original,"id",cockpit_str("invented"))
+    rows.push(tour_put(tour_put(rows[1],"finding",invented),"finding_sha256",cockpit_str(review_score_digest(invented))))
+    assert (try rv_score(run,rv_scoring_findings(sheet,rows),corpus,"run-hash")).is_err()
+    let _ = rows.pop()?
+    let _ = rows.pop()?
+    assert (try rv_score(run,rv_scoring_findings(sheet,rows),corpus,"run-hash")).is_err()
+    let missing = tour_put(sheet,"cases",tour_rows([cases[1].clone(),cases[2].clone(),cases[3].clone()]))
+    assert (try rv_score(run,missing,corpus,"run-hash")).is_err()
+}
+
+test "review scoring refuses duplicate cases and changes to case status or labels" {
+    let (run,sheet,corpus) = rv_scoring_fixture()?
+    let cases = rules_rows(sheet,"cases")
+    let first = cases[0].clone()
+    cases[0] = tour_put(first,"status",cockpit_str("failed"))
+    assert (try rv_score(run,tour_put(sheet,"cases",tour_rows(cases)),corpus,"run-hash")).is_err()
+    cases[0] = tour_put(first,"expected_bugs",tour_rows([]))
+    assert (try rv_score(run,tour_put(sheet,"cases",tour_rows(cases)),corpus,"run-hash")).is_err()
+    cases[0] = first.clone()
+    cases.push(first)
+    let results = rules_rows(run,"results")
+    results.push(results[0].clone())
+    let duplicate = tour_put(run,"results",tour_rows(results))
+    assert (try rv_score(duplicate,tour_put(sheet,"cases",tour_rows(cases)),corpus,"run-hash")) is .Err(UsageError { message:"duplicate run case: bug" })
+}
+
+test "review scoring rejects invalid labels even with matching corpus hashes" {
+    let (run,sheet,corpus) = rv_scoring_fixture()?
+    for i in 0..2 {
+        let labels = if i == 0 { model_list(["b1","b1"]) } else { model_list(["clean-label"]) }
+        let entries = rules_rows(corpus,"cases")
+        entries[i] = tour_put(entries[i],"expected_bugs",labels)
+        let changed = tour_put(corpus,"cases",tour_rows(entries))
+        let digest = cockpit_str(review_score_digest(changed))
+        let cases = rules_rows(sheet,"cases")
+        cases[i] = tour_put(cases[i],"expected_bugs",labels)
+        let revised = tour_put(tour_put(sheet,"cases",tour_rows(cases)),"corpus_sha256",digest)
+        let bound = tour_put(run,"corpus_sha256",digest)
+        let .Err(UsageError { message }) = try rv_score(bound,revised,changed,"run-hash") else { assert false; return }
+        if i == 0 { assert message == "expected bug labels must be globally unique: bug" }
+        else { assert message == "clean control has expected bug labels: clean" }
+    }
+}
+
+test "review scoring binds model, CLI, settings and corpus contents" {
+    let (run,sheet,corpus) = rv_scoring_fixture()?
+    let changes = std.json.Value.parse(r#"{"model_requested":"other","cli":{"sha256":"other"},"settings":["--no-tools","--no-lsp"],"corpus_sha256":"other"}"#)?
+    for key in omp_keys(changes) {
+        let changed = tour_put(sheet,key,changes.get(key) ?? .Null)
+        assert (try rv_score(run,changed,corpus,"run-hash")) is .Err(UsageError { message:"adjudication does not match exact run/corpus/model/CLI version/mode/settings" })
+    }
+    let entries = rules_rows(corpus,"cases")
+    entries[0] = tour_put(entries[0],"expected_bugs",model_list(["b1","b2","extra"]))
+    assert (try rv_score(run,sheet,tour_put(corpus,"cases",tour_rows(entries)),"run-hash")).is_err()
+}
+
+test "review scoring distinguishes undefined precision and clean rate from zero recall" {
+    let corpus = std.json.Value.parse(r#"{"cases":[{"id":"bug","kind":"bug","expected_bugs":["b"]}]}"#)?
+    let raw = std.json.Value.parse(r#"{"model_observed":[],"results":[{"case_id":"bug","status":"valid","findings":[]}]}"#)?
+    let run = tour_put(raw,"corpus_sha256",cockpit_str(review_score_digest(corpus)))
+    let score = rv_score(run,rv_worksheet(run,corpus,"run-hash")?,corpus,"run-hash")?
+    assert score.get("precision")? is .Null
+    assert score.get("clean_case_false_positive_rate")? is .Null
+    assert isum_number(score,"bug_recall")? == 0.0
+}
+
+test "review admission rejects missing and external contexts, external output and split leakage" {
+    provide { std.sys.SystemFs,Sqlite,std.Unsafe,std.sys.Process.Test,std.sys.Env.Test,std.sys.Clock.Fixed,std.sys.Random.Fixed } {
+        let root = local_repo_root("")?
+        let requests:Vec<(Vec<str>,str)> = [
+            (["--mode","enriched"],"requires --context-repos-dir"),
+            (["--mode","enriched","--context-repos-dir","evals/review"],"must be beneath"),
+            (["--out","evals/review/cases-v2.json"],"must be beneath"),
+            (["--split","holdout","--only","pytest-indirect-fixture-param-clean"],"unknown or other-split")
+        ]
+        for (options,expected) in requests {
+            let args:Vec<str> = ["--model","test/model"]
+            for opt in options { args.push(opt.clone()) }
+            let (code,out,err) = rv_live_command(root,args)
+            assert code == 2 && out == "" && err.contains(expected)
+        }
+    }
+}
+
+test "review admission rejects invalid costs before trying to load a corpus" {
+    provide { Sqlite,std.Unsafe,std.sys.MemFs,std.sys.Process.Test,std.sys.Env.Test,std.sys.Clock.Fixed,std.sys.Random.Fixed } {
+        for cap in ["nan","inf","-inf","0","-1"] {
+            let (code,out,err) = rv_live_command("/repo",["--model","test/model","--max-cost",cap.clone(),"--corpus","nonexistent.json"])
+            assert code == 2 && out == "" && err.contains("positive and finite")
+        }
+    }
+}
+
+priv fn rv_pinned_test_corpus() -> std.json.Value needs { std.sys.Fs } fails { UsageError,std.sys.IoError } {
+    rv_load_corpus(native_join(local_repo_root("")?,"evals/review/cases-v2.json"))?
+}
+
+test "review admission rejects reserved paths and case-insensitive collisions in the pinned corpus" {
+    let corpus = provide { std.sys.SystemFs } { rv_pinned_test_corpus()? }
+    let cases = rules_rows(corpus,"cases")
+    let first = cases[0].clone()
+    let ids = std.json.Value.parse(r#"{"values":["../previous","/absolute","C:\\outside","a/b","a\\b",".","","CON","com1",[],null]}"#)?
+    for id in rules_rows(ids,"values") {
+        cases[0] = tour_put(first,"id",id)
+        assert (try rv_validate_corpus(tour_put(corpus,"cases",tour_rows(cases)))) is .Err(UsageError {message:"case ids must be portable directory slugs"})
+    }
+    cases[0] = first.clone()
+    let collision = cockpit_str(std.text.ascii_upper_str(board_display(first,"id")))
+    let second = tour_put(cases[1],"id",collision)
+    cases[1] = second
+    assert (try rv_validate_corpus(tour_put(corpus,"cases",tour_rows(cases)))) is .Err(UsageError {message:"duplicate case id"})
+}
+
+test "review admission binds forward bugs to the original reverse patch context" {
+    let corpus = provide { std.sys.SystemFs } { rv_pinned_test_corpus()? }
+    let cases = rules_rows(corpus,"cases")
+    let checked = false
+    for i in 0..cases.len() {
+        let item = cases[i].clone()
+        if board_display(item,"input_direction") != "forward-repair" || board_display(item,"kind") != "bug" { continue }
+        assert !rules_rows(item,"expected_bugs").is_empty()
+        let context = tour_put(item.get("context")?,"head",cockpit_str(std.text.repeat("0",40)))
+        cases[i] = tour_put(item,"context",context)
+        let result = try rv_validate_corpus(tour_put(corpus,"cases",tour_rows(cases)))
+        if result is .Err(UsageError {message}) { checked = message.contains("immutable forward and reverse") }
+        break
+    }
+    assert checked
+}

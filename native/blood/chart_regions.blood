@@ -1,0 +1,146 @@
+namespace dmb
+
+priv struct ChartRegionData {
+    names:Vec<str>, keys:Vec<Vec<str>>, states:Vec<std.json.Value>, groups:Vec<std.json.Value>,
+    order:Vec<u64>, sorted:Vec<u64>, sources:Vec<u64>, targets:Vec<u64>,
+    labels:Vec<std.json.Value>, path_steps:Vec<u64>,
+    paths:Vec<str> = [], loops:Vec<str> = [],
+    lead:Set<u64> = Set.new<u64>(), repeats:Set<u64> = Set.new<u64>(),
+    works:Set<str> = Set.new<str>(), hidden:Set<str> = Set.new<str>(),
+}
+
+priv fn chart_region_nums(raw:std.json.Value,limit:u64) -> Vec<u64> fails { UsageError } {
+    let out:Vec<u64> = []
+    let .List {items} = raw else { fail UsageError {message:"The chart needs an array of indices."} }
+    for i in 0..items.len() {
+        let v = items[i].as_i64() ?? -1
+        if v < 0 || v.to_u64() >= limit { fail UsageError {message:"The chart has an invalid index."} }
+        out.push(v.to_u64())
+    }
+    out
+}
+
+priv fn chart_region_data(walked:std.json.Value,labels:std.json.Value,order:std.json.Value) -> ChartRegionData fails { UsageError } {
+    let states = rules_rows(walked,"states")
+    let n = states.len()
+    let texts = rules_rows(labels,"drawnLabels")
+    let m = texts.len()
+    let names = cockpit_strings(labels,"names")
+    let keys:Vec<Vec<str>> = []
+    let invalid = UsageError {message:"The chart's regions and state labels do not match its graph."}
+    for row in rules_rows(labels,"keys") {
+        let paths = model_values(row,false)
+        if paths.len() != n { fail invalid }
+        keys.push(paths)
+    }
+    let data = ChartRegionData {
+        names,keys,states,labels:texts,groups:rules_rows(labels,"group"),
+        order:chart_region_nums(order,n)?,
+        sorted:chart_region_nums(labels.get("sorted") ?? .Null,m)?,
+        sources:chart_region_nums(walked.get("from") ?? .Null,n)?,
+        targets:chart_region_nums(walked.get("to") ?? .Null,n)?,
+        path_steps:chart_region_nums(labels.get("pathSteps") ?? .Null,2)?,
+    }
+    if data.keys.len() != data.names.len() || data.order.len() != n || data.sorted.len() > m ||
+       data.sources.len() != m || data.targets.len() != m || data.path_steps.len() != m { fail invalid }
+    data
+}
+
+priv fn chart_region_paths(mut data:ChartRegionData,found:std.json.Value,index:std.json.Value) fails { UsageError } {
+    let .List {items} = found else { fail UsageError {message:"The chart needs a list of broken rules."} }
+    for j in 0..items.len() {
+        let bug = items[j]
+        let name = board_display(bug.get("rule") ?? .Null,"name")
+        let start = (bug.get("loop") ?? .Null).as_i64() ?? -1
+        if start != 0 { data.paths.push(name.clone()) }
+        if start >= 0 { data.loops.push(name.clone()) }
+        let seq = chart_seq_of(bug,index)?
+        for k in 0..seq.len() {
+            if start < 0 || k < start.to_u64() { let _ = data.lead.insert(seq[k]) }
+            else { let _ = data.repeats.insert(seq[k]) }
+        }
+    }
+}
+
+priv fn chart_region_tuple(data:ChartRegionData,i:u64,omit:u64) -> Vec<str> {
+    let tuple:Vec<str> = []
+    for r in 0..data.names.len() {
+        if r != omit { tuple.push(data.keys[r][i].clone()) }
+    }
+    tuple
+}
+
+// A broken combination is otherwise invisible when each of its regional
+// states also occurs in some clean combination. Mark all such states together.
+priv fn chart_region_works(mut data:ChartRegionData) {
+    let dirty = Set.new<str>()
+    let combos:Vec<str> = []
+    let broken:Vec<u64> = []
+    for i in 0..data.states.len() {
+        let combo = std.json.encode(chart_region_tuple(data,i,data.names.len()))
+        if !rules_rows(data.states[i],"breaks").is_empty() && !dirty.contains(combo) {
+            let _ = dirty.insert(combo.clone())
+            broken.push(i)
+        }
+        combos.push(combo)
+    }
+    for i in 0..data.states.len() {
+        if dirty.contains(combos[i]) { continue }
+        for r in 0..data.names.len() {
+            let key = data.keys[r][i]
+            let _ = data.works.insert("$r:$key")
+        }
+    }
+    for i in broken {
+        let group:Vec<str> = []
+        for r in 0..data.names.len() {
+            let key = data.keys[r][i]
+            if !data.works.contains("$r:$key") { break }
+            group.push("$r:$key")
+        }
+        if group.len() == data.names.len() {
+            for key in group { let _ = data.hidden.insert(key.clone()) }
+        }
+    }
+}
+
+priv fn chart_region_loop(data:ChartRegionData,j:u64) -> bool {
+    data.names.len() == 1 && data.path_steps[j] == 1
+}
+
+priv fn chart_region_inside(data:ChartRegionData) -> u64 {
+    let count:u64 = 0
+    for j in data.sorted {
+        if chart_region_loop(data,j) { continue }
+        let stays = for keys in data.keys {
+            if keys[data.sources[j]] != keys[data.targets[j]] { break false }
+        } else { true }
+        if stays { count += 1 }
+    }
+    count
+}
+
+priv fn chart_draw_regions(walked:std.json.Value,labels:std.json.Value,order:std.json.Value,
+    found:std.json.Value,view:std.json.Value) -> std.json.Value fails { UsageError } {
+    let data = chart_region_data(walked,labels,order)?
+    chart_region_paths(mut data,found,walked.get("index") ?? .Null)?
+    chart_region_works(mut data)
+    let regions:Vec<std.json.Value> = []
+    for r in 0..data.names.len() {
+        let states = chart_region_states(data,r)?
+        let (arrows,steps) = chart_region_arrows(data,r)?
+        regions.push(cockpit_object([("name",cockpit_str(data.names[r])),("states",tour_rows(states)),
+            ("steps",tour_rows(steps)),("arrows",tour_rows(arrows))]))
+    }
+    let fields = Map.new<str,std.json.Value>()
+    if view.get_view("title") is .Some(title) { fields.insert("title",title.to_owned()) }
+    fields.insert("regions",tour_rows(regions))
+    fields.insert("notes",labels.get("notes") ?? tour_rows([]))
+    fields.insert("inside",cockpit_num(chart_region_inside(data)))
+    fields.insert("quiet",cockpit_num(data.labels.len()-data.sorted.len()))
+    let colors = view.get("colors") ?? .Null
+    fields.insert("colors",if colors == .Null { cockpit_object([]) } else { colors.clone() })
+    fields.insert("paths",model_list(data.paths))
+    fields.insert("loops",model_list(data.loops))
+    rules_obj(fields)
+}

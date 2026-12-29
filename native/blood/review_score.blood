@@ -1,0 +1,141 @@
+namespace dmb
+
+priv fn rv_receipt(item: std.json.Value,result: std.json.Value,entry: std.json.Value,id: str) -> (str,Vec<std.json.Value>,Vec<std.json.Value>) fails { UsageError } {
+    let status = rv_text(result.get("status") ?? .Null,"case status")?
+    if board_display(item,"status") != status || !eval_json_equal(item.get("error") ?? .Null,result.get("error") ?? .Null) {
+        fail UsageError {message:"adjudication changed run status or error for $id"}
+    }
+    let expected = rv_optional(entry,"expected_bugs")?
+    if !eval_json_equal(tour_rows(rv_array(item.get("expected_bugs") ?? .Null,"expected_bugs")?),tour_rows(expected)) {
+        fail UsageError {message:"adjudication changed expected labels for $id"}
+    }
+    let originals = rv_optional(result,"findings")?
+    let findings = rv_array(item.get("findings") ?? .Null,"findings")?
+    if originals.len() != findings.len() { fail UsageError {message:"adjudication changed finding count for $id"} }
+    for i in 0..findings.len() {
+        let row = findings[i].clone()
+        let message = "adjudication changed model finding for $id"
+        let found = row.get("finding") ?? { fail UsageError {message:message.clone()} }
+        if !eval_json_equal(found,originals[i]) || board_display(row,"finding_sha256") != review_score_digest(originals[i]) {
+            fail UsageError {message}
+        }
+    }
+    (status,expected,findings)
+}
+
+priv fn rv_count(findings: Vec<std.json.Value>,expected: Vec<std.json.Value>,id: str) -> (u64,u64) fails { UsageError } {
+    let mapped = Set.new<str>()
+    for row in findings {
+        let target = row.get("maps_to") ?? .Null
+        if board_display(row,"rationale").trim().is_empty() { fail UsageError {message:"pending or unsupported adjudication for $id"} }
+        match board_display(row,"adjudication") {
+            "true_positive" => {
+                if !expected.contains(target) { fail UsageError {message:"true positive must map to an expected bug in $id"} }
+                mapped.insert(rv_text(target,"bug label")?)
+            }
+            "false_positive" => {
+                if !(target is .Null) { fail UsageError {message:"false positive must not map to an expected bug in $id"} }
+            }
+            _ => { fail UsageError {message:"pending or unsupported adjudication for $id"} }
+        }
+    }
+    // A repeated match adds no evidence and still consumes one prediction.
+    (mapped.len(),findings.len()-mapped.len())
+}
+
+priv struct RvTotals {
+    tp: u64 = 0, fp: u64 = 0, expected: u64 = 0, clean: u64 = 0, clean_fp: u64 = 0,
+    valid_expected: u64 = 0, valid_clean: u64 = 0, failed_bug: u64 = 0, failed_clean: u64 = 0,
+    invalid: Vec<std.json.Value> = []
+}
+
+priv fn rv_add(mut totals: RvTotals,item: std.json.Value,result: std.json.Value,entry: std.json.Value,id: str) fails { UsageError } {
+    let (status,expected,findings) = rv_receipt(item,result,entry,id)?
+    let bug = board_display(entry,"kind") == "bug"
+    if bug { totals.expected += expected.len() } else { totals.clean += 1 }
+    if status != "valid" {
+        if !findings.is_empty() { fail UsageError {message:"failed case $id must not contain findings"} }
+        if bug { totals.failed_bug += 1 } else { totals.failed_clean += 1 }
+        let error = board_display(result,"error")
+        totals.invalid.push(cockpit_object([("case_id",cockpit_str(id)),("error",cockpit_str(if error.is_empty() { status } else { error }))]))
+        return
+    }
+    if bug { totals.valid_expected += expected.len() } else { totals.valid_clean += 1 }
+    let (tp,fp) = rv_count(findings,expected,id)?
+    totals.tp += tp
+    totals.fp += fp
+    if !bug && fp != 0 { totals.clean_fp += 1 }
+}
+
+priv fn rv_metrics(t: RvTotals) -> std.json.Value {
+    cockpit_object([
+        ("true_positives",cockpit_num(t.tp)),("false_positives",cockpit_num(t.fp)),("missed_expected_bugs",cockpit_num(t.expected-t.tp)),
+        ("precision",rv_reliability_ratio(t.tp,t.tp+t.fp)),("bug_recall",rv_reliability_ratio(t.tp,t.expected)),
+        ("clean_case_false_positive_rate",rv_reliability_ratio(t.clean_fp,t.valid_clean)),
+        ("expected_bug_denominator_including_failures",cockpit_num(t.expected)),("valid_expected_bug_denominator",cockpit_num(t.valid_expected)),
+        ("valid_true_positives",cockpit_num(t.tp)),("clean_case_attempts",cockpit_num(t.clean)),("valid_clean_cases",cockpit_num(t.valid_clean)),
+        ("failed_bug_cases",cockpit_num(t.failed_bug)),("failed_clean_cases",cockpit_num(t.failed_clean)),("invalid_cases",tour_rows(t.invalid))
+    ])
+}
+
+priv fn rv_check_corpus(run: std.json.Value,corpus: std.json.Value) fails { UsageError } {
+    if board_display(run,"corpus_sha256") != review_score_digest(corpus) {
+        fail UsageError {message:"current corpus differs from the corpus bound to the run"}
+    }
+}
+
+priv fn rv_score(run: std.json.Value,adjudication: std.json.Value,corpus: std.json.Value,digest: str) -> std.json.Value fails { UsageError } {
+    let bound = hook_string(adjudication,"run_sha256") == .Some(digest.clone())
+    for key in ["model_requested","model_observed","cli","mode","settings","corpus_sha256"] {
+        if !eval_json_equal(adjudication.get(key) ?? .Null,run.get(key) ?? .Null) { bound = false }
+    }
+    if !bound { fail UsageError {message:"adjudication does not match exact run/corpus/model/CLI version/mode/settings"} }
+    rv_check_corpus(run,corpus)?
+    let results = rv_optional(run,"results")?
+    let rows = rv_array(adjudication.get("cases") ?? .Null,"adjudication cases")?
+    let order = "adjudication must contain exactly one row for every run case in order"
+    if rows.len() != results.len() { fail UsageError {message:order} }
+    for i in 0..rows.len() {
+        if !eval_json_equal(rows[i].get("case_id") ?? .Null,results[i].get("case_id") ?? .Null) { fail UsageError {message:order.clone()} }
+    }
+    let cases = rv_scoring_cases(corpus)?
+    let totals = RvTotals {}
+    let seen = Set.new<str>()
+    for i in 0..results.len() {
+        let id = rv_text(results[i].get("case_id") ?? .Null,"case id")?
+        if !seen.insert(id.clone()) { fail UsageError {message:"duplicate run case: $id"} }
+        let entry = cases.get(id) ?? { fail UsageError {message:"unknown case $id"} }
+        rv_add(mut totals,rows[i],results[i],entry,id)?
+    }
+    rv_metrics(totals)
+}
+
+test "review scoring binds case order and observations and keeps failed cases in recall" {
+    let corpus = std.json.Value.parse(r#"{"cases":[{"id":"a","kind":"bug","expected_bugs":["margin"]},{"id":"b","kind":"bug","expected_bugs":["size"]},{"id":"c","kind":"clean"},{"id":"d","kind":"clean"}]}"#)?
+    let results = std.json.Value.parse(r#"{"model_observed":["demo"],"results":[{"case_id":"a","status":"valid","model_observed":"demo","findings":["margin","margin"]},{"case_id":"b","status":"timeout"},{"case_id":"c","status":"valid"},{"case_id":"d","status":"failed","error":"missing report"}]}"#)?
+    let run = tour_put(results,"corpus_sha256",cockpit_str(review_score_digest(corpus)))
+    let sheet = rv_worksheet(run,corpus,"raw")?
+    assert (try rv_score(run,sheet,corpus,"raw")) is .Err(UsageError {message:"pending or unsupported adjudication for a"})
+    let cases = rules_rows(sheet,"cases")
+    let finding = rules_rows(cases[0],"findings")
+    let row = tour_put(tour_put(tour_put(finding[0],"adjudication",cockpit_str("true_positive")),"maps_to",cockpit_str("margin")),"rationale",cockpit_str("Matches expected formatting"))
+    cases[0] = tour_put(cases[0],"findings",tour_rows([row.clone(),row.clone()]))
+    let graded = tour_put(sheet,"cases",tour_rows(cases))
+    let metrics = rv_score(run,graded,corpus,"raw")?
+    assert (metrics.get("precision") ?? .Null).as_f64() == .Some(0.5)
+    assert (metrics.get("bug_recall") ?? .Null).as_f64() == .Some(0.5)
+    assert (metrics.get("valid_clean_cases") ?? .Null).as_u64() == .Some(1)
+    assert rules_rows(metrics,"invalid_cases").len() == 2
+    assert (try rv_score(run,graded,corpus,"other")) is .Err(_)
+    assert (try rv_score(run,tour_put(graded,"cases",tour_rows([])),corpus,"raw")) is .Err(_)
+    cases[0] = tour_put(cases[0],"findings",tour_rows([row.clone(),tour_put(row,"finding",cockpit_str("size"))]))
+    assert (try rv_score(run,tour_put(sheet,"cases",tour_rows(cases)),corpus,"raw")) is .Err(UsageError {message:"adjudication changed model finding for a"})
+}
+
+test "review scoring rejects unsupported assignments and reports undefined precision" {
+    let positive = std.json.Value.parse(r#"{"adjudication":"true_positive","maps_to":"margin","rationale":"observed"}"#)?
+    let negative = tour_put(positive,"adjudication",cockpit_str("false_positive"))
+    assert (try rv_count([positive],[],"sample")) is .Err(_)
+    assert (try rv_count([negative],[],"sample")) is .Err(_)
+    assert (rv_metrics(RvTotals {}).get("precision") ?? .Null) is .Null
+}

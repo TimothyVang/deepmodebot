@@ -1,0 +1,340 @@
+namespace dmb
+
+priv fn route_posix_program(name:str) -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if dir.is_empty() { continue }
+        let candidate = native_join(dir,name)
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(candidate)) ?? { continue }
+        if stat.kind == .File && (stat.mode & 73) != 0 { return .Some(candidate) }
+    }
+    return .None
+}
+
+priv fn route_executable(name: str) -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    if std.os.target() != .Windows {
+        return route_posix_program(name)
+    }
+    let path = proof_path_program(name) ?? { return .None }
+    let low = std.text.ascii_lower_str(path)
+    if low.ends_with(".bat") || low.ends_with(".cmd") {
+        if name == "agy" {
+            if std.sys.Env.var("LOCALAPPDATA") is .Some(local) {
+                let native = native_join(local,"agy/bin/agy.exe")
+                if file_exists(native) { return .Some(native) }
+            }
+        } else {
+            let sibling = "${path[0..path.len()-4]}.exe"
+            if file_exists(sibling) { return .Some(sibling) }
+        }
+    }
+    .Some(path)
+}
+
+priv fn route_argv(name: str, exe: str) -> Vec<str> fails { DbError } {
+    match name {
+        "agy" => [exe.clone(),"--sandbox","--disable-slash-commands","--input-format","stream-json","--output-format","stream-json"]
+        "claude" => [exe.clone(),"-p","--tools","","--output-format","json"]
+        "codex" => [exe.clone(),"exec","-s","read-only","--skip-git-repo-check","-"]
+        _ => { fail DbError { message: "unsupported harness ${std.json.encode(name)}" } }
+    }
+}
+
+priv fn route_harness(choice: str) -> (str,Vec<str>) needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let selected = std.text.ascii_lower_str(choice.trim())
+    if selected == "omp" {
+        fail DbError { message: "refusing 'omp' harness for LLM routing: omp model token spend is forbidden; use agy, claude, or codex" }
+    }
+    let candidates: Vec<str> = if selected == "auto" { ["agy","claude","codex"] } else { [selected] }
+    for name in candidates {
+        let exe = route_executable(name) ?? { continue }
+        return (name.clone(),route_argv(name,exe)?)
+    }
+    fail DbError { message: "no subscription LLM CLI found for harness=${std.json.encode(choice)} (checked: ${std.text.join(candidates,", ")})" }
+}
+
+priv fn route_environment() -> Vec<str> needs { std.sys.Env } {
+    let keys = Set.new<str>()
+    for key in provider_env_names() { keys.insert(std.text.ascii_lower_str(key)) }
+    let env: Vec<str> = []
+    for pair in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+        let low = std.text.ascii_lower_str(key)
+        if child_scrub(key,true) || low.ends_with("_api_key") || keys.contains(low) { continue }
+        let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { continue }
+        env.push("$key=$value")
+    }
+    env
+}
+
+priv fn route_agy_input(prompt: str) -> str {
+    "{\"event\":\"user\",\"message\":{\"content\":${std.json.encode(prompt)}}}\n"
+}
+
+priv fn route_agy_reply(stdout: str) -> str fails { DbError } {
+    let result: Option<std.json.Value> = .None
+    for line in stdout.split("\n") {
+        let event = std.json.Value.parse(line) ?? { continue }
+        if board_display(event,"event") == "result" { result = .Some(event.get("result") ?? .Null) }
+    }
+    let .Some(last) = result else { fail DbError { message: "agy ended without a result" } }
+    if board_display(last,"status") == "SUCCESS" {
+        if (last.get("response") ?? .Null).as_str() is .Some(reply) { return reply.clone() }
+    }
+    fail DbError { message: "agy failed: ${ordered_json(last)}" }
+}
+
+priv fn route_command_output(name: str, code: Option<i32>, stdout: str, stderr: str) -> str fails { DbError } {
+    if code is .Some(0) { return stdout.clone() }
+    let status = match code { .Some(n) => "Some($n)", .None => "None" }
+    let shown = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() }
+    fail DbError { message: "$name exited $status: ${first_chars(shown,300)}" }
+}
+
+// A loop agent can leave a server holding both output pipes. Once the direct
+// child exits, drain buffered output for at most the same two seconds as Rust.
+priv fn pipe_budget(mut child:std.sys.IoChild,deadline:u64,mut exited:Option<u64>,bounded:bool) -> u64
+    needs { std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    if bounded && exited.is_none() && std.sys.IoChild.try_wait(mut child)?.is_some() {
+        exited = .Some(now)
+    }
+    if exited is .Some(start) {
+        let elapsed = now-start
+        return 2000000000-std.num.min<u64>(elapsed,2000000000)
+    }
+    if now >= deadline { fail std.sys.IoError { kind:.TimedOut,path:"" } }
+    deadline-now
+}
+
+priv fn route_read_pipe(mut child:std.sys.IoChild,mut chunk:std.bytes.Bytes,mut dest:std.bytes.Bytes,wait:u64,errors:bool,limit:u64) -> bool
+    fails { std.sys.IoError } {
+    chunk.clear()
+    let count = try {
+        if errors { std.sys.IoChild.read_stderr_within(mut child,mut chunk,wait)? }
+        else { std.sys.IoChild.read_stdout_within(mut child,mut chunk,wait)? }
+    } catch {
+        std.sys.IoError { kind:.TimedOut,.. } => { return false }
+        _ => ?
+    }
+    if count == 0 { return true }
+    if dest.len() > limit || chunk.len() > limit-dest.len() { fail std.sys.IoError { kind:.Denied,path:"pipe output limit" } }
+    dest.push_bytes(chunk.view_of())
+    false
+}
+
+priv fn route_write_pipe(mut child:std.sys.IoChild,input:[u8]) -> u64 fails { std.sys.IoError } {
+    std.sys.IoChild.write_some(mut child,input) catch {
+        std.sys.IoError { kind:.WouldBlock,.. } => 0
+        std.sys.IoError { kind:.BrokenPipe,.. } => input.len()
+        _ => ?
+    }
+}
+
+priv fn route_feed(mut child:std.sys.IoChild,input:[u8],mut offset:u64,mut closed:bool,exited:Option<u64>) needs { std.sys.Process } fails { std.sys.IoError } {
+    if exited.is_some() { offset = input.len() }
+    if offset < input.len() { offset += route_write_pipe(mut child,input[offset..input.len()])? }
+    if !closed && offset == input.len() {
+        std.sys.IoChild.close_stdin(mut child)
+        closed = true
+    }
+}
+
+priv fn route_pump(mut child: std.sys.IoChild, prompt: str, deadline: u64, mut stdout: std.bytes.Bytes, mut stderr: std.bytes.Bytes, bounded:bool = false,stream_limit:u64 = std.u64.MAX) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let input = std.bytes.of_str(prompt)
+    let offset: u64 = 0
+    let closed = false
+    let stdout_done = false
+    let stderr_done = false
+    let chunk = std.bytes.Bytes.new()
+    let exited:Option<u64> = .None
+    loop {
+        let remaining = pipe_budget(mut child,deadline,mut exited,bounded)?
+        if remaining == 0 { return }
+        let wait = std.num.min(remaining,if closed && exited.is_none() { 100000000 } else { 1000000 })
+        route_feed(mut child,input,mut offset,mut closed,exited)?
+        if stdout_done && stderr_done {
+            if std.sys.IoChild.wait_within(mut child,wait)? is .Some(_) { return }
+            continue
+        }
+        if !stdout_done { stdout_done = route_read_pipe(mut child,mut chunk,mut stdout,wait,false,stream_limit)? }
+        if !stderr_done {
+            stderr_done = route_read_pipe(mut child,mut chunk,mut stderr,if stdout_done { wait } else { 0 },true,stream_limit)?
+        }
+    }
+}
+
+priv fn route_subscription(prompt: str,harness: str,root: Option<str>,timeout_seconds: f64) -> str
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env } fails { DbError } {
+    let (name,argv) = route_harness(harness)?
+    let input = if name == "agy" { route_agy_input(prompt) } else { prompt.clone() }
+    let cmd = omp_command(argv[0],argv.slice(1,argv.len())) catch {
+        UsageError { message } => { fail DbError { message: message.clone() } }
+    }
+    if root is .Some(dir) { cmd.cwd = dir.clone() }
+    cmd.env = .Some(route_environment())
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd,options) ?? { fail DbError { message: "Failed to spawn $name: ${argv[0]}" } }
+    let deadline = std.sys.Clock.now() + std.f64.round(timeout_seconds * 1000.0).to_u64() * 1000000
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let code: Option<i32> = .None
+    let pump = try route_pump(mut child,input,deadline,mut stdout,mut stderr)
+    if pump is .Err(err) {
+        std.sys.IoChild.abort(move child)
+        if err.kind != .TimedOut { fail DbError { message: "$name I/O failed: ${gate_map_error(err.kind)}" } }
+    } else {
+        let exit = try std.sys.IoChild.close_exit(move child)
+        if exit is .Ok(.Code { code: n }) { code = .Some(n.to_i32()) }
+    }
+    let output = route_command_output(name,code,std.text.from_utf8_lossy(stdout.view_of()),std.text.from_utf8_lossy(stderr.view_of()))?
+    if name == "agy" { route_agy_reply(output)? } else { output }
+}
+
+priv struct RouteRunnerArgs {
+    use_stdin: bool = false,
+    prompt: str = "",
+    root: Option<str> = .None,
+    harness: str = "auto",
+    as_json: bool = false,
+}
+
+priv fn route_runner_parse(args: Vec<str>) -> RouteRunnerArgs fails { DbError } {
+    let opts = RouteRunnerArgs {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        match arg {
+            "--stdin" => opts.use_stdin = true
+            "--json" => opts.as_json = true
+            "--prompt" | "--root" | "--harness" => {
+                if i >= args.len() { fail DbError { message: "missing value for $arg" } }
+                if arg == "--prompt" { opts.prompt = args[i].clone() }
+                else if arg == "--root" { opts.root = .Some(args[i].clone()) }
+                else { opts.harness = args[i].clone() }
+                i += 1
+            }
+            _ => { fail DbError { message: "autoroute route: unknown arg ${std.json.encode(arg)}" } }
+        }
+    }
+    opts
+}
+
+@derive(std.Json)
+priv struct RunnerRound {
+    round: u64,
+    decision: std.json.Value,
+    verification: std.json.Value,
+}
+
+priv fn route_runner_result(rounds: Vec<RunnerRound>) -> std.json.Value {
+    let verification = rounds[rounds.len()-1].verification
+    let fields = Map.new<str,std.json.Value>()
+    for key in ["status","locked_plan","violations"] {
+        if key != "violations" || rounds.len() == 2 { fields.insert(key.clone(),verification.get(key) ?? .Null) }
+    }
+    fields.insert("routing_engine",std.json.Value.parse("\"llm-semantic\"") ?? .Null)
+    fields.insert("rounds_used",std.json.Value.parse(std.json.encode(rounds.len())) ?? .Null)
+    fields.insert("rounds",std.json.Value.parse(std.json.encode(rounds)) ?? .Null)
+    std.json.Value.parse(std.json.encode(fields)) ?? .Null
+}
+
+priv fn route_runner_execute(opts: RouteRunnerArgs) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random } fails { DbError } {
+    let packet = route_packet(opts.prompt,opts.root)?
+    let safe_root = ((packet.get("repo_facts") ?? .Null).get("root") ?? .Null).as_str()
+    let cleaned = board_display(packet,"prompt")
+    let request = board_display(packet,"llm_router_prompt")
+    let rounds: Vec<RunnerRound> = []
+    for round in 1..3 {
+        let raw = route_subscription(request,opts.harness,opts.root,90.0)?
+        let decision = route_extract(raw)?
+        if round == 2 && decision is .Object { .. } {
+            let fields = decision_fields(decision)
+            fields.insert("critic_reviewed",std.json.Value.parse("true") ?? .Null)
+            decision = std.json.Value.parse(std.json.encode(fields)) ?? .Null
+        }
+        let check = route_verify(decision,cleaned,safe_root,round,true)?
+        request = board_display(check,"critic_prompt")
+        let approved = board_display(check,"status") == "APPROVED"
+        rounds.push(RunnerRound { round, decision, verification:check })
+        if approved { break }
+    }
+    route_runner_result(rounds)
+}
+
+priv fn route_runner_text(res: std.json.Value) -> str {
+    let plan = res.get("locked_plan") ?? .Null
+    let mode = std.json.encode(plan.get("primary_mode") ?? .Null)
+    let file = std.json.encode(plan.get("route_file") ?? .Null)
+    let size = std.json.encode(plan.get("size") ?? .Null)
+    "autoroute (llm-semantic, rounds=${board_render_score(res,"rounds_used")}): ${board_display(res,"status")} mode=$mode file=$file size=$size"
+}
+
+priv fn route_runner_cli(args: Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = route_runner_parse(args) catch {
+        DbError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+    }
+    if opts.use_stdin {
+        let raw = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch {
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("failed to read stdin: ${gate_map_error(kind)}"); return 2 }
+        }
+        opts.prompt = raw.to_str() ?? { std.sys.Stdio.eprintln("failed to read stdin: stream did not contain valid UTF-8"); return 2 }
+    }
+    let res = route_runner_execute(opts) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("autoroute route: $message"); return 2 }
+    }
+    let text = if opts.as_json { pretty_json(ordered_json(res)) } else { route_runner_text(res) }
+    std.sys.Stdio.write_out("$text\n")?
+    if board_display(res,"status") == "APPROVED" { 0 } else { 2 }
+}
+
+test "autoroute subscription arguments and environment exclude API keys" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("PATH","original")
+        std.sys.Env.Test.set("OpenAI_Api_Key","placeholder")
+        std.sys.Env.Test.set("ANTHROPIC_AUTH_TOKEN","placeholder")
+        std.sys.Env.Test.set("OTHER_API_KEY","placeholder")
+        let env = route_environment()
+        assert env.contains("PATH=original")
+        for item in env { assert !item.contains("placeholder") }
+        assert (try route_harness(" OMP ")).is_err()
+        assert (try route_argv("other","other")).is_err()
+        assert route_argv("codex","codex")?.contains("read-only")
+        assert route_argv("agy","agy")?.contains("--sandbox")
+        assert route_argv("claude","claude")?[3] == ""
+    }
+}
+
+test "autoroute agy rejects partial events and honors final status" {
+    let input = std.json.Value.parse(route_agy_input("a\nb"))?
+    assert board_display(input.get("message") ?? .Null,"content") == "a\nb"
+    let good = "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"final\"}}"
+    let bad = good.replace("SUCCESS","ERROR")
+    assert route_agy_reply("notice\n$bad\n$good\n")? == "final"
+    assert (try route_agy_reply("$good\n$bad")).is_err()
+    assert (try route_agy_reply("notice")).is_err()
+}
+
+test "autoroute failed harness favors stderr, falls back to stdout" {
+    assert route_command_output("codex",.Some(0),"plan","notice")? == "plan"
+    let .Err(err) = try route_command_output("codex",.Some(1),"log","usage limit\n") else { assert false; return }
+    assert err.message == "codex exited Some(1): usage limit"
+    let .Err(timeout) = try route_command_output("codex",.None,"log\n"," ") else { assert false; return }
+    assert timeout.message == "codex exited None: log"
+}
+
+test "autoroute route CLI parses flags and returns violations only after critic" {
+    let opts = route_runner_parse(["--json","--prompt","text","--stdin","--root","repo","--harness","agy"])?
+    assert opts.as_json && opts.use_stdin && opts.harness == "agy"
+    assert (try route_runner_parse(["--root"])).is_err()
+    assert (try route_runner_parse(["--unknown"])).is_err()
+    let check = std.json.Value.parse("{\"status\":\"APPROVED\",\"violations\":[],\"locked_plan\":{\"primary_mode\":\"plan\"}}")?
+    let rounds: Vec<RunnerRound> = [RunnerRound { round:1, decision:.Null, verification:check.clone() }]
+    let result = route_runner_result(rounds)
+    assert route_runner_text(result) == "autoroute (llm-semantic, rounds=1): APPROVED mode=\"plan\" file=null size=null"
+    assert (try result.get("violations")).is_err()
+    rounds.push(RunnerRound { round:2, decision:.Null, verification:check })
+    assert (try route_runner_result(rounds).get("violations")).is_ok()
+}

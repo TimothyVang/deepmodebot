@@ -1,0 +1,152 @@
+namespace dmb
+
+priv const RELEASE_TARGETS: Vec<str> = ["win32-x64","linux-x64","darwin-arm64"]
+
+priv fn prebuilt_name(target:str) -> str {
+    if target == "win32-x64" { return "dmb.exe" }
+    if RELEASE_TARGETS.contains(target) { return "dmb" }
+    "dmb${std.os.EXE_SUFFIX}"
+}
+
+priv fn prebuilt_version(root:str) -> str needs {std.sys.Fs} fails {UsageError} {
+    let invalid = UsageError {message:"expected package.json with a version in the current directory"}
+    let raw = std.sys.Fs.read_text(native_join(root,"package.json")) ?? { fail invalid }
+    let pkg = std.json.Value.parse(raw) ?? { fail invalid }
+    let version = hook_string(pkg,"version") ?? { fail invalid }
+    if version.trim().is_empty() { fail invalid }
+    version
+}
+
+// Foreign binaries are checked as bytes only. The target-specific build job
+// runs the executable before uploading it for release assembly.
+priv fn prebuilt_marker(source:str,target:str) needs {std.sys.Fs} fails {UsageError} {
+    if !install_plain(source) || !file_exists(source) { fail UsageError {message:"missing or linked artifact $source"} }
+    let data = std.sys.Fs.read(source) ?? { fail UsageError {message:"cannot read $source"} }
+    if std.bytes.find(data.view_of(),0,data.len(),std.bytes.of_str("deepmodebot-runtime:blood")) == data.len() {
+        fail UsageError {message:"missing Blood runtime marker for $target"}
+    }
+}
+
+priv fn prebuilt_probe(source:str,flag:str,expected:str) needs {std.sys.Process} fails {UsageError} {
+    let mismatch = UsageError {message:"prebuilt binary $flag mismatch"}
+    let cmd = std.sys.command(source)
+    cmd.args = ["--$flag"]
+    cmd.timeout_ns = 5000000000
+    let output = std.sys.Process.run(cmd) ?? { fail mismatch }
+    if output.stdout.trim() != expected { fail mismatch }
+}
+
+priv fn prebuilt_stage(root:str,input:str,version:str,local:bool)
+    needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Random} fails {UsageError} {
+    let targets:Vec<str> = if local { [install_stage_target()] } else { RELEASE_TARGETS.clone() }
+    if targets.contains("") { fail UsageError {message:"unsupported local platform"} }
+    let manifest = native_join(root,"prebuilt/manifest.json")
+    if !install_plain(manifest) { fail UsageError {message:"refusing linked prebuilt manifest"} }
+    let sources = Map.new<str,str>()
+    for target in targets {
+        let source = if local { input.clone() } else { native_join(input,"$target/${prebuilt_name(target)}") }
+        prebuilt_marker(source,target)?
+        if local {
+            prebuilt_probe(source,"runtime","deepmodebot-runtime:blood")?
+            prebuilt_probe(source,"version",version)?
+        }
+        sources.insert(target.clone(),source)
+    }
+    let hashes = Map.new<str,std.json.Value>()
+    for target in targets {
+        let dir = native_join(root,"prebuilt/$target")
+        let dest = native_join(dir,prebuilt_name(target))
+        if !install_plain(dest) { fail UsageError {message:"refusing linked prebuilt destination $dest"} }
+        std.sys.Fs.make_dir_all(dir) ?? { fail UsageError {message:"cannot create $dir"} }
+        let source = sources.get(target) ?? { fail UsageError {message:"missing artifact for $target"} }
+        install_copy_binary_file(source,dest)?
+        hashes.insert(target.clone(),cockpit_str(install_executable_fingerprint(dest)?))
+    }
+    let metadata = cockpit_object([("version",cockpit_str(version)),("runtime",cockpit_str("blood")),("sha256",rules_obj(hashes))])
+    std.sys.Fs.write_atomic(manifest,"${pretty_json(ordered_json(metadata))}\n") ?? {
+        fail UsageError {message:"cannot publish $manifest"}
+    }
+}
+
+priv fn prebuilt_plan(version:str,raw:str) -> str fails {UsageError} {
+    // Only emit one line per GitHub Actions output, even for a modified manifest.
+    let allowed = compile_rule(r"^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z-]+([.][0-9A-Za-z-]+)*)?([+][0-9A-Za-z-]+([.][0-9A-Za-z-]+)*)?$")
+    if version.trim() != version || find_rule(allowed,version,0).is_none() {
+        fail UsageError {message:"invalid package version for release"}
+    }
+    let invalid = UsageError {message:"expected npm versions as a JSON array of strings"}
+    let .List {items} = std.json.Value.parse(raw) ?? .Null else { fail invalid }
+    let publish = true
+    for i in 0..items.len() {
+        let entry = items[i].as_str() ?? { fail invalid }
+        if entry == version { publish = false }
+    }
+    "version=$version\npublish=$publish"
+}
+
+priv fn prebuilt_output(root:str,args:Vec<str>) -> str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Random} fails {UsageError} {
+    if args[0] == "cache" { return cache_source(args[1])? }
+    if args[0] == "pack" { return pack_archive(root,args)? }
+    let version = prebuilt_version(root)?
+    if args == ["version"] { return version }
+    let raw = std.sys.Fs.read_text(args[1]) ?? { fail UsageError {message:"cannot read npm versions file"} }
+    prebuilt_plan(version,raw)?
+}
+
+priv fn prebuilt_run(root:str,args:Vec<str>) needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Random} fails {UsageError} {
+    if args == ["verify"] {
+        let version = prebuilt_version(root)?
+        for target in RELEASE_TARGETS {
+            let _ = install_blood_prebuilt(root,version,target)? ?? { fail UsageError {message:"missing manifest or prebuilt runtime mismatch"} }
+        }
+        return
+    }
+    if args.len() != 2 || !ci_in(["stage","stage-local"],args[0]) || args[1].is_empty() {
+        fail UsageError {message:"usage: dmb prebuilt stage <artifact-directory> | stage-local <executable> | verify | version | release-plan <versions.json> | pack NEW_DIR [--staged] | cache TARGET_DIR"}
+    }
+    prebuilt_stage(root,ws_absolute(args[1]),prebuilt_version(root)?,args[0] == "stage-local")?
+}
+
+priv fn prebuilt_cli(args:Vec<str>) -> u8 needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Random,std.sys.Stdio} {
+    if (args.get(0) ?? "") == "pack" || args == ["version"] || (args.len() == 2 && ci_in(["release-plan","cache"],args[0]) && !args[1].is_empty()) {
+        let output = prebuilt_output(ws_absolute("."),args) catch {
+            UsageError {message} => { std.sys.Stdio.eprintln("deepmodebot: $message"); return 1 }
+        }
+        std.sys.Stdio.write_out("$output\n") ?? { return 1 }
+        return 0
+    }
+    prebuilt_run(ws_absolute("."),args) catch {
+        UsageError {message} => { std.sys.Stdio.eprintln("deepmodebot: $message"); return 1 }
+    }
+    0
+}
+
+test "release markers and filenames are checked independently of the build host" {
+    provide {std.sys.MemFs} {
+        assert prebuilt_name("win32-x64") == "dmb.exe"
+        assert prebuilt_name("darwin-arm64") == "dmb"
+        assert prebuilt_name("linux-x64") == "dmb"
+        std.sys.Fs.make_dir_all("/pkg")?
+        assert (try prebuilt_version("/pkg")) is .Err(_)
+        std.sys.write_text("/pkg/package.json",r#"{"version":"1.2.3"}"#)?
+        assert prebuilt_version("/pkg")? == "1.2.3"
+        std.sys.write_text("/pkg/dmb","deepmodebot-runtime:rust")?
+        assert (try prebuilt_marker("/pkg/dmb","linux-x64")) is .Err(_)
+        std.sys.write_text("/pkg/dmb","prefix deepmodebot-runtime:blood")?
+        prebuilt_marker("/pkg/dmb","linux-x64")?
+        std.sys.Fs.symlink("/pkg/dmb","/pkg/linked")?
+        assert (try prebuilt_marker("/pkg/linked","linux-x64")) is .Err(_)
+    }
+}
+
+test "release plan checks exact versions and refuses invalid registry and workflow metadata" {
+    assert prebuilt_plan("1.2.3",r#"["1.2.2","1.2.3"]"#)? == "version=1.2.3\npublish=false"
+    assert prebuilt_plan("1.2.3",r#"["1.2.30","1.2.3-rc.1"]"#)? == "version=1.2.3\npublish=true"
+    assert prebuilt_plan("1.2.3-rc.1+ci.7","[]")? == "version=1.2.3-rc.1+ci.7\npublish=true"
+    for raw in ["","{}","null",r#""1.2.3""#,r#"["1.2.3",null]"#] {
+        assert (try prebuilt_plan("1.2.3",raw)) is .Err(_)
+    }
+    for bad in ["1.2.3\npublish=true","1.2.3\n","1.2","1.2.3-","1.2.3+","v1.2.3"] {
+        assert (try prebuilt_plan(bad,"[]")) is .Err(_)
+    }
+}

@@ -1,0 +1,40 @@
+namespace dmb
+
+test "impact eval skill preview rejects abbreviated flags, corrupt inventories and unknown skills" {
+    assert (try impact_options(["preview","--ref","HEAD","--ski","deepmodebot"])) is .Err(UsageError { message:"unrecognized argument: --ski" })
+    let invalid = OutcomeSkills {commit:"bad",prefix:"",command:"",archive:[]}
+    assert (try impact_dependencies(invalid)).is_err()
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Env.Test } {
+        let source = outcome_snapshot(local_repo_root("")?,"HEAD",true)?
+        assert (try impact_compression(source,"missing")) is .Err(UsageError { message:"unknown skill: missing" })
+    }
+}
+
+test "impact eval skill snapshots preserve pinned Git tar bytes and stable compression evidence" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Env.Test } {
+        let root = local_repo_root("")?
+        let source = outcome_snapshot(root,"HEAD",true)?
+        let brand = std.json.Value.parse(outcome_git_text(workflow_git(root,["show","${source.commit}:brand/brand.json"])?)?)?
+        let path = "${source.commit}:plugins/${board_display(brand,"slug")}/skills"
+        let archive = workflow_git(root,["archive","--mtime=2000-01-01T00:00:00Z",path])?
+        assert source.archive == archive
+        let receipt = impact_compression(source,"app-automation-relay")?
+        assert board_display(receipt,"source_archive_sha256") == std.enc.hex_32(std.crypto.sha256(archive.view_of()))
+        assert isum_count(receipt,"bytes_saved")? > 0
+        assert eval_json_equal(receipt,impact_compression(source,"app-automation-relay")?)
+    }
+}
+
+test "impact eval retirement removes the selected skill from installed files and the explicit skill list" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Random.Live } {
+        let root = local_repo_root("")?
+        let source = outcome_snapshot(root,"HEAD")?
+        let dir = workflow_inside(root,".scratch/impact-install-${install_nonce()?}")?
+        std.sys.Fs.make_dir_all(dir)?
+        defer { f2p_cleanup(dir) }
+        let input = impact_agent_input(dir,source,.Null,"inspect","tournament","")?
+        assert !input.skills.contains("tournament") && input.skills.contains("deepmodebot")
+        assert !std.sys.Fs.exists(native_join(dir,".omp/skills/tournament"))?
+        assert file_exists(native_join(dir,".omp/skills/deepmodebot/SKILL.md"))
+    }
+}

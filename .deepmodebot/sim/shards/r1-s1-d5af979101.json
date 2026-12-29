@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Holdout leasing and campaign scheduling require Python checkout",
+    "domain": "runtime",
+    "files": [
+      "native/blood/impact_holdout.blood",
+      "native/blood/impact_lease.blood",
+      "native/blood/impact_campaign.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_operator.blood"
+    ],
+    "fixed": [
+      "holdout",
+      "campaign"
+    ],
+    "missed": [],
+    "passed": 1293,
+    "policy": "native",
+    "predicted": [
+      "holdout",
+      "campaign"
+    ],
+    "proposal_sha256": "d5af97910142f5fa9359499ca09e202c08f29f8bcbab57050d10733f7f8af2ee",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1293,
+    "what": "Reserve private holdout batches and plan repeatable impact campaigns directly in Blood"
+  },
+  "name": "Holdout leasing and campaign scheduling require Python checkout",
+  "opened_round": 1,
+  "problem_id": "P-4add561f",
+  "proposal_id": "r1-s1-d5af979101",
+  "schema_version": 1
+}

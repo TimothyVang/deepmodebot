@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The relay skill still distributes the original Bun implementation",
+    "domain": "runtime",
+    "files": [
+      "plugins/deepmodebot/skills/app-automation-relay",
+      "plugins/deepmodebot/skills/deepmodebot/references/README.md",
+      "native/blood/relay_adapter.blood",
+      "native/blood/relay_demo.blood",
+      "native/blood/relay_tools.blood"
+    ],
+    "fixed": [
+      "adapter"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "blood",
+    "predicted": [
+      "adapter"
+    ],
+    "proposal_sha256": "3ccd2c38d984fd79a15766da62b73e78ee2361f62a88a6533d29dbc341f05c17",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Replace the Bun relay starter with an editable typed Blood adapter used by both transports"
+  },
+  "name": "The relay skill still distributes the original Bun implementation",
+  "opened_round": 1,
+  "problem_id": "P-15b598b5",
+  "proposal_id": "blood-relay-adapter",
+  "schema_version": 1
+}

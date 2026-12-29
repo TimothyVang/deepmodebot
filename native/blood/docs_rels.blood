@@ -1,0 +1,80 @@
+namespace dmb
+
+// Package paths use "/" on every host. A relationship is relative to the
+// source part's directory, one level above the _rels directory.
+priv fn doc_rel_target(base: str, target: str) -> str {
+    let parts: Vec<str> = []
+    for part in graph_join(base,target).split("/") {
+        match part {
+            "" | "." => {}
+            ".." => { let _ = parts.pop() ?? "" }
+            _ => parts.push(part.clone())
+        }
+    }
+    std.text.join(parts,"/")
+}
+
+priv fn doc_rel_check(item: str, xml: str, names: Map<str,bool>, rel: str, mut findings: Vec<DocFinding>) {
+    let root = doc_parse_xml(xml) catch {
+        UsageError { message } => {
+            findings.push(DocFinding { file:rel.clone(), severity:"error", rule:"ooxml-xml-parse", message:"$item: $message" })
+            return
+        }
+    }
+    let base = graph_parent(graph_parent(item))
+    for node in doc_nodes(root,"Relationship") {
+        if std.text.ascii_lower_str(node.attrs.get("TargetMode") ?? "") == "external" { continue }
+        let target = node.attrs.get("Target") ?? ""
+        if target.is_empty() || target.starts_with("#") { continue }
+        let resolved = doc_rel_target(base,target)
+        if !names.contains(resolved) {
+            findings.push(DocFinding {
+                file:rel.clone(), severity:"error", rule:"ooxml-broken-rel",
+                message:"$item references missing archive member '$resolved'",
+            })
+        }
+    }
+}
+
+priv fn doc_rels(mut zip: DocZip, rel: str, mut findings: Vec<DocFinding>) {
+    let names = Map.new<str,bool>()
+    let items: Vec<str> = []
+    for name in zip.names {
+        if name.ends_with(".rels") && !names.contains(name) { items.push(name.clone()) }
+        names.insert(name.clone(),true)
+    }
+    items.sort()
+    for item in items {
+        let xml = doc_zip_text(mut zip,item) catch {
+            UsageError { message } => {
+                findings.push(DocFinding { file:rel.clone(), severity:"error", rule:"corrupt-container", message:"$item: $message" })
+                continue
+            }
+        }
+        doc_rel_check(item,xml,names,rel,mut findings)
+    }
+}
+
+test "OOXML relationship targets stay relative to their source part or the package root" {
+    let names = Map.new<str,bool>()
+    names.insert("ppt/media/photo.png",true)
+    names.insert("docProps/core.xml",true)
+    let findings: Vec<DocFinding> = []
+    let xml = r#"<Relationships>
+        <Relationship Target="../media/./photo.png"/>
+        <Relationship Target="/docProps/core.xml"/>
+        <Relationship TargetMode="ExTerNal" Target="https://example.org"/>
+        <Relationship Target='#fragment'/>
+        <Relationship/>
+        <Relationship Target="..//media/gone.png"/>
+    </Relationships>"#
+    doc_rel_check("ppt/slides/_rels/slide1.xml.rels",xml,names,"deck.pptx",mut findings)
+    assert findings.len() == 1
+    assert findings[0].file == "deck.pptx" && findings[0].rule == "ooxml-broken-rel"
+    assert findings[0].message == "ppt/slides/_rels/slide1.xml.rels references missing archive member 'ppt/media/gone.png'"
+    doc_rel_check("_rels/.rels","<Relationship Target='../docProps/core.xml'/>",names,"deck.pptx",mut findings)
+    assert findings.len() == 1
+    doc_rel_check("_rels/.rels","<Relationships>",names,"deck.pptx",mut findings)
+    assert findings.len() == 2 && findings[1].rule == "ooxml-xml-parse"
+    assert findings[1].message.starts_with("_rels/.rels: ")
+}

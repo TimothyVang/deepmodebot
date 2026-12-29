@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Contributor instructions still mention retired tooling",
+    "domain": "runtime",
+    "files": [
+      "native/blood/README.md",
+      "CONTRIBUTING.md"
+    ],
+    "fixed": [
+      "docs"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "docs"
+    ],
+    "proposal_sha256": "73e8b585c63faaae0888393edce3cd295c5eb42418e00b370781fc0f681691e1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document native pack commands and remove obsolete evaluation prerequisite"
+  },
+  "name": "Contributor instructions still mention retired tooling",
+  "opened_round": 1,
+  "problem_id": "P-bc7f3ca4",
+  "proposal_id": "blood-pack-docs",
+  "schema_version": 1
+}

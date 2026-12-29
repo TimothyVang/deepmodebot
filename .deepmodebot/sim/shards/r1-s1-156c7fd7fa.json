@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Live captures still rely on the Python supervisor",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_producer.blood",
+      "native/blood/impact_producer_worker.blood",
+      "native/blood/impact_schedule_worker.blood",
+      "native/blood/impact_failure_replay.blood",
+      "native/blood/impact_failure_cli.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_cli.blood",
+      "native/blood/package.blood",
+      "native/blood/ci_incremental.blood",
+      "native/blood/route_runner.blood"
+    ],
+    "fixed": [
+      "producers"
+    ],
+    "missed": [],
+    "passed": 18,
+    "policy": "runtime",
+    "predicted": [
+      "producers"
+    ],
+    "proposal_sha256": "156c7fd7fabe4a5dfeec7e3a196f4790a43e8f0dfe90e044cb61a406e27d6f12",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 18,
+    "what": "Register operator trusted program identities separately and reproduce application results twice in bounded Blood worker processes"
+  },
+  "name": "Live captures still rely on the Python supervisor",
+  "opened_round": 1,
+  "problem_id": "P-cf243b53",
+  "proposal_id": "r1-s1-156c7fd7fa",
+  "schema_version": 1
+}

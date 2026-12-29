@@ -1,0 +1,216 @@
+namespace dmb
+
+priv fn first_chars(text: str, limit: u64) -> str {
+    let value = ""
+    let count: u64 = 0
+    for c in text.chars() {
+        if count >= limit { break }
+        std.text.push_char(mut value, c)
+        count += 1
+    }
+    value
+}
+
+priv fn thread_candidates(db: u64, query: str, repo: str) -> Vec<str> needs { Sqlite, std.Unsafe, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    if !query.is_empty() {
+        let exact = prepare_bound(db, "SELECT thread_id FROM threads WHERE thread_id=?1", [.Text(query.clone())])?
+        defer { let _ = Sqlite.finalize(exact) }
+        if next_row(db, exact)? { return [query.clone()] }
+    }
+    let stmt = prepare(db, "SELECT thread_id, repo_root FROM threads ORDER BY updated_at DESC LIMIT 200")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let ids: Vec<str> = []
+    let target = if query.is_empty() { norm_compare_key(repo)? } else { "" }
+    while next_row(db, stmt)? {
+        let id = column_text(stmt, 0)
+        if query.is_empty() {
+            let root = column_text(stmt, 1)
+            if !root.trim().is_empty() && norm_compare_key(root)? == target { return [id.clone()] }
+        } else if id.starts_with(query) { ids.push(move id) }
+    }
+    ids
+}
+
+priv fn lookup_thread(path: str, input: str, repo: str) -> Option<str> needs { Sqlite, std.Unsafe, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let query = input.trim()
+    let ids: Vec<str> = []
+    if std.sys.Fs.exists(path)? {
+        let db = open_db(path, true)?
+        defer { let _ = Sqlite.close(db) }
+        ids = thread_candidates(db, query, repo)?
+    }
+    if ids.len() == 1 { return .Some(ids[0].clone()) }
+    if query.is_empty() { return .None }
+    if ids.is_empty() { fail DbError { message: "thread \"$query\" not found" } }
+    let n = if ids.len() > 5 { 5 } else { ids.len() }
+    let preview = std.text.join(ids.slice(0,n), ", ")
+    fail DbError { message: "thread prefix \"$query\" is ambiguous (${ids.len()} matches: $preview)" }
+}
+
+priv fn worktree_fallback(repo: str) -> bool needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let .Some(roots) = git_project_roots(repo)? else { return true }
+    let ceilings = std.sys.Env.var("GIT_CEILING_DIRECTORIES") ?? ""
+    for path in ceilings.split(if std.os.target() == .Windows { ";" } else { ":" }) {
+        if !std.path.OsPath.from_str(path).is_absolute() { continue }
+        let ceiling = real_path(path)?
+        if repo != ceiling && inside(repo, ceiling)? && inside(ceiling, roots[0])? { return true }
+    }
+    false
+}
+
+@derive(std.Json)
+priv struct RunRoute {
+    @std.Json(omit_empty)
+    compact_menu: Option<MenuPacket> = .None,
+    prompt_prefix: str,
+    reasoning_effort: str = "",
+    signals: Vec<str> = [],
+    skills: Vec<str> = [],
+    @std.Json(omit_empty)
+    workspace_intelligence: Option<TaskIntel> = .None,
+}
+
+@derive(std.Json)
+priv struct DryRun {
+    dry_run: bool = true,
+    effective_extra_args: Vec<str>,
+    force_gates: bool,
+    harness_error: Option<str> = .None,
+    installed_harnesses: Vec<str> = [],
+    max_attempts: i32,
+    model: str,
+    prompt_chars: u64 = 0,
+    repo: str,
+    requested_harness: str,
+    route: Option<RunRoute>,
+    sandbox_fallback_non_git: bool = false,
+    sandbox_tier: str,
+    selected_harness: Option<str> = .None,
+    stream: bool,
+    thread_id: Option<str> = .None,
+    thread_mode: str = "create",
+}
+
+priv fn choose_harness(mut plan: DryRun, cfg: StudioConfig, list: Vec<Harness>) {
+    for h in list {
+        if h.installed && h.allowed { plan.installed_harnesses.push(h.id.clone()) }
+    }
+    let req = std.text.ascii_lower_str(plan.requested_harness.trim())
+    let names: Vec<str> = []
+    for name in cfg.allowed_harnesses { names.push(std.json.encode(name)) }
+    let allowed = "[${std.text.join(names, ", ")}]"
+    if req.is_empty() || req == "auto" {
+        for pref in cfg.harness_priority {
+            if plan.installed_harnesses.contains(pref) {
+                plan.selected_harness = .Some(pref.clone())
+                return
+            }
+        }
+        if !plan.installed_harnesses.is_empty() { plan.selected_harness = .Some(plan.installed_harnesses[0].clone()) }
+        else { plan.harness_error = .Some("no installed and allowed harness found (allowed=$allowed)") }
+    } else if !allowed_harness(cfg, req) {
+        plan.harness_error = .Some("harness \"$req\" is not in allowed_harnesses ($allowed)")
+    } else { plan.selected_harness = .Some(req.clone()) }
+}
+
+priv fn dry_run(opts: RunCliOpts, repo: str, route: Option<RunRoute>) -> DryRun needs { Sqlite, std.Unsafe, std.sys.Fs, std.sys.Env } fails { DbError, std.sys.IoError } {
+    let cfg = studio_config(repo)
+    let tier = std.text.ascii_lower_str(if opts.sandbox_tier.is_empty() { cfg.default_sandbox.trim() } else { opts.sandbox_tier.trim() })
+    if tier.is_empty() { tier = "worktree" }
+    let fallback = opts.sandbox_tier.is_empty() && tier == "worktree" && worktree_fallback(repo)?
+    let plan = DryRun {
+        repo: real_path(repo)?, effective_extra_args: opts.extra_args.clone(), force_gates: opts.force_gates,
+        requested_harness: opts.harness.clone(), model: opts.model.clone(), stream: opts.stream && !opts.as_json,
+        max_attempts: if opts.max_attempts > 0 { opts.max_attempts } else { cfg.max_iterations },
+        sandbox_fallback_non_git: fallback, sandbox_tier: if fallback { "none" } else { tier.clone() },
+        route: route.clone(),
+    }
+    for _ in opts.prompt.chars() { plan.prompt_chars += 1 }
+    if !opts.thread.is_empty() || opts.continue_latest {
+        plan.thread_id = lookup_thread(cfg.db_path, opts.thread, repo)?
+        if plan.thread_id.is_some() { plan.thread_mode = "resume" }
+    }
+    choose_harness(mut plan, cfg, detect_harnesses(cfg))
+    let effort = if route is .Some(context) { context.reasoning_effort.clone() } else { "" }
+    plan.effective_extra_args = reasoning_args(plan.selected_harness ?? "", opts.extra_args, effort)
+    plan
+}
+
+priv fn dry_text(plan: DryRun) -> str {
+    let error = plan.harness_error ?? "unavailable"
+    let selected = plan.selected_harness ?? "none ($error)"
+    let fallback = if plan.sandbox_fallback_non_git { " (non-git fallback)" } else { "" }
+    let suffix = if plan.thread_id is .Some(id) { " (${first_chars(id,8)})" } else { "" }
+    let lines: Vec<str> = [
+        "deepmode dry-run plan:",
+        "  repo:         ${plan.repo}",
+        "  harness:      $selected (requested: ${plan.requested_harness})",
+        "  sandbox:      ${plan.sandbox_tier}$fallback",
+        "  thread:       ${plan.thread_mode}$suffix",
+        "  max_attempts: ${plan.max_attempts}  force_gates: ${plan.force_gates}",
+    ]
+    if plan.route is .Some(route) {
+        lines.push("  route:        skills=[${std.text.join(route.skills,", ")}] signals=[${std.text.join(route.signals,", ")}]")
+        if route.workspace_intelligence is .Some(intel) {
+            lines.push("  pre-edit risk: ${intel.risk_score}/100; effort: ${route.reasoning_effort}")
+            if !intel.context.is_empty() { lines.push(intel.context[0..intel.context.len()-1].clone()) }
+        }
+        lines.push("  harness args: ${std.json.encode(plan.effective_extra_args)}")
+    }
+    std.text.join(lines, "\n")
+}
+
+test "exact thread IDs take precedence over ambiguous prefixes" {
+    provide { Sqlite, std.Unsafe, std.sys.MemFs } {
+        let db = open_db(":memory:", false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db, "CREATE TABLE threads(thread_id TEXT, repo_root TEXT, updated_at INTEGER); INSERT INTO threads VALUES('abc','/a',1),('abcd','/b',2),('abce','/a',3)")?
+        let exact = thread_candidates(db, "abc", ".")?
+        assert exact.len() == 1 && exact[0] == "abc"
+        let prefix = thread_candidates(db, "ab", ".")?
+        assert prefix.len() == 3 && prefix[0] == "abce"
+        assert thread_candidates(db, "", "/a")?[0] == "abce"
+    }
+}
+
+priv fn run_cli(args: Vec<str>, studio: bool) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Sqlite, std.Unsafe } fails { std.sys.IoError } {
+    let opts = parse_run_args(args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("deepmode run: $message"); return 2 }
+    }
+    if opts.help {
+        std.sys.Stdio.write_out(run_help())?
+        return 0
+    }
+    let repo = if opts.repo.trim().is_empty() { real_path(".")? } else { opts.repo.trim() }
+    let route: Option<RunRoute> = .None
+    if !studio {
+        let explicit = false
+        for arg in args {
+            if arg == "--" { break }
+            if arg == "--route" || arg == "--no-route" { explicit = true }
+        }
+        if explicit && opts.route {
+            let budget = auto_plan(repo,opts.prompt)
+            route = .Some(discovery_route(repo,opts.prompt,budget))
+        }
+        if !explicit {
+            route = .Some(RunRoute { prompt_prefix: budget_hint(opts.prompt, repo) })
+        }
+    }
+    let plan = dry_run(opts, repo, route) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("deepmode run: $message"); return 1 }
+        std.sys.IoError { kind, path } => { fail std.sys.IoError { kind, path } }
+    }
+    if !opts.dry_run {
+        return live_cli(opts,plan,repo) catch {
+            DbError { message } => { std.sys.Stdio.eprintln("deepmode run: $message"); return 1 }
+            std.sys.IoError { kind, path } => { fail std.sys.IoError { kind, path } }
+        }
+    }
+    let text = if opts.as_json {
+        let raw = std.json.encode(plan)
+        std.json.format_pretty(raw) ?? raw
+    } else { dry_text(plan) }
+    std.sys.Stdio.write_out("$text\n")?
+    0
+}

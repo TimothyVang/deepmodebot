@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Repository checker still contains deeply nested plugin and catalog traversal that the Blood quality gate identifies as outliers",
+    "domain": "cli",
+    "files": [
+      "native/blood/repo_check.blood",
+      "native/blood/dev.test.mjs"
+    ],
+    "fixed": [
+      "checks"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "Keep all diagnostics and their ordering. Preserve the existing quality limits.",
+    "predicted": [
+      "checks"
+    ],
+    "proposal_sha256": "06222e8a4a098f7c79c51640c022aa8b2b989309b0981ac40c402a5df7d7e256",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Separate plugin validation from directory traversal and validate reference catalogs independently with missing entry fixtures"
+  },
+  "name": "Repository checker still contains deeply nested plugin and catalog traversal that the Blood quality gate identifies as outliers",
+  "opened_round": 1,
+  "problem_id": "P-d2e8fe43",
+  "proposal_id": "r1-s1-06222e8a4a",
+  "schema_version": 1
+}

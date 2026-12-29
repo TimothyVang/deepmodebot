@@ -1,0 +1,82 @@
+namespace invoice
+
+priv const STYLE:str = r#"
+body { margin: 0; color: #202a26; background: #f6f7f3; font: 18px/1.5 system-ui, sans-serif; }
+main { max-width: 680px; margin: 36px auto; padding: 28px 36px; border: 1px solid #c8d0c8; background: white; }
+h1 { margin: 12px 0; font-size: 36px; line-height: 1.15; }
+label, textarea, output { display: block; }
+label { font-weight: 650; margin-top: 20px; }
+textarea { box-sizing: border-box; width: 100%; margin: 8px 0; padding: 12px; font: 18px/1.4 monospace; }
+button { padding: 10px 18px; margin-top: 16px; font: inherit; color: white; background: #245a42; border: 0; cursor: pointer; }
+button:disabled { opacity: .6; cursor: wait; }
+a { color: #245a42; text-underline-offset: 3px; }
+output { margin: 12px 0; min-height: 27px; }
+li { padding: 5px 0; font-family: monospace; }
+.eyebrow { font-size: 13px; letter-spacing: .12em; }
+.note { font-size: 14px; color: #526159; border-top: 1px solid #c8d0c8; padding-top: 16px; }
+[hidden] { display: none; }
+:focus-visible { outline: 3px solid #b77812; outline-offset: 3px; }
+"#
+priv const FORM:str = r#"
+<h1>Invoice export</h1>
+<p>Remove repeated identifiers, keep their first-appearance order, and save the result.</p>
+<form id="export-form">
+  <label for="invoice-ids">Invoice identifiers, one per line</label>
+  <textarea id="invoice-ids" rows="4" autocomplete="off" spellcheck="false"></textarea>
+  <div id="input-status" aria-live="polite">0 identifiers entered</div>
+  <button id="export" type="submit">Save unique export</button>
+</form>
+<output id="summary" aria-live="polite"></output>
+<a id="view-export" href="/saved" hidden>View saved export</a>
+<script>
+const form = document.querySelector('#export-form');
+const input = document.querySelector('#invoice-ids');
+const status = document.querySelector('#input-status');
+const summary = document.querySelector('#summary');
+const link = document.querySelector('#view-export');
+const button = document.querySelector('#export');
+const identifiers = () => input.value.split(/\r?\n/).filter(value => value.length > 0);
+input.addEventListener('input', () => {
+  status.textContent = `${identifiers().length} identifiers entered`;
+});
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  button.disabled = true;
+  link.hidden = true;
+  summary.textContent = 'Saving export…';
+  try {
+    const response = await fetch('/exports', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ids: identifiers()})
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    summary.textContent = `Export saved: ${result.ids.length} unique invoices from ${result.source_count} identifiers.`;
+    link.hidden = false;
+  } catch (error) {
+    summary.textContent = `Export failed: ${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>
+"#
+
+priv fn page(status:u16,body:str) -> Response {
+    let html = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Invoice export · Deepmode E2E fixture</title><style>"#
+    html.push(STYLE)
+    html.push(r#"</style></head><body><main><p class="eyebrow">DEEPMODE / E2E FIXTURE</p>"#)
+    html.push(body)
+    html.push(r#"<p class="note">Local evaluation fixture. Synthetic identifiers only; no customer data.</p></main></body></html>"#)
+    Response {status,body:html,mime:"text/html; charset=utf-8"}
+}
+
+priv fn saved_page(ids:Vec<str>,count:i64) -> Response {
+    let body = "<h1>Saved invoice export</h1><p id=\"saved-count\">${ids.len()} unique invoices from $count identifiers</p><ol id=\"invoice-list\">"
+    for id in ids {
+        let safe = id.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#x27;")
+        body.push("<li>$safe</li>")
+    }
+    body.push(r#"</ol><a href="/">Start another export</a>"#)
+    page(200,body)
+}

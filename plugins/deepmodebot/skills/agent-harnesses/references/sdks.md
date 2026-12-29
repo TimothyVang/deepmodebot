@@ -15,7 +15,7 @@ Sources: [Antigravity setup](https://antigravity.google/docs/getting-started?tab
 
 ## Install the optional SDK workspace
 
-The [SDK workspace](../assets/sdks/package.json) pins the three JavaScript packages; [requirements.txt](../assets/sdks/requirements.txt) pins Antigravity. This workspace is optional. The deepmodebot plugin and GitHub bot do not acquire these dependencies or switch execution backends merely because these files exist.
+The [SDK workspace](../assets/sdks/package.json) pins the three JavaScript packages. This workspace is optional. The deepmodebot plugin and GitHub bot do not acquire these dependencies or switch execution backends merely because these files exist.
 
 Start from the checkout root and copy the source-only kit into a fresh ignored workspace. The repository checker scans plugin assets, so keep installed dependencies under `.scratch/`, not inside the distributed plugin.
 
@@ -25,17 +25,14 @@ Windows PowerShell:
 New-Item -ItemType Directory -Force .scratch | Out-Null
 Copy-Item -Recurse plugins/deepmodebot/skills/agent-harnesses/assets/sdks .scratch/sdk-runtime
 cd .scratch/sdk-runtime
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 bun install --frozen-lockfile
-.\.venv\Scripts\python.exe -m pip check
 dmb check-agy
 bun check.ts
 ```
 
-On macOS/Linux, first run `mkdir -p .scratch` and `cp -R plugins/deepmodebot/skills/agent-harnesses/assets/sdks .scratch/sdk-runtime`, then `cd .scratch/sdk-runtime`. Use `python3 -m venv .venv` and `.venv/bin/python` in place of the Windows Python commands. Bun commands are unchanged. Use a fresh target; do not overwrite an existing environment. Activation is not required.
+On macOS/Linux, first run `mkdir -p .scratch` and `cp -R plugins/deepmodebot/skills/agent-harnesses/assets/sdks .scratch/sdk-runtime`, then `cd .scratch/sdk-runtime`. Run the same Bun commands. Use a fresh target; do not overwrite an existing environment. Activation is not required.
 
-Keep `.venv/` and `node_modules/` local. Do not install into the shared Python user environment. On the checked Windows host, a user-wide Antigravity install upgraded protobuf to 7.x, conflicting with existing `opentelemetry-proto` and `pywidevine` requirements for protobuf below 7. The isolated workspace avoids that conflict; it does not repair the shared environment.
+Keep installed SDK packages under the ignored workspace.
 
 `dmb check-agy` and `check.ts` exercise installed Antigravity/JS SDK setup without sending a model prompt. A passing check proves local installation and package usability only, not provider authentication, inference, or agent tool permissions during a model turn.
 
@@ -55,52 +52,7 @@ agy --help
 
 Add that directory to the user PATH for future terminals. Do not replace the entire PATH or reinstall the SDK to fix CLI command resolution. Interactive `agy` performs its own sign-in and workspace-trust flow. Headless usage is `agy -p "<approved task>" --output-format json`; see the [CLI reference](https://antigravity.google/docs/cli/reference/) and [headless guide](https://antigravity.google/docs/cli/headless/).
 
-### Python SDK usage
-
-The [SDK overview](https://antigravity.google/docs/sdk/overview/) documents `GEMINI_API_KEY`, or Gemini Enterprise/Vertex configuration and Application Default Credentials. Do not assume an `agy` Google AI subscription login authenticates the Python SDK. [Local model configurations](https://antigravity.google/docs/sdk/local-models/) are a separate keyless option when an actual local model/server is available; installing this workspace does not download or start one.
-
-After the operator has approved the provider, input data, and spend, inject credentials into the process without putting values in source or command history. This example permits file reading but no shell, write, web, or subagent tools:
-
-```python
-import asyncio
-from pathlib import Path
-from google.antigravity import Agent, CapabilitiesConfig, LocalAgentConfig
-from google.antigravity.types import BuiltinTools
-
-def config():
-    return LocalAgentConfig(
-        workspaces=[str(Path.cwd())],
-        capabilities=CapabilitiesConfig(enabled_tools=[BuiltinTools.VIEW_FILE]),
-    )
-
-async def main():
-    async with Agent(config()) as agent:
-        response = await agent.chat("Read README.md and summarize its purpose.")
-        print(await response.text())
-
-if __name__ == "__main__":
-    asyncio.run(main())
-```
-
-[Tools and skills](https://antigravity.google/docs/sdk/tools/) documents:
-
-- `tools=[python_function]` registers a custom tool using its signature and docstring. It executes in your Python process; inspect its side effects before exposing it.
-- `CapabilitiesConfig(enabled_tools=[...])` selects built-in tools. `BuiltinTools.read_only()` is a broader group, not a claim of no network access.
-- `skills_paths=["/absolute/path/to/skill"]` accepts a skill directory or a parent containing several skills. For this plugin, select the intended directories under `plugins/deepmodebot/skills/`.
-- MCP configuration is separate from skills. Only connect reviewed servers; see [SDK MCP](https://antigravity.google/docs/sdk/mcp/).
-- [Policies](https://antigravity.google/docs/sdk/policies/) add `allow`, `deny`, and `ask_user` hooks. Tool selection and approval policies are not an OS sandbox.
-
-Example custom tool, with a deterministic local result rather than invented external data:
-
-```python
-from google.antigravity import LocalAgentConfig
-
-def character_count(text: str) -> int:
-    """Count Unicode code points in the supplied text."""
-    return len(text)
-
-config = LocalAgentConfig(tools=[character_count])
-```
+The [Antigravity SDK documentation](https://antigravity.google/docs/sdk/overview/) covers externally managed SDK environments. Deepmode ships the Blood CLI integration and does not install the SDK.
 
 ## Claude Agent SDK
 

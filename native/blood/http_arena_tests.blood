@@ -1,0 +1,70 @@
+namespace dmb
+
+test "Studio Arena rejects empty, excessive and unknown run arguments" {
+    assert (try http_arena_request("{}")).is_err()
+    assert (try http_arena_request("{\"prompt\":\"x\"}")).is_err()
+    assert (try http_arena_request("{\"prompt\":\"x\",\"candidates\":[{},{},{},{},{},{},{},{},{}]}")).is_err()
+    assert (try http_arena_request("{\"prompt\":\"x\",\"candidates\":[{}],\"acceptance\":[\"test\"]}")).is_err()
+    let req = http_arena_request("{\"prompt\":\"test\",\"candidates\":[{\"harness\":\"omp\",\"model\":\"m\"},{\"label\":\"B\"}]}")?
+    let rec = http_arena_initial(req,"id","repo","now")
+    assert rec.candidates[0].label == "omp / m"
+    assert rec.candidates[1].label == "B"
+    assert rec.winner_index == -1
+}
+
+test "Studio Arena picks the quickest accepted run and refuses a second merge" {
+    let req = http_arena_request("{\"prompt\":\"task\",\"candidates\":[{},{},{}]}")?
+    let rec = http_arena_initial(req,"id","repo","now")
+    for i in 0..3 {
+        rec.candidates[i].status = "success"
+        rec.candidates[i].duration_ms = if i == 0 { 1 } else { 9 }
+        rec.candidates[i].acceptance_passed = i != 0
+    }
+    rec.candidates[1].base_commit = "abc"
+    rec.candidates[1].diff = "change"
+    rec.candidates[1].worktree = "candidate"
+    http_arena_finish(mut rec,"end")
+    assert rec.status == "completed" && rec.winner_index == 1
+    assert rec.candidates[0].score == 0.0
+    assert http_arena_winner(rec,1)?.score == 0.1
+    assert (try http_arena_winner(rec,2)).is_err()
+    rec.merged_index = .Some(1)
+    assert (try http_arena_winner(rec,1)).is_err()
+    rec.candidates[1].acceptance_passed = false
+    rec.candidates[2].status = "error"
+    http_arena_finish(mut rec,"later")
+    assert rec.winner_index == -1 && rec.status == "error"
+}
+
+test "Studio Arena protects acceptance from public store edits" {
+    provide { Sqlite,std.Unsafe,std.sys.Clock.Fixed } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        migrate_studio_db(db)?
+        execute(db,"CREATE TABLE studio_arena(id TEXT PRIMARY KEY,record TEXT NOT NULL)")?
+        let req = http_arena_request("{\"prompt\":\"task\",\"candidates\":[{}]}")?
+        let rec = http_arena_initial(req,"id","repo","now")
+        http_arena_save(db,rec)?
+        execute(db,"UPDATE store_items SET value_json='{}' WHERE namespace='arena_match'")?
+        assert http_arena_read(db,"id")?.status == "running"
+        assert http_arena_list(db,"id")?.status == 200
+        assert http_arena_list(db,"")?.body.contains("\"prompt\":\"task\"")
+        assert http_arena_list(db,"missing")?.status == 404
+    }
+}
+
+test "Studio Arena requires absolute external verifier files and detects changes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/check","inside")?
+        std.sys.write_text("/check","outside")?
+        assert (try http_arena_identity("/repo",[])).is_err()
+        assert (try http_arena_identity("/repo",["check"])).is_err()
+        assert (try http_arena_identity("/repo",["/repo/check"])).is_err()
+        if std.os.target() != .Windows {
+            let before = http_arena_identity("/repo",["/check"])?
+            std.sys.write_text("/check","changed")?
+            assert before != http_arena_identity("/repo",["/check"])?
+        }
+    }
+}

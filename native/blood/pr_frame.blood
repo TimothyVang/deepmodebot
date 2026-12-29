@@ -1,0 +1,81 @@
+namespace dmb
+
+priv fn pt_turn_id(turn: std.json.Value) -> u64 { (turn.get("id") ?? .Null).as_u64() ?? 0 }
+
+priv fn pt_turn_frame(t: std.json.Value,turns: Vec<std.json.Value>,index: u64,requested: u64,mode: PtMode) -> Vec<str> {
+    let width = std.num.max<u64>(60,requested)
+    let turn = turns[index]
+    let rows: Vec<str> = []
+    for line in visual_strings(turn,"lines") {
+        for row in pt_wrap(line,width-6) { rows.push(row.clone()) }
+    }
+    let scene: u64 = 18
+    let grid = pt_grid(width,scene+rows.len()+2,mode)
+    pt_scene(mut grid,t,turn,index+1 == turns.len(),scene)
+    pt_dialog_box(mut grid,scene,rows.len()+2)
+    let left = "TURN ${index+1}/${turns.len()}"
+    pt_text(mut grid,2,scene," $left ")
+    let dot = if mode == .Ascii { "-" } else { "·" }
+    let location = "${pt_fold(board_display(t,"label"))} $dot #${pt_turn_id(turn)}"
+    let room = if width > left.len()+10 { width-left.len()-10 } else { 0 }
+    pt_right(mut grid,width-2,scene," ${pt_cut(location,room)} ")
+    for k in 0..rows.len() { pt_text(mut grid,2,scene+1+k,rows[k]) }
+    pt_emit(grid)
+}
+
+priv fn pt_pick_turns(turns:Vec<std.json.Value>,since:u64,mut newest:u64) -> Vec<u64> {
+    let picked: Vec<u64> = []
+    for i in 0..turns.len() {
+        let id = pt_turn_id(turns[i])
+        if id > since { picked.push(i) }
+        newest = std.num.max<u64>(newest,id)
+    }
+    picked
+}
+
+priv fn pt_frame_lines(threads: Vec<std.json.Value>,since: u64,last: Option<u64>,width: u64,mode: PtMode) -> Vec<str> {
+    let limit = last ?? if since == 0 { 3 } else { std.u64.MAX }
+    let dot = if mode == .Ascii { "-" } else { "·" }
+    let out: Vec<str> = []
+    let newest = since
+    for t in threads {
+        let turns = rules_rows(t,"turns")
+        let picked = pt_pick_turns(turns,since,mut newest)
+        if picked.is_empty() || limit == 0 { continue }
+        let title = pt_fold(board_display(t,"title"))
+        let header = "${board_display(t,"label")} $dot ${board_display(t,"state")} $dot $title"
+        out.push(pt_cut(header,width))
+        out.push(first_chars(pt_fold(board_display(t,"url")),width))
+        let begin = if picked.len() > limit { picked.len()-limit } else { 0 }
+        for i in begin..picked.len() {
+            for row in pt_turn_frame(t,turns,picked[i],width,mode) { out.push(row.clone()) }
+            out.push("")
+        }
+    }
+    if out.is_empty() {
+        out.push(if since > 0 { "arena: no bot turns since $since" } else { "arena: no bot turns yet" })
+    }
+    out.push(if newest > 0 { "arena: newest comment $newest (next: --since $newest)" } else { "arena: no comments yet" })
+    out
+}
+
+priv fn pt_frames(threads: Vec<std.json.Value>,since: u64,last: Option<u64>,width: u64,ascii: bool,color: bool) -> Vec<str>
+    needs {std.sys.Env} {
+    pt_frame_lines(threads,since,last,width,pt_mode(ascii,color))
+}
+
+test "PR frames keep the last three turns, display score and carry the newest comment forward" {
+    let thread = std.json.Value.parse(r#"{"label":"PR #9","kind":"pr","state":"merged","title":"Cleanup","url":"local","turns":[{"id":1},{"id":2},{"id":3},{"id":4,"kind":"reviewer","name":"Reviewer","head":"0123456789","time":"2026-01-01T12:30:00Z","lines":["OK"],"after":{"merged":true,"open":1,"peak":2,"votes":["PASS","FAIL",null]}}]}"#) ?? .Null
+    let threads: Vec<std.json.Value> = [thread]
+    let rows = pt_frame_lines(threads,0,.None,80,.Ascii)
+    let text = std.text.join(rows,"\n")
+    assert !text.contains("TURN 1/4") && text.contains("TURN 2/4") && text.contains("TURN 4/4")
+    assert text.contains("VOTE *xo") && text.contains("MERGED") && text.contains("OPEN ##############..............")
+    assert text.contains("@0123456") && text.contains("12:30")
+    assert rows[rows.len()-1] == "arena: newest comment 4 (next: --since 4)"
+    let empty = pt_frame_lines(threads,4,.None,80,.Mono)
+    assert empty.len() == 2 && empty[0] == "arena: no bot turns since 4"
+    let last = pt_frame_lines(threads,3,.None,60,.Mono)
+    assert last.len() == 25 && last[20].contains("TURN 4/4")
+    for i in 2..23 { assert std.text.char_count(last[i]) == 60 }
+}

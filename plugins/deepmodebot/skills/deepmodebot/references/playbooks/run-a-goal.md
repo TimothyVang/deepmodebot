@@ -125,7 +125,7 @@ Work two tracks at once: the tactical one (land the next unit) and the strategic
 Both scales:
 - Stop only when the completion predicate is met (session scale step 1; at program scale, the goal's acceptance criteria), or on a genuine dead end (surface it rather than spin).
 - Never relax the predicate to declare victory.
-- Pace concurrency and token burn: set cost/iteration caps, pick tiers from benchmarks (`skill://agent-harnesses/references/delegation-efficiency.md`), switch to cheaper execution models at clean boundaries, pass paths instead of inline dumps, reuse warm workers, and on 429/quota limits back off or rotate model family rather than tight-looping retries.
+- Continue until the acceptance check passes or a real blocker stops progress. Honor explicit budgets; do not invent cost or iteration limits. Pass paths instead of inline dumps, reuse warm workers, and back off on 429 or quota responses instead of repeating calls.
 - Use the main skill's Route Step 0 at goal kickoff. During execution, decide and log reversible product and design calls yourself. Checkpoint slices that need user-only access or authorization and continue the others. Report unresolved blockers together.
 - Push and open independent PRs as each is ready. Review and CI on one branch must not hold up the others. Merges need a panel pass and go through `references/playbooks/shipping.md`.
 

@@ -1,0 +1,183 @@
+namespace dmb
+
+priv const HOOK_TOOL_PATH_KEYS: Vec<str> = [
+    "path","paths","filepath","file","files","notebookpath","directory","dir","cwd","root",
+    "targetfile","searchpath","searchdirectory","directorypath","absolutepath","abspath","workdir","filename",
+]
+
+priv const HOOK_HEADER_TAG: str = r"^\[(.+)#[0-9A-Za-z]+\]$"
+
+priv fn hook_git_raw(raw: str) -> bool {
+    let re = compile_rule(r"(?i)(?:^|/)[^/]*\.git/(?:objects|logs|lost-found)(?:/|$)|(?:^|/)objects/(?:pack|info|[0-9a-f]{2})(?:/|$)")
+    find_rule(re,raw.replace("\\","/"),0).is_some()
+}
+
+priv fn hook_tool_variants(value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if value.is_empty() { return out }
+    out.push(value.clone())
+    for source in [r"#[0-9A-Za-z]{4}$",r":\d+(?:-\d+)?(?:,.*)?$"] {
+        if find_rule(compile_rule(source),value,0) is .Some(hit) {
+            let path = value[0..hit.start]
+            if !path.is_empty() && !out.contains(path) { out.push(path.clone()) }
+        }
+    }
+    for source in [HOOK_HEADER_TAG,r"^(.{2,}?):[^/\\]"] {
+        if find_rule(compile_rule(source),value,0) is .Some(hit) {
+            let path = hit.groups[1]
+            if !path.is_empty() && !out.contains(path) { out.push(path.clone()) }
+        }
+    }
+    out
+}
+
+priv fn hook_mv_destination(rest: str) -> str {
+    let text = rest.trim()
+    if text.is_empty() { return "" }
+    let quote = text.byte(0)
+    if !hook_shell_quote(quote) {
+        let words = std.text.split_whitespace(text)
+        return words[0].clone()
+    }
+    let i: u64 = 1
+    while i < text.len() {
+        if text.byte(i) == quote { return text[1..i].trim().clone() }
+        if text.byte(i) == 92 && quote != 39 { i += 1 }
+        i += 1
+    }
+    text[1..text.len()].trim().clone()
+}
+
+priv fn hook_omp_edit_line(line: str, allow_mv: bool, tag: Pattern) -> (str,bool) {
+    if line.starts_with("+") { return ("",false) }
+    if line.starts_with("@@:open") {
+        if line.len() == 7 || !std.text.is_whitespace(std.text.decode_char(line,7).c) { return ("",false) }
+        return (hook_git_unquote(line[7..line.len()].trim()).trim().clone(),true)
+    }
+    let trimmed = line.trim()
+    if find_rule(tag,trimmed,0) is .Some(hit) {
+        return (hook_git_unquote(hit.groups[1].trim()).trim().clone(),true)
+    }
+    if allow_mv && trimmed.len() >= 3 && reward_ascii_space(trimmed.byte(2)) &&
+        (trimmed.byte(0) == 77 || trimmed.byte(0) == 109) && (trimmed.byte(1) == 86 || trimmed.byte(1) == 118) {
+        return (hook_mv_destination(trimmed[2..trimmed.len()]),false)
+    }
+    ("",false)
+}
+
+priv fn hook_extract_omp_edit_targets(raw: str, allow_bare_mv: bool) -> Vec<str> {
+    let tag = compile_rule(HOOK_HEADER_TAG)
+    let out: Vec<str> = []
+    let allow_mv = allow_bare_mv
+    for line in raw.lines() {
+        let (path,header) = hook_omp_edit_line(line,allow_mv,tag)
+        if path.is_empty() { continue }
+        if header { allow_mv = true }
+        if !out.contains(path) { out.push(path) }
+    }
+    out
+}
+
+priv fn hook_tool_paths_and_patterns(tool_name: str, input: std.json.Value, search: bool) -> (Vec<str>,Vec<str>) {
+    let tool = std.text.ascii_lower_str(tool_name)
+    let allow_pattern = search && !tool.contains("grep")
+    let bases: Vec<str> = []
+    let patterns: Vec<str> = []
+    let names = decision_fields(input).keys()
+    names.sort()
+    for key in names {
+        let norm = std.text.ascii_lower_str(std.text.join(std.text.split_whitespace(key),"")).replace("_","").replace("-","")
+        let pattern = norm == "glob" || norm == "include" || (norm == "pattern" && allow_pattern)
+        if !pattern && !HOOK_TOOL_PATH_KEYS.contains(norm) { continue }
+        let values: Vec<str> = if hook_string(input,key) is .Some(s) { [s.clone()] } else { visual_strings(input,key) }
+        for item in values {
+            if pattern { patterns.push(item.clone()) } else { bases.push(item.clone()) }
+        }
+    }
+    if hook_string(input,"input") is .Some(raw) {
+        for target in hook_extract_omp_edit_targets(raw,tool == "edit" || tool.ends_with("_edit")) {
+            bases.push(target.clone())
+        }
+    }
+    (bases,patterns)
+}
+
+priv fn hook_tool_check_text(mut scan: HookHoldoutScan, cwd: Vec<str>, text: str, search: bool) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env } {
+    for variant in hook_tool_variants(text.trim()) {
+        let paths = hook_candidates(mut scan,variant,cwd)
+        if scan.budget_exhausted || hook_git_raw(variant) || hook_has_win_globalroot(variant) ||
+            hook_reaches(scan,paths) || hook_has_holdout_segment(paths) || (search && hook_above(scan,paths,true)) {
+            return .Some(variant.clone())
+        }
+    }
+    .None
+}
+
+priv fn hook_tool_terms(mut scan:HookHoldoutScan,dir:Vec<str>,group:Vec<str>,search:bool) -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    for value in group {
+        for part in value.split(";") {
+            if hook_tool_check_text(mut scan,dir,part,search) is .Some(hit) { return .Some(hit.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn hook_holdout_tool_hit(tool_name: str, input: std.json.Value, cwd: str) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env } {
+    if !input.is_object() { return .None }
+    let search = find_rule(compile_rule(r"(?i)grep|glob|find|^ls$|list|tree|walk|^dir$|^rg$"),tool_name,0).is_some()
+    let (bases,patterns) = hook_tool_paths_and_patterns(tool_name,input,search)
+    if !search && bases.is_empty() && patterns.is_empty() { return .None }
+    let scan = hook_holdout_scan(cwd)
+    let dir = scan.cwd.clone()
+    // Check the unjoined terms first, then stream the base/pattern cross product.
+    if hook_tool_terms(mut scan,dir,bases,search) is .Some(hit) { return .Some(hit.clone()) }
+    if hook_tool_terms(mut scan,dir,patterns,search) is .Some(hit) { return .Some(hit.clone()) }
+    let implicit = bases.is_empty()
+    if implicit { bases.push(hook_join_segs(dir)) }
+    for base in bases {
+        let end = base.len()
+        while end > 0 && (base.byte(end-1) == 47 || base.byte(end-1) == 92) { end -= 1 }
+        for pattern in patterns {
+            let joined = "${base[0..end]}/$pattern"
+            if hook_tool_check_text(mut scan,dir,joined,search) is .Some(hit) { return .Some(hit.clone()) }
+        }
+    }
+    if search && implicit && hook_above(scan,[dir.clone()],false) { return .Some(hook_join_segs(dir)) }
+    .None
+}
+
+test "hook edits parse hashline headers, quoted moves and literal block body rows" {
+    let raw = "MV ignored\n[\"src/a b\"#ABC1]\n+MV body\nmv 'src/c d' trailing\n@@:open src/new\n\\@@:open nope\n@@:opened nope\n@@:open src/new"
+    assert hook_extract_omp_edit_targets(raw,false) == ["src/a b","src/c d","src/new"]
+    assert hook_extract_omp_edit_targets("MV \"open path\nmv end rest",true) == ["open path","end"]
+    assert hook_extract_omp_edit_targets("+[body#ABC1]\nmv ignored",false).is_empty()
+}
+
+test "hook tool variants preserve the original and strip selectors once" {
+    assert hook_tool_variants("a.rs:12-14,20") == ["a.rs:12-14,20","a.rs"]
+    assert hook_tool_variants("[a.rs#AB12]") == ["[a.rs#AB12]","a.rs"]
+    assert hook_tool_variants(r"C:\docs\file#1ABC") == [r"C:\docs\file#1ABC",r"C:\docs\file"]
+}
+
+test "hook paths accept string lists and distinguish grep queries from glob patterns" {
+    let input = std.json.Value.parse(r#"{"File_Path":["source",42,"docs"],"pattern":"text","input":"MV renamed"}"#)?
+    let (paths,patterns) = hook_tool_paths_and_patterns("grep",input,true)
+    assert paths == ["source","docs"] && patterns.is_empty()
+    let (_,glob) = hook_tool_paths_and_patterns("Glob",input,true)
+    assert glob == ["text"]
+    let (edit,_) = hook_tool_paths_and_patterns("omp_edit",input,false)
+    assert edit == ["source","docs","renamed"]
+}
+
+test "hook tool checks cover joined patterns and semicolon separated paths in memory" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/project")?
+        let joined = std.json.Value.parse(r#"{"path":"demo.git/","glob":"logs/HEAD"}"#)?
+        assert hook_holdout_tool_hit("read",joined,"/project") == .Some("demo.git/logs/HEAD")
+        let paths = std.json.Value.parse(r#"{"paths":"docs;demo.git/logs/HEAD"}"#)?
+        assert hook_holdout_tool_hit("read",paths,"/project") == .Some("demo.git/logs/HEAD")
+        assert hook_holdout_tool_hit("read",.Null,"/project").is_none()
+    }
+}

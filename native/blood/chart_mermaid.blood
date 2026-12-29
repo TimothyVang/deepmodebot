@@ -1,0 +1,190 @@
+namespace dmb
+
+priv struct ChartMm {
+    next:u64 = 0,
+    ids:Map<str,str> = Map.new<str,str>(),
+    colors:std.json.Value,
+    used:Set<str> = Set.new<str>(),
+    definite:Set<str> = Set.new<str>(),
+    possible:Set<str> = Set.new<str>(),
+    marks:Vec<str> = [],
+    body:Vec<str> = [],
+}
+
+priv fn chart_mm_id(mut mm:ChartMm,path:Vec<str>) -> str {
+    let key = std.json.encode(path)
+    if (try mm.ids.get(key)) is .Ok(id) { return id }
+    let id = "s${mm.next}"
+    mm.next += 1
+    mm.ids.insert(key,id.clone())
+    id
+}
+
+priv fn chart_mm_line(mut mm:ChartMm,e:ChartMmEdge,indent:str) {
+    let src = if e.start { "[*]" } else { chart_mm_id(mut mm,e.source) }
+    let dest = chart_mm_id(mut mm,e.dest)
+    let label = if e.label is .Some(s) { ": ${chart_mm_escape(s)}" } else { "" }
+    mm.body.push("$indent$src --> $dest$label")
+}
+
+priv fn chart_mm_marks(mut mm:ChartMm,state:std.json.Value,id:str) {
+    let broken = rules_rows(state,"breaks")
+    let mark = ""
+    if !broken.is_empty() && !mcp_bool(state,"works") {
+        mark = "mayBreak"
+        for b in broken { if mcp_bool(b,"always") { mark = "breaks"; break } }
+        for b in broken {
+            let name = board_display(b.get("rule") ?? .Null,"name")
+            if mark == "breaks" { let _ = mm.definite.insert(name) }
+            else { let _ = mm.possible.insert(name) }
+        }
+    }
+    let group = state.get("group") ?? .Null
+    let color = if group == .Null { "" } else { board_display(mm.colors,group.as_str() ?? sim_json(group)) }
+    let lead = if mcp_bool(state,"lead") { "bugPath" } else { "" }
+    let repeats = if mcp_bool(state,"repeats") { "repeats" } else { "" }
+    for name in [color,mark,lead,repeats] {
+        if name.is_empty() { continue }
+        let _ = mm.used.insert(name.clone())
+        mm.marks.push("  class $id $name")
+    }
+}
+
+priv fn chart_mm_tree(mut mm:ChartMm,prefix:Vec<str>,indent:str,states:Vec<std.json.Value>,edges:Vec<ChartMmEdge>)
+    fails { UsageError } {
+    let heads:Vec<str> = []
+    let leaves = Map.new<str,std.json.Value>()
+    let groups = Map.new<str,Vec<std.json.Value>>()
+    for state in states {
+        let path = cockpit_strings(state,"path")
+        if path.len() <= prefix.len() { fail UsageError {message:"Expected a nonempty statechart path"} }
+        let head = path[prefix.len()]
+        if !groups.contains(head) { heads.push(head.clone()) }
+        let inner = groups.remove(head) ?? []
+        if path.len() > prefix.len()+1 { inner.push(state.clone()) }
+        else { leaves.insert(head.clone(),state.clone()) }
+        groups.insert(head.clone(),inner)
+    }
+    for head in heads {
+        let path = prefix.clone()
+        path.push(head.clone())
+        let id = chart_mm_id(mut mm,path)
+        let inner = groups.remove(head) ?? []
+        if inner.is_empty() {
+            mm.body.push("$indent$id: ${chart_mm_escape(head)}")
+            chart_mm_marks(mut mm,leaves.get(head) ?? .Null,id)
+            continue
+        }
+        mm.body.push("${indent}state \"${chart_mm_escape(head,true)}\" as $id {")
+        chart_mm_tree(mut mm,path,"$indent  ",inner,edges)?
+        for e in edges {
+            if e.start && e.source.len() == path.len() && chart_mm_within(path,e.source) {
+                chart_mm_line(mut mm,e,"$indent  ")
+            }
+        }
+        mm.body.push("$indent}")
+    }
+}
+
+priv fn chart_mm_body(mut mm:ChartMm,panels:Vec<std.json.Value>) fails { UsageError } {
+    let multi = panels.len() > 1
+    let indent = if multi { "      " } else { "  " }
+    if multi { mm.body.push("  state \"At the same time\" as all {") }
+    for i in 0..panels.len() {
+        let panel = panels[i]
+        if multi {
+            if i > 0 { mm.body.push("    --") }
+            let name = chart_mm_escape(board_display(panel,"name"),true)
+            mm.body.push("    state \"$name\" as r$i {")
+        }
+        mm.ids = Map.new<str,str>()
+        let edges = chart_mm_edges(panel)
+        chart_mm_tree(mut mm,[],indent,rules_rows(panel,"states"),edges)?
+        for e in edges {
+            if !e.start || e.source.is_empty() { chart_mm_line(mut mm,e,indent) }
+        }
+        if multi { mm.body.push("    }") }
+    }
+    if multi { mm.body.push("  }") }
+}
+
+priv fn chart_mm_or(names:Vec<str>) -> str {
+    let sorted = names.clone()
+    sorted.sort_by(chart_by_text)
+    std.text.join(sorted," or ")
+}
+
+priv fn chart_mm_legend(mm:ChartMm,chart:std.json.Value,mut lines:Vec<str>) {
+    let entries:Vec<(str,str)> = []
+    if mm.colors is .Object {keys,values} {
+        for i in 0..keys.len() {
+            let cls = values[i].as_str() ?? ""
+            if mm.used.contains(cls) { entries.push((keys[i].clone(),cls)) }
+        }
+    }
+    if mm.used.contains("breaks") { entries.push(("Breaks ${chart_mm_or(mm.definite.items())}","breaks")) }
+    if mm.used.contains("mayBreak") {
+        entries.push(("Breaks ${chart_mm_or(mm.possible.items())} in some cases","mayBreak"))
+    }
+    if mm.used.contains("bugPath") {
+        let paths = chart_mm_or(cockpit_strings(chart,"paths"))
+        entries.push(("Path to the $paths bug","bugPath"))
+    }
+    if mm.used.contains("repeats") {
+        let loops = chart_mm_or(cockpit_strings(chart,"loops"))
+        entries.push(("Repeats forever, so $loops breaks","repeats"))
+    }
+    if entries.is_empty() { return }
+    lines.push("  state \"Legend\" as legend {")
+    for i in 0..entries.len() {
+        let (name,_) = entries[i]
+        lines.push("    lg$i: ${chart_mm_escape(name)}")
+    }
+    lines.push("  }")
+    for i in 0..entries.len() {
+        let (_,cls) = entries[i]
+        lines.push("  class lg$i $cls")
+    }
+}
+
+priv fn chart_mermaid(chart:std.json.Value) -> str fails { UsageError } {
+    let mm = ChartMm {colors:chart.get("colors") ?? .Null}
+    let panels = rules_rows(chart,"regions")
+    if panels.is_empty() { fail UsageError {message:"Expected a chart with at least one region"} }
+    chart_mm_body(mut mm,panels)?
+    let lines:Vec<str> = []
+    let title = chart_mm_code(board_display(chart,"title"),true).replace("<","ﬂ°°60¶ß")
+    if !title.is_empty() {
+        lines.push("---")
+        lines.push("title: ${std.json.encode(title)}")
+        lines.push("---")
+    }
+    lines.push("stateDiagram-v2")
+    if panels.len() > 1 { lines.push("  direction LR") }
+    chart_mm_legend(mm,chart,mut lines)
+    for line in mm.body { lines.push(line.clone()) }
+    if mm.used.contains("breaks") {
+        lines.push("  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834")
+    }
+    if mm.used.contains("mayBreak") {
+        lines.push("  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06")
+    }
+    for line in mm.marks { lines.push(line.clone()) }
+    std.text.join(lines,"\n")
+}
+
+test "statechart Mermaid redirects one shared entry through the parent" {
+    let input = std.json.Value.parse(r#"{"regions":[{"states":[{"path":["A"],"start":true},{"path":["B","C"]},{"path":["B","D"]}],"steps":[{"from":["A"],"to":["B","C"],"label":"go"},{"from":["A"],"to":["B","D"],"label":"stay","when":"ready"}]}]}"#)?
+    let expected:Vec<str> = ["stateDiagram-v2","  s0: A","  state \"B\" as s1 {","    s2: C","    s3: D",
+        "    [*] --> s2: go","    [*] --> s3: stay [ready]","  }","  [*] --> s0","  s0 --> s1"]
+    assert chart_mermaid(input)? == std.text.join(expected,"\n")
+}
+
+test "statechart Mermaid legends and concurrent region IDs" {
+    let input = std.json.Value.parse(r#"{"title":"<start","colors":{"red":"pink"},"regions":[{"name":"One","states":[{"path":["x"],"lead":true,"group":"red","breaks":[{"rule":{"name":"Safe"},"always":true}]}]},{"name":"Two","states":[{"path":["x"],"repeats":true}]}],"paths":["Safe"],"loops":["Ready"]}"#)?
+    let out = chart_mermaid(input)?
+    assert out.starts_with("---\ntitle: \"ﬂ°°60¶ßstart\"\n---\nstateDiagram-v2\n  direction LR")
+    assert out.contains("    lg0: red\n    lg1: Breaks Safe\n    lg2: Path to the Safe bug\n    lg3: Repeats forever, so Ready breaks")
+    assert out.contains("      s0: x\n    }\n    --\n    state \"Two\" as r1 {\n      s1: x")
+    assert out.ends_with("  class s0 pink\n  class s0 breaks\n  class s0 bugPath\n  class s1 repeats")
+}

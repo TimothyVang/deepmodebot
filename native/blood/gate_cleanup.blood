@@ -1,0 +1,130 @@
+namespace dmb
+
+priv const CACHE_NAMES: Vec<str> = ["__pycache__",".pytest_cache",".mypy_cache",".ruff_cache"]
+priv const CACHE_EXCLUDE: Vec<str> = [".git","node_modules","target",".venv","venv",".worktrees"]
+
+@derive(std.Json)
+priv struct CacheItem { path: str, bytes: u64 }
+
+@derive(std.Json)
+priv struct CleanupReport {
+    engine: str = "rust-parallel",
+    apply: bool,
+    count: u64,
+    removed: u64 = 0,
+    bytes: u64 = 0,
+    targets: Vec<CacheItem>,
+}
+
+priv fn cache_paths(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let result: Vec<str> = []
+    let stack: Vec<str> = [""]
+    while !stack.is_empty() {
+        let parent = stack.pop() ?? { break }
+        for entry in std.sys.Fs.list(native_join(root,parent)) ?? [] {
+            let name = entry.name
+            let rel = if parent.is_empty() { name.clone() } else { "$parent/$name" }
+            if entry.kind == .Dir && !CACHE_EXCLUDE.contains(name) {
+                if CACHE_NAMES.contains(name) { result.push(rel) } else { stack.push(rel) }
+            } else if entry.kind == .File && name.ends_with(".pyc") && name.len() > 4 { result.push(rel) }
+        }
+    }
+    result.sort_by(gate_path_order)
+    result
+}
+
+priv fn cache_size(root: str, rel: str) -> CacheItem needs { std.sys.Fs } {
+    let bytes: u64 = 0
+    let stack: Vec<str> = [native_join(root,rel)]
+    while !stack.is_empty() {
+        let path = stack.pop() ?? { break }
+        let info = std.sys.Fs.lstat(path) ?? { continue }
+        if info.kind == .File { bytes += info.len }
+        else if info.kind == .Dir {
+            for entry in std.sys.Fs.list(path) ?? [] {
+                if entry.kind != .Symlink { stack.push(native_join(path,entry.name)) }
+            }
+        }
+    }
+    CacheItem { path: rel.clone(), bytes }
+}
+
+priv fn clear_cache(root: str, rel: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let path = native_join(root,rel)
+    let name = rel.split("/")
+    let leaf = name[name.len()-1]
+    let dir = CACHE_NAMES.contains(leaf)
+    if !dir && (!leaf.ends_with(".pyc") || leaf.len() <= 4) { return false }
+    let actual = real_path(path) ?? { return false }
+    if !same_workspace(actual,path) || same_workspace(actual,root) || !(inside(actual,root) ?? false) {
+        std.sys.Stdio.eprintln("dmb-gate cleanup: refused changed cache path $path")
+        return false
+    }
+    try {
+        let info = std.sys.Fs.lstat(path)?
+        if dir && info.kind == .Dir { std.sys.Fs.remove_tree(path)? }
+        else if !dir && info.kind == .File { std.sys.Fs.remove(path)? }
+        else { return false }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("dmb-gate cleanup: failed to remove $path: ${gate_map_error(kind)}")
+            return false
+        }
+    }
+    true
+}
+
+priv fn cache_kb(bytes: u64) -> str {
+    // Render hundredths with ties rounded to even, as in Rust's decimal formatter.
+    let value = (bytes / 1024) * 100 + ((bytes % 1024) * 100) / 1024
+    let rem = ((bytes % 1024) * 100) % 1024
+    if rem > 512 || (rem == 512 && value % 2 != 0) { value += 1 }
+    let hi = value / 100
+    let lo = value % 100
+    if lo < 10 { "$hi.0$lo" } else { "$hi.$lo" }
+}
+
+priv fn gate_cleanup(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let apply = false
+    let project = "."
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--root" => { i += 1; project = args[i].clone() }
+            "--apply" => apply = true
+            "--dry-run" => apply = false
+            _ => {}
+        }
+        i += 1
+    }
+    let root = real_path(project)?
+    let paths = cache_paths(root)
+    let targets = std.tasks.par_map(paths,|p| cache_size(root,p))
+    let report = CleanupReport { apply, count: paths.len(), targets }
+    for item in report.targets {
+        report.bytes += item.bytes
+        if apply && clear_cache(root,item.path) { report.removed += 1 }
+    }
+    if args.contains("--json") { std.sys.Stdio.write_out("${std.json.encode(report)}\n")? }
+    else {
+        let mode = if apply { "apply" } else { "dry-run" }
+        let tail = if apply { ", removed ${report.removed}" } else { "" }
+        std.sys.Stdio.write_out("dmb-gate cleanup ($mode): ${report.count} cache target(s), ${cache_kb(report.bytes)} KB$tail\n")?
+    }
+    if apply && report.removed != report.count { 1 } else { 0 }
+}
+
+test "cleanup sizes cache directories once and skips links and environments" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/src/__pycache__")?
+        std.sys.Fs.make_dir_all("/repo/venv")?
+        std.sys.write_text("/repo/venv/module.pyc","skip")?
+        std.sys.write_text("/repo/src/__pycache__/a.pyc","1234")?
+        std.sys.Fs.symlink("/repo/venv/module.pyc","/repo/link.pyc")?
+        std.sys.Fs.symlink("/repo/venv","/repo/src/__pycache__/link")?
+        assert cache_paths("/repo") == ["src/__pycache__"]
+        assert cache_size("/repo","src/__pycache__").bytes == 4
+        assert cache_kb(128) == "0.12" && cache_kb(384) == "0.38" && cache_kb(1024) == "1.00"
+    }
+}
+

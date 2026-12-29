@@ -1,0 +1,422 @@
+namespace dmb
+
+priv fn plan_count(v: std.json.Value, key: str) -> u64 {
+    let n = v.get(key) ?? .Null
+    if eval_integer(n) { n.as_u64() ?? 0 } else { 0 }
+}
+
+priv fn plan_contract(contract: std.json.Value) fails { DbError } {
+    if !contract.is_object() { fail DbError { message:"contract must be a JSON object" } }
+    for key in ["goal","constraints"] {
+        if board_display(contract,key).trim().is_empty() {
+            fail DbError { message:"contract requires non-empty '$key' string" }
+        }
+    }
+    let budget = contract.get("budget") ?? { return }
+    if !budget.is_object() { fail DbError { message:"contract.budget must be an object" } }
+    if budget.get_view("max_iterations").is_some() && plan_count(budget,"max_iterations") == 0 {
+        fail DbError { message:"contract.budget.max_iterations must be a positive integer" }
+    }
+    let cost = visual_number(budget,"max_cost_usd") ?? 0.0
+    if budget.get_view("max_cost_usd").is_some() && (cost <= 0.0 || !std.f64.is_finite(cost)) {
+        fail DbError { message:"contract.budget.max_cost_usd must be a positive number" }
+    }
+}
+
+priv fn plan_scalar(field: str, value: str) fails { DbError } {
+    if value.contains("\r") || value.contains("\n") {
+        fail DbError { message:"frontmatter field '$field' must be single-line (contains CR/LF)" }
+    }
+    for c in value.chars() {
+        if c < 32 || (c >= 127 && c <= 159) {
+            fail DbError { message:"frontmatter field '$field' contains forbidden control character(s)" }
+        }
+    }
+    let s = value.trim()
+    if s == "---" || s.starts_with("--- ") || s.ends_with(" ---") || s.contains(" --- ") {
+        fail DbError { message:"frontmatter field '$field' must not contain frontmatter delimiter '---'" }
+    }
+}
+
+priv fn plan_quantitative(text: str) -> bool {
+    let low = std.text.ascii_lower_str(text)
+    for hint in ["latency","throughput","p95","p99","fps","memory","size","speed","faster","slower",
+                 "ms","kb","mb","gb","%","ratio","score","accuracy","f1","auc","rmse","mae",
+                 "coverage","bundle","startup","time","duration","cost"] {
+        if low.contains(hint) { return true }
+    }
+    false
+}
+
+priv fn plan_criteria(criteria: Vec<std.json.Value>) -> bool fails { DbError } {
+    if criteria.is_empty() { fail DbError { message:"candidate requires a non-empty 'criteria' array" } }
+    let quantitative = false
+    for i in 0..criteria.len() {
+        let row = criteria[i]
+        let label = "candidate.criteria[$i]"
+        if !row.is_object() { fail DbError { message:"$label must be an object" } }
+        let description = cockpit_alias(row,"description","text").trim()
+        let metric = board_display(row,"metric").trim()
+        if description.is_empty() && metric.is_empty() {
+            fail DbError { message:"$label requires non-empty 'description' or 'metric'" }
+        }
+        if board_display(row,"anti_gaming").trim().is_empty() {
+            fail DbError { message:"$label requires non-empty 'anti_gaming' explanation" }
+        }
+        if !plan_quantitative("$description $metric") { continue }
+        quantitative = true
+        for key in ["denominator","workload"] {
+            if board_display(row,key).trim().is_empty() {
+                fail DbError { message:"quantitative $label requires non-empty '$key'" }
+            }
+        }
+        if plan_count(row,"sample_count") == 0 {
+            fail DbError { message:"quantitative $label requires sample_count >= 1" }
+        }
+    }
+    quantitative
+}
+
+priv fn plan_dag(deps: Map<str,Vec<str>>) fails { DbError } {
+    for id in deps.keys() {
+        for dep in deps.get(id) ?? [] {
+            if deps.get_view(dep).is_none() {
+                fail DbError { message:"candidate milestone ${std.json.encode(id)} depends on unknown milestone ${std.json.encode(dep)}" }
+            }
+        }
+    }
+    // Exit markers end a branch without recursion, so even a long chain is safe to check.
+    let active = Set.new<str>()
+    let seen = Set.new<str>()
+    for id in deps.keys() {
+        let stack: Vec<(str,bool)> = [(id.clone(),false)]
+        while !stack.is_empty() {
+            let (name,exit) = stack.pop() ?? { break }
+            if exit {
+                let _ = active.remove(name)
+                seen.insert(name)
+                continue
+            }
+            if seen.contains(name) { continue }
+            if active.contains(name) {
+                fail DbError { message:"candidate.milestones contains a cycle involving ${std.json.encode(name)}" }
+            }
+            active.insert(name.clone())
+            stack.push((name.clone(),true))
+            let after = deps.get(name) ?? []
+            for i in 0..after.len() { stack.push((after[after.len()-1-i].clone(),false)) }
+        }
+    }
+}
+
+priv fn plan_dependencies(row:std.json.Value) -> Vec<str> {
+    let after: Vec<str> = []
+    for dep in rules_rows(row,"after") {
+        if dep.as_str() is .Some(name) { after.push(name.trim().clone()) }
+    }
+    after
+}
+
+priv fn plan_milestones(value: std.json.Value, quantitative: bool) fails { DbError } {
+    let .List { items } = value else { fail DbError { message:"candidate.milestones must be an array" } }
+    let deps = Map.new<str,Vec<str>>()
+    let bases = Set.new<str>()
+    for i in 0..items.len() {
+        let row = items[i]
+        if !row.is_object() { fail DbError { message:"candidate.milestones[$i] must be an object" } }
+        let id = board_display(row,"id").trim().clone()
+        if id.is_empty() || deps.get_view(id).is_some() {
+            fail DbError { message:"candidate.milestones[$i] requires unique non-empty 'id'" }
+        }
+        if board_display(row,"kind") == "baseline" || std.text.ascii_lower_str(id).contains("baseline") {
+            bases.insert(id.clone())
+        }
+        deps.insert(id,plan_dependencies(row))
+    }
+    plan_dag(deps)?
+    if !quantitative || items.len() == 0 { return }
+    if bases.is_empty() {
+        fail DbError { message:"quantitative candidate with milestones requires a baseline milestone" }
+    }
+    if items.len() <= bases.len() { return }
+    for i in 0..items.len() {
+        let id = board_display(items[i],"id")
+        if bases.contains(id) { continue }
+        for dep in deps.get(id) ?? [] {
+            if bases.contains(dep) { return }
+        }
+    }
+    fail DbError { message:"quantitative candidate requires at least one post-baseline milestone depending on a baseline milestone" }
+}
+
+priv fn plan_candidate(candidate: std.json.Value, contract: std.json.Value) fails { DbError } {
+    if !candidate.is_object() { fail DbError { message:"candidate must be a JSON object" } }
+    for key in ["goal","check","protect"] {
+        let value = board_display(candidate,key)
+        plan_scalar(key,value)?
+        if value.trim().is_empty() { fail DbError { message:"candidate requires non-empty '$key' string" } }
+    }
+    for key in ["fast_check","manifest","constraints"] {
+        let value = candidate.get(key) ?? .Null
+        if value is .Null { continue }
+        let raw = value.as_str() ?? { fail DbError { message:"candidate.$key must be a string" } }
+        plan_scalar(key,raw)?
+    }
+    let budget = contract.get("budget") ?? .Null
+    let count = plan_count(candidate,"max_iterations")
+    if candidate.get_view("max_iterations").is_some() && count == 0 {
+        fail DbError { message:"candidate.max_iterations must be a positive integer" }
+    }
+    let cap = plan_count(budget,"max_iterations")
+    if cap > 0 && count > cap {
+        fail DbError { message:"candidate.max_iterations ($count) exceeds contract budget cap ($cap)" }
+    }
+    let cost = visual_number(candidate,"max_cost_usd") ?? 0.0
+    if candidate.get_view("max_cost_usd").is_some() && (cost <= 0.0 || !std.f64.is_finite(cost)) {
+        fail DbError { message:"candidate.max_cost_usd must be a positive number" }
+    }
+    if visual_number(budget,"max_cost_usd") is .Some(limit) {
+        if cost > limit {
+            fail DbError { message:"candidate.max_cost_usd (${bench_display(cost)}) exceeds contract budget cap (${bench_display(limit)})" }
+        }
+    }
+    let quantitative = plan_criteria(rules_rows(candidate,"criteria"))?
+    if (try candidate.get("milestones")) is .Ok(ms) { plan_milestones(ms,quantitative)? }
+}
+
+priv fn plan_consensus(reviews: Vec<std.json.Value>) -> std.json.Value fails { DbError } {
+    if reviews.len() < 3 { fail DbError { message:"consensus requires at least 3 reviews from distinct lenses" } }
+    let lenses: Vec<str> = ["feasibility_safety","intent_fidelity","measurement_validity"]
+    let seen = Set.new<str>()
+    let approve: u64 = 0
+    let revise: u64 = 0
+    let reject: u64 = 0
+    let requests: Vec<std.json.Value> = []
+    let minority: Vec<std.json.Value> = []
+    for r in reviews {
+        let lens = board_display(r,"lens").trim().clone()
+        if !lenses.contains(lens) { fail DbError { message:"unknown review lens ${std.json.encode(lens)}" } }
+        if seen.contains(lens) { fail DbError { message:"duplicate review lens ${std.json.encode(lens)}" } }
+        seen.insert(lens.clone())
+        let verdict = board_display(r,"verdict").trim()
+        match verdict {
+            "approve" => { approve += 1 }
+            "revise" => { revise += 1 }
+            "reject" => { reject += 1 }
+            _ => { fail DbError { message:"invalid review verdict ${std.json.encode(verdict)} for lens $lens" } }
+        }
+        for req in rules_rows(r,"evidence_requests") {
+            if req is .Null { continue }
+            requests.push(cockpit_object([("lens",cockpit_str(lens)),("request",req.clone())]))
+        }
+    }
+    let outcome = if !requests.is_empty() { "needs_context" } else if approve >= 2 { "approved" }
+        else if reject >= 2 { "rejected" } else { "revise" }
+    if outcome == "approved" {
+        for r in reviews {
+            if board_display(r,"verdict") == "approve" { continue }
+            minority.push(cockpit_object([("lens",r.get("lens") ?? .Null),("verdict",r.get("verdict") ?? .Null),
+                ("rationale",r.get("rationale") ?? (r.get("summary") ?? cockpit_str(""))),
+                ("issues",r.get("issues") ?? tour_rows([]))]))
+        }
+    }
+    let votes = cockpit_object([("approve",cockpit_num(approve)),("revise",cockpit_num(revise)),("reject",cockpit_num(reject))])
+    cockpit_object([("outcome",cockpit_str(outcome)),("votes",votes),("lenses",model_list(lenses)),
+        ("evidence_requests",tour_rows(requests)),("minority_report",tour_rows(minority))])
+}
+
+priv fn plan_compile(candidate: std.json.Value, contract: std.json.Value, consensus: std.json.Value) -> str fails { DbError } {
+    plan_contract(contract)?
+    plan_candidate(candidate,contract)?
+    let constraints = board_display(contract,"constraints")
+    plan_scalar("constraints",constraints)?
+    let lines: Vec<str> = ["---","goal: ${board_display(candidate,"goal").trim()}","check: ${board_display(candidate,"check").trim()}"]
+    for key in ["fast_check","manifest"] {
+        let value = board_display(candidate,key).trim()
+        if !value.is_empty() { lines.push("$key: $value") }
+    }
+    lines.push("protect: ${board_display(candidate,"protect").trim()}")
+    lines.push("protect_configs: true")
+    lines.push("forbid_slop: true")
+    let budget = contract.get("budget") ?? .Null
+    let count = plan_count(candidate,"max_iterations")
+    let limit = if count > 0 { count } else { plan_count(budget,"max_iterations") }
+    if limit > 0 { lines.push("max_iterations: $limit") }
+    let cost = visual_number(candidate,"max_cost_usd") ?? (visual_number(budget,"max_cost_usd") ?? 0.0)
+    if cost > 0.0 { lines.push("max_cost_usd: ${bench_display(cost)}") }
+    lines.push("constraints: ${constraints.trim()}")
+    lines.push("---")
+    lines.push("# Working Plan")
+    lines.push("")
+    lines.push("## Acceptance Criteria")
+    let criteria = rules_rows(candidate,"criteria")
+    for i in 0..criteria.len() {
+        let row = criteria[i]
+        lines.push("${i+1}. ${cockpit_alias(row,"description","text")} (anti-gaming: ${board_display(row,"anti_gaming")})")
+    }
+    let milestones = rules_rows(candidate,"milestones")
+    if !milestones.is_empty() {
+        lines.push("")
+        lines.push("## Milestones")
+        for row in milestones {
+            let id = board_display(row,"id")
+            lines.push("- **$id**: ${board_display(row,"title",id)}")
+        }
+    }
+    let notes = rules_rows(consensus,"minority_report")
+    if !notes.is_empty() {
+        lines.push("")
+        lines.push("## Minority Review Notes")
+        for note in notes {
+            lines.push("- [${board_display(note,"lens")} / ${board_display(note,"verdict")}]: ${board_display(note,"rationale")}")
+        }
+    }
+    lines.push("")
+    let rendered = std.text.join(lines,"\n")
+    let _ = loop_parse_goal_text(rendered,"compiled-goal")?
+    rendered
+}
+
+priv fn plan_read(path: str, label: str) -> std.json.Value needs { std.sys.Fs } fails { DbError } {
+    let prefix = "failed to read $label"
+    let raw = loop_read_text(path,prefix)?
+    std.json.Value.parse(raw) catch {
+        bad => { fail DbError { message:"$prefix: ${guard_json_error(raw,bad)}" } }
+    }
+}
+
+priv fn plan_execute(paths: Map<str,str>, json: bool) -> (u8,str) needs { std.sys.Fs } fails { DbError } {
+    let contract = plan_read(paths.get("--contract") ?? "","contract")?
+    plan_contract(contract) catch { DbError { message } => { fail DbError { message:"invalid contract: $message" } } }
+    let path = paths.get("--candidate") ?? {
+        return (0,if json { "${pretty_json(r#"{"contract_valid":true,"ok":true}"#)}\n" } else { "contract valid\n" })
+    }
+    let candidate = plan_read(path,"candidate")?
+    plan_candidate(candidate,contract) catch { DbError { message } => { fail DbError { message:"invalid candidate: $message" } } }
+    let consensus: std.json.Value = .Null
+    if (try paths.get("--reviews")) is .Ok(rp) {
+        let reviews = plan_read(rp,"reviews")?
+        let .List { items } = reviews else { fail DbError { message:"failed to read reviews: expected a sequence" } }
+        let rows: Vec<std.json.Value> = []
+        for i in 0..items.len() { rows.push(items[i].clone()) }
+        consensus = plan_consensus(rows) catch {
+            DbError { message } => { fail DbError { message:"consensus error: $message" } }
+        }
+        let result = board_display(consensus,"outcome")
+        if result != "approved" {
+            let value = cockpit_object([("ok",.Bool { value:false }),("status",cockpit_str(result)),("consensus",consensus.clone())])
+            return (1,if json { "${pretty_json(sim_json(value))}\n" } else { "plan outcome: $result\n" })
+        }
+    }
+    let markdown = plan_compile(candidate,contract,consensus) catch {
+        DbError { message } => { fail DbError { message:"compile error: $message" } }
+    }
+    if (try paths.get("--output")) is .Ok(output) {
+        if (try std.path.parent_in(std.path.host_flavor(),output)) is .Ok(dir) { std.sys.Fs.make_dir_all(dir) ?? () }
+        std.sys.write_text(output,markdown) catch {
+            std.sys.IoError { kind,.. } => { fail DbError { message:"write output failed: ${gate_map_error(kind)}" } }
+        }
+    }
+    if !json { return (0,markdown) }
+    let out = cockpit_object([("ok",.Bool { value:true }),("status",cockpit_str("approved")),
+        ("consensus",consensus),("goal_markdown",cockpit_str(markdown))])
+    (0,"${pretty_json(sim_json(out))}\n")
+}
+
+priv fn loop_plan_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    if !args.is_empty() && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+        std.sys.Stdio.write_out("dmb plan — goal contract validation, 3-lens consensus evaluation, and goal compilation\nUsage: plan --contract <contract.json> --candidate <candidate.json> [--reviews <reviews.json>] [--output <goal.md>] [--json]\n")?
+        return 0
+    }
+    let paths = Map.new<str,str>()
+    let json = false
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        match flag {
+            "--json" => { json = true }
+            "--contract" | "--candidate" | "--reviews" | "--output" | "-o" => {
+                if i == args.len() { return 2 }
+                paths.insert(if flag == "-o" { "--output" } else { flag.clone() },args[i].clone())
+                i += 1
+            }
+            _ => { std.sys.Stdio.eprintln("plan: unknown arg ${std.json.encode(flag)}"); return 2 }
+        }
+    }
+    if paths.get_view("--contract").is_none() { std.sys.Stdio.eprintln("plan: --contract is required"); return 2 }
+    let (code,out) = plan_execute(paths,json) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("plan: $message"); return 1 }
+    }
+    std.sys.Stdio.write_out(out)?
+    code
+}
+
+test "a goal inherits only budgets committed in its contract" {
+    let candidate = std.json.Value.parse(r#"{"goal":"deliver","check":"build","protect":"tests","criteria":[{"text":"build passes","anti_gaming":"no skips"}]}"#)?
+    let free = std.json.Value.parse(r#"{"goal":"deliver","constraints":"preserve APIs"}"#)?
+    let capped = std.json.Value.parse(r#"{"goal":"deliver","constraints":"preserve APIs","budget":{"max_iterations":11,"max_cost_usd":4}}"#)?
+    let text = plan_compile(candidate,free,.Null)?
+    assert !text.contains("max_iterations:") && !text.contains("max_cost_usd:")
+    let bounded = plan_compile(candidate,capped,.Null)?
+    assert bounded.contains("max_iterations: 11\nmax_cost_usd: 4\n")
+}
+
+test "loop plan rejects invalid budgets, frontmatter injection and quantitative claims without evidence" {
+    let contract = std.json.Value.parse(r#"{"goal":"deliver","constraints":"keep APIs","budget":{"max_iterations":2,"max_cost_usd":3}}"#)?
+    plan_contract(contract)?
+    for bad in ["true","0","1.5","-1","null"] {
+        let raw = r#"{"goal":"x","constraints":"y","budget":{"max_iterations":N}}"#
+        assert (try plan_contract(std.json.Value.parse(raw.replace("N",bad))?)) is .Err(_)
+    }
+    for bad in ["a\rcheck: b","a\nb","a\u{1}b","a --- b","---","x ---"] {
+        assert (try plan_scalar("goal",bad)) is .Err(_)
+    }
+    let raw = r#"{"goal":"deliver","check":"test","protect":"tests","max_iterations":2,"max_cost_usd":3,"criteria":[{"description":"P95 latency","anti_gaming":"fixed inputs","sample_count":20,"denominator":"request","workload":"fixtures"}]}"#
+    let candidate = std.json.Value.parse(raw)?
+    plan_candidate(candidate,contract)?
+    for (before,after) in [("iterations\":2","iterations\":3"),("iterations\":2","iterations\":0"),("usd\":3","usd\":4"),
+            ("usd\":3","usd\":-1"),("usd\":3","usd\":null"),("20","true"),("workload","other"),("anti_gaming","other")] {
+        let invalid = std.json.Value.parse(raw.replace(before,after))?
+        assert (try plan_candidate(invalid,contract)) is .Err(_)
+    }
+}
+
+test "loop plan verifies milestone dependencies and a quantitative baseline" {
+    for raw in [r#"[{"id":"a"},{"id":"a"}]"#,r#"[{"id":"a","after":["z"]}]"#,r#"[{"id":"a","after":["b"]},{"id":"b","after":["a"]}]"#] {
+        let invalid = std.json.Value.parse(raw)?
+        assert (try plan_milestones(invalid,false)) is .Err(_)
+    }
+    let independent = std.json.Value.parse(r#"[{"id":"baseline"},{"id":"post"}]"#)?
+    assert (try plan_milestones(independent,true)) is .Err(_)
+    let valid = std.json.Value.parse(r#"[{"id":"pre","kind":"baseline"},{"id":"post","after":["pre"]},{"id":"final","after":["pre","post"]}]"#)?
+    plan_milestones(valid,true)?
+}
+
+test "loop plan honors evidence requests before approval and writes minority notes after consensus" {
+    provide { std.sys.MemFs } {
+        let paths = Map.new<str,str>()
+        paths.insert("--contract","/contract")
+        paths.insert("--candidate","/candidate")
+        paths.insert("--reviews","/reviews")
+        paths.insert("--output","/goals/active.md")
+        std.sys.write_text("/contract",r#"{"goal":"deliver","constraints":"keep APIs"}"#)?
+        std.sys.write_text("/candidate",r#"{"goal":"deliver","check":"cargo test","protect":"tests/","max_iterations":2,"criteria":[{"text":"build passes","anti_gaming":"no skips"}],"milestones":[{"id":"ship"}]}"#)?
+        let raw = r#"[{"lens":"intent_fidelity","verdict":"approve"},{"lens":"measurement_validity","verdict":"approve"},{"lens":"feasibility_safety","verdict":"revise","summary":"audit","evidence_requests":[null]}]"#
+        std.sys.write_text("/reviews",raw.replace("null","1"))?
+        let (code,body) = plan_execute(paths,false)?
+        assert code == 1 && body == "plan outcome: needs_context\n"
+        assert !std.sys.Fs.exists("/goals/active.md")?
+        std.sys.write_text("/reviews",raw.replace("intent_fidelity","measurement_validity"))?
+        assert (try plan_execute(paths,false)) is .Err(_)
+        std.sys.write_text("/reviews",raw)?
+        let (ok,result) = plan_execute(paths,true)?
+        let out = std.json.Value.parse(result)?
+        assert ok == 0 && board_display(out,"status") == "approved"
+        let md = std.sys.Fs.read_text("/goals/active.md")?
+        assert md == board_display(out,"goal_markdown")
+        assert md.contains("protect_configs: true\nforbid_slop: true\nmax_iterations: 2\nconstraints: keep APIs\n---\n# Working Plan")
+        assert md.contains("1. build passes (anti-gaming: no skips)")
+        assert md.ends_with("## Minority Review Notes\n- [feasibility_safety / revise]: audit\n")
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Workflow snapshot dates change at UTC midnight but Rust uses the local calendar",
+    "domain": "blood",
+    "files": [
+      "native/blood/workflow_drift.blood",
+      "native/blood/workflows.test.mjs"
+    ],
+    "fixed": [
+      "localday"
+    ],
+    "missed": [],
+    "passed": 1313,
+    "policy": "runtime",
+    "predicted": [
+      "localday"
+    ],
+    "proposal_sha256": "25f64ee27157d1d208dd40c1f9f6e8f927c196b0a60310c3a832e46e1c7b744b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1313,
+    "what": "Use the host calendar for workflow report and observation dates and assert those dates independently of Rust"
+  },
+  "name": "Workflow snapshot dates change at UTC midnight but Rust uses the local calendar",
+  "opened_round": 1,
+  "problem_id": "P-92118e2e",
+  "proposal_id": "r1-s1-25f64ee271",
+  "schema_version": 1
+}

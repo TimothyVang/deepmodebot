@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Studio configuration API is unavailable in Blood",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_config.blood",
+      "native/blood/http_routes.blood"
+    ],
+    "fixed": [
+      "config-api"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "config-api"
+    ],
+    "proposal_sha256": "f75d2a5ab49b23026fd8a76f76527820c23616e743660414e2272e76fdd652d8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Allow validated Studio configuration updates and return redacted settings"
+  },
+  "name": "Studio configuration API is unavailable in Blood",
+  "opened_round": 1,
+  "problem_id": "P-ccab27fe",
+  "proposal_id": "r1-s1-f75d2a5ab4",
+  "schema_version": 1
+}

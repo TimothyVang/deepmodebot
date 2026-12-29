@@ -1,0 +1,385 @@
+namespace dmb
+
+priv const MOTION_EXTS: Vec<str> = ["ts","tsx","js","jsx","mjs","cjs","css","scss","py"]
+priv const MOTION_USAGE: str = "Usage: dmb gate motion [init|scan] [PATH] [--root DIR] [--files PATH...] [--fail-on-p1] [--overwrite] [--json]"
+
+// Preserve positions in block comments and ignore comment markers in strings and URLs.
+priv fn gate_copy_string(b:u8,mut out:std.bytes.Bytes,mut escaped:bool,mut quote:u8) {
+    out.push_byte(b)
+    if escaped { escaped = false }
+    else if b == 92 { escaped = true }
+    else if b == quote || (b == 10 && quote != 96) { quote = 0 }
+}
+
+priv fn gate_strip_line(text:str,mut i:u64,pad_line:bool,mut out:std.bytes.Bytes) {
+    while i < text.len() && text.byte(i) != 10 {
+        if pad_line { out.push_byte(32) }
+        i += 1
+    }
+}
+
+priv fn gate_opens_string(text:str,i:u64,b:u8) -> bool {
+    b == 34 || b == 96 || (b == 39 && (i == 0 || !std.text.is_ascii_alnum(text.byte(i-1))))
+}
+
+priv fn gate_c_source(text: str, strip_line: bool, pad_line: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let block = false
+    let quote: u8 = 0
+    let escaped = false
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        let next: u8 = if i+1 < text.len() { text.byte(i+1) } else { 0 }
+        if block {
+            if b == 42 && next == 47 {
+                block = false
+                out.push_byte(32)
+                i += 1
+            }
+            out.push_byte(if b == 10 { 10 } else { 32 })
+        } else if quote != 0 {
+            gate_copy_string(b,mut out,mut escaped,mut quote)
+        } else if b == 47 && next == 42 {
+            block = true
+            out.push_byte(32)
+            out.push_byte(32)
+            i += 1
+        } else if strip_line && b == 47 && next == 47 && (i == 0 || text.byte(i-1) != 58) {
+            gate_strip_line(text,mut i,pad_line,mut out)
+            continue
+        } else {
+            if gate_opens_string(text,i,b) { quote = b }
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+priv fn motion_regular(path: str) -> bool needs { std.sys.Fs } {
+    let meta = std.sys.Fs.stat(path) ?? { return false }
+    meta.kind == .File
+}
+
+priv fn motion_has_storyboard(root: str) -> bool needs { std.sys.Fs } {
+    for rel in ["STORYBOARD.md","docs/STORYBOARD.md",".deepmodebot/storyboard.md","MOTION_SPEC.md","docs/MOTION_SPEC.md",".deepmodebot/motion-spec.md"] {
+        if motion_regular(native_join(root,rel)) { return true }
+    }
+    false
+}
+
+priv fn motion_remotion(text: str) -> bool {
+    text.contains("from 'remotion'") || text.contains("from \"remotion\"") || text.contains("@remotion/") || text.contains("useCurrentFrame(")
+}
+
+priv fn motion_excluded(low: str) -> bool {
+    low.contains("/tests/") || low.contains("/__tests__/") || low.contains("/fixtures/") ||
+        low.starts_with("tests/") || low.starts_with("evals/") || low.starts_with("plugins/deepmodebot/")
+}
+
+priv fn motion_is_graphics(rel: str, text: str) -> bool {
+    let low = std.text.ascii_lower_str(rel.replace("\\","/"))
+    if motion_excluded(low) || low.ends_with(".py") { return false }
+    motion_remotion(text) || text.contains("@react-three/rapier") || text.contains("@react-three/postprocessing") ||
+        text.contains("p5.brush") || text.contains("pixelfx") || text.contains("hyperframes") || text.contains("boilSeed(") ||
+        text.contains("beatF(") || low.starts_with("remotion/") || low.contains("/remotion/") ||
+        low.starts_with("compositions/") || low.contains("/compositions/")
+}
+
+priv fn motion_css(line: str) -> bool {
+    let low = std.text.ascii_lower_str(line)
+    for token in ["@keyframes","transitionproperty","transition-all","transition-transform","transition-opacity",
+        "transition-colors","animate-bounce","animate-pulse","animate-spin","animate-ping"] {
+        if low.contains(token) { return true }
+    }
+    let pos = low.find("transition") ?? { return false }
+    let tail = low[pos+10..low.len()].trim()
+    if !tail.starts_with(":") { return false }
+    let val = tail[1..tail.len()].trim()
+    !val.starts_with("none") && !val.starts_with("'none'") && !val.starts_with("\"none\"")
+}
+
+priv fn motion_delta(line: str) -> bool {
+    let pos = line.find("useFrame(") ?? { return false }
+    let rest = line[pos+9..line.len()]
+    if rest.contains("fixedStep") || rest.contains("baked") { return false }
+    let end = rest.find("=>") ?? { return false }
+    let comma = rest[0..end].find(",") ?? { return false }
+    let second = rest[comma+1..end].trim()
+    for i in 0..second.len() {
+        let b = second.byte(i)
+        if b != 40 && b != 41 { return b != 95 }
+    }
+    false
+}
+
+priv fn motion_line(rel: str, number: u64, line: str, remotion: bool, mut rows: Vec<SlopFinding>) {
+    if line.contains("Math.random(") {
+        rows.push(SlopFinding {
+            severity: "P0", rule: "motion-nondeterministic-random", file: rel.clone(), line: number,
+            message: "Unseeded Math.random() breaks deterministic parallel frame rendering.",
+            fix: "Use seeded PRNG, Remotion random(seed), hash(i), or boilSeed(key) per skill://motion-graphics.",
+        })
+    }
+    if line.contains("Date.now(") || line.contains("performance.now(") || line.contains("new Date(") {
+        rows.push(SlopFinding {
+            severity: "P0", rule: "motion-wall-clock-time", file: rel.clone(), line: number,
+            message: "Wall-clock time (Date.now/performance.now/new Date) breaks pure f(t) video rendering.",
+            fix: "Derive every transform, seed, and transition purely from frame / t (useCurrentFrame or seek(t)).",
+        })
+    }
+    if line.contains("setInterval(") || line.contains("setTimeout(") || line.contains("requestAnimationFrame(") {
+        rows.push(SlopFinding {
+            severity: "P1", rule: "motion-timer-or-raf-loop", file: rel.clone(), line: number,
+            message: "Timer or requestAnimationFrame accumulation diverges during headless frame seeking.",
+            fix: "Replace timers/rAF with pure frame-indexed math f(frame) per skill://motion-graphics.",
+        })
+    }
+    if remotion && motion_css(line) {
+        rows.push(SlopFinding {
+            severity: "P1", rule: "motion-css-transition-in-remotion", file: rel.clone(), line: number,
+            message: "CSS transitions, @keyframes, or Tailwind animate-* do not advance reliably during Remotion renders.",
+            fix: "Drive styles with interpolate() or spring() from useCurrentFrame() per skill://motion-graphics.",
+        })
+    }
+    if motion_delta(line) {
+        rows.push(SlopFinding {
+            severity: "P1", rule: "motion-unbaked-physics-delta", file: rel.clone(), line: number,
+            message: "useFrame(_, delta) mutation in a video composition causes frame divergence across render workers.",
+            fix: "Pre-bake Rapier/3D transforms to keyframes or step deterministically at fixed 1/fps per frame.",
+        })
+    }
+}
+
+priv fn motion_scan_file(rel: str, text: str) -> (bool,Vec<SlopFinding>) {
+    let low = std.text.ascii_lower_str(rel.replace("\\","/"))
+    if motion_excluded(low) { return (false,[]) }
+    if low.ends_with(".py") {
+        if !motion_craft_is_manim_scene(text) && !encode_mentions_ffmpeg(text) { return (false,[]) }
+        let source = craft_python_source(text)
+        let rows = motion_craft_scan_encode(rel,source)
+        let scene = motion_craft_is_manim_scene(source)
+        if scene { slop_collect(mut rows,motion_craft_scan_python(rel,source)) }
+        return (scene,rows)
+    }
+    let candidate = motion_is_graphics(rel,text)
+    if !candidate && !encode_mentions_ffmpeg(text) { return (false,[]) }
+    let cleaned = gate_c_source(text,true,false)
+    let rows = motion_craft_scan_encode(rel,cleaned)
+    let motion = candidate && motion_is_graphics(rel,cleaned)
+    if motion {
+        let remotion = motion_remotion(cleaned)
+        let n: u64 = 0
+        for line in cleaned.lines() {
+            n += 1
+            motion_line(rel,n,line,remotion,mut rows)
+        }
+        slop_collect(mut rows,motion_craft_scan_composition(rel,cleaned,remotion))
+    }
+    (motion,rows)
+}
+
+priv struct MotionArgs {
+    init: bool = false,
+    root: str = ".",
+    files: Vec<str> = [],
+    target: str = "",
+    strict: bool = false,
+    overwrite: bool = false,
+    json: bool = false,
+    help: bool = false,
+}
+
+priv fn motion_value(arg: str) -> bool { !arg.is_empty() && !arg.starts_with("-") }
+
+priv fn motion_args(args: Vec<str>) -> MotionArgs fails { UsageError } {
+    let first = args.get(0) ?? ""
+    let cfg = MotionArgs { init: first == "init" }
+    let i: u64 = if cfg.init || first == "scan" { 1 } else { 0 }
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        match arg {
+            "--help" | "-h" => { cfg.help = true }
+            "--overwrite" => { cfg.overwrite = true }
+            "--json" => { cfg.json = true }
+            "--fail-on-p1" => { cfg.strict = true }
+            "--root" => {
+                if i >= args.len() || !motion_value(args[i]) { fail UsageError { message: "expected a value after --root" } }
+                cfg.root = args[i].clone()
+                i += 1
+            }
+            "--files" => {
+                let start = i
+                while i < args.len() && motion_value(args[i]) {
+                    cfg.files.push(args[i].clone())
+                    i += 1
+                }
+                if i == start { fail UsageError { message: "expected at least one path after --files" } }
+            }
+            _ => {
+                if !cfg.target.is_empty() || !motion_value(arg) { fail UsageError { message: "unexpected argument $arg" } }
+                cfg.target = arg.clone()
+            }
+        }
+    }
+    cfg
+}
+
+priv fn motion_init(cfg: MotionArgs) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    // PathBuf appends the host separator without rewriting the displayed root.
+    let root = cfg.root
+    let path = if std.os.target() == .Windows {
+        let sep = if root.ends_with("/") || root.ends_with("\\") { "" } else { "\\" }
+        "$root${sep}STORYBOARD.md"
+    } else { native_join(root,"STORYBOARD.md") }
+    let exists = !cfg.overwrite && motion_regular(path)
+    if !exists {
+        let template = native_join(omp_plugin_root(),"skills/motion-graphics/assets/templates/STORYBOARD.md")
+        try {
+            let body = std.sys.Fs.read(template)?
+            std.sys.Fs.write_atomic(path,body.view_of())?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                let message = if kind == .NotFound {
+                    if std.os.target() == .Windows { "The system cannot find the path specified. (os error 3)" }
+                    else { "No such file or directory (os error 2)" }
+                } else { gate_map_error(kind) }
+                std.sys.Stdio.eprintln("dmb-gate motion init error: $message")
+                return 1
+            }
+        }
+    }
+    if cfg.json {
+        let status = if exists { "exists" } else { "created" }
+        std.sys.Stdio.write_out("{\"ok\":true,\"status\":\"$status\",\"path\":${std.json.encode(path)}}\n")?
+    } else if exists {
+        std.sys.Stdio.write_out("dmb-gate motion init [OK]: STORYBOARD.md already exists (pass --overwrite to replace)\n")?
+    } else {
+        std.sys.Stdio.write_out("dmb-gate motion init [OK]: created $path\n")?
+    }
+    0
+}
+
+priv fn motion_targets(cfg: MotionArgs) -> Vec<str> needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    if !cfg.files.is_empty() {
+        for item in cfg.files {
+            let path = native_join(cfg.root,item)
+            if motion_regular(path) { paths.push(path) }
+        }
+        return paths
+    }
+    let base = if cfg.target.is_empty() { cfg.root.clone() } else { native_join(cfg.root,cfg.target) }
+    if motion_regular(base) { return [base] }
+    for rel in gate_walk_files(base,MOTION_EXTS) { paths.push(native_join(base,rel)) }
+    paths
+}
+
+priv fn motion_read(root: str, path: str) -> (bool,Vec<SlopFinding>) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? { return (false,[]) }
+    let rel = fence_relative(root,path) ?? path.replace("\\","/")
+    motion_scan_file(rel,text)
+}
+
+priv fn motion_scan(cfg: MotionArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let paths = motion_targets(cfg)
+    let groups = std.tasks.par_map(paths,|path| motion_read(cfg.root,path))
+    let n: u64 = 0
+    let rows: Vec<SlopFinding> = []
+    for group in groups {
+        let (motion,found) = group
+        if motion { n += 1 }
+        slop_collect(mut rows,found)
+    }
+    let story = motion_has_storyboard(cfg.root)
+    if n > 0 && !story {
+        rows.push(SlopFinding {
+            severity: "P2", rule: "motion-missing-storyboard", file: "STORYBOARD.md", line: 1,
+            message: "Motion-graphics compositions present without STORYBOARD.md or MOTION_SPEC.md.",
+            fix: "Run `dmb gate motion init` and lock logline, palette, Banned list, BPM, and shot reads per skill://motion-graphics.",
+        })
+    }
+    let counts = gate_counts(rows)
+    let blocked = for row in rows {
+        if row.severity == "P0" || (row.severity == "P1" && (cfg.strict || motion_craft_rule(row.rule))) { break true }
+    } else { false }
+    if cfg.json {
+        let items: Vec<RewardRow> = []
+        for f in rows {
+            items.push(RewardRow { severity: f.severity.clone(), rule: f.rule.clone(), file: f.file.clone(),
+                line: f.line, message: f.message.clone(), fix: f.fix.clone() })
+        }
+        std.sys.Stdio.write_out("{\"ok\":${!blocked},\"motion_files\":$n,\"storyboard_present\":$story,\"p0\":${counts.P0},\"p1\":${counts.P1},\"p2\":${counts.P2},\"findings\":${std.json.encode(items)}}\n")?
+    } else {
+        let status = if blocked { "BLOCKED" } else { "OK" }
+        std.sys.Stdio.write_out("dmb-gate motion [$status]: $n motion file(s), storyboard=$story — P0:${counts.P0} P1:${counts.P1} P2:${counts.P2}\n")?
+        for f in rows {
+            std.sys.Stdio.write_out("  ${f.file}:${f.line} [${f.severity}:${f.rule}] ${f.message} -> ${f.fix}\n")?
+        }
+    }
+    if blocked { 1 } else { 0 }
+}
+
+priv fn motion_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
+    let cfg = try { motion_args(args)? } catch {
+        UsageError { message } => {
+            std.sys.Stdio.eprintln("dmb-gate motion: $message\n$MOTION_USAGE")
+            return 2
+        }
+    }
+    if cfg.help { std.sys.Stdio.write_out("$MOTION_USAGE\n")?; return 0 }
+    if !args.contains("--root") { cfg.root = real_path(".") ?? "." }
+    if cfg.init { return motion_init(cfg)? }
+    motion_scan(cfg)?
+}
+
+test "motion preserves comment lines and distinguishes Remotion from ordinary web components" {
+    let (motion,rows) = motion_scan_file("src/Intro.tsx","import { useCurrentFrame } from 'remotion';\n/* Math.random()\n Date.now() */\nMath.random() + Date.now(); // Date.now()\nsetInterval(run,10);\nuseFrame((state,delta) => {})\ntransition: 'all'\n")
+    assert motion && rows.len() == 5
+    assert rows[0].rule == "motion-nondeterministic-random" && rows[0].line == 4
+    assert rows[1].rule == "motion-wall-clock-time" && rows[2].rule == "motion-timer-or-raf-loop"
+    assert rows[3].rule == "motion-unbaked-physics-delta" && rows[4].rule == "motion-css-transition-in-remotion"
+    assert !motion_css("transition: 'none'") && !motion_delta("useFrame((state, _delta) => {})")
+    let (web,empty) = motion_scan_file("src/Card.tsx","// useCurrentFrame()\nMath.random(); Date.now();")
+    assert !web && empty.is_empty()
+    assert !motion_is_graphics("src\\__tests__\\Intro.tsx","useCurrentFrame()")
+    assert gate_c_source("url(https://a) /*ab*/ //xyz\n'//a'",true,false) == "url(https://a)        \n'//a'"
+}
+
+test "motion honors explicit file lists, optional P1 blocking, and storyboard alternatives" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/repo/compositions")?
+        std.sys.write_text("/repo/compositions/Intro.tsx","setTimeout(render,100)")?
+        std.sys.write_text("/repo/compositions/bad.js","Math.random()")?
+        let cfg = motion_args(["scan","--root","/repo","--files","compositions/Intro.tsx","--json"])?
+        assert motion_targets(cfg).len() == 1 && !motion_has_storyboard(cfg.root)
+        assert motion_scan(cfg)? == 0
+        cfg.strict = true
+        assert motion_scan(cfg)? == 1
+        std.sys.write_text("/repo/MOTION_SPEC.md","plan")?
+        assert motion_has_storyboard(cfg.root)
+        assert motion_scan(MotionArgs { root: "/repo" })? == 1
+    }
+}
+
+test "motion init copies the storyboard, preserves edits and accepts explicit replacement" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Null, std.tasks.Tasks.Deterministic } {
+        std.sys.Env.Test.set("PLUGIN_ROOT","/plugin")
+        let dir = "/plugin/skills/motion-graphics/assets/templates"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("$dir/STORYBOARD.md","template\n")?
+        assert motion_cli(["init","--root","/repo","--json"])? == 0
+        assert std.sys.Fs.read_text("/repo/STORYBOARD.md")? == "template\n"
+        std.sys.write_text("/repo/STORYBOARD.md","edited")?
+        assert motion_cli(["init","--root","/repo"])? == 0
+        assert std.sys.Fs.read_text("/repo/STORYBOARD.md")? == "edited"
+        assert motion_cli(["init","--root","/repo","--overwrite"])? == 0
+        assert std.sys.Fs.read_text("/repo/STORYBOARD.md")? == "template\n"
+        assert motion_cli(["--files","--json"])? == 2
+        assert motion_cli(["scan","a","b"])? == 2
+    }
+}
+

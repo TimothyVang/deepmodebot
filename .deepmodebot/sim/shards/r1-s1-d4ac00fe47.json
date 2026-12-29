@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood lacks CLI surface export for prompt suggestions and A2UI bundles",
+    "domain": "cli",
+    "files": [
+      "native/blood/gen_ui.blood"
+    ],
+    "fixed": [
+      "gen-ui"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "gen-ui"
+    ],
+    "proposal_sha256": "d4ac00fe476db86261aad34e0ab203473b5fb41d464eb00d425e4ecdf8475be1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Compile and validate A2UI artifacts for prompt suggestion reports with the existing HTML template"
+  },
+  "name": "Blood lacks CLI surface export for prompt suggestions and A2UI bundles",
+  "opened_round": 1,
+  "problem_id": "P-127d8c5e",
+  "proposal_id": "r1-s1-d4ac00fe47",
+  "schema_version": 1
+}

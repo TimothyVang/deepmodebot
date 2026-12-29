@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Strict Blood lint flags a redundant copy, mirrored agent feature map missing goal checks.",
+    "domain": "ci",
+    "files": [
+      "native/blood/ci_scheduler.blood",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "lint clean",
+      "agent mirror matches"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-validation",
+    "predicted": [
+      "lint clean",
+      "agent mirror matches"
+    ],
+    "proposal_sha256": "af891ea3cc38687edfb7c2ea65ae38e0d37ccdd1fb487b64931ffa8ca35e1499",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Pass copyable timeout by value and mirror the goal verification steps from the canonical feature map."
+  },
+  "name": "Strict Blood lint flags a redundant copy, mirrored agent feature map missing goal checks.",
+  "opened_round": 1,
+  "problem_id": "P-c7c5af1a",
+  "proposal_id": "blood-ci-deadlines-32l2myt-lint",
+  "schema_version": 1
+}

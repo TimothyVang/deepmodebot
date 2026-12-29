@@ -1,0 +1,160 @@
+namespace dmb
+
+// Opt in with DMB_REPLAY_DOCKER=1 on a Docker host with node:24-slim already installed.
+// Each test owns a fresh repository and uses the production pinned-image runner.
+priv fn parity_replay_setup(root:str) -> str needs { std.sys.Fs,std.sys.Clock,std.sys.Process } fails { UsageError } {
+    let image = outcome_local_image(root,["node:24-slim"])?.trim()
+    freeze_write(root,"task/prompt.txt","Return 42.")?
+    freeze_write(root,"task/project/solution.mjs","export const answer = 0;")?
+    freeze_write(root,"candidate/solution.mjs","export const answer = 42;")?
+    freeze_write(root,"task/hidden/answer.mjs","import test from 'node:test'; import assert from 'node:assert/strict';\nimport {answer} from '../solution.mjs';\ntest('answer', () => assert.equal(answer,42));\n")?
+    freeze_write(root,"measurements.json",r#"{"1":{"hidden":{"passed":1,"total":1,"exit":0,"failed":[],"passing":["answer"]}}}"#)?
+    image
+}
+
+priv fn parity_seal(root:str,image:str) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random } fails { UsageError } {
+    replay_seal(root,["task","candidate","measurements.json","1",image.clone(),"60","receipt.json"])?
+}
+
+priv fn parity_isolated(root:str,image:str) -> Vec<str>
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random } fails { UsageError } {
+    let result = replay_isolated(root,["candidate","task/hidden",image.clone(),"30"])?
+    let tap = replay_completed(result)?
+    if tap.code != 0 { fail UsageError {message:tap.stdout.clone()} }
+    cockpit_strings(replay_grade(outcome_parse(tap.stdout,tap.code),.None)?,"passing")
+}
+
+test "live Docker replay verifies sealed results, all input bindings and receipt integrity" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("DMB_REPLAY_DOCKER") != .Some("1") { return }
+        let root = parity_work()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let image = parity_replay_setup(root)?
+        assert cockpit_strings(parity_seal(root,image)?,"passing") == ["answer"]
+        assert board_render_score(replay_command(root,["receipt.json"])?,"passed") == 1
+        for name in ["task/project/solution.mjs","candidate/solution.mjs","task/hidden/answer.mjs","task/prompt.txt","measurements.json"] {
+            let path = native_join(root,name)
+            let original = std.sys.Fs.read_text(path)?
+            std.sys.write_text(path,"$original\n ")?
+            assert (try replay_command(root,["receipt.json"])) is .Err(UsageError {message:"replay inputs changed"})
+            std.sys.write_text(path,original)?
+        }
+        let receipt = native_join(root,"receipt.json")
+        let sealed = replay_parse(std.sys.Fs.read_text(receipt)?)?
+        assert board_display(sealed,"seal") == replay_digest(replay_read_receipt(receipt)?)
+        for key in ["stdout","output","verdict","binding"] {
+            std.sys.write_text(receipt,tour_put(sealed,key,cockpit_str("tampered")).encode())?
+            assert (try replay_command(root,["receipt.json"])) is .Err(UsageError {message:"replay seal was modified"})
+        }
+    }
+}
+
+test "live Docker replay rejects mismatched saved verdicts and changed output" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("DMB_REPLAY_DOCKER") != .Some("1") { return }
+        let root = parity_work()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let image = parity_replay_setup(root)?
+        freeze_write(root,"candidate/solution.mjs","export const answer = 7;")?
+        let .Err(err) = try parity_seal(root,image) else { assert false; return }
+        assert err.message.contains("saved verdict mismatch")
+        assert !file_exists(native_join(root,"receipt.json"))
+        freeze_write(root,"task/hidden/answer.mjs","import test from 'node:test'; import {randomUUID} from 'node:crypto'; console.log(randomUUID()); test('answer',()=>{});")?
+        let _ = parity_seal(root,image)?
+        assert (try replay_command(root,["receipt.json"])) is .Err(UsageError {message:"reexecuted verdict or output mismatch"})
+    }
+}
+
+test "live Docker replay uses fresh unprivileged workspaces and excludes metadata from both mounts" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("DMB_REPLAY_DOCKER") != .Some("1") { return }
+        let root = parity_work()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let image = parity_replay_setup(root)?
+        freeze_write(root,"task/hidden/answer.mjs",r#"import test from 'node:test'; import assert from 'node:assert/strict';
+import fs from 'node:fs'; import os from 'node:os';
+test('isolation',()=>{
+  assert.equal(process.getuid(),65534);
+  assert.equal(process.env.REPLAY_SECRET,undefined);
+  assert.equal(process.env.DMB_REPLAY_DOCKER,undefined);
+  assert.equal(Object.keys(os.networkInterfaces()).join(','),'lo');
+  assert.throws(()=>fs.writeFileSync('/base/solution.mjs','bad'));
+  assert.throws(()=>fs.writeFileSync('/work/.acceptance/answer.mjs','bad'));
+  assert.throws(()=>fs.writeFileSync('/root/leak','bad'));
+  const status=fs.readFileSync('/proc/self/status','utf8');
+  assert.match(status,/CapEff:\s+0+/); assert.match(status,/NoNewPrivs:\s+1/);
+  assert.equal(fs.existsSync('/work/marker'),false); fs.writeFileSync('/work/marker','ok');
+});"#)?
+        for _ in 0..2 { assert parity_isolated(root,image)? == ["isolation"] }
+        assert std.sys.Fs.read_text(native_join(root,"candidate/solution.mjs"))? == "export const answer = 42;"
+        for name in [".omp",".scratch",".worktrees","node_modules","nested/.git"] {
+            freeze_write(root,"candidate/$name/marker","private")?
+        }
+        freeze_write(root,"candidate/.git","gitdir: private")?
+        freeze_write(root,"task/hidden/answer.mjs",r#"import test from 'node:test'; import assert from 'node:assert/strict';
+import fs from 'node:fs'; import {answer} from '../solution.mjs';
+test('answer',()=>{
+  assert.equal(answer,42);
+  for (const root of ['/base','/work'])
+    for (const name of ['.git','.omp','.scratch','.worktrees','node_modules','nested/.git'])
+      assert.equal(fs.existsSync(root+'/'+name),false,root+'/'+name);
+});"#)?
+        assert parity_isolated(root,image)? == ["answer"]
+        let _ = parity_seal(root,image)?
+        assert file_exists(native_join(root,"candidate/.omp/marker"))
+    }
+}
+
+test "live Docker replay keeps original baseline assertions without changing the candidate" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("DMB_REPLAY_DOCKER") != .Some("1") { return }
+        let root = parity_work()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let image = parity_replay_setup(root)?
+        let spec = "import test from 'node:test'; import assert from 'node:assert/strict'; import {answer} from '../solution.mjs'; test('baseline',()=>assert.ok(answer>=0));"
+        freeze_write(root,"task/project/test/original.mjs",spec)?
+        freeze_write(root,"candidate/test/original.mjs","throw Error('not the frozen spec');")?
+        let check = freeze_read(native_join(root,"task/hidden/answer.mjs"),false)?
+        let data = cockpit_object([("checks",cockpit_object([("answer.mjs",cockpit_str(check))])),
+            ("specs",cockpit_object([("test/original.mjs",cockpit_str(spec))])),("required",model_list(["answer"])),
+            ("maintenance",model_list([])),("fixes",model_list(["answer"])),("baseline_required",model_list(["baseline"]))])
+        let frozen = tour_put(data,"digest",cockpit_str(outcome_digest(data)?))
+        freeze_write(root,"key.json",cockpit_object([("oracle",frozen.clone())]).encode())?
+        let attempt = ReplayAttempt {candidate:"candidate",oracle:"task/hidden",image:image.clone(),timeout:30,frozen:.Some(frozen)}
+        let pair = impact_summary_array(replay_run_attempt(root,attempt)?,"replay")?
+        assert mcp_bool(pair[0],"approved")
+        assert std.sys.Fs.read_text(native_join(root,"candidate/test/original.mjs"))? == "throw Error('not the frozen spec');"
+        freeze_write(root,"measurements.json",cockpit_object([("1",cockpit_object([("hidden",pair[0].clone())]))]).encode())?
+        let _ = parity_seal(root,image)?
+        assert mcp_bool(replay_command(root,["receipt.json"])?,"baseline_preserved")
+        freeze_write(root,"candidate/test/original.mjs","throw Error('candidate replacement');")?
+        assert (try replay_command(root,["receipt.json"])) is .Err(UsageError {message:"replay inputs changed"})
+    }
+}
+
+test "live Docker replay rejects unstaged or noisy inputs and removes timed out containers" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("DMB_REPLAY_DOCKER") != .Some("1") { return }
+        let root = parity_work()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let image = parity_replay_setup(root)?
+        let request = ReplayRequest {project:"candidate",oracle:"task/hidden",image:image.clone(),timeout:1,tests:[".acceptance/answer.mjs"]}
+        assert (try replay_execute(root,request)) is .Err(UsageError {message:"expected a replay staging directory"})
+        request.project = ".scratch/tmp/replay-test/candidate"
+        f2p_mkdir(native_join(root,".scratch/tmp/replay-test"))?
+        let _ = replay_stage(root,["candidate",request.project.clone(),"candidate"])?
+        let staged = workflow_inside(root,request.project)?
+        freeze_write(staged,"nested/.git","runtime metadata")?
+        let .Err(err) = try replay_execute(root,request) else { assert false; return }
+        assert err.message.contains("runtime metadata in staged replay input")
+        std.sys.Fs.remove_tree(native_join(staged,"nested"))?
+        freeze_write(root,"task/hidden/answer.mjs","process.stdout.write('x'.repeat(5*1024*1024));")?
+        assert (try replay_isolated(root,["candidate","task/hidden",image,"10"])) is .Err(UsageError {message:"isolated output exceeds replay limit"})
+        freeze_write(root,"task/hidden/answer.mjs","setInterval(()=>{},1000);")?
+        assert mcp_bool(replay_execute(root,request)?,"timed_out")
+        let label = replay_digest(cockpit_str(staged))
+        let names = replay_docker_output(root,["ps","-a","--filter","label=dmb.replay.project=$label","--format","{{.Names}}"],30)?
+        assert names.status is .Code {code:0} && std.text.from_utf8_lossy(names.stdout.view_of()).trim().is_empty()
+    }
+}

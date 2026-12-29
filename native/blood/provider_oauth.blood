@@ -1,0 +1,123 @@
+namespace dmb
+
+// Only the public projection is returned to the CLI and Studio clients.
+priv struct PvLogin {
+    rule:std.json.Value, public:std.json.Value = .Null, start:u64,
+    state:str="", verifier:str="", redirect:str="", path:str="/callback",
+    user_code:str="", instructions:str="", device_code:str="", next_poll:u64=0, interval:u64=5,
+    listener:i32 = -1, client:i32 = -1, accepted:u64=0, input:str="",
+}
+priv struct PvLogins { sessions:Map<str,PvLogin> = Map.new<str,PvLogin>() }
+
+priv fn oauth_random(size:u64) -> str needs { std.sys.Random } fails { DbError } {
+    let bytes = std.sys.Random.bytes(size) ?? { fail DbError {message:"cannot generate OAuth state"} }
+    std.enc.hex_str(bytes.view_of())
+}
+
+priv fn oauth_rule(provider:str) -> std.json.Value needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let auth = provider_catalog()?.get("auth") ?? .Null
+    for rule in rules_rows(auth,"providers") {
+        if board_display(rule,"id") == provider { return rule.clone() }
+    }
+    fail DbError {message:"unknown provider \"$provider\""}
+}
+
+priv fn oauth_bind(mut session:PvLogin,port:i64) -> bool needs { std.sys.Net } {
+    let sock = std.sys.SocketAddr.parse("127.0.0.1:$port") ?? { return false }
+    let fd = std.sys.Net.listen(sock,std.sys.ListenOptions {}) ?? { return false }
+    if (try std.sys.Net.set_nonblocking(fd,true)).is_err() { std.sys.Net.close_quiet(move fd); return false }
+    let actual = std.sys.Net.local_port(fd) ?? { std.sys.Net.close_quiet(move fd); return false }
+    session.listener = std.os.into_raw(move fd)
+    if session.redirect.is_empty() {
+        let cb = (session.rule.get("login") ?? .Null).get("callback") ?? .Null
+        let host = if board_display(cb,"hostname") == "127.0.0.1" { "127.0.0.1" } else { "localhost" }
+        session.redirect = "http://$host:$actual${session.path}"
+    }
+    true
+}
+
+priv fn oauth_code_start(mut session:PvLogin,provider:str,login:std.json.Value) -> str
+    needs { std.sys.Net,std.sys.Env,std.sys.Random } fails { DbError } {
+    let client = oauth_resolve(login.get("clientId") ?? .Null)
+    let base = oauth_resolve(login.get("authorizeUrl") ?? .Null)
+    if client.is_empty() || base.is_empty() { fail DbError {message:"provider \"$provider\" missing clientId or authorizeUrl"} }
+    let _ = std.url.parse(base) ?? { fail DbError {message:"invalid authorizeUrl"} }
+    session.state = oauth_random(16)?
+    let random = std.sys.Random.bytes(32) ?? { fail DbError {message:"cannot generate OAuth verifier"} }
+    session.verifier = ghb_b64(random.view_of())
+    let cb = login.get("callback") ?? .Null
+    session.redirect = oauth_resolve(cb.get("redirectUri") ?? .Null)
+    let path = board_display(cb,"path")
+    if !path.is_empty() { session.path = path.clone() }
+    if !mcp_bool(cb,"manualOnly") {
+        let port = (cb.get("port") ?? .Null).as_i64() ?? 0
+        let fallback = (cb.get("portFallback") ?? .Null).as_bool() ?? true
+        if !oauth_bind(mut session,port) && !(fallback && oauth_bind(mut session,0)) && session.redirect.is_empty() {
+            fail DbError {message:"bind oauth callback listener on localhost:$port"}
+        }
+    }
+    let query:Vec<str> = ["response_type=code","client_id=${pv_form_encode(client)}"]
+    if !session.redirect.is_empty() { query.push("redirect_uri=${pv_form_encode(session.redirect)}") }
+    let scopes = cockpit_strings(login,"scopes")
+    let sep = board_display(login,"scopeSeparator")
+    if !scopes.is_empty() { query.push("scope=${pv_form_encode(std.text.join(scopes,if sep.is_empty() { " " } else { sep }))}") }
+    if mcp_bool(login,"pkce") {
+        let hash = std.crypto.sha256(session.verifier)
+        query.push("code_challenge=${ghb_b64(hash)}")
+        query.push("code_challenge_method=S256")
+    }
+    query.push("state=${session.state}")
+    let extra = login.get("authorizeParams") ?? .Null
+    let keys = decision_fields(extra).keys()
+    keys.sort()
+    for key in keys { query.push("${pv_form_encode(key)}=${pv_form_encode(board_display(extra,key))}") }
+    "$base${if base.contains("?") { "&" } else { "?" }}${std.text.join(query,"&")}"
+}
+
+priv fn oauth_start(mut server:StudioMcp,provider:str) -> std.json.Value
+    needs { Sqlite,std.Unsafe,std.sys.Net,std.sys.Env,std.sys.Random,std.sys.Fs,std.sys.Process,std.sys.Clock } fails { DbError } {
+    let rule = oauth_rule(provider)?
+    let login = rule.get("login") ?? { fail DbError {message:"provider \"$provider\" has no login flow configured"} }
+    let kind = board_display(login,"kind")
+    oauth_tick(mut server)
+    let count:u64 = 0
+    for item in server.logins.sessions.values_view() { if board_display(item.public,"status") == "pending" { count += 1 } }
+    if count >= 32 { fail DbError {message:"too many concurrent pending oauth sessions"} }
+    let id = oauth_random(12)?
+    let s = PvLogin { rule:rule.clone(),start:std.sys.Clock.now(),instructions:board_display(login,"instructions") }
+    let url = match kind {
+        "oauth-code" => oauth_code_start(mut s,provider,login)?
+        "device-code" => oauth_device_start(mut s)?
+        _ => { fail DbError {message:"provider \"$provider\" uses login kind \"$kind\" (use API key or native CLI login)"} }
+    }
+    let obj = cockpit_object([("provider_id",cockpit_str(provider)),("provider_name",cockpit_str(board_display(rule,"name"))),
+        ("session_id",cockpit_str(id)),("flow_kind",cockpit_str(kind)),("auth_url",cockpit_str(url)),
+        ("status",cockpit_str("pending")),("created_at",cockpit_str(live_stamp()))])
+    if !s.user_code.is_empty() { obj = tour_put(obj,"user_code",cockpit_str(s.user_code)) }
+    if !s.instructions.is_empty() { obj = tour_put(obj,"instructions",cockpit_str(s.instructions)) }
+    s.public = obj.clone()
+    server.logins.sessions.insert(id,move s)
+    obj
+}
+
+priv fn oauth_get(mut server:StudioMcp,id:str) -> Option<std.json.Value>
+    needs { Sqlite,std.Unsafe,std.sys.Net,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
+    oauth_tick(mut server)
+    let s = server.logins.sessions.get_view(id) ?? { return .None }
+    .Some(s.public.clone())
+}
+
+priv fn oauth_manual(mut server:StudioMcp,id:str,code:str) -> std.json.Value
+    needs { Sqlite,std.Unsafe,std.sys.Net,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } fails { DbError } {
+    oauth_tick(mut server)
+    let s = server.logins.sessions.remove(id) ?? { fail DbError {message:"oauth session \"$id\" not found"} }
+    defer { server.logins.sessions.insert(id.clone(),move s) }
+    let status = board_display(s.public,"status")
+    if status != "pending" && status != "awaiting" {
+        fail DbError {message:"oauth session \"$id\" is not pending/awaiting (status: $status)"}
+    }
+    let parsed = pv_manual_code(code,s.state)?
+    oauth_exchange(server.db,s.rule,OAuthGrant {state:s.state.clone(),verifier:s.verifier.clone(),redirect:s.redirect.clone(),code:parsed})?
+    oauth_finish(mut s,"")
+    cockpit_object([("status",cockpit_str("complete"))])
+}

@@ -1,0 +1,198 @@
+namespace dmb
+
+priv const IMPACT_FAILURES_USAGE: str = "Usage: dmb verify-control impact-failures --store FILE <summary|task --task ID>\n"
+
+priv fn impact_failure_option(args: Vec<str>, start: u64, name: str) -> (Option<str>,u64) {
+    let value: Option<str> = .None
+    let i = start
+    while i < args.len() {
+        if args[i].starts_with("$name=") {
+            value = .Some(args[i][name.len()+1..].clone())
+            i += 1
+        } else if args[i] == name && i+1 < args.len() && !args[i+1].starts_with("-") {
+            value = .Some(args[i+1].clone())
+            i += 2
+        } else { break }
+    }
+    (value,i)
+}
+
+priv fn impact_failures_read_route(args: Vec<str>) -> bool {
+    let (_,i) = impact_failure_option(args,0,"--store")
+    i < args.len() && (args[i] == "summary" || args[i] == "task")
+}
+
+priv const IMPACT_FAILURES_SQL: str = "WITH signatures AS (
+    SELECT count(*) AS occurrences, count(DISTINCT project) AS projects
+    FROM events GROUP BY fingerprint
+) SELECT
+    (SELECT count(DISTINCT task) FROM escapes),
+    (SELECT count(*) FROM signatures WHERE occurrences > 1),
+    (SELECT count(*) FROM signatures WHERE projects > 1),
+    (SELECT count(*) FROM counterexamples),
+    (SELECT count(*) FROM events),
+    (SELECT count(*) FROM tasks WHERE red IS NOT NULL),
+    (SELECT count(*) FROM tasks WHERE green IS NOT NULL)"
+
+@derive(std.Json,Copy)
+priv struct ImpactFailureCounts {
+    confirmed: i64 = 0,
+    counterexamples: i64 = 0,
+    cross_project: i64 = 0,
+    escaped_defects: i64 = 0,
+    events: i64 = 0,
+    recurring: i64 = 0,
+    regressions: i64 = 0,
+}
+
+priv fn impact_failure_summary(db: u64) -> str needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare(db,IMPACT_FAILURES_SQL)?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { fail DbError { message:"DatabaseError" } }
+    std.json.encode(ImpactFailureCounts {
+        escaped_defects:Sqlite.number(stmt,0), recurring:Sqlite.number(stmt,1),
+        cross_project:Sqlite.number(stmt,2), counterexamples:Sqlite.number(stmt,3),
+        events:Sqlite.number(stmt,4), confirmed:Sqlite.number(stmt,5), regressions:Sqlite.number(stmt,6),
+    })
+}
+
+@derive(std.Json)
+priv struct ImpactFailureTask {
+    counterexamples: Vec<str>,
+    coverage: str,
+    cross_project: bool,
+    fingerprint: str,
+    occurrences: i64,
+    projects: i64,
+    recurring: bool,
+    status: str,
+    task: str,
+}
+
+// Keep the strict text-column contract of the original SQLite reader.
+priv fn impact_failure_text(stmt: u64) -> str needs { Sqlite, std.Unsafe } fails { DbError } {
+    if column_text(stmt,1) != "text" { fail DbError { message:"DatabaseError" } }
+    let ptr = std.ffi.Ptr.from_raw<u8>(Sqlite.text(stmt,0))
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..Sqlite.size(stmt,0).to_u64() { bytes.push_byte(ptr.read_at(i)) }
+    bytes.to_str() ?? { fail DbError { message:"DatabaseError" } }
+}
+
+priv fn impact_failure_task(db: u64, task: str) -> str needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db,"SELECT fingerprint, typeof(fingerprint),
+         CASE WHEN green <> '' THEN 'green' WHEN red <> '' THEN 'confirmed' ELSE 'triage' END,
+         CASE WHEN producer <> '' THEN 'live-artifact-contract' ELSE 'artifact-contract' END
+         FROM tasks JOIN events ON tasks.id=events.id WHERE tasks.id=?1",[.Text(task.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { fail DbError { message:"ValueError" } }
+    let fingerprint = impact_failure_text(stmt)?
+    let counts = prepare_bound(db,"SELECT count(*), count(DISTINCT project) FROM events WHERE fingerprint=?1",[.Text(fingerprint.clone())])?
+    defer { let _ = Sqlite.finalize(counts) }
+    if !next_row(db,counts)? { fail DbError { message:"DatabaseError" } }
+    let occurrences = Sqlite.number(counts,0)
+    let projects = Sqlite.number(counts,1)
+    let examples = prepare_bound(db,"SELECT task, typeof(task) FROM counterexamples WHERE fingerprint=?1 ORDER BY task",[.Text(fingerprint.clone())])?
+    defer { let _ = Sqlite.finalize(examples) }
+    let related: Vec<str> = []
+    while next_row(db,examples)? { related.push(impact_failure_text(examples)?) }
+    std.json.encode(ImpactFailureTask {
+        task:task.clone(), fingerprint, occurrences, projects, recurring:occurrences > 1,
+        cross_project:projects > 1, status:column_text(stmt,2),
+        coverage:column_text(stmt,3), counterexamples:related,
+    })
+}
+
+priv fn impact_failure_query(db: u64, task: Option<str>) -> str needs { Sqlite, std.Unsafe } fails { DbError } {
+    execute(db,"PRAGMA busy_timeout=10000; PRAGMA trusted_schema=OFF; BEGIN")?
+    defer { execute(db,"ROLLBACK") ?? () }
+    if scalar(db,"PRAGMA user_version")? != 1 { fail DbError { message:"ValueError" } }
+    if task is .Some(id) { return impact_failure_task(db,id)? }
+    impact_failure_summary(db)?
+}
+
+priv fn impact_failure_inspect(path: str, task: Option<str>) -> str needs { std.sys.Fs, Sqlite, std.Unsafe } fails { DbError } {
+    let _ = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind:.NotFound, .. } => {
+            if task.is_none() { return std.json.encode(ImpactFailureCounts {}) }
+            fail DbError { message:"FileNotFoundError" }
+        }
+        std.sys.IoError { .. } => { fail DbError { message:"OSError" } }
+    }
+    let db = open_db(path,true)?
+    defer { let _ = Sqlite.close(db) }
+    impact_failure_query(db,task)?
+}
+
+priv fn impact_failure_error(message: str) -> str {
+    let diagnostics: Vec<str> = ["FileNotFoundError","ValueError","OSError","DatabaseError"]
+    if diagnostics.contains(message) { return message.clone() }
+    if message.contains("not a database") || message.contains("database disk image is malformed") || message.starts_with("malformed database schema") { return "DatabaseError" }
+    "OperationalError"
+}
+
+priv fn impact_failures(root: str, args: Vec<str>) -> (i32,str,str) needs { std.sys.Fs, Sqlite, std.Unsafe } {
+    let (store,i) = impact_failure_option(args,0,"--store")
+    let action = args.get(i) ?? ""
+    let help: Vec<str> = ["--help","-h"]
+    if (args.len() == i+1 || (args.len() == i+2 && (action == "summary" || action == "task"))) && help.contains(args[args.len()-1]) {
+        return (0,IMPACT_FAILURES_USAGE,"")
+    }
+    let file = store ?? { return (2,"",IMPACT_FAILURES_USAGE) }
+    let task: Option<str> = .None
+    if action == "task" {
+        let (id,end) = impact_failure_option(args,i+1,"--task")
+        if end != args.len() || id.is_none() { return (2,"",IMPACT_FAILURES_USAGE) }
+        task = id
+    } else if action != "summary" || i+1 != args.len() { return (2,"",IMPACT_FAILURES_USAGE) }
+    let report = impact_failure_inspect(native_join(root,file),task) catch {
+        DbError { message } => {
+            let error = impact_failure_error(message)
+            return (2,"","{\"error\":\"$error\",\"operation\":\"$action\"}\n")
+        }
+    }
+    (0,"$report\n","")
+}
+
+test "impact failures routes and repeated options retain the final value" {
+    assert impact_failures_read_route(["--store=one","--store","two","summary"])
+    assert impact_failures_read_route(["task","--help"])
+    assert !impact_failures_read_route(["--store","--bad","summary"])
+    assert !impact_failures_read_route(["--store=db","record"])
+    let (value,i) = impact_failure_option(["--task","first","--task=-second"],0,"--task")
+    assert i == 3 && (value ?? "") == "-second"
+}
+
+test "impact failures help, missing stores and invalid task arguments" {
+    provide { std.sys.MemFs, Sqlite, std.Unsafe } {
+        let (help,out,_) = impact_failures(".",["task","--help"])
+        assert help == 0 && out == IMPACT_FAILURES_USAGE
+        let (invalid,_,usage) = impact_failures(".",["--store=db","task","--task","-bad"])
+        assert invalid == 2 && usage == IMPACT_FAILURES_USAGE
+        let (ok,summary,_) = impact_failures(".",["--store=db","summary"])
+        assert ok == 0 && summary == "{\"confirmed\":0,\"counterexamples\":0,\"cross_project\":0,\"escaped_defects\":0,\"events\":0,\"recurring\":0,\"regressions\":0}\n"
+        let (code,_,err) = impact_failures(".",["--store","db","task","--task=1"])
+        assert code == 2 && err == "{\"error\":\"FileNotFoundError\",\"operation\":\"task\"}\n"
+    }
+}
+
+test "impact failure queries aggregate signatures and sort related counterexamples" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        assert (try impact_failure_query(db,.None)) is .Err(_)
+        execute(db,"PRAGMA user_version=1;
+            CREATE TABLE events(id, fingerprint, project, producer);
+            CREATE TABLE tasks(id, red, green);
+            CREATE TABLE escapes(task);
+            CREATE TABLE counterexamples(task, fingerprint);
+            INSERT INTO events VALUES ('a','x','p','live'),('b','x','q',''),('c','y','q','');
+            INSERT INTO tasks VALUES ('a','r','g'),('b','r',NULL),('c',NULL,NULL);
+            INSERT INTO escapes VALUES ('a'),('a');
+            INSERT INTO counterexamples VALUES ('b','x'),('a','x'),('c','y');")?
+        assert impact_failure_query(db,.None)? == r#"{"confirmed":2,"counterexamples":3,"cross_project":1,"escaped_defects":1,"events":3,"recurring":1,"regressions":1}"#
+        assert impact_failure_query(db,.Some("a"))? == r#"{"counterexamples":["a","b"],"coverage":"live-artifact-contract","cross_project":true,"fingerprint":"x","occurrences":2,"projects":2,"recurring":true,"status":"green","task":"a"}"#
+        assert impact_failure_query(db,.Some("b"))?.contains("\"status\":\"confirmed\"")
+        assert impact_failure_query(db,.Some("c"))?.contains("\"status\":\"triage\"")
+        assert (try impact_failure_query(db,.Some("unknown"))) is .Err(_)
+    }
+}

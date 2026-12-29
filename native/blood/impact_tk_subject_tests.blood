@@ -1,0 +1,54 @@
+namespace dmb
+
+test "workflow workers retain explicit drivers and isolate temporary files" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DMB_PLAYWRIGHT_DRIVER","/local/driver")
+        std.sys.Env.Test.set("TMP","/old")
+        std.sys.Env.Test.set("TEMP","/old")
+        std.sys.Env.Test.set("TMPDIR","/old")
+        let env = app_environment("/worker")
+        assert env.contains("DMB_PLAYWRIGHT_DRIVER=/local/driver")
+        for name in ["TMP","TEMP","TMPDIR"] {
+            assert env.contains("$name=/worker")
+            assert !env.contains("$name=/old")
+        }
+    }
+}
+
+test "workflow seeds reproduce all five mutations and reject outside targets" {
+    let plan = app_generate(cockpit_num(17),120,.None)?
+    assert eval_json_equal(plan,app_generate(cockpit_num(17),120,.None)?)
+    assert !eval_json_equal(plan,app_generate(cockpit_num(18),120,.None)?)
+    let seen = Set.new<str>()
+    for action in rules_rows(plan,"actions") { seen.insert(board_display(action,"op")) }
+    for name in ["add","toggle","delete","undo","clear"] { assert seen.contains(name) }
+    assert seen.len() == 5
+    assert (try app_flags(["fuzz","--target","browser"])).is_err()
+    for name in ["https://example.com","cdp","user-profile"] {
+        assert (try app_flags(["fuzz","--target",name.clone(),"--allow-disposable-targets"])).is_err()
+    }
+    for timeout in ["0","-1","nan","inf","true"] { assert (try app_duration(timeout,1000000000.0)).is_err() }
+}
+
+test "workflow plans reject invalid actions and malformed identifiers before launching" {
+    let invalid = std.json.Value.parse(r#"{"cases":[{"op":[]},{"op":"navigate","url":"https://example.com"},{"op":"delete","index":0},{"op":"clear","target":"user"},{"op":"add","text":"\u0000"}]}"#)?
+    let cases = rules_rows(invalid,"cases")
+    cases.push(cockpit_object([("op",cockpit_str("add")),("text",cockpit_str(std.text.repeat("x",257)))]))
+    for action in cases {
+        let model = AppCounts {undo:[]}
+        assert (try app_apply(mut model,action)).is_err()
+    }
+}
+
+test "the workflow judge rejects incorrect visible count or undo even with a pass event" {
+    let action = std.json.Value.parse(r#"{"op":"add","text":"task"}"#)?
+    let plan = cockpit_object([("actions",tour_rows([action.clone()]))])
+    let initial = std.json.Value.parse(r#"{"event":"initial","observed":{"tasks":[],"count":0,"undo":false,"input":""}}"#)?
+    let dispatch = cockpit_object([("event",cockpit_str("dispatch")),("action",action),("index",cockpit_num(0))])
+    let state = std.json.Value.parse(r#"{"tasks":[["task",false]],"count":1,"undo":true,"input":""}"#)?
+    let passed = cockpit_object([("event",cockpit_str("passed"))])
+    for visible in [state.clone(),tour_put(state,"count",cockpit_num(0)),tour_put(state,"undo",.Bool {value:false})] {
+        let observed = cockpit_object([("event",cockpit_str("observed")),("index",cockpit_num(0)),("observed",visible.clone())])
+        assert app_journal_ok(plan,[initial.clone(),dispatch.clone(),observed,passed.clone()]) == eval_json_equal(visible,state)
+    }
+}

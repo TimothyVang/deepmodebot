@@ -1,0 +1,63 @@
+namespace dmb
+
+test "registry metadata uses official title and preserves zero enrollment" {
+    let input = std.json.Value.parse(r#"{"studies":[{},{"protocolSection":{"identificationModule":{"nctId":"TEST","briefTitle":" ","officialTitle":"Sample  project","organization":{"fullName":"Group"}},"statusModule":{"overallStatus":"CLOSED","startDateStruct":{"date":"2024-03"}},"designModule":{"studyType":"TEST","enrollmentInfo":{"count":0}}}}]}"#)?
+    let hits = rh_parse_clinicaltrials(input)
+    assert hits.len() == 1
+    assert board_display(hits[0],"title") == "Sample project"
+    assert board_display(hits[0],"extra") == "status=CLOSED type=TEST enrollment=0"
+    assert hits[0].get("year")?.as_u64() == .Some(2024)
+    assert visual_strings(hits[0],"institutions")[0] == "Group"
+}
+
+test "preprint metadata filters before limiting and takes the first eight author slots" {
+    let input = std.json.Value.parse(r#"{"collection":[{"title":"Other"},{"title":"Sorting","category":"math","authors":"A; ; B;C;D;E;F;G;H","doi":"DOI: 10/example"},{"title":"Sorting math"}]}"#)?
+    let hits = rh_parse_biorxiv(input,"math SORTING",1)
+    assert hits.len() == 1
+    assert board_display(hits[0],"id") == "doi:10/example"
+    assert std.text.join(visual_strings(hits[0],"authors"),",") == "A,B,C,D,E,F,G"
+}
+
+test "zenodo metadata strips tags, deduplicates affiliations and links to the DOI" {
+    let input = std.json.Value.parse(r#"{"hits":{"hits":[{},{"doi":"10/example","metadata":{"title":"Example","description":"<p>Sample</p> https://github.com/demo/sample.git","creators":[{"name":"A","affiliation":"Lab"},{"name":"B","affiliation":"lab"}]}}]}}"#)?
+    let hits = rh_parse_zenodo(input)
+    assert hits.len() == 1
+    assert visual_strings(hits[0],"institutions").len() == 1
+    assert visual_strings(hits[0],"code_urls")[0] == "https://github.com/demo/sample"
+    assert board_display(hits[0],"url") == "https://doi.org/10/example"
+    assert board_display(hits[0],"summary").starts_with("Sample ")
+}
+
+test "HAL preserves peer review status and DataCite distinguishes zero citations" {
+    let hal = rh_parse_hal(std.json.Value.parse(r#"{"response":{"docs":[{"title_s":[]},{"title_s":["First","Second"],"docType_s":"ART","authFullName_s":[0,"A  B"]},{"title_s":["Draft"]}]}}"#)?)
+    assert hal.len() == 2
+    assert board_display(hal[0],"title") == "First"
+    assert visual_strings(hal[0],"authors")[0] == "A B"
+    assert mcp_bool(hal[0],"peer_reviewed") && !mcp_bool(hal[1],"peer_reviewed")
+    let data = rh_parse_datacite(std.json.Value.parse(r#"{"data":[{},{"attributes":{"titles":[{"title":"Demo"}],"citationCount":0,"publicationYear":"2024","types":{"resourceTypeGeneral":"Dataset"}}}]}"#)?)
+    assert data.len() == 1
+    assert data[0].get("citations")?.as_u64() == .Some(0)
+    assert !decision_fields(data[0]).contains("year")
+    assert board_display(data[0],"extra") == "Dataset"
+}
+
+test "hub distinguishes nested papers and datasets" {
+    let input = std.json.Value.parse(r#"[{},{"title":"Demo","paper":{"id":"123","publishedAt":"2024-05-04T11:00","summary":"Search","upvotes":2}},{"title":"Search","id":"a/b"}]"#)?
+    let hits = rh_parse_hf_papers(input,"search",1)
+    assert hits.len() == 1
+    assert board_display(hits[0],"published") == "2024-05-04"
+    assert board_display(hits[0],"pdf_url") == "https://arxiv.org/pdf/123.pdf"
+    assert board_display(hits[0],"extra") == "upvotes=2"
+    let datasets = rh_parse_hf_hub(input,"hf-datasets")
+    assert datasets.len() == 1
+    assert board_display(datasets[0],"url") == "https://huggingface.co/datasets/a/b"
+    assert !decision_fields(datasets[0]).contains("peer_reviewed")
+}
+
+test "ietf distinguishes drafts and RFCs" {
+    let hits = rh_parse_ietf(std.json.Value.parse(r#"{"objects":[{"name":"draft-example","title":"Example"},{"name":"example","title":"Standard","rfc":"1234"},{"name":"empty"}]}"#)?)
+    assert hits.len() == 2
+    assert board_display(hits[0],"url") == "https://datatracker.ietf.org/doc/draft-example/"
+    assert board_display(hits[1],"id") == "rfc:1234"
+    assert board_display(hits[1],"url") == "https://www.rfc-editor.org/rfc/rfc1234"
+}

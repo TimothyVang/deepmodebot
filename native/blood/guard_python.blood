@@ -1,0 +1,91 @@
+namespace dmb
+
+priv fn guard_call_args(text: str, open: u64) -> str {
+    let depth: u64 = 0
+    for i in open..text.len() {
+        let b = text.byte(i)
+        if b == 40 { depth += 1 }
+        if b == 41 {
+            depth -= 1
+            if depth == 0 { return text[open+1..i].clone() }
+        }
+    }
+    text[open+1..text.len()].clone()
+}
+
+priv struct GuardPython {
+    object: Pattern,
+    unsafe_yaml: Pattern,
+    yaml: Pattern,
+    safe_loader: Pattern,
+}
+
+priv fn guard_python_rules() -> GuardPython {
+    GuardPython {
+        object: compile_rule(r"\b(pickle|marshal)\.(loads?)\s*\("),
+        unsafe_yaml: compile_rule(r"\byaml\.(unsafe_load(?:_all)?|full_load(?:_all)?)\s*\("),
+        yaml: compile_rule(r"\byaml\.(load(?:_all)?)\s*\("),
+        safe_loader: compile_rule(r"\b(?:C?SafeLoader|C?BaseLoader)\b"),
+    }
+}
+
+priv fn guard_python_line(rules: GuardPython, clean: str, line: str, offset: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if find_rule(rules.object,line,0) is .Some(hit) {
+        out.push("Unsafe `${hit.groups[1]}.${hit.groups[2]}` deserialization.")
+    }
+    let from: u64 = 0
+    while find_rule(rules.unsafe_yaml,line,from) is .Some(hit) {
+        out.push("Unsafe `yaml.${hit.groups[1]}()` deserialization; use `yaml.safe_load()`.")
+        from = hit.end
+    }
+    from = 0
+    while find_rule(rules.yaml,line,from) is .Some(hit) {
+        if find_rule(rules.safe_loader,guard_call_args(clean,offset+hit.end-1),0).is_none() {
+            out.push("Unsafe `yaml.${hit.groups[1]}()` without SafeLoader/CSafeLoader/BaseLoader.")
+        }
+        from = hit.end
+    }
+    out
+}
+
+priv fn guard_python(rel: str, text: str, catalog: Vec<GuardRule>, added: Option<Set<u64>>) -> Vec<SlopFinding> {
+    let rows: Vec<SlopFinding> = []
+    if is_test_path(rel) { return rows }
+    if !text.contains("yaml") && !text.contains("pickle") && !text.contains("marshal") { return rows }
+    let rules = guard_python_rules()
+    let clean = py_strip(text,false)
+    let start: u64 = 0
+    let number: u64 = 0
+    while start < clean.len() {
+        let end = start
+        while end < clean.len() && clean.byte(end) != 10 { end += 1 }
+        number += 1
+        let wanted = if added is .Some(lines) { lines.contains(number) } else { true }
+        let line = clean[start..end].clone()
+        if wanted && !line.trim().is_empty() {
+            for message in guard_python_line(rules,clean,line,start) {
+                rows.push(guard_finding(catalog,"AI068",rel,number,message))
+            }
+        }
+        start = end+1
+    }
+    rows
+}
+
+test "unsafe Python loaders are flagged by line and safe loaders pass" {
+    let file = std.json.decode<GuardCatalogFile>(r#"{"rules":[{"id":"AI068","slug":"loader","category":"test","surface":"code","severity":"P1","wrong":"a","must_do":"b","never_do":"c","verify":"d"}]}"#)?
+    let catalog = file.rules
+    let src = "import pickle, marshal, yaml\npickle.loads(b)\nmarshal.load(f)\nyaml.unsafe_load(x)\nyaml.full_load_all(x)\nyaml.load(x)\nyaml.load_all(x, Loader=yaml.Loader)\nyaml.load(x, Loader=yaml.SafeLoader)\nyaml.load(x, Loader=yaml.CSafeLoader)\nyaml.load(x,\n    Loader=yaml.BaseLoader)\nnote = 'yaml.load(x)' # pickle.loads(b)\n"
+    let rows = guard_python("src/loaders.py",src,catalog,.None)
+    let lines: Vec<u64> = []
+    for row in rows {
+        assert row.guardrail_id == "AI068"
+        lines.push(row.line)
+    }
+    assert lines == [2,3,4,5,6,7]
+    let changed = Set.new<u64>()
+    let _ = changed.insert(6)
+    assert guard_python("src/loaders.py",src,catalog,.Some(changed)).len() == 1
+    assert guard_python("tests/test_loaders.py",src,catalog,.None).is_empty()
+}

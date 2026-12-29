@@ -1,0 +1,88 @@
+namespace dmb
+
+priv struct RatchetVerdict {
+    passed: bool,
+    improved: bool,
+    summary: str,
+    reason: Option<str> = .None,
+}
+
+priv fn loop_metric_decimal(value: f64, signed: bool = false) -> str {
+    let sign = if value < 0.0 { "-" } else if signed { "+" } else { "" }
+    "$sign${coverage_decimal(std.f64.abs(value),true)}"
+}
+
+priv fn loop_metric_delta(n: i64) -> str { if n >= 0 { "+$n" } else { "$n" } }
+
+priv fn loop_floor_bounds(before: RatchetMetrics, after: RatchetMetrics, floor: RatchetMetrics, strict: bool) -> Option<str> {
+    if after.trivial_wrappers > before.trivial_wrappers && after.trivial_wrappers > floor.trivial_wrappers {
+        return .Some("trivial wrappers (${after.trivial_wrappers}) exceed ratchet floor (${floor.trivial_wrappers})")
+    }
+    if after.high_cc_mass_pct > before.high_cc_mass_pct && after.high_cc_mass_pct > floor.high_cc_mass_pct+0.25 {
+        return .Some("high-CC mass share (${loop_metric_decimal(after.high_cc_mass_pct)}%) exceeds ratchet floor (${loop_metric_decimal(floor.high_cc_mass_pct)}% + 0.25%)")
+    }
+    let credit = if after.test_lines > floor.test_lines { after.test_lines-floor.test_lines } else { 0 }
+    let allowance = floor.mass_cc+credit.to_f64()*2.20+15.0
+    if after.mass_cc > before.mass_cc && after.mass_cc > allowance {
+        return .Some("total cyclomatic mass (${loop_metric_decimal(after.mass_cc)}) exceeds ratchet floor allowance (${loop_metric_decimal(allowance)})")
+    }
+    if strict && after.code_lines > before.code_lines && after.test_lines <= before.test_lines && after.code_lines > floor.code_lines {
+        return .Some("code lines (${after.code_lines}) exceed ratchet floor (${floor.code_lines})")
+    }
+    .None
+}
+
+priv fn loop_ratchet_rejection(before: RatchetMetrics, after: RatchetMetrics, floor: Option<RatchetMetrics>,
+    strict: bool, loc: i64, tests: i64, cc: f64, mass: f64, cap: f64) -> Option<str> {
+    if after.trivial_wrappers > before.trivial_wrappers { return .Some("trivial wrapper count increased") }
+    if tests < 0 { return .Some("test lines decreased (${loop_metric_delta(tests)})") }
+    if cc > 0.25 { return .Some("high-CC mass share regressed by +${loop_metric_decimal(cc)}% (> 0.25% cap)") }
+    if mass > cap {
+        return .Some("cyclomatic mass grew disproportionately (+${loop_metric_decimal(mass)} CC across ${loop_metric_delta(loc)} code lines; cap +${loop_metric_decimal(cap)})")
+    }
+    if floor is .Some(f) {
+        if loop_floor_bounds(before,after,f,strict) is .Some(reason) { return .Some(reason) }
+    }
+    if strict && loc > 0 {
+        let tested = tests*2 >= loc && mass <= loc.to_f64()*2.0
+        let cc_win = loc <= 10 && mass <= -3.0
+        if !tested && !cc_win {
+            return .Some("strict net-negative mode rejected +$loc code lines (test_delta ${loop_metric_delta(tests)}, mass_cc ${loop_metric_decimal(mass,true)})")
+        }
+    }
+    .None
+}
+
+priv fn loop_evaluate_ratchet(before: RatchetMetrics, after: RatchetMetrics, floor: Option<RatchetMetrics>, strict: bool) -> RatchetVerdict {
+    let loc = after.code_lines.to_i64()-before.code_lines.to_i64()
+    let tests = after.test_lines.to_i64()-before.test_lines.to_i64()
+    let cc = loop_round2(after.high_cc_mass_pct-before.high_cc_mass_pct)
+    let mass = loop_round2(after.mass_cc-before.mass_cc)
+    let summary = "code_sloc ${before.code_lines} -> ${after.code_lines} (${loop_metric_delta(loc)}), test_sloc ${before.test_lines} -> ${after.test_lines} (${loop_metric_delta(tests)})"
+    summary.push(", mass_cc ${loop_metric_decimal(before.mass_cc)} -> ${loop_metric_decimal(after.mass_cc)} (${loop_metric_decimal(mass,true)})")
+    summary.push(", high_cc_pct ${loop_metric_decimal(before.high_cc_mass_pct)} -> ${loop_metric_decimal(after.high_cc_mass_pct)} (${loop_metric_decimal(cc,true)})")
+    summary.push(", wrappers ${before.trivial_wrappers} -> ${after.trivial_wrappers}, skill_bytes ${before.skill_md_bytes} -> ${after.skill_md_bytes}")
+    let cap = std.num.max<i64>(0,loc).to_f64()*2.2+15.0
+    let reason = loop_ratchet_rejection(before,after,floor,strict,loc,tests,cc,mass,cap)
+    let improved = (loc < 0 && mass <= 15.0) || mass < -0.5 || (after.skill_md_bytes < before.skill_md_bytes && mass <= 15.0)
+        || (tests > 0 && cc <= 0.05 && mass <= cap && after.trivial_wrappers <= before.trivial_wrappers)
+    RatchetVerdict { passed:reason.is_none(),improved:reason.is_none() && improved,summary,reason }
+}
+
+test "loop ratchet caps complexity growth and credits tested changes against the floor" {
+    let base = RatchetMetrics { schema_version:1,code_lines:100,test_lines:10,functions:5,high_cc_mass_pct:12.0,mass_cc:100.0,trivial_wrappers:1,skill_md_bytes:500 }
+    let next = base
+    next.code_lines += 10
+    next.mass_cc += 20.0
+    let blocked = loop_evaluate_ratchet(base,next,.Some(base),false)
+    assert !blocked.passed && blocked.reason == .Some("total cyclomatic mass (120.00) exceeds ratchet floor allowance (115.00)")
+    assert !loop_evaluate_ratchet(base,next,.None,true).passed
+    next.test_lines += 5
+    let approved = loop_evaluate_ratchet(base,next,.Some(base),true)
+    assert approved.passed && approved.improved
+    assert approved.summary == "code_sloc 100 -> 110 (+10), test_sloc 10 -> 15 (+5), mass_cc 100.00 -> 120.00 (+20.00), high_cc_pct 12.00 -> 12.00 (+0.00), wrappers 1 -> 1, skill_bytes 500 -> 500"
+    next.high_cc_mass_pct += 0.26
+    assert !loop_evaluate_ratchet(base,next,.None,false).passed
+    next.trivial_wrappers += 1
+    assert loop_evaluate_ratchet(base,next,.None,false).reason == .Some("trivial wrapper count increased")
+}

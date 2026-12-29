@@ -1,0 +1,129 @@
+namespace dmb
+
+priv struct ImpactCompact {
+    text:str = "",
+    removed:Vec<std.json.Value> = [],
+    replacements:Vec<std.json.Value> = [],
+}
+
+priv fn impact_guarded(line:str) -> bool {
+    let lower = std.text.ascii_lower_str(line)
+    let i:u64 = 0
+    while i < lower.len() {
+        if !reward_word(lower.byte(i)) { i += 1; continue }
+        let start = i
+        while i < lower.len() && reward_word(lower.byte(i)) { i += 1 }
+        let word = lower[start..i]
+        if ci_in(["must","never","always","shall","required","forbidden","ensure","only","unless","avoid","prevent"],word) { return true }
+        if word == "do" && lower[i..].starts_with(" not") && (i+4 == lower.len() || !reward_word(lower.byte(i+4))) { return true }
+    }
+    false
+}
+
+priv fn impact_compact_fence(line:str) -> str {
+    let i:u64 = 0
+    while i < line.len() && line.byte(i) == 32 { i += 1 }
+    if i > 3 || i == line.len() || (line.byte(i) != 96 && line.byte(i) != 126) { return "" }
+    let start = i
+    while i < line.len() && line.byte(i) == line.byte(start) { i += 1 }
+    if i-start >= 3 { return line[start..i].clone() }
+    ""
+}
+
+priv fn impact_plain_paragraph(line:str) -> bool {
+    if line.is_empty() || std.text.is_whitespace(std.text.decode_char(line,0).c) || line.starts_with("-") || line.starts_with("+") { return false }
+    for token in ["`","[","]","<",">","|","#","*","_","=","!","\\","http://","https://","skill://"] {
+        if line.contains(token) { return false }
+    }
+    for word in line.split(" ") {
+        if word.contains("@") && !word.starts_with("@") && !word.ends_with("@") { return false }
+    }
+    let i:u64 = 0
+    while i < line.len() && std.text.is_ascii_digit(line.byte(i)) { i += 1 }
+    if i > 0 && i+1 < line.len() && (line.byte(i) == 41 || line.byte(i) == 46) && std.text.is_whitespace(std.text.decode_char(line,i+1).c) { return false }
+    !impact_guarded(line)
+}
+
+priv fn impact_compact_lines(text:str) -> Vec<str> {
+    let lines:Vec<str> = []
+    let start:u64 = 0
+    let i:u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        i += 1
+        if b != 13 && b != 10 { continue }
+        if b == 13 && i < text.len() && text.byte(i) == 10 { i += 1 }
+        lines.push(text[start..i].clone())
+        start = i
+    }
+    if start < text.len() { lines.push(text[start..].clone()) }
+    lines
+}
+
+priv fn impact_compact_table(line:str) -> bool {
+    if !line.starts_with("|") || !line.ends_with("|") || !line.contains(" | ") { return false }
+    for token in ["`","[","]","<",">","\\"] { if line.contains(token) { return false } }
+    !impact_guarded(line)
+}
+
+priv fn impact_compact_protected(body:str,index:u64,mut front:bool,mut fence:str) -> bool {
+    if body == "---" && (index == 0 || front) { front = !front; return true }
+    if front { return true }
+    let marker = impact_compact_fence(body)
+    if marker.is_empty() { return !fence.is_empty() }
+    if fence.is_empty() { fence = marker.clone() }
+    else if marker.starts_with(fence) { fence = "" }
+    true
+}
+
+priv fn impact_compact_standalone(lines:Vec<str>,i:u64,body:str) -> bool {
+    (i == 0 || lines[i-1].trim().is_empty()) && (i+1 == lines.len() || lines[i+1].trim().is_empty()) && impact_plain_paragraph(body)
+}
+
+priv fn impact_compact(text:str) -> ImpactCompact {
+    let lines = impact_compact_lines(text)
+    let front = false
+    let fence = ""
+    let previous = ""
+    let out = ImpactCompact {}
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let raw = line.strip_suffix("\n") ?? line.clone()
+        let body = raw.strip_suffix("\r") ?? raw.clone()
+        if impact_compact_protected(body,i,mut front,mut fence) {
+            previous = ""
+            out.text.push(line)
+            continue
+        }
+        if impact_compact_table(body) {
+            let after = line.replace(" | ","|")
+            out.replacements.push(cockpit_object([("line",cockpit_num(i+1)),("before",cockpit_str(line)),("after",cockpit_str(after))]))
+            out.text.push(after)
+            previous = ""
+            continue
+        }
+        let safe = impact_compact_standalone(lines,i,body)
+        if safe && previous == line {
+            out.removed.push(cockpit_object([("line",cockpit_num(i+1)),("text",cockpit_str(line))]))
+            continue
+        }
+        out.text.push(line)
+        if !body.is_empty() { previous = if safe { line.clone() } else { "" } }
+    }
+    out
+}
+
+priv fn impact_compressible(path:str,name:str) -> bool {
+    !name.is_empty() && (path == "$name/SKILL.md" || (path.starts_with("$name/references/") && path.ends_with(".md")))
+}
+
+test "skill compaction preserves metadata, code, guarded text and line endings" {
+    let head = "---\n| a | b |\n---\n~~~\n| a | b |\n~~~\n| Do not | edit |\n\n"
+    let result = impact_compact("${head}Again\r\n\r\nAgain\r\n\r\n| a | b |\r\n")
+    assert result.text == "${head}Again\r\n\r\n\r\n| a|b |\r\n"
+    assert result.removed.len() == 1 && result.replacements.len() == 1
+    for line in ["must work","1. test","- item","a@example.com","https://x","Only this","[x]"] {
+        let text = "$line\n\n$line\n"
+        assert impact_compact(text).text == text
+    }
+}

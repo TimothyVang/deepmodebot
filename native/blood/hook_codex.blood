@@ -1,0 +1,186 @@
+namespace dmb
+
+priv const CODEX_HOOK_MODES: Vec<str> = ["auto","session-start","session-notice","activate","if-active","enforce","stop"]
+
+@derive(std.Json)
+priv struct HookSessionMark {
+    active: bool = false,
+    spec_enforced: bool = false,
+    spec_injected: bool = false,
+    resume_injected: bool = false,
+    edited_repo: bool = false,
+    thrash: HookThrashState = HookThrashState {},
+    gates: HookTargetGates = HookTargetGates {},
+}
+
+priv struct HookCodexSession {
+    cwd: str,
+    roots: Vec<str>,
+    sid: str,
+    mark: str,
+}
+
+priv fn codex_allow() -> std.json.Value { cockpit_object([]) }
+
+priv fn codex_deny(reason: str) -> std.json.Value {
+    cockpit_object([("hookSpecificOutput",cockpit_object([
+        ("hookEventName",cockpit_str("PreToolUse")),("permissionDecision",cockpit_str("deny")),
+        ("permissionDecisionReason",cockpit_str(reason)),
+    ]))])
+}
+
+priv fn codex_context(event: str, parts: Vec<str>) -> std.json.Value {
+    if parts.is_empty() { return codex_allow() }
+    cockpit_object([("hookSpecificOutput",cockpit_object([
+        ("hookEventName",cockpit_str(event)),("additionalContext",cockpit_str(std.text.join(parts,"\n\n"))),
+    ]))])
+}
+
+priv fn codex_mark_path(dir: str, sid: str) -> str needs { std.sys.Env } {
+    if sid.is_empty() { return "" }
+    let root = expand_home(dir.trim())
+    if root.is_empty() {
+        let home = (std.sys.Env.var("CODEX_HOME") ?? "").trim()
+        let base = if home.is_empty() { native_join(home_dir(),".codex") } else { expand_home(home) }
+        root = native_join(base,"deepmodebot-guard")
+    }
+    native_join(native_join(root,"active-sessions"),sid)
+}
+
+priv fn codex_session(event: std.json.Value, dir: str) -> HookCodexSession needs { std.sys.Fs,std.sys.Env } {
+    let raw = event.get("session_id") ?? event.get("sessionId") ?? .Null
+    let sid = hook_sanitize_id(raw.as_str() ?? "")
+    let cwd = expand_home(hook_cwd(event,std.sys.Fs.resolve(".") ?? "."))
+    let roots = hook_resolve_project_roots(cwd)
+    let mark = codex_mark_path(dir,sid)
+    HookCodexSession { cwd,roots,sid,mark }
+}
+
+priv fn codex_read_mark(mark: str) -> Option<HookSessionMark> needs { std.sys.Fs } {
+    if mark.is_empty() || cq_symlink(mark) { return .None }
+    let raw = std.sys.Fs.read_text(mark) ?? { return .None }
+    let val = std.json.Value.parse(raw.trim()) ?? .Null
+    let state = std.json.decode<HookSessionMark>(raw.trim()) ?? HookSessionMark {}
+    // Older versions represented active sessions with empty marker files.
+    if !((val.get("active") ?? .Null) is .Bool { .. }) { state.active = true }
+    .Some(state)
+}
+
+priv fn hook_write_mark(mark: str, state: HookSessionMark, prune: bool = false) needs { std.sys.Fs,std.sys.Clock } {
+    if mark.is_empty() { return }
+    let dir = std.path.parent_in(std.path.host_flavor(),mark) ?? { return }
+    if cq_symlink(dir) || cq_symlink(mark) { return }
+    std.sys.Fs.make_dir_all(dir) ?? { return }
+    if prune { hook_prune_old_files(dir,HOOK_MARK_MAX_AGE_SECS) }
+    std.sys.Fs.write_atomic(mark,std.json.encode(state)) ?? ()
+}
+
+priv fn codex_activated(prompt: str) -> bool {
+    find_rule(compile_rule(r"(?:^|\s)\$deepmodebot(?::[\w-]+)?\b|^\s*/(?:deepmodebot:|(?:deep|deepmodebot)\b)"),prompt,0).is_some()
+}
+
+priv fn codex_read_only(prompt: str) -> bool {
+    find_rule(compile_rule(r"(?i)(?:^|\s)[$/]deepmodebot:(?:review-pr|pr-thread)\b"),prompt,0).is_some()
+}
+
+priv fn codex_activate(session: HookCodexSession, prompt: str) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe } {
+    if session.mark.is_empty() { return codex_allow() }
+    let root = session.roots[0]
+    let mode = hook_spec_rubric_mode(root)
+    let read_only = codex_read_only(prompt)
+    let quiet = hook_quiet_context(read_only,mode,prompt)
+    let activated = codex_activated(prompt)
+    let state = codex_read_mark(session.mark) ?? HookSessionMark {}
+    let inactive = !activated && mode != .Always && !state.active
+    let parts: Vec<str> = []
+    if !quiet && mode != .Off && !state.resume_injected {
+        if hook_unfinished_board_resume_message(root,session.sid) is .Some(message) {
+            parts.push(message.clone())
+            state.resume_injected = true
+        }
+    }
+    if inactive && parts.is_empty() { return codex_allow() }
+    if !inactive {
+        state.active = activated || state.active
+        let enforced = mode != .Off && !read_only
+        state.spec_enforced = enforced || state.spec_enforced
+        state.thrash = HookThrashState {}
+        if !quiet && enforced && !state.spec_injected {
+            parts.push(hook_spec_rubric_directive(session.sid,.Codex))
+            state.spec_injected = true
+        }
+        if !quiet && activated && cq_enabled(root) { parts.push(hook_code_quality_directive()) }
+    }
+    hook_write_mark(session.mark,state,true)
+    codex_context("UserPromptSubmit",parts)
+}
+
+priv fn codex_start(session: HookCodexSession) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe } {
+    let parts: Vec<str> = []
+    if rules_watch_notice(session.cwd,"codex") is .Some(note) { parts.push(note.clone()) }
+    let root = session.roots[0]
+    if hook_spec_rubric_mode(root) != .Off {
+        if hook_unfinished_board_resume_message(root,session.sid) is .Some(msg) { parts.push(msg.clone()) }
+    }
+    codex_context("SessionStart",parts)
+}
+
+priv fn codex_stop(session: HookCodexSession) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    let state = codex_read_mark(session.mark) ?? HookSessionMark {}
+    let verdict = hook_target_stop_recovering(mut state.gates,session.roots[0],session.sid,state.spec_enforced,state.edited_repo,state.active)
+    hook_write_mark(session.mark,state)
+    let .Some((reason,pause)) = verdict else { return codex_allow() }
+    if pause || session.mark.is_empty() {
+        return cockpit_object([("continue",.Bool { value:false }),("stopReason",cockpit_str(reason))])
+    }
+    cockpit_object([("decision",cockpit_str("block")),("reason",cockpit_str(reason))])
+}
+
+priv fn codex_auto_mode(event: std.json.Value) -> str {
+    let name = event.get("hook_event_name") ?? event.get("hookEventName") ?? .Null
+    match name.as_str() ?? "" {
+        "SessionStart" => "session-start"
+        "UserPromptSubmit" => "activate"
+        "PreToolUse" => "if-active"
+        "Stop" => "stop"
+        _ => ""
+    }
+}
+
+priv fn codex_args(args: Vec<str>) -> (str,str) {
+    if args.is_empty() { return ("auto","") }
+    if args.len() <= 2 && args[args.len()-1] == "--data-dir" { return ("","") }
+    if args[0] == "--data-dir" { return ("auto",args[1].clone()) }
+    if args.len() > 2 && args[1] == "--data-dir" { return (args[0].clone(),args[2].clone()) }
+    (args[0].clone(),args.get(1) ?? "")
+}
+
+priv fn codex_event(mode: str, dir: str, event: std.json.Value) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    if !event.is_object() { return codex_allow() }
+    let action = if mode == "auto" { codex_auto_mode(event) } else { mode.clone() }
+    if action.is_empty() { return codex_allow() }
+    let session = codex_session(event,dir)
+    match action {
+        "session-start" | "session-notice" => codex_start(session)
+        "activate" => codex_activate(session,hook_string(event,"prompt") ?? "")
+        "stop" => codex_stop(session)
+        "if-active" | "enforce" => codex_tool(session,event,action == "enforce")
+        _ => codex_allow()
+    }
+}
+
+priv fn hook_codex_cli(args: Vec<str>, raw: str) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
+    let (mode,dir) = codex_args(args)
+    if !CODEX_HOOK_MODES.contains(mode) {
+        std.sys.Stdio.eprintln("usage: dmb hook codex [auto | session-start | activate | if-active | enforce | stop] [data-dir | --data-dir <dir>]")
+        return 1
+    }
+    let event = std.json.Value.parse(raw) ?? {
+        std.sys.Stdio.eprintln("deepmodebot codex guard: unreadable hook input; not blocking")
+        std.sys.Stdio.write_out("{}\n")?
+        return 0
+    }
+    let out = codex_event(mode,dir,event)
+    std.sys.Stdio.write_out("${sim_json(out)}\n")?
+    0
+}

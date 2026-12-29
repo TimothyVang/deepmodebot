@@ -1,0 +1,420 @@
+namespace dmb
+
+priv const RULES_BLOBS: str = ".deepmodebot/rules/approved"
+priv const RULES_REGISTRY: str = ".deepmodebot/rules/repos.json"
+
+priv fn rules_require(root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { UsageError } {
+    let .Some(raw) = rules_read(root,false,LEDGER_PATH) else {
+        fail UsageError { message:"rule approval is off in this repo; the owner turns it on with `deepmodebot rules init`" }
+    }
+    rules_parse(raw)?
+}
+
+priv fn rules_safe_target(root: str, rel: str, final_link_ok: bool) -> str needs { std.sys.Fs } fails { UsageError } {
+    let normalized = rules_norm(rel)
+    let parts = normalized.split("/")
+    let probe = root.clone()
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.is_empty() || part == ".." || part == "." || part.contains(":") || part.contains("\u{0}") ||
+            (std.os.target() == .Windows && (part.ends_with(" ") || part.ends_with("."))) {
+            fail UsageError { message:"refusing path outside the repo: ${std.json.encode(normalized)}" }
+        }
+        probe = native_join(probe,part)
+        let info = std.sys.Fs.lstat(probe) catch {
+            std.sys.IoError { kind:.NotFound, .. } => { continue }
+            std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+        }
+        if info.kind == .Symlink && !(final_link_ok && i+1 == parts.len()) {
+            fail UsageError { message:"refusing to write through the symlink $probe" }
+        }
+    }
+    if normalized.is_empty() { fail UsageError { message:"refusing path outside the repo: \"\"" } }
+    probe
+}
+
+priv fn rules_prepare_write(root: str, rel: str, allow_link: bool) -> str needs { std.sys.Fs } fails { UsageError } {
+    let path = rules_safe_target(root,rel,allow_link)?
+    let parent = std.path.parent_in(std.path.host_flavor(),path) ?? { fail UsageError { message:"invalid path: $path" } }
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent) catch {
+            std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+        }
+    }
+    rules_safe_target(root,rel,allow_link)?
+}
+
+priv fn rules_safe_write(root: str, rel: str, data: std.bytes.Bytes) needs { std.sys.Fs } fails { UsageError } {
+    let path = rules_prepare_write(root,rel,false)?
+    std.sys.Fs.write_atomic(path,data.view_of()) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn rules_unlink(root: str, rel: str) needs { std.sys.Fs } fails { UsageError } {
+    let path = rules_safe_target(root,rel,true)?
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind:.NotFound, .. } => { return }
+        std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    if info.kind == .Dir { fail UsageError { message:"refusing to remove directory $path" } }
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn rules_write_item(root: str, item: str, data: Option<std.bytes.Bytes>, link: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Sqlite, std.Unsafe } fails { UsageError } {
+    if item.starts_with("memory:") { rules_memory_write(root,item,data)?; return }
+    if !rules_path(root,item) { fail UsageError { message:"refusing to write non-rule path $item" } }
+    let .Some(bytes) = data else { rules_unlink(root,item)?; return }
+    if !link { rules_safe_write(root,item,bytes)?; return }
+    let path = rules_prepare_write(root,item,true)?
+    rules_unlink(root,item)?
+    std.sys.Fs.symlink(std.text.from_utf8_lossy(bytes.view_of()),path) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn rules_write_json(root: str, rel: str, obj: std.json.Value) needs { std.sys.Fs } fails { UsageError } {
+    rules_safe_write(root,rel,rules_bytes("${pretty_json(ordered_json(obj))}\n"))?
+}
+
+priv fn rules_decoded(raw: str) -> std.json.Value fails { UsageError } {
+    std.json.Value.parse(raw) ?? { fail UsageError { message:"cannot serialize rule approval data" } }
+}
+
+priv struct RuleEdits {
+    fields: Map<str,std.json.Value>,
+    approved: Map<str,std.json.Value>,
+    links: Map<str,bool>,
+    history: Vec<std.json.Value> = [],
+}
+
+priv fn rules_edits(ledger: std.json.Value) -> RuleEdits {
+    let edits = RuleEdits {
+        fields:decision_fields(ledger), approved:decision_fields(ledger.get("approved") ?? .Null), links:Map.new<str,bool>(),
+    }
+    if (ledger.get("history") ?? .Null) is .List { items } {
+        for i in 0..items.len() { edits.history.push(items[i].clone()) }
+    }
+    if (ledger.get("links") ?? .Null) is .List { items } {
+        for i in 0..items.len() {
+            if items[i].as_str() is .Some(link) { edits.links.insert(link,true) }
+        }
+    }
+    edits
+}
+
+priv fn rules_approve_data(root: str, mut edits: RuleEdits, item: str, data: std.bytes.Bytes, link: bool)
+    needs { std.sys.Fs, std.sys.Env } fails { UsageError } {
+    let sha = std.enc.hex_32(std.crypto.sha256(data.view_of()))
+    let rel = "$RULES_BLOBS/$sha"
+    let path = rules_safe_target(root,rel,false)?
+    if data.len() <= 1048576 || !rules_user(root) {
+        let intact = false
+        if file_exists(path) {
+            if (try std.sys.Fs.read(path)) is .Ok(raw) {
+                let normalized = rules_eol(std.bytes.Bytes.from_vec(move raw))
+                intact = std.enc.hex_32(std.crypto.sha256(normalized.view_of())) == sha
+            }
+        }
+        if !intact { rules_safe_write(root,rel,data)? }
+    }
+    edits.approved.insert(item.clone(),.Str { value:sha })
+    if link { edits.links.insert(item.clone(),true) } else { let _ = edits.links.remove(item) ?? false }
+}
+
+priv fn rules_save(root: str, mut edits: RuleEdits) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let folder = rules_safe_target(root,RULES_BLOBS,false)?
+    edits.fields.insert("version",rules_decoded("2")?)
+    for key in ["owner","signature","links"] { let _ = edits.fields.remove(key) ?? .Null }
+    if edits.links.len() > 0 {
+        let links = edits.links.keys()
+        links.sort()
+        edits.fields.insert("links",rules_decoded(std.json.encode(links))?)
+    }
+    edits.fields.insert("approved",rules_decoded(std.json.encode(edits.approved))?)
+    edits.fields.insert("history",rules_decoded(std.json.encode(edits.history))?)
+    let ledger = rules_decoded(std.json.encode(edits.fields))?
+    rules_write_json(root,LEDGER_PATH,ledger)?
+    let approved = rules_approved(ledger)
+    let keep = Set.new<str>()
+    for key in approved.keys() { keep.insert(approved.get(key) ?? { continue }) }
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if keep.contains(entry.name) || entry.kind != .File { continue }
+        let path = rules_safe_target(root,"$RULES_BLOBS/${entry.name}",false) ?? { continue }
+        let info = std.sys.Fs.lstat(path) ?? { continue }
+        if info.kind == .File { std.sys.Fs.remove(path) ?? () }
+    }
+    ledger
+}
+
+priv fn rules_history(at: str, action: str, change: std.json.Value) -> std.json.Value fails { UsageError } {
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("at",.Str { value:at.clone() })
+    fields.insert("action",.Str { value:action.clone() })
+    fields.insert("change",change.get("id") ?? .Null)
+    for key in ["item","kind","added","removed","summary"] { fields.insert(key.clone(),change.get(key) ?? .Null) }
+    if board_display(change,"kind") == "proposal" {
+        for key in ["reason","by"] { fields.insert(key.clone(),change.get(key) ?? .Null) }
+    }
+    rules_decoded(std.json.encode(fields))?
+}
+
+priv fn rules_item_link(root: str, item: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    !item.starts_with("memory:") && rules_link(root,false,item)
+}
+
+priv fn rules_drift(root: str, mut edits: RuleEdits, item: str, state: RuleState, blocks: Set<u64>, approve: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Sqlite, std.Unsafe } fails { UsageError } {
+    let was_link = edits.links.get(item) ?? false
+    let link = rules_item_link(root,item)
+    if !was_link && !link && blocks.len() > 0 {
+        let old = state.kept.get(item) ?? std.bytes.Bytes.new()
+        let fresh = state.current.get(item) ?? std.bytes.Bytes.new()
+        let merged = rules_merge(old,fresh,blocks,!approve)
+        if approve { rules_approve_data(root,mut edits,item,merged,false)? }
+        else { rules_write_item(root,item,.Some(merged),false)? }
+    } else if approve {
+        if (try state.current.get(item)) is .Ok(bytes) {
+            rules_approve_data(root,mut edits,item,bytes,link)?
+        } else {
+            let _ = edits.approved.remove(item) ?? .Null
+            let _ = edits.links.remove(item) ?? false
+        }
+    } else {
+        if (try state.kept.get(item)) is .Ok(bytes) {
+            rules_write_item(root,item,.Some(bytes),was_link)?
+        } else if edits.approved.get_view(item).is_some() {
+            if rules_user(root) {
+                fail UsageError { message:"$item was approved by hash only (user files over 1 MB keep no copy), so it cannot be restored here; restore it yourself or approve the new version" }
+            }
+            fail UsageError { message:"the approved copy of $item is missing, so it cannot be restored" }
+        } else { rules_write_item(root,item,.None,was_link)? }
+    }
+}
+
+priv fn rules_decide_item(root: str, mut edits: RuleEdits, item: str, group: Vec<std.json.Value>, state: RuleState, approve: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Sqlite, std.Unsafe } fails { UsageError } {
+    let drift = false
+    let blocks = Set.new<u64>()
+    for change in group {
+        if board_display(change,"kind") == "proposal" { continue }
+        drift = true
+        if (change.get("block") ?? .Null).as_u64() is .Some(index) { blocks.insert(index) }
+    }
+    if drift { rules_drift(root,mut edits,item,state,blocks,approve)? }
+    for change in group {
+        if board_display(change,"kind") != "proposal" { continue }
+        if approve {
+            let data = rules_bytes(board_display(change,"content"))
+            rules_write_item(root,item,.Some(data.clone()),false)?
+            rules_approve_data(root,mut edits,item,data,false)?
+        }
+        if (change.get("file") ?? .Null).as_str() is .Some(path) { rules_unlink(root,path)? }
+    }
+}
+
+priv fn rules_live_hash(data: Option<std.bytes.Bytes>) -> Option<str> {
+    if data is .Some(bytes) { return .Some(std.enc.hex_32(std.crypto.sha256(bytes.view_of()))) }
+    .None
+}
+
+priv fn rules_group(chosen: Vec<std.json.Value>, state: RuleState, approve: bool) -> Map<str,Vec<std.json.Value>> fails { UsageError } {
+    let groups = Map.new<str,Vec<std.json.Value>>()
+    let proposals = Set.new<str>()
+    for change in chosen {
+        let item = board_display(change,"item")
+        if approve && board_display(change,"kind") == "proposal" {
+            if proposals.contains(item) { fail UsageError { message:"approve one proposal for $item at a time" } }
+            proposals.insert(item.clone())
+            let live: Option<str> = if state.current.get_view(item) is .Some(bytes) { .Some(std.enc.hex_32(std.crypto.sha256(bytes.view_of()))) } else { .None }
+            if live != (change.get("base_sha256") ?? .Null).as_str() {
+                let id = board_display(change,"id")
+                fail UsageError { message:"$item changed after proposal $id was made; reject it and propose again" }
+            }
+        }
+        let group = groups.remove(item) ?? []
+        group.push(change.clone())
+        groups.insert(item,group)
+    }
+    groups
+}
+
+priv fn rules_decide(root: str, ids: Vec<str>, approve: bool, all: bool) -> Vec<std.json.Value>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Sqlite, std.Unsafe } fails { UsageError } {
+    let ledger = rules_require(root)?
+    let changes = rules_pending(root,false,ledger,true,true)?
+    let chosen = rules_select(changes,ids,all)?
+    let state = rules_state(root,false,ledger,true)?
+    let groups = rules_group(chosen,state,approve)?
+    let edits = rules_edits(ledger)
+    let keys = groups.keys()
+    keys.sort()
+    let at = cq_iso()
+    let action = if approve { "approve" } else { "reject" }
+    for item in keys {
+        let group = groups.get(item) ?? { continue }
+        rules_decide_item(root,mut edits,item,group,state,approve)?
+        for change in group { edits.history.push(rules_history(at,action,change)?) }
+    }
+    let _ = rules_save(root,mut edits)?
+    chosen.clone()
+}
+
+priv fn rules_registered() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let path = rules_safe_target(rules_home(),RULES_REGISTRY,false) ?? { return [] }
+    let data = std.json.Value.parse(std.sys.Fs.read_text(path) ?? "") ?? .Null
+    let repos: Vec<str> = []
+    if (data.get("repos") ?? .Null) is .List { items } {
+        for i in 0..items.len() { if items[i].as_str() is .Some(repo) { repos.push(repo) } }
+    }
+    repos
+}
+
+priv fn rules_register(root: str) needs { std.sys.Fs, std.sys.Env } {
+    let repos = Map.new<str,bool>()
+    for path in rules_registered() {
+        let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? { continue }
+        if info.kind == .Dir { repos.insert(path.clone(),true) }
+    }
+    repos.insert(real_path(root) ?? root.clone(),true)
+    let paths = repos.keys()
+    paths.sort()
+    let body = rules_decoded("{\"repos\":${std.json.encode(paths)}}") ?? { return }
+    rules_write_json(rules_home(),RULES_REGISTRY,body) ?? ()
+}
+
+priv fn rules_init(root: str, accept: bool) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Sqlite, std.Unsafe } fails { UsageError } {
+    if rules_read(root,false,LEDGER_PATH).is_some() { fail UsageError { message:"rule approval is already on here" } }
+    let links = rules_untracked(root,false)
+    if links.len() > 0 {
+        let names = links.keys()
+        names.sort()
+        let listed: Vec<str> = []
+        for rel in names { listed.push("$rel -> ${links.get(rel) ?? ""}") }
+        fail UsageError { message:"these rule symlinks point at files that are not rule paths, so their content could change unseen: ${std.text.join(listed,", ")}. Replace each link with the real file (or link it to a rule path), then run init again." }
+    }
+    let empty = rules_decoded(r#"{"version":2,"approved":{},"history":[]}"#)?
+    let edits = rules_edits(empty)
+    let state = rules_state(root,false,empty,true)?
+    if accept {
+        let keys = state.current.keys()
+        keys.sort()
+        for item in keys {
+            let data = state.current.get(item) ?? { continue }
+            rules_approve_data(root,mut edits,item,data,rules_item_link(root,item))?
+        }
+    }
+    let items = edits.approved.keys()
+    items.sort()
+    edits.history.push(rules_decoded("{\"at\":\"${cq_iso()}\",\"action\":\"init\",\"items\":${std.json.encode(items)}}")?)
+    let ledger = rules_save(root,mut edits)?
+    if !rules_user(root) { rules_register(root) }
+    ledger
+}
+
+@derive(std.Json)
+priv struct RuleProposal {
+    id: str, item: str, base_sha256: Option<str>, content: str, reason: str, by: str, proposed_at: str,
+}
+
+priv fn rules_propose(root: str, item: str, content: std.bytes.Bytes, reason: str, by: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { UsageError } {
+    let rel = rules_norm(item)
+    if !rules_path(root,rel) {
+        fail UsageError { message:"$rel is not an agent rule file (see rule-paths.json), so it needs no approval" }
+    }
+    if rules_read(root,false,LEDGER_PATH).is_none() {
+        fail UsageError { message:"rule approval is off here, so there is nothing to propose to" }
+    }
+    let text = std.text.from_utf8_slice(content.view_of()) ?? { fail UsageError { message:"a proposal must be UTF-8 text" } }
+    if reason.trim().is_empty() { fail UsageError { message:"say why the rule is needed with --reason" } }
+    let base = rules_live_hash(rules_read(root,false,rel))
+    let digest = std.enc.hex_32(std.crypto.sha256("$rel\u{0}$text"))
+    let id = "p${digest[0..7]}"
+    let proposal = RuleProposal {
+        id:id.clone(), item:rel, base_sha256:base, content:text.clone(), reason:rules_clean(reason.trim()),
+        by:rules_clean(if by.trim().is_empty() { "agent" } else { by.trim() }), proposed_at:cq_iso(),
+    }
+    let result = rules_decoded(std.json.encode(proposal))?
+    rules_write_json(root,".deepmodebot/rules/proposals/$id.json",result)?
+    result
+}
+
+test "rule targets reject escapes and symlink ancestors without following a final link" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.write_text("/other/AGENTS.md","original")?
+        std.sys.Fs.symlink("/other","/repo/alias")?
+        assert (try rules_safe_target("/repo","../AGENTS.md",false)) is .Err(_)
+        assert (try rules_safe_target("/repo","C:\\outside",false)) is .Err(_)
+        assert (try rules_safe_write("/repo","alias/AGENTS.md",rules_bytes("new"))) is .Err(_)
+        assert (try rules_unlink("/repo","alias/AGENTS.md")) is .Err(_)
+        std.sys.Fs.symlink("/other/AGENTS.md","/repo/AGENTS.md")?
+        assert (try rules_safe_write("/repo","AGENTS.md",rules_bytes("new"))) is .Err(_)
+        rules_unlink("/repo","AGENTS.md")?
+        assert std.sys.Fs.read_text("/other/AGENTS.md")? == "original"
+        assert !std.sys.Fs.exists("/repo/AGENTS.md")?
+    }
+}
+
+test "rule decisions check stale and duplicate proposals before updating any items" {
+    let state = RuleState { current:Map.new<str,std.bytes.Bytes>(), kept:Map.new<str,std.bytes.Bytes>() }
+    let proposal = std.json.Value.parse(r#"{"kind":"proposal","item":"AGENTS.md","id":"p1234567","base_sha256":null}"#)?
+    assert rules_group([proposal.clone()],state,true)?.len() == 1
+    assert (try rules_group([proposal.clone(),proposal.clone()],state,true)) is .Err(_)
+    state.current.insert("AGENTS.md",rules_bytes("different"))
+    assert (try rules_group([proposal.clone()],state,true)) is .Err(_)
+    assert rules_group([proposal],state,false)?.len() == 1
+}
+
+test "rule ledger preserves extension fields and retains only referenced blobs" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let data = std.json.Value.parse(r#"{"version":1,"owner":"old","signature":"old","approved":{},"history":[],"custom":7}"#)?
+        let edits = rules_edits(data)
+        rules_approve_data("/repo",mut edits,"AGENTS.md",rules_bytes("old"),true)?
+        rules_approve_data("/repo",mut edits,"AGENTS.md",rules_bytes("new"),false)?
+        let saved = rules_save("/repo",mut edits)?
+        assert saved.get("version")?.as_u64() == .Some(2) && saved.get("custom")?.as_u64() == .Some(7)
+        assert saved.get_view("owner").is_none() && saved.get_view("signature").is_none() && saved.get_view("links").is_none()
+        let folder = native_join("/repo",RULES_BLOBS)
+        assert std.sys.Fs.list(folder)?.len() == 1
+        assert std.sys.Fs.read_text(native_join(folder,std.enc.hex_32(std.crypto.sha256("new"))))? == "new"
+    }
+}
+
+test "rule init and owner decisions preserve unselected blocks and verify proposal bases" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess, std.sys.Clock.Fixed, Sqlite, std.Unsafe } {
+        let root = "/.scratch/repo"
+        std.sys.Env.Test.set("HOME","/home")
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.Fs.make_dir_all(root)?
+        let path = native_join(root,"AGENTS.md")
+        std.sys.write_text(path,"one\nmiddle\ntwo\n")?
+        let ledger = rules_init(root,true)?
+        assert rules_approved(ledger).len() == 1 && rules_registered().len() == 1
+        assert (try rules_init(root,true)) is .Err(_)
+        std.sys.write_text(path,"ONE\nmiddle\nTWO\n")?
+        let changes = rules_pending(root,false,ledger,true,true)?
+        assert changes.len() == 2
+        let first = board_display(changes[0],"id")
+        assert rules_decide(root,[first],true,false)?.len() == 1
+        assert rules_decide(root,[],false,true)?.len() == 1
+        assert std.sys.Fs.read_text(path)? == "ONE\nmiddle\ntwo\n"
+        let prop = rules_propose(root,"AGENTS.md",rules_bytes("proposal\n"),"improve example","")?
+        assert board_display(prop,"by") == "agent" && rules_proposals(root).len() == 1
+        assert std.sys.Fs.read_text(path)? == "ONE\nmiddle\ntwo\n"
+        let id = board_display(prop,"id")
+        assert rules_decide(root,[id],true,false)?.len() == 1
+        assert std.sys.Fs.read_text(path)? == "proposal\n" && rules_proposals(root).is_empty()
+        let final_ledger = rules_require(root)?
+        assert rules_pending(root,false,final_ledger,true,true)?.is_empty()
+        assert board_display(final_ledger.get("history")?.at(3)?,"reason") == "improve example"
+    }
+}
+

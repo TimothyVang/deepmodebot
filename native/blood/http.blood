@@ -1,0 +1,122 @@
+namespace dmb
+
+priv struct HttpRequest {
+    raw: std.bytes.Bytes = std.bytes.Bytes.new(),
+    method: str = "GET",
+    path: str = "/",
+    body: str = "",
+    headers: Map<str,str> = Map.new<str,str>(),
+    query: Map<str,str> = Map.new<str,str>(),
+}
+
+priv struct HttpResponse {
+    // Process-owned creation receipt. Never serialized as HTTP content.
+    sandbox: Option<LiveSandbox> = .None,
+    status: u16 = 200,
+    body: str = "",
+    content_type: str = "application/json",
+}
+
+priv fn http_json(code: u16, body: str) -> HttpResponse {
+    HttpResponse { status: code, body: body.clone() }
+}
+
+priv fn http_error(code: u16, message: str) -> HttpResponse {
+    http_json(code,"{\"error\":${std.json.encode(message)}}")
+}
+
+priv fn http_body(req: HttpRequest) -> std.json.Value {
+    std.json.Value.parse(req.body) ?? .Null
+}
+
+priv fn http_valid_header(name:str,value:str) -> bool {
+    if name.is_empty() { return false }
+    for b in std.bytes.of_str(name) {
+        if b <= 32 || b >= 127 { return false }
+    }
+    for b in std.bytes.of_str(value) {
+        if (b < 32 && b != 9) || b == 127 { return false }
+    }
+    true
+}
+
+priv fn http_head(text: str) -> Option<HttpRequest> {
+    let lines = text.split("\r\n")
+    let start = lines[0].split(" ")
+    if start.len() != 3 || !start[1].starts_with("/") || (start[2] != "HTTP/1.1" && start[2] != "HTTP/1.0") { return .None }
+    let target = std.text.splitn(start[1],"?",2)
+    let req = HttpRequest { method: start[0].clone(), path: percent_unquote(target[0]) }
+    if target.len() == 2 {
+        for arg in target[1].split("&") {
+            let pair = std.text.splitn(arg,"=",2)
+            let key = percent_unquote(pair[0].replace("+"," "))
+            let value = percent_unquote((pair.get(1) ?? "").replace("+"," "))
+            req.query.insert(key,value)
+        }
+    }
+    for i in 1..lines.len() {
+        let row = std.text.splitn(lines[i],":",2)
+        if row.len() != 2 || !http_valid_header(row[0],row[1]) { return .None }
+        let k = std.text.ascii_lower_str(row[0])
+        if req.headers.get_view(k).is_some() {
+            match k {
+                "host" | "authorization" | "x-api-key" | "origin" | "content-length" | "transfer-encoding" => { return .None }
+                _ => {}
+            }
+        }
+        req.headers.insert(k,row[1].trim().clone())
+    }
+    if req.headers.get_view("transfer-encoding").is_some() && req.headers.get_view("content-length").is_some() { return .None }
+    .Some(req)
+}
+
+priv fn http_wire(reply: HttpResponse, origin: str, head: bool, local_dashboard:bool=false) -> std.bytes.Bytes {
+    let reason = match reply.status {
+        200 => "OK"
+        201 => "Created"
+        202 => "Accepted"
+        204 => "No Content"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        408 => "Request Timeout"
+        409 => "Conflict"
+        413 => "Content Too Large"
+        415 => "Unsupported Media Type"
+        422 => "Unprocessable Entity"
+        431 => "Request Header Fields Too Large"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        500 => "Internal Server Error"
+        _ => "Response"
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 ${reply.status} $reason\r\nConnection: close\r\n")
+    if !reply.content_type.is_empty() { out.push_str("Content-Type: ${reply.content_type}\r\n") }
+    if local_dashboard {
+        out.push_str("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n")
+        out.push_str("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n")
+    }
+    if !origin.is_empty() {
+        out.push_str("Access-Control-Allow-Origin: $origin\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, x-api-key, x-tenant-id\r\n")
+    }
+    if reply.content_type == "text/event-stream" { out.push_str("Cache-Control: no-cache\r\n") }
+    else if reply.status != 204 { out.push_str("Content-Length: ${reply.body.len()}\r\n") }
+    out.push_str("\r\n")
+    if !head && reply.status != 204 { out.push_str(reply.body) }
+    out
+}
+
+test "HTTP parses queries and rejects ambiguous framing" {
+    let req = http_head("POST /store/items?key=a+b%2B&namespace=x%2Fy HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2") ?? HttpRequest {}
+    assert req.path == "/store/items"
+    assert (req.query.get("key") ?? "") == "a b+"
+    assert (req.query.get("namespace") ?? "") == "x/y"
+    assert http_head("GET / HTTP/1.1\r\nHost: x\r\nHOST: y").is_none()
+    assert http_head("GET / HTTP/1.1\r\nBad Key: x").is_none()
+    assert http_head("GET / HTTP/1.1\r\nKey: x\u{7f}").is_none()
+    assert http_head("GET / HTTP/1.1\r\nKey:\tx").is_some()
+    assert http_head("POST / HTTP/1.1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked").is_none()
+}

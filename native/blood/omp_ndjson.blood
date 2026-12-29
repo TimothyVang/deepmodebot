@@ -1,0 +1,150 @@
+namespace dmb
+
+priv struct OmpExecResult {
+    ok: bool = false,
+    exit_code: i32 = 1,
+    timed_out: bool = false,
+    response: str = "",
+    stop_reason: Option<str> = .None,
+    error_message: Option<str> = .None,
+    model: Option<str> = .None,
+    provider: Option<str> = .None,
+    usage: Option<std.json.Value> = .None,
+    stderr: str = "",
+}
+
+priv struct OmpStream {
+    result: OmpExecResult = OmpExecResult {},
+    fallback: Vec<str> = [],
+    remaining: u64 = 262144,
+    skipping: bool = false,
+    clipped: bool = false,
+}
+
+priv fn ndjson_field(value: std.json.Value, key: str) -> Option<str> {
+    let .Some(item) = value.get_view(key) else { return .None }
+    if item is .Null { return .None }
+    .Some(item.as_str() ?? ordered_json(item))
+}
+
+priv fn omp_message_content(mut state:OmpStream,msg:std.json.Value) {
+    if msg.get_view("content") is .Some(content) {
+        if content is .List { items } {
+            let text = ""
+            for i in 0..items.len() {
+                if stream_string(items[i],["type"]) == "text" {
+                    text.push(ndjson_field(items[i],"text") ?? "")
+                }
+            }
+            state.result.response = text
+        } else if content.as_str() is .Some(text) {
+            state.result.response = text
+        }
+    }
+}
+
+priv fn ndjson_line(mut state: OmpStream, raw: str) {
+    let line = raw.trim()
+    if line.is_empty() { return }
+    let event = std.json.Value.parse(line) ?? {
+        if state.remaining > 0 {
+            let clean = if raw.ends_with("\r") { raw[0..raw.len()-1].clone() } else { raw.clone() }
+            let slice = first_chars(clean,state.remaining)
+            for _ in slice.chars() { state.remaining -= 1 }
+            state.fallback.push(slice)
+        }
+        return
+    }
+    let kind = stream_string(event,["type"])
+    if kind == "result" && state.result.response.is_empty() {
+        state.result.response = stream_string(event,["result"])
+    }
+    if kind != "message_end" { return }
+    let .Some(msg) = event.get_view("message") else { return }
+    if stream_string(msg,["role"]) != "assistant" { return }
+    omp_message_content(mut state,msg)
+    if ndjson_field(msg,"stopReason") is .Some(value) { state.result.stop_reason = .Some(value) }
+    if ndjson_field(msg,"errorMessage") is .Some(value) { state.result.error_message = .Some(value) }
+    if ndjson_field(msg,"model") is .Some(value) { state.result.model = .Some(value) }
+    if ndjson_field(msg,"provider") is .Some(value) { state.result.provider = .Some(value) }
+    let usage = msg.get("usage") ?? .Null
+    if !(usage is .Null) { state.result.usage = .Some(usage) }
+}
+
+// Discard oversized lines through the next newline without losing later messages.
+priv fn omp_chunk(mut state: OmpStream, mut pending: std.bytes.Bytes, data: [u8]) {
+    let start: u64 = 0
+    for i in 0..data.len() {
+        if data[i] != 10 { continue }
+        if !state.skipping && pending.len() + i - start < 16777216 {
+            pending.push_bytes(data[start..i])
+            ndjson_line(mut state,std.text.from_utf8_lossy(pending.view_of()))
+        }
+        state.skipping = false
+        pending.clear()
+        start = i + 1
+    }
+    if !state.skipping {
+        if pending.len() + data.len() - start > 16777216 {
+            state.skipping = true
+            pending.clear()
+        } else { pending.push_bytes(data[start..data.len()]) }
+    }
+}
+
+priv fn omp_stderr(mut state: OmpStream, data: [u8], finish: bool) {
+    state.result.stderr.push(std.text.from_utf8_lossy(data))
+    if !finish && state.result.stderr.len() < 327680 { return }
+    let text = state.result.stderr.clone()
+    let end = text.len()
+    let count: u64 = 0
+    while end > 0 && count < 65536 {
+        end -= 1
+        while end > 0 && text.byte(end) >= 128 && text.byte(end) < 192 { end -= 1 }
+        count += 1
+    }
+    if end > 0 { state.clipped = true }
+    state.result.stderr = text[end..text.len()].clone()
+    if finish {
+        let prefix = if state.clipped { "[stderr truncated]\n" } else { "" }
+        let tail = state.result.stderr.trim().clone()
+        state.result.stderr = "$prefix$tail"
+    }
+}
+
+priv fn omp_finish(mut state: OmpStream, pending: std.bytes.Bytes, seconds: f64) {
+    if !state.skipping { ndjson_line(mut state,std.text.from_utf8_lossy(pending.view_of())) }
+    if state.result.response.is_empty() { state.result.response = std.text.join(state.fallback,"\n").trim() }
+    omp_stderr(mut state,std.bytes.of_str(""),true)
+    if state.result.timed_out {
+        let message = "omp timed out after ${seconds}s and its process tree was terminated."
+        state.result.exit_code = 124
+        state.result.stop_reason = .Some("timeout")
+        state.result.error_message = .Some(message.clone())
+        if !state.result.stderr.is_empty() { state.result.stderr.push("\n") }
+        state.result.stderr.push(message)
+    }
+    state.result.ok = state.result.exit_code == 0 && (state.result.stop_reason ?? "") != "error"
+}
+
+test "OMP terminal assistant content overrides result events and drops reasoning" {
+    let state = OmpStream {}
+    state.result.exit_code = 0
+    ndjson_line(mut state,r#"{"type":"result","result":"early"}"#)
+    ndjson_line(mut state,r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"value="},{"type":"text","text":3}],"model":"fixture","stopReason":"error","usage":{"in":1}}}"#)
+    ndjson_line(mut state,r#"{"type":"result","result":"late"}"#)
+    omp_finish(mut state,std.bytes.Bytes.new(),1.0)
+    assert !state.result.ok && state.result.response == "value=3"
+    assert state.result.model == .Some("fixture") && state.result.usage.is_some()
+}
+
+test "OMP carries partial UTF8 and preserves bounded fallback on timeout" {
+    let state = OmpStream { remaining: 6 }
+    let pending = std.bytes.Bytes.new()
+    let data = std.bytes.of_str("caf\u{e9}\r\nab-break")
+    omp_chunk(mut state,mut pending,data[0..4])
+    omp_chunk(mut state,mut pending,data[4..data.len()])
+    state.result.timed_out = true
+    omp_finish(mut state,pending,0.5)
+    assert state.result.response == "caf\u{e9}\nab" && state.result.exit_code == 124
+}

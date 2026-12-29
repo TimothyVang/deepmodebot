@@ -1,0 +1,42 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "GitHub app and repository operations checks require Node drivers",
+    "domain": "testing",
+    "files": [
+      "test/cli/main.blood",
+      "test/cli/github_app.blood",
+      "test/cli/repo_ops.blood",
+      "test/cli/github.blood",
+      "test/fixtures/gh.blood",
+      "test/fixtures/main.blood",
+      "native/blood/github_app.test.mjs",
+      "native/blood/repo_ops.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "app",
+      "repo"
+    ],
+    "missed": [],
+    "passed": 10,
+    "policy": "parity",
+    "predicted": [
+      "app",
+      "repo"
+    ],
+    "proposal_sha256": "7e5356cf9e669e42674f3d6a171d494f71a4735faaaf25fe964d8bc3ea496959",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 10,
+    "what": "Run offline GitHub App and repository operations scenarios in the Blood comparator with an isolated gh process"
+  },
+  "name": "GitHub app and repository operations checks require Node drivers",
+  "opened_round": 1,
+  "problem_id": "P-a1b74129",
+  "proposal_id": "blood-gh-parity",
+  "schema_version": 1
+}

@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Studio cannot serve the remaining native endpoints",
+    "domain": "cli",
+    "files": [
+      "native/blood/http_routes.blood",
+      "native/blood/http_arena.blood",
+      "native/blood/http_otlp.blood",
+      "native/blood/http_openai.blood",
+      "native/blood/provider_gateway.blood"
+    ],
+    "fixed": [
+      "studio-rest"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "studio-rest"
+    ],
+    "proposal_sha256": "93e7974f9b6710f0da39ba48d632fcdc05eb66f60a500b454cae2b04b3ef3bac",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Implement Studio model queries, arena evaluation, event intake and provider routing in Blood"
+  },
+  "name": "Studio cannot serve the remaining native endpoints",
+  "opened_round": 1,
+  "problem_id": "P-fe93be2e",
+  "proposal_id": "r1-s1-93e7974f9b",
+  "schema_version": 1
+}

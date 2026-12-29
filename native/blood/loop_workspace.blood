@@ -1,0 +1,446 @@
+namespace dmb
+
+priv const LOOP_CACHE_PARTS: Vec<str> = ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]
+
+priv const LOOP_SLOP_SKIP_DIRS: Vec<str> = [
+    ".git",
+    ".scratch",
+    ".worktrees",
+    "node_modules",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    "target",
+    "vendor",
+]
+
+priv const LOOP_GUARDRAIL_CONFIGS: Vec<str> = [
+    "package.blood",
+    "native/blood/package.blood",
+    "ruff.toml",
+    ".ruff.toml",
+    "mypy.ini",
+    ".mypy.ini",
+    "pyrightconfig.json",
+    "pytest.ini",
+    ".pytest.ini",
+    "conftest.py",
+    "setup.cfg",
+    "tox.ini",
+    ".flake8",
+    ".coveragerc",
+    ".pylintrc",
+    "pylintrc",
+    ".bandit",
+    "tsconfig.json",
+    "tsconfig.base.json",
+    "biome.json",
+    "biome.jsonc",
+    ".eslintrc",
+    ".eslintrc.json",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.yml",
+    ".eslintrc.yaml",
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    "eslint.config.ts",
+    "eslint.config.mts",
+    "eslint.config.cts",
+    "vitest.config.ts",
+    "vitest.config.mts",
+    "vitest.config.js",
+    "vitest.config.mjs",
+    "jest.config.js",
+    "jest.config.cjs",
+    "jest.config.mjs",
+    "jest.config.ts",
+    ".pre-commit-config.yaml",
+    "lefthook.yml",
+    ".husky",
+    ".githooks",
+    ".golangci.yml",
+    ".golangci.yaml",
+    "clippy.toml",
+    ".clippy.toml",
+]
+
+priv const LOOP_PYPROJECT_GUARDRAIL_TOOLS: Vec<str> = [
+    "ruff", "mypy", "pyright", "pytest", "coverage", "flake8", "pylint", "bandit",
+]
+
+priv const LOOP_PACKAGE_JSON_GUARDRAIL_KEYS: Vec<str> = [
+    "scripts",
+    "eslintConfig",
+    "jest",
+    "biome",
+    "prettier",
+    "stylelint",
+    "lint-staged",
+    "husky",
+]
+
+priv fn loop_visit_dir(dir:str,root:str,mut visited:Set<str>) -> bool needs { std.sys.Fs } {
+    let actual = real_path(dir) ?? { return false }
+    if !(inside(actual,root) ?? false) { return false }
+    let key = loop_normcase_key(actual)
+    if visited.contains(key) { return false }
+    let _ = visited.insert(key)
+    true
+}
+
+priv fn loop_list_dir(dir:str,parent:str,ignored:Set<str>,follow:bool,skip_names:Set<str>,mut out:Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let subdirs: Vec<str> = []
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let name = entry.name
+        let path = if parent.is_empty() { name.clone() } else { "$parent/$name" }
+        let norm = path.replace("\\","/")
+        if ignored.contains(loop_normcase_key(norm)) { continue }
+        let full = native_join(dir,name)
+        let info = std.sys.Fs.lstat(full) ?? { continue }
+        let link = info.kind == .Symlink
+        if info.kind == .Dir || (link && follow && ws_is_dir(full)) {
+            if name == ".git" || LOOP_CACHE_PARTS.contains(name) || skip_names.contains(name) { continue }
+            if link { out.push(norm.clone()) }
+            subdirs.push(path.clone())
+        } else { out.push(norm.clone()) }
+    }
+    subdirs.sort()
+    subdirs
+}
+
+priv fn loop_walk_files(root: str, rel: str, skip: Set<str>, follow: bool, skip_names: Set<str>) -> Vec<str>
+    needs { std.sys.Fs } {
+    let ignored = Set.new<str>()
+    for key in skip.items_view() { let _ = ignored.insert(loop_normcase_key(key)) }
+    let first = if rel == "." { "" } else { rel.clone() }
+    if !ws_is_dir(native_join(root,first)) {
+        if ignored.contains(loop_normcase_key(rel)) { return [] }
+        return [rel.replace("\\","/")]
+    }
+    let out: Vec<str> = []
+    let visited = Set.new<str>()
+    let stack: Vec<str> = [first]
+    while !stack.is_empty() {
+        let parent = stack.pop() ?? { break }
+        let dir = native_join(root,parent)
+        if follow && !loop_visit_dir(dir,root,mut visited) { continue }
+        let subdirs = loop_list_dir(dir,parent,ignored,follow,skip_names,mut out)
+        while !subdirs.is_empty() { stack.push(subdirs.pop() ?? { break }) }
+    }
+    out.sort()
+    out
+}
+
+priv fn loop_load_pyproject_tools(text: str) -> Map<str,Vec<str>> {
+    let tools = Map.new<str,Vec<str>>()
+    let rule = compile_rule(r"^\s*\[tool\.([A-Za-z0-9_-]+)")
+    let current = ""
+    for line in text.lines() {
+        let value = line.trim()
+        if find_rule(rule,line,0) is .Some(hit) { current = hit.groups[1].clone() }
+        else if value.starts_with("[") { current = "" }
+        if current.is_empty() || value.is_empty() || value.starts_with("#") { continue }
+        let rows = tools.get(current) ?? []
+        rows.push(value.clone())
+        tools.insert(current.clone(),rows)
+    }
+    tools
+}
+
+priv fn loop_config_digest(path: str, python: bool) -> Option<str> needs { std.sys.Fs } {
+    let meta = std.sys.Fs.lstat(path) ?? { return .None }
+    if meta.kind != .File { return .None }
+    let text = std.sys.Fs.read_text(path) ?? { return .None }
+    let fields = Map.new<str,std.json.Value>()
+    if python {
+        let tools = loop_load_pyproject_tools(text)
+        for key in LOOP_PYPROJECT_GUARDRAIL_TOOLS {
+            let rows = tools.get(key) ?? { continue }
+            fields.insert(key.clone(),std.json.Value.parse(std.json.encode(rows)) ?? .Null)
+        }
+    } else {
+        let pkg = std.json.Value.parse(text) ?? { return .None }
+        for key in LOOP_PACKAGE_JSON_GUARDRAIL_KEYS {
+            let value = pkg.get(key) ?? { continue }
+            fields.insert(key.clone(),value)
+        }
+    }
+    if fields.is_empty() { return .None }
+    .Some(std.enc.hex_32(std.crypto.sha256(ordered_json(rules_obj(fields)))))
+}
+
+priv fn loop_discover_guardrail_configs(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let seen = Set.new<str>()
+    for name in LOOP_GUARDRAIL_CONFIGS {
+        let _ = std.sys.Fs.lstat(native_join(root,name)) ?? { continue }
+        let key = loop_normcase_key(name)
+        if seen.contains(key) { continue }
+        let _ = seen.insert(key)
+        found.push(name.clone())
+    }
+    found.sort()
+    found
+}
+
+priv fn loop_guardrail_state(root: str, skip: Set<str>) -> Map<str,str> needs { std.sys.Fs } {
+    let names = Set.new<str>()
+    for cfg in LOOP_GUARDRAIL_CONFIGS { let _ = names.insert(loop_normcase_key(cfg)) }
+    let ignore = Set.new<str>()
+    for dir in LOOP_SLOP_SKIP_DIRS { let _ = ignore.insert(dir.clone()) }
+    let state = Map.new<str,str>()
+    for rel in loop_walk_files(root,".",skip,false,ignore) {
+        let base = loop_normcase_key(structure_leaf(rel))
+        let path = native_join(root,rel)
+        if names.contains(base) {
+            if !(inside(path,root) ?? false) || !file_exists(path) { continue }
+            let bytes = std.sys.Fs.read(path) ?? { continue }
+            state.insert(rel.clone(),std.enc.hex_32(std.crypto.sha256(bytes)))
+        } else if base == "pyproject.toml" || base == "package.json" {
+            let python = base == "pyproject.toml"
+            let .Some(hash) = loop_config_digest(path,python) else { continue }
+            let suffix = if python { "pyproject-tools" } else { "package-json" }
+            state.insert("$rel#$suffix",hash.clone())
+        }
+    }
+    state
+}
+
+priv fn loop_push_path(mut paths: Vec<str>, mut seen: Set<str>, rel: str) {
+    let key = loop_normcase_key(rel)
+    if !seen.contains(key) {
+        let _ = seen.insert(key)
+        paths.push(rel.clone())
+    }
+}
+
+priv fn loop_protect_entry(entry:str,root:str,goal_label:str) -> str needs { std.sys.Fs } fails { DbError } {
+    let absent = entry.starts_with("absent:")
+    let name = if absent { entry[7..].clone() } else { entry.clone() }
+    let full = ws_absolute(native_join(root,name))
+    let .Some(rel) = loop_rel_inside_root(full,root) else {
+        fail DbError { message:"$goal_label: protect path ${sim_debug(name)} must be inside the project root and not the root" }
+    }
+    let exists = (try std.sys.Fs.lstat(full)) is .Ok(_)
+    if absent && exists { fail DbError { message:"$goal_label: protect path ${sim_debug(name)} exists; drop its `absent:` prefix" } }
+    if !absent && !exists { fail DbError { message:"$goal_label: protect path ${sim_debug(name)} does not exist (write `absent:$name` for a path that must stay absent)" } }
+    rel
+}
+
+priv fn loop_protected_paths(fields: Map<str,str>, root: str, goal_label: str) -> Vec<str>
+    needs { std.sys.Fs } fails { DbError } {
+    let raw = fields.get("protect") ?? ""
+    let none = std.text.ascii_lower_str(raw.trim()) == "none"
+    let configs = loop_parse_bool_field(fields,"protect_configs",!none,goal_label)?
+    let paths: Vec<str> = []
+    let seen = Set.new<str>()
+    if !none {
+        for entry in loop_shlex_split(raw)? {
+            loop_push_path(mut paths,mut seen,loop_protect_entry(entry,root,goal_label)?)
+        }
+    }
+    let manifest = (fields.get("manifest") ?? "").trim()
+    if !manifest.is_empty() {
+        let (rel,_) = loop_load_manifest(manifest,root,goal_label)?
+        loop_push_path(mut paths,mut seen,rel)
+    }
+    let refs = fields.get("reward_references") ?? ""
+    if !refs.trim().is_empty() {
+        for entry in loop_shlex_split(refs)? {
+            let full = ws_absolute(native_join(root,entry))
+            let reason = "$goal_label: reward_references path ${sim_debug(entry)} must be an existing file inside root"
+            let .Some(rel) = loop_rel_inside_root(full,root) else { fail DbError { message:reason.clone() } }
+            if !file_exists(full) || !(inside(full,root) ?? false) { fail DbError { message:reason.clone() } }
+            loop_push_path(mut paths,mut seen,rel)
+        }
+    }
+    if configs {
+        for cfg in loop_discover_guardrail_configs(root) { loop_push_path(mut paths,mut seen,cfg) }
+    }
+    paths
+}
+
+priv fn loop_protect_digest(root: str, paths: Vec<str>) -> Map<str,str> needs { std.sys.Fs } {
+    let digests = Map.new<str,str>()
+    let empty = Set.new<str>()
+    for path in paths {
+        let files = loop_walk_files(root,path,empty,true,empty)
+        files.push(path.clone())
+        for rel in files {
+            if digests.contains(rel) { continue }
+            let full = native_join(root,rel)
+            let entry = ""
+            if cq_symlink(full) {
+                let target = std.sys.Fs.read_link(full) ?? ""
+                entry.push("link:$target\u{0}")
+            }
+            if !(inside(full,root) ?? false) { entry.push("missing") }
+            else if file_exists(full) {
+                let digest = board_digest(full)
+                if digest.len() == 64 { entry.push(digest) }
+            } else if !ws_is_dir(full) { entry.push("missing") }
+            digests.insert(rel.clone(),entry)
+        }
+    }
+    digests
+}
+
+priv fn loop_workspace_state(root: str, skip: Set<str>) -> str needs { std.sys.Fs } {
+    let hash = std.crypto.Sha256.new()
+    for rel in loop_walk_files(root,".",skip,false,Set.new<str>()) {
+        let full = native_join(root,rel)
+        let info = std.sys.Fs.lstat(full) ?? { continue }
+        let entry = ""
+        if info.kind == .Symlink {
+            let target = std.sys.Fs.read_link(full) ?? ""
+            entry = "link:$target"
+        } else if info.len > 16777216 {
+            let mtime = std.num.max<i64>(info.modified.ns,0)
+            entry = "${info.len}\u{0}$mtime"
+        } else if info.kind == .File {
+            entry = board_digest(full)
+            if entry.len() != 64 { continue }
+        } else { continue }
+        hash.update("$rel\u{0}$entry\u{0}")
+    }
+    std.enc.hex_32(hash.finish())
+}
+
+priv fn loop_changed_keys(a: Map<str,str>, b: Map<str,str>) -> Vec<str> {
+    let changed = Set.new<str>()
+    arena_changed(a,b,mut changed)
+    slop_unique(changed)
+}
+
+// Resolve only ordinary descendants of the selected project. In particular,
+// a linked protected file must never redirect cleanup to its target's parent.
+priv fn loop_cache_path(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    if rel.is_empty() || rel.contains("\\") || rel.contains(":") || rel.contains("\u{0}") { return .None }
+    let path = root.clone()
+    for part in rel.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part.ends_with(" ") || part.ends_with(".") { return .None }
+        path = native_join(path,part)
+        if cq_symlink(path) { return .None }
+    }
+    let actual = real_path(path) ?? { return .None }
+    if same_workspace(actual,root) || !same_workspace(actual,path) || !(inside(actual,root) ?? false) { return .None }
+    .Some(actual)
+}
+
+priv fn loop_cache_unlinked(dir: str) -> bool needs { std.sys.Fs } {
+    let stack: Vec<str> = [dir.clone()]
+    while !stack.is_empty() {
+        let path = stack.pop() ?? { break }
+        let entries = std.sys.Fs.list(path) ?? { return false }
+        for entry in entries {
+            let child = native_join(path,entry.name)
+            let info = std.sys.Fs.lstat(child) ?? { return false }
+            if info.kind == .Dir { stack.push(child) }
+            else if info.kind != .File { return false }
+        }
+    }
+    true
+}
+
+priv fn loop_remove_cache(root: str, rel: str) needs { std.sys.Fs } {
+    if !LOOP_CACHE_PARTS.contains(structure_leaf(rel)) { return }
+    let .Some(dir) = loop_cache_path(root,rel) else { return }
+    let info = std.sys.Fs.lstat(dir) ?? { return }
+    if info.kind != .Dir || !loop_cache_unlinked(dir) { return }
+    let .Some(checked) = loop_cache_path(root,rel) else { return }
+    if same_workspace(checked,dir) { std.sys.Fs.remove_tree(checked) ?? () }
+}
+
+priv fn loop_clear_cache_tree(project:str,rel:str) needs { std.sys.Fs } {
+    let stack: Vec<str> = [rel.clone()]
+    while !stack.is_empty() {
+        let prefix = stack.pop() ?? { break }
+        let .Some(dir) = loop_cache_path(project,prefix) else { continue }
+        for entry in std.sys.Fs.list(dir) ?? [] {
+            if entry.kind != .Dir { continue }
+            let child = "$prefix/${entry.name}"
+            if LOOP_CACHE_PARTS.contains(entry.name) { loop_remove_cache(project,child) }
+            else { stack.push(child) }
+        }
+    }
+}
+
+priv fn loop_clear_caches(root: str, protect: Vec<str>) needs { std.sys.Fs } {
+    if root.trim().is_empty() || cq_symlink(root) { return }
+    let project = real_path(root) ?? { return }
+    let parent_dir = std.path.parent_in(std.path.host_flavor(),project) ?? { return }
+    if !ws_is_dir(project) || parent_dir.is_empty() || same_workspace(project,parent_dir) { return }
+    for rel in protect {
+        let .Some(path) = loop_cache_path(project,rel) else { continue }
+        if !ws_is_dir(path) {
+            let parent = graph_parent(rel)
+            for name in LOOP_CACHE_PARTS {
+                let cache = if parent.is_empty() { name.clone() } else { "$parent/$name" }
+                loop_remove_cache(project,cache)
+            }
+            continue
+        }
+        loop_clear_cache_tree(project,rel)
+    }
+}
+
+test "loop guardrail hashes select tool sections and package checks rather than unrelated metadata" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/node_modules")?
+        std.sys.write_text("/repo/node_modules/ruff.toml","ignored")?
+        std.sys.write_text("/repo/pyproject.toml","[tool.ruff.lint]\n# ignored\nselect=['F']\n[project]\nname='old'")?
+        std.sys.write_text("/repo/package.json",r#"{"version":"0","scripts":{"test":"check"}}"#)?
+        let skip = Set.new<str>()
+        let before = loop_guardrail_state("/repo",skip)
+        assert before.len() == 2
+        std.sys.write_text("/repo/pyproject.toml","[tool.ruff.lint]\nselect=['F']\n[project]\nname='new'")?
+        std.sys.write_text("/repo/package.json",r#"{"version":"1","scripts":{"test":"check"}}"#)?
+        assert loop_changed_keys(before,loop_guardrail_state("/repo",skip)).is_empty()
+        std.sys.write_text("/repo/ruff.toml","check")?
+        std.sys.write_text("/repo/package.json",r#"{"scripts":{"test":"different"}}"#)?
+        assert loop_changed_keys(before,loop_guardrail_state("/repo",skip)) == ["package.json#package-json","ruff.toml"]
+    }
+}
+
+test "loop cache clearing is limited to protected areas and skips linked paths" {
+    provide { std.sys.MemFs } {
+        for dir in ["/repo/src/sub/.pytest_cache","/repo/src/.ruff_cache","/repo/other/.mypy_cache","/outside/__pycache__"] {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/data","cached")?
+        }
+        std.sys.Fs.symlink("/outside","/repo/src/link")?
+        std.sys.Fs.symlink("/outside/__pycache__","/repo/src/__pycache__")?
+        std.sys.Fs.symlink("/outside","/repo/src/.ruff_cache/alias")?
+        std.sys.write_text("/repo/src/keep","source")?
+        let before = loop_workspace_state("/repo",Set.new<str>())
+        loop_clear_caches("/repo",["src","../outside","src/link","src/link/nested"])
+        assert !file_exists("/repo/src/sub/.pytest_cache/data")
+        assert file_exists("/repo/src/.ruff_cache/data") && file_exists("/repo/other/.mypy_cache/data")
+        assert file_exists("/outside/__pycache__/data") && file_exists("/repo/src/keep")
+        assert cq_symlink("/repo/src/__pycache__")
+        assert before == loop_workspace_state("/repo",Set.new<str>())
+    }
+}
+
+test "loop protected paths include absent files, reward references and opt-in configs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/pytest.ini","[pytest]")?
+        std.sys.write_text("/repo/a.txt","a")?
+        let fields = Map.new<str,str>()
+        fields.insert("protect","a.txt absent:new")
+        fields.insert("reward_references","a.txt")
+        let paths = loop_protected_paths(fields,"/repo","goal")?
+        assert paths == ["a.txt","new","pytest.ini"]
+        let before = loop_protect_digest("/repo",paths)
+        assert before.get("new")? == "missing"
+        std.sys.write_text("/repo/new","created")?
+        assert loop_changed_keys(before,loop_protect_digest("/repo",paths)) == ["new"]
+        assert (try loop_protected_paths(fields,"/repo","goal")) is .Err(_)
+        fields.insert("protect","none")
+        assert loop_protected_paths(fields,"/repo","goal")? == ["a.txt"]
+    }
+}

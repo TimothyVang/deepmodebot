@@ -1,0 +1,386 @@
+namespace dmb
+
+priv struct MotionCraftRule {
+    id: str,
+    severity: str,
+    message: str,
+    fix: str,
+    sources: Vec<str>,
+}
+
+priv const MOTION_CRAFT_RULES: Vec<MotionCraftRule> = [
+    MotionCraftRule {
+        id: "motion-remotion-native-media", severity: "P1",
+        message: "Native <img>/<video>/<audio> in a Remotion composition is not awaited before the frame is captured (blank or flickering frames).",
+        fix: "Use Remotion <Img>, <Video> (@remotion/media) or <OffthreadVideo>, and <Audio> so every asset blocks the render until loaded.",
+        sources: ["remotion-dev/remotion"],
+    },
+    MotionCraftRule {
+        id: "motion-remotion-font-unloaded", severity: "P1",
+        message: "Web font loaded in a Remotion composition without loadFont()/delayRender(); early frames render in the fallback face.",
+        fix: "Load fonts with @remotion/google-fonts or @remotion/fonts loadFont(), or wrap FontFace loading in delayRender()/continueRender().",
+        sources: ["remotion-dev/remotion"],
+    },
+    MotionCraftRule {
+        id: "motion-delayrender-unbalanced", severity: "P1",
+        message: "delayRender() without a matching continueRender()/cancelRender() makes the render hang until timeout.",
+        fix: "Pair every delayRender handle with continueRender(handle) on success and cancelRender(err) on failure.",
+        sources: ["remotion-dev/remotion"],
+    },
+    MotionCraftRule {
+        id: "motion-interpolate-unclamped", severity: "P1",
+        message: "interpolate() without extrapolateLeft/extrapolateRight keeps extrapolating past its input range (opacity > 1, overshooting positions).",
+        fix: "Pass { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' } unless extrapolation is intended.",
+        sources: ["remotion-dev/remotion"],
+    },
+    MotionCraftRule {
+        id: "motion-hardcoded-frame-numbers", severity: "P1",
+        message: "Literal frame ranges with no fps reference break timing when the composition fps changes.",
+        fix: "Derive frames from seconds: const { fps } = useVideoConfig(); interpolate(frame, [0, 1.5 * fps], ...).",
+        sources: ["motion-canvas/motion-canvas", "midrender/revideo"],
+    },
+    MotionCraftRule {
+        id: "motion-odd-dimensions", severity: "P1",
+        message: "Odd composition width/height cannot be encoded as H.264 yuv420p.",
+        fix: "Use even width and height (e.g. 1920x1080, 1080x1920).",
+        sources: ["remotion-dev/remotion"],
+    },
+    MotionCraftRule {
+        id: "motion-text-below-floor", severity: "P1",
+        message: "Composition text under 40 px is unreadable at 1080p playback and after platform re-encoding.",
+        fix: "Keep headlines >= 84 px and captions >= 56 px at 1080p (scale for other sizes).",
+        sources: ["remotion-dev/remotion"],
+    },
+    MotionCraftRule {
+        id: "motion-engine-wall-clock", severity: "P0",
+        message: "Engine wall clock (THREE.Clock, clock.getElapsedTime/getDelta, state.clock, p5 millis()) makes frames depend on render speed.",
+        fix: "Derive time from the frame index: t = frame / fps (useCurrentFrame() / seek(t)).",
+        sources: ["pmndrs/react-three-fiber", "processing/p5.js"],
+    },
+    MotionCraftRule {
+        id: "motion-engine-ticker", severity: "P1",
+        message: "Engine ticker callbacks (PIXI app.ticker, gsap.ticker) advance on wall-clock deltas, not on the rendered frame.",
+        fix: "Stop the ticker and render explicitly per frame (app.ticker.stop(); app.render() with frame-derived state).",
+        sources: ["pixijs/pixijs"],
+    },
+    MotionCraftRule {
+        id: "motion-autoplay-timeline", severity: "P1",
+        message: "Autoplaying timeline (.play(), autoplay: true, unpaused gsap.timeline) runs on real time instead of being seeked per frame.",
+        fix: "Create timelines paused and drive them from the frame: tl.seek(frame / fps), sequence.position = t, anim.goToAndStop(frame, true).",
+        sources: ["heygen-com/hyperframes", "theatre-js/theatre", "mojs/mojs"],
+    },
+    MotionCraftRule {
+        id: "motion-tween-wallclock-update", severity: "P1",
+        message: "TWEEN.update()/group.update() with no time argument reads performance.now().",
+        fix: "Pass the frame-derived time: group.update(frame / fps * 1000).",
+        sources: ["tweenjs/tween.js"],
+    },
+    MotionCraftRule {
+        id: "motion-unseeded-noise", severity: "P1",
+        message: "p5 random()/noise(), simplex-noise createNoise*(), canvas-sketch-util random or @thi.ng/random SYSTEM without a seed changes every render.",
+        fix: "Seed it: randomSeed(n)/noiseSeed(n), createNoise2D(alea(seed)), random.setSeed(seed), new SFC32(seed).",
+        sources: ["processing/p5.js", "mattdesl/canvas-sketch-util", "thi-ng/umbrella"],
+    },
+    MotionCraftRule {
+        id: "motion-rough-unseeded", severity: "P1",
+        message: "rough.js shapes without a seed re-randomize their sketchy strokes on every frame (unwanted boil).",
+        fix: "Pass a stable per-shape seed option (rc.rectangle(x, y, w, h, { seed })).",
+        sources: ["rough-stuff/rough", "excalidraw/excalidraw"],
+    },
+    MotionCraftRule {
+        id: "motion-realtime-capture", severity: "P1",
+        message: "MediaRecorder/canvas.captureStream() records in real time and drops frames under load.",
+        fix: "Render frame-by-frame with explicit timestamps (CCapture, Remotion renderer, Mediabunny CanvasSource.add(timestamp, duration)).",
+        sources: ["spite/ccapture.js", "Vanilagy/mediabunny"],
+    },
+    MotionCraftRule {
+        id: "motion-encode-missing-yuv420p", severity: "P1",
+        message: "H.264/H.265 ffmpeg encode without -pix_fmt yuv420p produces yuv444 output many players and platforms reject.",
+        fix: "Add -pix_fmt yuv420p to the encode arguments.",
+        sources: ["ffmpegwasm/ffmpeg.wasm"],
+    },
+    MotionCraftRule {
+        id: "motion-audio-unnormalized", severity: "P1",
+        message: "ffmpeg audio export without loudness normalization ships uneven loudness.",
+        fix: "Add -af loudnorm=I=-14:TP=-1:LRA=11 (two-pass for finals).",
+        sources: ["Vincentwei1021/video-shotcraft"],
+    },
+    MotionCraftRule {
+        id: "motion-python-unseeded-random", severity: "P1",
+        message: "Manim scene uses random/numpy.random without a seed; re-renders change.",
+        fix: "Seed once (random.seed(n), np.random.seed(n)/default_rng(n)) or set config.seed.",
+        sources: ["ManimCommunity/manim"],
+    },
+]
+
+priv fn motion_craft_rule(id: str) -> bool {
+    for rule in MOTION_CRAFT_RULES { if rule.id == id { return true } }
+    false
+}
+
+priv struct MotionSource {
+    text: str,
+    low: str,
+    lines: Vec<u64>,
+    remotion: bool,
+}
+
+priv fn motion_craft_add(mut out: Vec<SlopFinding>, rel: str, index: u64, lines: Vec<u64>) {
+    let rule = MOTION_CRAFT_RULES[index]
+    for line in lines {
+        out.push(SlopFinding {
+            severity: rule.severity.clone(), rule: rule.id.clone(), file: rel.clone(), line,
+            message: rule.message.clone(), fix: rule.fix.clone(),
+        })
+    }
+}
+
+priv fn motion_craft_first(ctx: MotionSource, names: Vec<str>) -> Vec<u64> {
+    let first = ctx.low.len()
+    for name in names { first = std.num.min(first,std.text.find(ctx.low,name) ?? first) }
+    if first == ctx.low.len() { [] } else { [craft_line(ctx.lines,first)] }
+}
+
+priv fn motion_craft_unique(lines: Vec<u64>) -> Vec<u64> {
+    let sorted = lines.clone()
+    sorted.sort()
+    let prev: u64 = 0
+    let result: Vec<u64> = []
+    for n in sorted {
+        if n != prev { result.push(n); prev = n }
+    }
+    result
+}
+
+priv fn motion_delay_paired(text: str, off: u64, bindings: Vec<Hit>, continued: Vec<CraftCall>) -> bool {
+    let k: u64 = 0
+    while k < bindings.len() && bindings[k].end <= off { k += 1 }
+    if k == 0 { return false }
+    let binding = bindings[k-1]
+    let name = if binding.groups[1].is_empty() { binding.groups[2].clone() } else { binding.groups[1].clone() }
+    let init = text[binding.end..off].clone()
+    let direct = compile_rule(r#"^\s*(?:(?:React\s*\.\s*)?use(?:State|Memo|Ref)\s*\(\s*)?(?:\(\s*\)\s*=>\s*\{?\s*(?:return\s+)?)?\s*$"#)
+    if find_rule(direct,init,0).is_none() { return false }
+    let reference = find_rule(compile_rule(r#"\buseRef\s*\("#),init,0).is_some()
+    for call in continued {
+        if call.offset <= off { continue }
+        let arg = craft_arguments(call.body).get(0) ?? { continue }
+        if reference {
+            if !arg.ends_with(".current") { continue }
+            arg = arg[0..arg.len()-8].trim().clone()
+        }
+        if arg == name && !craft_leaves_scope(text[binding.end..call.offset]) { return true }
+    }
+    false
+}
+
+priv fn motion_unbalanced(ctx: MotionSource) -> Vec<u64> {
+    if !ctx.text.contains("delayRender") { return [] }
+    let continued = craft_call_bodies(ctx.text,compile_rule(r#"\bcontinueRender\s*\("#))
+    let bindings = craft_hits(ctx.text,compile_rule(r#"\b(?:const|let|var)\s+(?:\[\s*([A-Za-z_$][\w$]*)\s*(?:,[^\]]*)?\]|([A-Za-z_$][\w$]*))\s*=\s*"#))
+    let lines: Vec<u64> = []
+    for pattern in [r#"\bdelayRender\s*\("#,r#"\b(?:React\s*\.\s*)?use(?:State|Memo)\s*\("#] {
+        for call in craft_call_bodies(ctx.text,compile_rule(pattern)) {
+            if pattern.contains("use") && (craft_arguments(call.body).get(0) ?? "") != "delayRender" { continue }
+            if !motion_delay_paired(ctx.text,call.offset,bindings,continued) { lines.push(craft_line(ctx.lines,call.offset)) }
+        }
+    }
+    lines
+}
+
+priv fn motion_interpolation(mut out: Vec<SlopFinding>, rel: str, ctx: MotionSource) {
+    if !ctx.low.contains("interpolate(") { return }
+    let lines: Vec<u64> = []
+    for call in craft_call_bodies(ctx.low,compile_rule(r#"\binterpolate\("#)) {
+        if !call.body.contains("extrapolate") { lines.push(craft_line(ctx.lines,call.offset)) }
+    }
+    motion_craft_add(mut out,rel,3,lines)
+    if ctx.low.contains("fps") { return }
+    for hit in craft_hits(ctx.low,compile_rule(r#"interpolate\(\s*\w+\s*,\s*\[\s*(\d+)\s*,\s*(\d+)"#)) {
+        if (std.num.parse_u32(hit.groups[2]) ?? 0) >= 10 {
+            motion_craft_add(mut out,rel,4,[craft_line(ctx.lines,hit.start)])
+            break
+        }
+    }
+}
+
+priv fn motion_odd_dimensions(ctx: MotionSource) -> Vec<u64> {
+    if !ctx.text.contains("<Composition") { return [] }
+    let result: Vec<u64> = []
+    for tag in craft_hits(ctx.text,compile_rule(r#"<Composition(?:\s[^<>]*?)?/?>"#)) {
+        for dim in craft_hits(tag.groups[0],compile_rule(r#"\s(?:width|height)\s*=\s*\{\s*(\d+)\s*\}"#)) {
+            if (std.num.parse_u32(dim.groups[1]) ?? 0) % 2 == 1 { result.push(craft_line(ctx.lines,tag.start+dim.offsets[1])) }
+        }
+    }
+    result
+}
+
+priv fn motion_small_text(ctx: MotionSource) -> Vec<u64> {
+    if !ctx.low.contains("fontsize") { return [] }
+    let lines: Vec<u64> = []
+    for hit in craft_hits(ctx.low,compile_rule(r#"fontsize\s*:\s*['"]?(\d+)(?:px)?['"]?\s*[,}]"#)) {
+        if (std.num.parse_u32(hit.groups[1]) ?? 40) < 40 { lines.push(craft_line(ctx.lines,hit.start)) }
+    }
+    motion_craft_unique(lines)
+}
+
+priv fn motion_paused(body: str) -> bool {
+    let options = craft_arguments(body).get(0) ?? { return false }
+    if !options.starts_with("{") || !options.ends_with("}") { return false }
+    let paused = false
+    for prop in craft_arguments(options[1..options.len()-1]) {
+        let parts = std.text.splitn(prop,":",2)
+        let key = parts[0].trim()
+        if parts.len() == 2 && (key == "paused" || key == "'paused'" || key == "\"paused\"") {
+            paused = parts[1].trim() == "true"
+        } else if prop.starts_with("...") { paused = false }
+    }
+    paused
+}
+
+priv fn motion_autoplay(ctx: MotionSource) -> Vec<u64> {
+    let lines = craft_lines_matching(ctx.lines,ctx.low,compile_rule(r#"\.play\(\s*\)|autoplay\s*[:=]\s*\{?\s*true"#))
+    if ctx.text.contains("gsap") {
+        for call in craft_call_bodies(ctx.text,compile_rule(r#"\bgsap\s*\.\s*timeline\s*\("#)) {
+            if !motion_paused(call.body) { lines.push(craft_line(ctx.lines,call.offset)) }
+        }
+    }
+    motion_craft_unique(lines)
+}
+
+priv fn motion_unseeded(ctx: MotionSource) -> Vec<u64> {
+    let lines = craft_lines_matching(ctx.lines,ctx.low,compile_rule(r#"createnoise[234]d\(\s*\)"#))
+    if !ctx.remotion && (ctx.low.contains("p5") || ctx.low.contains("createcanvas(")) {
+        for name in ["random","noise"] {
+            if ctx.low.contains("${name}seed(") { continue }
+            let pattern = compile_rule("(?:^|[^\\w.]|\\bp\\.)$name\\(")
+            for n in craft_lines_matching(ctx.lines,ctx.low,pattern) { lines.push(n) }
+        }
+    }
+    if !ctx.low.contains("setseed(") {
+        for n in motion_craft_first(ctx,["canvas-sketch-util/random"]) { lines.push(n) }
+    }
+    if ctx.low.contains("@thi.ng/random") {
+        for n in craft_lines_matching(ctx.lines,ctx.low,compile_rule(r#"\bsystem\.\w+\("#)) { lines.push(n) }
+    }
+    motion_craft_unique(lines)
+}
+
+priv fn motion_craft_scan_composition(rel: str, text: str, remotion: bool) -> Vec<SlopFinding> {
+    let out: Vec<SlopFinding> = []
+    let ctx = MotionSource { text: text.clone(), low: std.text.ascii_lower_str(text), lines: craft_lines(text), remotion }
+    if remotion {
+        motion_craft_add(mut out,rel,0,craft_lines_matching(ctx.lines,text,compile_rule(r#"<(?:img|video|audio)\b"#)))
+        if !ctx.low.contains("loadfont(") && !ctx.low.contains("delayrender(") {
+            motion_craft_add(mut out,rel,1,motion_craft_first(ctx,["@font-face","fonts.googleapis.com","new fontface("]))
+        }
+    }
+    motion_craft_add(mut out,rel,2,motion_unbalanced(ctx))
+    if remotion { motion_interpolation(mut out,rel,ctx) }
+    motion_craft_add(mut out,rel,5,motion_odd_dimensions(ctx))
+    if remotion { motion_craft_add(mut out,rel,6,motion_small_text(ctx)) }
+    let clock = compile_rule(r#"new\s+(?:three\.)?clock\(|\.getelapsedtime\(|\.getdelta\(|\bclock\.elapsedtime\b|(?:^|[^\w.])millis\(\)"#)
+    motion_craft_add(mut out,rel,7,craft_lines_matching(ctx.lines,ctx.low,clock))
+    motion_craft_add(mut out,rel,8,craft_lines_matching(ctx.lines,ctx.low,compile_rule(r#"\bticker\.add\("#)))
+    motion_craft_add(mut out,rel,9,motion_autoplay(ctx))
+    let update = compile_rule(r#"\b(?:tween|group|tweens|tweengroup)\.update\(\s*\)"#)
+    motion_craft_add(mut out,rel,10,craft_lines_matching(ctx.lines,ctx.low,update))
+    motion_craft_add(mut out,rel,11,motion_unseeded(ctx))
+    if !ctx.low.contains("seed") || find_rule(compile_rule(r#"\bseed\s*:\s*0\b"#),ctx.low,0).is_some() {
+        motion_craft_add(mut out,rel,12,motion_craft_first(ctx,["roughjs","rough.canvas(","rough.svg(","rough.generator("]))
+    }
+    motion_craft_add(mut out,rel,13,craft_lines_matching(ctx.lines,ctx.low,compile_rule(r#"new\s+mediarecorder\(|\.capturestream\("#)))
+    out
+}
+
+priv fn motion_craft_scan_encode(rel: str, text: str) -> Vec<SlopFinding> {
+    let outputs = encode_encodes(text)
+    if outputs.is_empty() { return [] }
+    let lines = craft_lines(text)
+    let missing: Vec<u64> = []
+    let unnormalized: Vec<u64> = []
+    for item in outputs {
+        if item.missing_yuv420p { missing.push(craft_line(lines,item.offset)) }
+        if item.unnormalized_audio { unnormalized.push(craft_line(lines,item.offset)) }
+    }
+    let result: Vec<SlopFinding> = []
+    motion_craft_add(mut result,rel,14,missing)
+    motion_craft_add(mut result,rel,15,unnormalized)
+    result
+}
+
+priv fn motion_craft_is_manim_scene(text: str) -> bool {
+    text.contains("from manim import") || text.contains("from manimlib import") || text.contains("import manim")
+}
+
+priv fn motion_craft_scan_python(rel: str, text: str) -> Vec<SlopFinding> {
+    let low = std.text.ascii_lower_str(text)
+    if low.contains("seed") { return [] }
+    let ctx = MotionSource { text: text.clone(), low, lines: craft_lines(text), remotion: false }
+    let result: Vec<SlopFinding> = []
+    motion_craft_add(mut result,rel,16,motion_craft_first(ctx,["random.","np.random.","numpy.random"]))
+    result
+}
+
+priv fn motion_craft_fixture(id: str, rel: str, text: str) -> bool {
+    let findings = if rel.ends_with(".py") {
+        motion_craft_scan_python(rel,text)
+    } else if rel.starts_with("scripts/") {
+        motion_craft_scan_encode(rel,text)
+    } else { motion_craft_scan_composition(rel,text,rel.ends_with(".tsx")) }
+    for f in findings { if f.rule == id { return true } }
+    false
+}
+
+test "motion craft detectors distinguish the paired Rust fixtures" {
+    let fixtures: Vec<[str; 4]> = [
+        ["motion-remotion-native-media", "compositions/A.tsx", "export const A = () => <img src=\"a.png\" />;", "import { Img } from \"remotion\";\nexport const A = () => <Img src=\"a.png\" />;"],
+        ["motion-remotion-font-unloaded", "compositions/A.tsx", "const css = \"@font-face { font-family: X; }\";", "import { loadFont } from \"@remotion/google-fonts/Inter\";\nloadFont();"],
+        ["motion-delayrender-unbalanced", "compositions/A.tsx", "const h = delayRender();", "const h = delayRender();\nfetch(u).then(() => continueRender(h));"],
+        ["motion-interpolate-unclamped", "compositions/A.tsx", "const o = interpolate(frame, [0, 1], [0, 1]);", "const o = interpolate(frame, [0, 1], [0, 1], { extrapolateRight: \"clamp\" });"],
+        ["motion-hardcoded-frame-numbers", "compositions/A.tsx", "import { interpolate } from \"remotion\";\nconst o = interpolate(frame, [0, 45], [0, 1], { extrapolateRight: \"clamp\" });", "const { fps } = useVideoConfig();\nconst o = interpolate(frame, [0, 1.5 * fps], [0, 1], { extrapolateRight: \"clamp\" });"],
+        ["motion-odd-dimensions", "remotion/Root.tsx", "<Composition id=\"a\" width={1081} height={1920} fps={30} />", "<Composition id=\"a\" width={1080} height={1920} fps={30} />"],
+        ["motion-text-below-floor", "compositions/A.tsx", "<h1 style={{ fontSize: 24 }}>Launch</h1>", "<h1 style={{ fontSize: 96 }}>Launch</h1>"],
+        ["motion-engine-wall-clock", "compositions/A.tsx", "const t = clock.getElapsedTime();", "const t = useCurrentFrame() / useVideoConfig().fps;"],
+        ["motion-engine-ticker", "compositions/A.tsx", "app.ticker.add(() => sprite.rotation += 0.1);", "app.ticker.stop();\nsprite.rotation = frame * 0.1;\napp.render();"],
+        ["motion-autoplay-timeline", "compositions/A.tsx", "const tl = gsap.timeline();", "const tl = gsap.timeline({ paused: true });\ntl.seek(frame / fps);"],
+        ["motion-tween-wallclock-update", "compositions/A.tsx", "TWEEN.update();", "group.update((frame / fps) * 1000);"],
+        ["motion-unseeded-noise", "compositions/sketch.js", "new p5((p) => { p.draw = () => { p.random(10); }; });", "new p5((p) => { p.randomSeed(7); p.noiseSeed(7); p.draw = () => { p.random(10); }; });"],
+        ["motion-rough-unseeded", "compositions/A.tsx", "const rc = rough.canvas(c);\nrc.rectangle(0, 0, 10, 10);", "const rc = rough.canvas(c);\nrc.rectangle(0, 0, 10, 10, { seed: 42 });"],
+        ["motion-realtime-capture", "compositions/A.tsx", "const rec = new MediaRecorder(canvas.captureStream(30));", "const source = new CanvasSource(canvas, { codec: \"avc\" });\nawait source.add(frame / fps, 1 / fps);"],
+        ["motion-encode-missing-yuv420p", "scripts/render.mjs", "spawn(\"ffmpeg\", [\"-i\", \"f%04d.png\", \"-c:v\", \"libx264\", \"out.mp4\"]);", "spawn(\"ffmpeg\", [\"-i\", \"f%04d.png\", \"-c:v\", \"libx264\", \"-pix_fmt\", \"yuv420p\", \"out.mp4\"]);"],
+        ["motion-audio-unnormalized", "scripts/mix.mjs", "spawn(\"ffmpeg\", [\"-i\", \"a.wav\", \"-c:a\", \"aac\", \"out.m4a\"]);", "spawn(\"ffmpeg\", [\"-i\", \"a.wav\", \"-af\", \"loudnorm=I=-14:TP=-1\", \"-c:a\", \"aac\", \"out.m4a\"]);"],
+        ["motion-python-unseeded-random", "scenes/intro.py", "from manim import *\nimport random\nclass A(Scene):\n    def construct(self):\n        x = random.random()\n", "from manim import *\nimport random\nrandom.seed(7)\nclass A(Scene):\n    def construct(self):\n        x = random.random()\n"],
+    ]
+    assert fixtures.len() == MOTION_CRAFT_RULES.len()
+    for i in 0..fixtures.len() {
+        let row = fixtures[i]
+        assert row[0] == MOTION_CRAFT_RULES[i].id
+        assert motion_craft_fixture(row[0],row[1],row[2])
+        assert !motion_craft_fixture(row[0],row[1],row[3])
+    }
+}
+
+test "motion delayed rendering pairs callbacks, refs and scoped names" {
+    for text in [
+        "const [h] = useState(() => delayRender('font)')); load().then(() => continueRender(h));",
+        "const [h] = React.useState(() => { return delayRender(); }); load().then(() => continueRender(h));",
+        "const h = useMemo(() => delayRender(), []); continueRender(h);",
+        "const h = useRef(delayRender()); continueRender(h.current);",
+        "const [h] = useState(delayRender); continueRender(h);",
+    ] {
+        assert motion_craft_scan_composition("a.tsx",text,true).is_empty()
+    }
+    let source = "function a(){ const h = delayRender(); }\nfunction b(){ const h = delayRender(); continueRender(h); }"
+    let hits = motion_craft_scan_composition("a.tsx",source,true)
+    assert hits.len() == 1 && hits[0].line == 1 && hits[0].rule == "motion-delayrender-unbalanced"
+    assert motion_craft_scan_composition("a.tsx","const [h] = useState(delayRender); continueRender(H);",true).len() == 1
+}
+
+test "motion timeline pause must be the final effective top-level property" {
+    assert motion_paused("{nested: fn(')'), paused: true}")
+    assert motion_paused("{'paused': true}")
+    assert !motion_paused("{nested: {paused: true}}")
+    assert !motion_paused("{paused: true, ...defaults}")
+    assert !motion_paused("{paused: true, paused: false}")
+}

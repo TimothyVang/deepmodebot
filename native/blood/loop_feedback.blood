@@ -1,0 +1,74 @@
+namespace dmb
+
+priv fn loop_feedback_command(command: str) -> (str,bool) fails { DbError } {
+    let raw = command.trim()
+    let cmd = (raw.strip_prefix("test:") ?? raw).trim()
+    if cmd == "false" {
+        fail DbError { message:"No acceptance check configured. Replace the scaffold's `false` with a behavioral check." }
+    }
+    let valid = board_validate_cmd(cmd) catch {
+        DbError { message } => { fail DbError { message:"Invalid feedback: $message. Supply a check that can detect a broken outcome." } }
+    }
+    (valid,raw.starts_with("test:"))
+}
+
+priv fn loop_limited(cmd: std.sys.Command, seconds: f64) -> (Option<i32>,str)
+    needs { std.sys.Clock,std.sys.Process } {
+    let options = std.sys.SpawnOptions { stdin:.Null,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,options) catch {
+        std.sys.IoError { kind,.. } => { return (.Some(1),"check spawn failed: ${gate_map_error(kind)}\n") }
+    }
+    let now = std.sys.Clock.now()
+    let deadline = if seconds >= (std.u64.MAX-now).to_f64()/1000000000.0 { std.u64.MAX }
+        else { now + (seconds * 1000000000.0).to_u64() }
+    let (stdout,stderr) = board_pipes(mut child,deadline,true) catch {
+        std.sys.IoError { kind,.. } => {
+            std.sys.IoChild.abort(move child)
+            if kind == .TimedOut { return (.None,"") }
+            return (.Some(1),"check spawn failed: ${gate_map_error(kind)}\n")
+        }
+    }
+    let text = loop_harness_output(stdout,stderr)
+    let status = std.sys.IoChild.wait(move child) ?? { return (.None,text) }
+    let code: Option<i32> = match status { .Code { code:n } => .Some(n.to_i32()), _ => .None }
+    (code,text)
+}
+
+priv fn loop_run_check(command: str, root: str, protect: Vec<str>, minutes: f64) -> (Option<i32>,str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    loop_clear_caches(root,protect)
+    let cmd = board_shell(root,command)
+    if std.os.target() == .Windows {
+        if proof_sh() is .Some(sh) {
+            cmd.program = sh.clone()
+            cmd.raw_win_args = .None
+            cmd.args = ["-c",command.clone()]
+        }
+    }
+    loop_limited(cmd,if minutes*60.0 > 0.1 { minutes*60.0 } else { 0.1 })
+}
+
+priv fn loop_feedback_check(command: str,root: str,protect: Vec<str>,minutes: f64) -> (Option<i32>,str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
+    let (cmd,typed) = loop_feedback_command(command)?
+    let before = loop_protect_digest(root,protect)
+    let (code,output) = loop_run_check(cmd,root,protect,minutes)
+    if !loop_changed_keys(before,loop_protect_digest(root,protect)).is_empty() {
+        fail DbError { message:"Verification changed protected inputs. Restore them and make the check read-only." }
+    }
+    if code == .Some(126) || code == .Some(127) || code == .Some(9009) || output.starts_with("check spawn failed:") {
+        fail DbError { message:"Cannot run verification; repair the command before dispatch.\n$output" }
+    }
+    if code == .Some(0) && typed && !board_test_output_passed(output) {
+        fail DbError { message:"Test proof missing, empty, skipped or failing. Run the selected tests before dispatch.\n$output" }
+    }
+    (code,output)
+}
+
+test "loop feedback validates ordinary and typed commands before execution" {
+    let (cmd,typed) = loop_feedback_command(" test: cargo test --lib ")?
+    assert cmd == "cargo test --lib" && typed
+    assert (try loop_feedback_command(" false ")) is .Err(_)
+    assert (try loop_feedback_command("test: echo ok")) is .Err(_)
+}
+

@@ -1,0 +1,148 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct DocFinding { file: str, severity: str, rule: str, message: str }
+
+priv const DOC_EXTS: Vec<str> = ["xlsx","pptx","docx","pdf"]
+
+priv fn doc_bytes_match(data: [u8], pos: u64, keyword: str) -> bool {
+    if pos+keyword.len() > data.len() { return false }
+    for i in 0..keyword.len() { if data[pos+i] != keyword.byte(i) { return false } }
+    true
+}
+
+// PDF streams can contain arbitrary binary data. Match the reference's Latin-1
+// whitespace set directly without converting the file to a second string.
+priv fn doc_pdf_objects(data: [u8]) -> (u64,bool) {
+    let count: u64 = 0
+    let has_count = false
+    let pos: u64 = 0
+    while pos < data.len() {
+        if data[pos] != 47 { pos += 1; continue }
+        if doc_bytes_match(data,pos,"/Count") { has_count = true }
+        if !doc_bytes_match(data,pos,"/Type") { pos += 1; continue }
+        pos += 5
+        while pos < data.len() {
+            let b = data[pos]
+            if b != 32 && (b < 9 || b > 13) && b != 133 && b != 160 { break }
+            pos += 1
+        }
+        if !doc_bytes_match(data,pos,"/Page") { continue }
+        pos += 5
+        if pos == data.len() || (!std.text.is_ascii_alnum(data[pos]) && data[pos] != 95) {
+            count += 1
+            if pos < data.len() { pos += 1 }
+        }
+    }
+    (count,has_count)
+}
+
+priv fn doc_pdf(path: str, rel: str, mut findings: Vec<DocFinding>) -> str needs { std.sys.Fs } fails { UsageError } {
+    let data = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message: gate_map_error(kind) } }
+    }
+    let bytes = data.view_of()
+    if !doc_bytes_match(bytes,0,"%PDF-") {
+        findings.push(DocFinding { file: rel.clone(), severity: "error", rule: "pdf-header",
+            message: "File does not start with %PDF- header" })
+    }
+    let start = if bytes.len() > 2048 { bytes.len()-2048 } else { 0 }
+    let eof = for i in start..bytes.len() { if doc_bytes_match(bytes,i,"%%EOF") { break true } } else { false }
+    if !eof {
+        findings.push(DocFinding { file: rel.clone(), severity: "error", rule: "pdf-eof",
+            message: "PDF is truncated or missing trailing %%EOF marker" })
+    }
+    let (pages,has_count) = doc_pdf_objects(bytes)
+    if pages == 0 && !has_count {
+        findings.push(DocFinding { file: rel.clone(), severity: "error", rule: "pdf-no-pages",
+            message: "No PDF Page objects detected" })
+    }
+    "{\"approx_pages\":$pages,\"bytes\":${bytes.len()}}"
+}
+
+priv fn doc_audit(path: str, rel: str, ext: str, mut findings: Vec<DocFinding>) -> str needs { std.sys.Fs } fails { UsageError } {
+    if ext == "pdf" { return doc_pdf(path,rel,mut findings)? }
+    let zip = doc_zip(path)?
+    doc_rels(mut zip,rel,mut findings)
+    match ext {
+        "xlsx" => doc_xlsx(mut zip,rel,mut findings)?
+        "pptx" => doc_pptx(mut zip,rel,mut findings)?
+        _ => doc_docx(mut zip,rel,mut findings)?
+    }
+}
+
+priv fn docs_report(args:Vec<str>,summaries:Vec<str>,findings:Vec<DocFinding>,ok:bool,errors:u64,warnings:u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if args.contains("--json") {
+        let docs = std.text.join(summaries,",")
+        let raw = "{\"ok\":$ok,\"files_checked\":${summaries.len()},\"errors\":$errors,\"warnings\":$warnings,\"documents\":[$docs],\"findings\":${std.json.encode(findings)}}"
+        std.sys.Stdio.write_out("${pretty_json(raw)}\n")?
+    } else {
+        let status = if ok { "OK" } else { "FAIL" }
+        std.sys.Stdio.write_out("dmb-gate docs [$status]: ${summaries.len()} file(s), $errors error(s), $warnings warning(s)\n")?
+        for f in findings {
+            std.sys.Stdio.write_out("  [${std.text.ascii_upper_str(f.severity)}] ${f.file} (${f.rule}): ${f.message}\n")?
+        }
+    }
+}
+
+priv fn doc_audit_file(root:str,rel:str,ext:str,single:bool,mut findings:Vec<DocFinding>,mut summaries:Vec<str>) needs { std.sys.Fs } {
+    let path = if single { root } else { native_join(root,rel) }
+    let issues: Vec<DocFinding> = []
+    let stats = doc_audit(path,rel,ext,mut issues) catch {
+        UsageError { message } => {
+            findings.push(DocFinding { file: rel.clone(), severity: "error", rule: "corrupt-container", message })
+            return
+        }
+    }
+    summaries.push("{\"file\":${std.json.encode(rel)},\"kind\":\"$ext\",\"stats\":$stats}")
+    for issue in issues { findings.push(issue.clone()) }
+}
+
+priv fn docs_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let usage = "[PATH] [--root DIR] [--strict] [--json]"
+    if gate_usage("docs",args,usage,["--strict","--json"],["--root"])? is .Some(code) { return code }
+    let target = "."
+    for arg in args { if !arg.starts_with("-") { target = arg.clone() } }
+    if !(std.sys.Fs.exists(target) ?? false) {
+        std.sys.Stdio.eprintln("error: target does not exist: $target")
+        return 2
+    }
+    let root = real_path(target)?
+    let single = file_exists(root)
+    let files: Vec<str> = if single { [std.path.file_name(root.replace("\\","/")) ?? "doc"] } else { gate_walk_files(root,DOC_EXTS) }
+    let summaries: Vec<str> = []
+    let findings: Vec<DocFinding> = []
+    for rel in files {
+        let ext = std.text.ascii_lower_str(std.path.extension(rel) ?? "")
+        if !DOC_EXTS.contains(ext) {
+            std.sys.Stdio.eprintln("error: unsupported document extension '.$ext' (expected .xlsx, .pptx, .docx, .pdf)")
+            return 2
+        }
+        doc_audit_file(root,rel,ext,single,mut findings,mut summaries)
+    }
+    let errors: u64 = 0
+    let warnings: u64 = 0
+    for f in findings {
+        if f.severity == "error" { errors += 1 }
+        if f.severity == "warning" { warnings += 1 }
+    }
+    let ok = errors == 0 && (!args.contains("--strict") || warnings == 0)
+    docs_report(args,summaries,findings,ok,errors,warnings)?
+    if ok { 0 } else { 1 }
+}
+
+test "PDF page count excludes page trees and names with suffixes" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("/Type /Pages /Type/Page /Type\n/Page> /Type/Page2 /Type/Page_ /Type /Page")
+    let (pages,_) = doc_pdf_objects(bytes.view_of())
+    assert pages == 3
+    provide { std.sys.MemFs } {
+        let issues: Vec<DocFinding> = []
+        std.sys.write_text("/file.pdf","%PDF-1.5 /Count 2 %%EOF")?
+        let _ = doc_pdf("/file.pdf","file.pdf",mut issues)?
+        assert issues.is_empty()
+        std.sys.write_text("/file.pdf","truncated")?
+        let _ = doc_pdf("/file.pdf","file.pdf",mut issues)?
+        assert issues.len() == 3
+    }
+}

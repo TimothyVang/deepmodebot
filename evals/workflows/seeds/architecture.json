@@ -1,5 +1,6 @@
 {
-  "store.py": "bookings = []\n\ndef all_bookings():\n    return list(bookings)\n\ndef save(booking):\n    bookings.append(booking)\n",
-  "cli.py": "from store import all_bookings, save\n\ndef reserve(tool, start, end):\n    for b in all_bookings():\n        if b[\"tool\"] == tool and start < b[\"end\"] and end > b[\"start\"]:\n            return False\n    save({\"tool\": tool, \"start\": start, \"end\": end})\n    return True\n",
-  "web.py": "from store import all_bookings, save\n\ndef reserve(request):\n    tool, start, end = request[\"tool\"], request[\"start\"], request[\"end\"]\n    for b in all_bookings():\n        if b[\"tool\"] == tool and b[\"start\"] <= start < b[\"end\"]:\n            return {\"status\": 409}\n    save({\"tool\": tool, \"start\": start, \"end\": end})\n    return {\"status\": 201}\n"
+  "package.blood": "Package { name:\"reservations\",version:\"0.1.0\" }\n",
+  "store.blood": "namespace reservations\n\npub struct Booking {\n    tool:str,\n    start:i64,\n    end:i64,\n}\n\npub struct Store { bookings:Vec<Booking> = [] }\n\npub fn all_bookings(store:Store) -> Vec<Booking> {\n    store.bookings.clone()\n}\n\npub fn save(mut store:Store,booking:Booking) {\n    store.bookings.push(booking.clone())\n}\n",
+  "cli.blood": "namespace reservations\n\npub fn cli_reserve(mut store:Store,tool:str,start:i64,end:i64) -> bool {\n    for b in all_bookings(store) {\n        if b.tool == tool && start < b.end && end > b.start { return false }\n    }\n    save(mut store,Booking {tool:tool.clone(),start,end})\n    true\n}\n",
+  "web.blood": "namespace reservations\n\npub struct Response { status:u16 }\n\npub fn web_reserve(mut store:Store,request:Booking) -> Response {\n    for b in all_bookings(store) {\n        if b.tool == request.tool && b.start <= request.start && request.start < b.end {\n            return Response {status:409}\n        }\n    }\n    save(mut store,request)\n    Response {status:201}\n}\n"
 }

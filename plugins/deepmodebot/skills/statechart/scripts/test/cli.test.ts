@@ -135,6 +135,7 @@ const launcher = path.join(here, "../statechart");
 
 const launcherTools = () => {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-bin-"));
+  test.after(() => fs.rmSync(bin, { recursive: true, force: true }));
   for (const tool of ["dirname", "readlink", "sed"]) {
     const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" });
     fs.symlinkSync(found.stdout.trim(), path.join(bin, tool));
@@ -144,6 +145,7 @@ const launcherTools = () => {
 
 const linkedLauncher = () => {
   const links = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-links-"));
+  test.after(() => fs.rmSync(links, { recursive: true, force: true }));
   const [first, second] = [path.join(links, "a"), path.join(links, "b")];
   fs.mkdirSync(first);
   fs.mkdirSync(second);
@@ -515,8 +517,14 @@ fs.open(dot, "w", (error, fd) => {
       `#!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 const args = process.argv.slice(2);
+// Replay the parser and checker stages. Only the final graph read uses the pipe.
+if (!args.includes("-dump")) {
+  const replay = spawnSync(process.execPath, [${JSON.stringify(path.join(here, "java.ts"))}, ...args], { stdio: "inherit" });
+  process.exit(replay.status ?? 2);
+}
 const dot = args[args.indexOf("-dump") + 2] + ".dot";
-spawnSync("mkfifo", [dot]);
+const pipe = spawnSync("mkfifo", [dot], { stdio: "inherit" });
+if (pipe.status !== 0) process.exit(2);
 const command = spawnSync("ps", ["-o", "ppid=", "-p", String(process.ppid)], { encoding: "utf8" }).stdout.trim();
 spawn(process.execPath, ["-e", ${JSON.stringify(sendWhileRead)}, dot, command, ${JSON.stringify(signal)}, ${JSON.stringify(path.join(corpus, "Login", "graph.dot"))}], { detached: true, stdio: "ignore" }).unref();
 `,
@@ -1130,7 +1138,11 @@ const contents = (p: string) => {
   for (const f of fs.readdirSync(p)) files[f] = read(path.join(p, f));
   return files;
 };
-const newPath = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "statechart-out-")), "out");
+const newPath = () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-out-"));
+  test.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  return path.join(folder, "out");
+};
 
 for (const [what, make, words] of [
   [

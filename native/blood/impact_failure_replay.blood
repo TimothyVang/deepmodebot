@@ -1,0 +1,116 @@
+namespace dmb
+
+// The verifier receives only two bounded JSON values. It never opens the
+// failure store, reads command strings or loads a project-supplied program.
+priv fn regression_cli(args:Vec<str>) -> (i32,str,str) needs { std.sys.Stdio } {
+    if !args.is_empty() { return (2,"","expected [oracle,artifact] on stdin\n") }
+    let result = try {
+        let data = std.sys.Stdio.read_all_bytes(2097156) ?? { fail UsageError { message:"invalid packet" } }
+        let text = data.to_str() ?? { fail UsageError { message:"invalid encoding" } }
+        let packet = std.json.Value.parse(text) ?? { fail UsageError { message:"invalid JSON" } }
+        let pair = impact_summary_array(packet,"invalid verification packet")?
+        if pair.len() != 2 || regression_json(pair[1]).len() > 1048576 { fail UsageError { message:"invalid artifact" } }
+        let checks = regression_assertions(regression_json(pair[0]))?
+        let missed = regression_failed(pair[1],checks)
+        let out = cockpit_object([("tests",cockpit_num(checks.len())),("failed",outcome_model_list(missed)),("errors",tour_rows([]))])
+        (missed.is_empty(),regression_json(out))
+    } catch {
+        UsageError { .. } => { return (2,"","invalid regression packet\n") }
+    }
+    (if result.0 { 0 } else { 1 },"${result.1}\n","")
+}
+
+priv fn regression_child(oracle:str,artifact:str) -> std.json.Value
+    needs { std.sys.Process,std.sys.Clock,std.sys.Env } fails { UsageError } {
+    let exe = std.sys.Process.self_path() ?? { fail UsageError { message:"OSError" } }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["verify-control","impact-regression"]
+    cmd.env = .Some(route_environment())
+    let options = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,options) ?? { fail UsageError { message:"OSError" } }
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let input = "[$oracle,$artifact]"
+    if (try route_pump(mut child,input,std.sys.Clock.now()+10000000000,mut stdout,mut stderr,true)).is_err() {
+        std.sys.IoChild.abort(move child)
+        fail UsageError { message:"OSError" }
+    }
+    let .Ok(.Code { code }) = try std.sys.IoChild.close_exit(move child) else { fail UsageError { message:"OSError" } }
+    let result = regression_parse(stdout.to_str() ?? "")?
+    let failed = outcome_judge_strings(result,"failed")?
+    if code != (if failed.is_empty() { 0 } else { 1 }) || !outcome_judge_strings(result,"errors")?.is_empty() {
+        fail UsageError { message:"ValueError" }
+    }
+    result
+}
+
+priv fn regression_checked(row:RegressionRecord,artifact:str) -> std.json.Value
+    needs { std.sys.Process,std.sys.Clock,std.sys.Env } fails { UsageError } {
+    let checks = regression_assertions(row.oracle)?
+    let receipt = regression_receipt(row,checks,artifact)?
+    let result = regression_child(row.oracle,artifact)?
+    for key in ["tests","failed"] {
+        if !eval_json_equal(receipt.get(key) ?? .Null,result.get(key) ?? .Null) { fail UsageError { message:"ValueError" } }
+    }
+    receipt
+}
+
+priv fn failure_load(db:u64,id:str) -> (RegressionRecord,str) needs { Sqlite,std.Unsafe } fails { DbError,UsageError } {
+    let stmt = prepare_bound(db,"SELECT e.project,e.artifact,t.oracle,t.baseline,t.producer,t.red,t.green,t.verifier_sha,e.fingerprint
+        FROM tasks t JOIN events e ON e.id=t.id WHERE t.id=?",[.Text(id.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { fail UsageError { message:"ValueError" } }
+    let row = RegressionRecord { id:id.clone(),project:column_text(stmt,0),original:column_text(stmt,1),
+        oracle:column_text(stmt,2),baseline:column_text(stmt,3),producer:column_text(stmt,4),
+        red:column_text(stmt,5),green:column_text(stmt,6) }
+    if !row.red.is_empty() && column_text(stmt,7) != REGRESSION_V1 { fail UsageError { message:"ValueError" } }
+    (row,column_text(stmt,8))
+}
+
+priv struct FailureInput {
+    artifact:str, live_store:str,
+}
+
+priv fn failure_observation(row:RegressionRecord,input:FailureInput) -> str
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Env } fails { UsageError } {
+    let path = input.artifact
+    if !input.live_store.is_empty() {
+        if !path.is_empty() { fail UsageError { message:"ValueError" } }
+        return producer_observe(row,input.live_store)?
+    }
+    if !row.producer.is_empty() { fail UsageError { message:"ValueError" } }
+    if path.is_empty() { return if row.baseline.is_empty() { row.original.clone() } else { row.baseline.clone() } }
+    regression_json(transfer_file(path,1048576)?)
+}
+
+priv fn failure_confirm(db:u64,id:str,oracle:str,input:FailureInput) -> std.json.Value
+    needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env } fails { DbError,UsageError } {
+    let (row,fingerprint) = failure_load(db,id)?
+    if !row.red.is_empty() { fail UsageError { message:"ValueError" } }
+    row.oracle = regression_json(transfer_file(oracle,1048576)?)
+    let baseline = failure_observation(row,input)?
+    if baseline != failure_observation(row,input)? { fail UsageError { message:"ValueError" } }
+    let red = regression_checked(row,baseline)?
+    if outcome_judge_strings(red,"failed")?.is_empty() || red != regression_checked(row,baseline)? { fail UsageError { message:"ValueError" } }
+    execute_bound(db,"UPDATE tasks SET oracle=?,verifier_sha=?,baseline=?,red=? WHERE id=? AND red IS NULL",
+        [.Text(row.oracle.clone()),.Text(REGRESSION_V1),.Text(baseline.clone()),.Text(regression_json(red)),.Text(id.clone())])?
+    execute_bound(db,"INSERT INTO counterexamples VALUES (?,?,?,?)",
+        [.Text(id.clone()),.Text(fingerprint),.Text(regression_hash(baseline)),.Text(regression_hash(row.oracle))])?
+    cockpit_object([("task",cockpit_str(id)),("red",red),("coverage",cockpit_str(if input.live_store.is_empty() { "artifact-contract" } else { "live-artifact-contract" }))])
+}
+
+priv fn failure_replay(db:u64,id:str,input:FailureInput) -> std.json.Value
+    needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env } fails { DbError,UsageError } {
+    let (row,_) = failure_load(db,id)?
+    if row.red.is_empty() { fail UsageError { message:"ValueError" } }
+    let red = regression_checked(row,row.baseline)?
+    if regression_json(red) != row.red { fail UsageError { message:"ValueError" } }
+    let artifact = failure_observation(row,input)?
+    if artifact != failure_observation(row,input)? { fail UsageError { message:"ValueError" } }
+    let current = regression_checked(row,artifact)?
+    if current != regression_checked(row,artifact)? { fail UsageError { message:"ValueError" } }
+    let passed = outcome_judge_strings(current,"failed")?.is_empty()
+    if passed { execute_bound(db,"UPDATE tasks SET green=? WHERE id=?",[.Text(regression_json(current)),.Text(id.clone())])? }
+    cockpit_object([("task",cockpit_str(id)),("passed",.Bool { value:passed }),("red",red),("current",current),
+        ("coverage",cockpit_str(if input.live_store.is_empty() { "artifact-contract" } else { "live-artifact-contract" }))])
+}

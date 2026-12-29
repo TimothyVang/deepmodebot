@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood standalone gate currently treats empty invocations as help and flag-only scans as unknown commands",
+    "domain": "cli",
+    "files": [
+      "native/blood/gate_cli.blood"
+    ],
+    "fixed": [
+      "standalone-gate"
+    ],
+    "missed": [],
+    "passed": 10,
+    "policy": "parity",
+    "predicted": [
+      "standalone-gate"
+    ],
+    "proposal_sha256": "93ed1d9227ea66549e1f162394ee709267b6ed1ae030983777064c8e9757d432",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 10,
+    "what": "Match standalone gate version, default scan and flag-only dispatch to reference behavior"
+  },
+  "name": "Blood standalone gate currently treats empty invocations as help and flag-only scans as unknown commands",
+  "opened_round": 1,
+  "problem_id": "P-5f517836",
+  "proposal_id": "r1-s1-93ed1d9227",
+  "schema_version": 1
+}

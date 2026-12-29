@@ -1,6 +1,6 @@
 ---
 name: motion-graphics
-description: "Code-rendered motion graphics, launch/promo videos, 3D/physics animation, pixel art VFX, hand-painted cartoons, Blender MCP scenes, and librosa beat-synced edits: 11 verified open-source repo stacks, deterministic pure-f(t) render contracts, STORYBOARD.md reads-sheet gating, 3-zoom visual QA, and fail-closed Rust enforcement via dmb gate motion."
+description: "Code-rendered motion graphics, launch/promo videos, 3D/physics animation, pixel art VFX, hand-painted cartoons, Blender MCP scenes, and librosa beat-synced edits: 11 verified open-source repo stacks, deterministic pure-f(t) render contracts, STORYBOARD.md reads-sheet gating, 3-zoom visual QA, and fail-closed Blood enforcement via dmb gate motion."
 metadata:
   as-of: "2026-12-07"
 ---
@@ -9,7 +9,7 @@ metadata:
 
 Build studio-grade code-rendered videos, promos, explainers, 3D hero shots, pixel VFX, and hand-painted cartoons. Every frame must render deterministically as a pure function of time, backed by a written storyboard, beat grid (when music-driven), and 3-zoom visual proof.
 
-## Non-Negotiable Production Laws (Enforced by Rust)
+## Non-Negotiable Production Laws (Enforced by Blood)
 
 1. **Lock `STORYBOARD.md` (or `MOTION_SPEC.md`) BEFORE coding scenes:**
    - Run `dmb gate motion init` to scaffold `STORYBOARD.md`.

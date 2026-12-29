@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "CI observes external links while parity tests are live",
+    "domain": "testing",
+    "files": [
+      "test/cli/board_helpers.blood",
+      "test/cli/review_context.blood"
+    ],
+    "fixed": [
+      "linux-tools"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "linux-tools"
+    ],
+    "proposal_sha256": "2a239f8fa856a37333f5a442e11486b193068c7f84289e26fe264c4cc479e39d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Copy tools into disposable Linux fixture paths instead of symlinking outside scratch"
+  },
+  "name": "CI observes external links while parity tests are live",
+  "opened_round": 1,
+  "problem_id": "P-ac6db632",
+  "proposal_id": "blood-fixture-tools",
+  "schema_version": 1
+}

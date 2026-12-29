@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "PR agent verification uses a Node test driver and C reviewer fixture.",
+    "domain": "cli",
+    "files": [
+      "test/cli/main.blood",
+      "test/cli/pr_agent.blood",
+      "test/cli/reviewer.blood",
+      "native/blood/pr_agent.test.mjs",
+      "native/blood/fixtures/pr-agent-reviewer.c",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "workflow",
+      "oauth",
+      "sealed"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "blood",
+    "predicted": [
+      "workflow",
+      "oauth",
+      "sealed"
+    ],
+    "proposal_sha256": "dc642fa4bc703b2efe93593cb7dba22e9289782f8d61b480600f87b896a2dc23",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Use the Blood comparison runner in an isolated reviewer mode and port all CLI regression cases."
+  },
+  "name": "PR agent verification uses a Node test driver and C reviewer fixture.",
+  "opened_round": 1,
+  "problem_id": "P-1d664f2b",
+  "proposal_id": "blood-pr-agent-tests",
+  "schema_version": 1
+}

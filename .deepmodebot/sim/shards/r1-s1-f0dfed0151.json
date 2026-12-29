@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Skill retirement currently requires checkout Python scripts",
+    "domain": "runtime",
+    "files": [
+      "native/blood/impact_skills.blood",
+      "native/blood/impact_agent.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_plan.blood",
+      "native/blood/outcome_snapshot_extract.blood",
+      "native/blood/impact_operator.blood"
+    ],
+    "fixed": [
+      "retire"
+    ],
+    "missed": [],
+    "passed": 1290,
+    "policy": "native",
+    "predicted": [
+      "retire"
+    ],
+    "proposal_sha256": "f0dfed0151dbded7792eb9b297a93d48a8be036e3cdbb4aa177ea28d65bc0595",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1290,
+    "what": "Resolve pinned skill references and enforce retirement in Blood"
+  },
+  "name": "Skill retirement currently requires checkout Python scripts",
+  "opened_round": 1,
+  "problem_id": "P-4cd7c8d4",
+  "proposal_id": "r1-s1-f0dfed0151",
+  "schema_version": 1
+}

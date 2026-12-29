@@ -1,0 +1,118 @@
+namespace dmb
+
+priv const GHB_INSTALL_USAGE: str = "Usage: dmb github-app install [--check] [--yes] [--no-autostart] [--brand NAME] [--homepage URL] [--author A] [--reviewer R] [--author-model M] [--reviewer-model M] [--json]\n"
+
+priv fn ghb_install_args(args: Vec<str>) -> Map<str,str> fails { UsageError } {
+    let flags = Map.new<str,str>()
+    let i: u64 = 0
+    while i < args.len() {
+        let key = args[i].clone()
+        i += 1
+        if key == "--help" || key == "-h" { flags.insert("--help",""); break }
+        if ci_in(["--check","--json","--yes","--no-autostart"],key) { flags.insert(key,""); continue }
+        if i == args.len() || !ci_in(["--brand","--homepage","--author","--reviewer","--author-model","--reviewer-model"],key) {
+            fail UsageError {message:"unknown argument ${sim_debug(key)}"}
+        }
+        flags.insert(key,args[i].clone())
+        i += 1
+    }
+    flags
+}
+
+priv fn ghb_install_brand(flags: Map<str,str>) -> std.json.Value needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    let name = flags.get("--brand") ?? { return ghb_brand() }
+    let overrides: std.json.Value = .Null
+    if (try flags.get("--homepage")) is .Ok(homepage) { overrides = cockpit_object([("homepage",cockpit_str(homepage))]) }
+    ghb_derive(name,overrides)?
+}
+
+priv fn ghb_agent_config(agent: str,model: str) -> std.json.Value {
+    let role = cockpit_object([("agent",cockpit_str(agent))])
+    if model.is_empty() { return role }
+    tour_put(role,"model",cockpit_str(model))
+}
+
+priv fn ghb_bot_config(brand: std.json.Value,flags: Map<str,str>,agents: Vec<str>) -> std.json.Value {
+    let chosen = flags.get("--author") ?? agents.get(0) ?? "omp"
+    let author = ghb_agent_config(chosen,flags.get("--author-model") ?? "")
+    let reviewer = ghb_agent_config(flags.get("--reviewer") ?? chosen,flags.get("--reviewer-model") ?? "")
+    cockpit_object([
+        ("author",author.clone()),("reviewer",reviewer.clone()),("verifiers",tour_rows([author.clone(),reviewer,author])),
+        ("autonomousMerge",.Bool {value:true}),("maxRounds",cockpit_num(3)),("interval",cockpit_num(120)),
+        ("mention",brand.get("mention") ?? .Null)
+    ])
+}
+
+priv fn ghb_save_bot(path: str,config: std.json.Value) -> bool needs { std.sys.Fs } fails { UsageError } {
+    if file_exists(path) { return false }
+    let dir = std.path.parent_in(std.path.host_flavor(),path) ?? "."
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError {kind,..} => { fail UsageError {message:"failed writing $path: ${gate_map_error(kind)}"} }
+    }
+    std.sys.Fs.write_atomic(path,"${pretty_json(ordered_json(config))}\n") catch {
+        std.sys.IoError {kind,..} => { fail UsageError {message:"failed writing $path: ${gate_map_error(kind)}"} }
+    }
+    true
+}
+
+priv fn ghb_install(rest: Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Env,std.sys.Process,std.sys.Stdio } fails { std.sys.IoError } {
+    let flags = ghb_install_args(rest) catch {
+        UsageError {message} => { std.sys.Stdio.eprintln("github-app install: $message"); return 2 }
+    }
+    if flags.contains("--help") { std.sys.Stdio.write_out(GHB_INSTALL_USAGE)?; return 0 }
+    let brand = ghb_install_brand(flags) catch {
+        UsageError {message} => { std.sys.Stdio.eprintln("github-app install: $message"); return 1 }
+    }
+    let dir = ghb_config_dir(brand)
+    let app = native_join(dir,"github-app.json")
+    let bot = native_join(dir,"bot.json")
+    let report = ghb_report(brand,app,bot)
+    if flags.contains("--check") {
+        let output = if flags.contains("--json") { "${pretty_json(std.json.encode(report))}\n" } else { ghb_check_text(report,app) }
+        std.sys.Stdio.write_out(output)?
+        return if report.ready { 0 } else { 1 }
+    }
+    let config = ghb_bot_config(brand,flags,report.agents)
+    let created = ghb_save_bot(bot,config) catch {
+        UsageError {message} => { std.sys.Stdio.eprintln("github-app install: $message"); return 1 }
+    }
+    if flags.contains("--json") {
+        let output = cockpit_object([("report",std.json.Value.parse(std.json.encode(report)) ?? .Null),
+            ("bot_config",cockpit_str(bot)),("created",.Bool {value:created})])
+        std.sys.Stdio.write_out("${pretty_json(ordered_json(output))}\n")?
+    } else if created {
+        let a = board_display(config.get("author") ?? .Null,"agent")
+        let r = board_display(config.get("reviewer") ?? .Null,"agent")
+        std.sys.Stdio.write_out("  [ok] wrote $bot (author $a, reviewer $r)\n")?
+    } else { std.sys.Stdio.write_out("  [ok] keeping $bot\n")? }
+    0
+}
+
+test "GitHub installation keeps existing bot settings and selects models independently" {
+    provide { std.sys.MemFs } {
+        let flags = ghb_install_args(["--author","omp","--reviewer","claude","--author-model","m1","--yes","--no-autostart"])?
+        let brand = cockpit_object([("mention",cockpit_str("@acme-review"))])
+        let config = ghb_bot_config(brand,flags,[])
+        assert board_display(config,"mention") == "@acme-review"
+        let roles = rules_rows(config,"verifiers")
+        assert roles.len() == 3 && roles[0] == roles[2]
+        assert board_display(roles[0],"model") == "m1" && board_display(roles[1],"agent") == "claude"
+        assert !(try roles[1].get("model")).is_ok()
+        let path = "/config/bot.json"
+        assert ghb_save_bot(path,config)?
+        assert !ghb_save_bot(path,.Null)?
+        assert eval_json_equal(std.json.Value.parse(std.sys.Fs.read_text(path)?)?,config)
+        assert (try ghb_install_args(["--brand"])) is .Err(_)
+    }
+}
+
+test "GitHub installation subscription environment omits configured model API keys" {
+    provide { std.sys.Env.Test } {
+        for key in GHB_KEY_VARS { std.sys.Env.Test.set(key,"synthetic") }
+        std.sys.Env.Test.set("PATH","sample")
+        let env = ghb_subscription_env()
+        assert (env.get("PATH") ?? "") == "sample"
+        for key in GHB_KEY_VARS { assert !env.contains(key) }
+    }
+}

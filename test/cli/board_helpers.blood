@@ -1,0 +1,31 @@
+namespace parity
+
+// Keep execution, Git metadata and evidence inside the disposable workspace.
+priv fn board_fixture(base:str,label:str) -> GitFixture
+    needs {std.sys.Process,std.sys.Fs,std.sys.Env} fails {Failure,std.sys.IoError} {
+    let local = git_fixture(fixture(base,label)?)?
+    if std.os.target() != .Windows {
+        fixture_tool("/bin/sh",join(join(local.home,"bin"),"sh"))?
+    }
+    let db = join(local.home,"studio.sqlite")
+    let trees = join(local.home,"worktrees")
+    std.sys.write_text(join(local.home,"runtime.json"),
+        "{\"db_path\":${std.json.encode(db)},\"worktrees_dir\":${std.json.encode(trees)},\"default_sandbox\":\"local\",\"allowed_harnesses\":[\"claude\"],\"harness_priority\":[\"claude\"],\"max_iterations\":1,\"enable_blinded_judge\":false}")?
+    local
+}
+
+priv fn board_run(local:GitFixture,exe:str,args:Vec<str>,status:u8 = 0) -> Result
+    needs {std.sys.Process} fails {Failure} {
+    let result = isolated_run(exe,args,local.repo,local.env,30000000000)?
+    require(result.status == status,"$exe ${std.json.encode(args)}: expected $status, got ${result.status} ${result.err} ${result.out}")?
+    result
+}
+
+priv fn input_run(local:GitFixture,exe:str,args:Vec<str>,input:str,timeout:u64 = 20000000000) -> Result
+    needs {std.sys.Process,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let cmd = std.sys.command(exe)
+    cmd.cwd = local.repo.clone()
+    cmd.env = .Some(local.env.clone())
+    cmd.args = args.clone()
+    capture_input(cmd,std.bytes.of_str(input),timeout)?
+}

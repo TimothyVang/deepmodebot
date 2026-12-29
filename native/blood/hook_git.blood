@@ -1,0 +1,110 @@
+namespace dmb
+
+priv fn hook_without_subshells(text: str) -> str {
+    let result = ""
+    let opens: Vec<u64> = []
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        let end = i+std.text.decode_char(text,i).len
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == 39 || b == 34 { quote = b }
+        else if b == 40 { opens.push(result.len()) }
+        else if b == 41 && !opens.is_empty() {
+            let start = opens.pop() ?? 0
+            result = result[0..start].clone()
+            i = end
+            continue
+        }
+        result.push(text[i..end])
+        i = end
+    }
+    result
+}
+
+priv fn hook_command_context(earlier: Vec<str>,head: str) -> str {
+    let prior = hook_without_subshells(std.text.join(earlier,"\n"))
+    let own = hook_without_subshells(head)
+    let cd = hook_cd_pattern()
+    for line in prior.lines() {
+        let start: u64 = 0
+        while start < line.len() {
+            let hit = find_rule(cd,line,start) ?? { break }
+            let lead = line[0..hit.start]
+            let from = if (try lead.rfind(";")) is .Ok(pos) { pos+1 } else { 0 }
+            let stmt = lead[from..lead.len()]
+            if stmt.contains("&&") || stmt.contains("||") { return own }
+            start = hit.end
+        }
+    }
+    "$prior\n$own"
+}
+
+priv fn hook_block_reason(merged: bool,matched: str) -> str {
+    if merged {
+        return "Blocked by the git guard: \"${matched.trim()}\" deletes a branch that is not provably merged. Each named local branch must exist and have every change it made already on origin's default branch (origin/HEAD, origin/main or origin/master; run `git fetch` first). Delete unmerged branches yourself."
+    }
+    let git = compile_rule(r"^ *git +(reset|clean|checkout|restore|stash|worktree|branch|filter|update-ref|reflog|gc|push)\b")
+    let reward = compile_rule(r"--|jest|vitest|playwright|insta|SNAPSHOT|go +test|reward-guard|contract-lock|judge_verdicts|record-judge| -n(?: |$)")
+    if find_rule(git,matched,0).is_none() && find_rule(reward,matched,0).is_some() {
+        return "Blocked by anti-reward-hacking guard: \"${matched.trim()}\" weakens a test/fidelity gate, skips verification, or tampers with provenance ledgers."
+    }
+    "Blocked by the git guard: \"$matched\" can destroy work or rewrite shared history. Use a safe form instead (git stash, a new branch, git push --force-with-lease to your own feature branch, a PR for the default branch), or ask the user to run it themselves."
+}
+
+priv fn hook_first_block(rule: HookGitRule,lines: Vec<str>,cwd: str,mut cache: Map<str,str>) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let pos: u64 = 0
+        while pos <= line.len() {
+            let hit = find_rule(rule.command,line,pos) ?? { break }
+            let matched = hit.groups[0]
+            if !rule.merged && rule.branch.is_none() { return .Some(matched.clone()) }
+            let before = hook_command_context(lines.slice(0,i),line[0..hit.start])
+            let blocks = if rule.merged {
+                !hook_deletes_only_merged_branches(before,line,hit,cwd)
+            } else { hook_branch_rule_applies(rule.branch,before,matched,cwd,mut cache) }
+            if blocks { return .Some(matched.clone()) }
+            if hit.end == line.len() { break }
+            pos = if hit.start == hit.end { hit.end+std.text.decode_char(line,hit.end).len } else { hit.end }
+        }
+    }
+    .None
+}
+
+priv fn hook_git_event(command: str,cwd: str,payload: std.json.Value) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let (rules,builtin) = match try hook_git_rules() {
+        .Ok(pair) => pair
+        .Err(e) => return .Some(e.message)
+    }
+    if command.is_empty() { return .None }
+    let (normal,git) = match try hook_guard_lines(command) {
+        .Ok(pair) => pair
+        .Err(e) => return .Some(e.message)
+    }
+    let cache = Map.new<str,str>()
+    for rule in rules {
+        let blocked = if rule.git { hook_first_block(rule,git,cwd,mut cache) } else { hook_first_block(rule,normal,cwd,mut cache) }
+        if blocked is .Some(matched) {
+            if builtin && rule.requested && hook_requested_git_push(payload,cwd,command) { continue }
+            return .Some(hook_block_reason(rule.merged,matched))
+        }
+    }
+    .None
+}
+
+priv fn hook_check_git_command(command: str,cwd: str) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    hook_git_event(command,cwd,.Null)
+}
+
+test "Git branch scope drops closed subshells and preserves open groups" {
+    assert hook_without_subshells("cd a; (cd b; (cd c)); (cd d") == "cd a; ; (cd d"
+    assert hook_without_subshells("cd '(work)'") == "cd '(work)'"
+    assert hook_command_context(["build && cd tmp"],"git") == "git"
+    assert hook_command_context(["cd tmp"],"git") == "cd tmp\ngit"
+}

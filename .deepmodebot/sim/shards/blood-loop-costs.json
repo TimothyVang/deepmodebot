@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Zero and unreported prices were indistinguishable in loop reports",
+    "domain": "testing",
+    "files": [
+      "native/blood/loop_run.blood",
+      "native/blood/loop_attempt.blood",
+      "native/blood/loop_summary.blood",
+      "native/blood/loop_run.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "coverage",
+      "retry"
+    ],
+    "missed": [],
+    "passed": 16,
+    "policy": "parity",
+    "predicted": [
+      "coverage",
+      "retry"
+    ],
+    "proposal_sha256": "8923b41ab969d6cb1b9b90208c065acdf96fce7d1f79fab1c96f7d055f471583",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 16,
+    "what": "Track reported spend separately from unpriced attempts in loop summaries"
+  },
+  "name": "Zero and unreported prices were indistinguishable in loop reports",
+  "opened_round": 1,
+  "problem_id": "P-51dc753e",
+  "proposal_id": "blood-loop-costs",
+  "schema_version": 1
+}

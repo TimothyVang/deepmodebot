@@ -1,0 +1,41 @@
+namespace dmb
+
+priv fn loop_log_rules() -> Map<str,Pattern> {
+    let rules = Map.new<str,Pattern>()
+    rules.insert("ansi",compile_rule("\u{1b}\\[[0-9;?]*[ -/]*[@-~]"))
+    rules.insert("volatile",compile_rule(r"(?i)\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s?(?:ns|us|µs|ms|sec|secs|seconds|min|mins|minutes|s)\b|\b0x[0-9a-f]+\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"))
+    rules.insert("cost_json",compile_rule(r#""(?:total_cost_usd|cost_usd|spent_usd)"\s*:\s*([0-9]+(?:\.[0-9]+)?)"#))
+    rules.insert("cost_text",compile_rule(r"(?i)(?:total\s+cost|cost_usd|total_cost_usd|spent)\s*[:=]\s*\$?\s*([0-9]+(?:\.[0-9]+)?)"))
+    rules
+}
+
+priv fn loop_normalize_stall_output(text: str) -> str {
+    let rules = loop_log_rules()
+    let body = replace_matches(rules,"ansi",text,"")
+    worker_norm(replace_matches(rules,"volatile",body,"#"))
+}
+
+priv fn loop_extract_cost_usd_from_log(text: str) -> Option<f64> {
+    let rules = loop_log_rules()
+    for key in ["cost_json","cost_text"] {
+        let last: Option<f64> = .None
+        for hit in captures(rules,key,text) {
+            let cost = std.num.parse_f64(hit.groups[1]) ?? { continue }
+            if std.f64.is_finite(cost) && cost >= 0.0 { last = .Some(cost) }
+        }
+        if last is .Some(_) { return last }
+    }
+    .None
+}
+
+test "loop budgets prefer the last structured total and use text as fallback" {
+    assert loop_extract_cost_usd_from_log("spent: 3.4\n{\"cost_usd\":1,\"total_cost_usd\":2.03}\nTotal cost: 4") == .Some(2.03)
+    assert loop_extract_cost_usd_from_log("Spent = 0.2") == .Some(0.2)
+    assert loop_extract_cost_usd_from_log("completed: 3") is .None
+}
+
+test "loop stall keys preserve failures while normalizing durations and dates" {
+    let first = "\u{1b}[31mFailed\u{1b}[0m 2024-01-02T10:58:41Z in 4.3s at 0xabcdef"
+    assert loop_normalize_stall_output(first) == "Failed # in # at #"
+}
+

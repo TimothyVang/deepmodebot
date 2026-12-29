@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood CLI cannot generate brand assets with the repo templates",
+    "domain": "cli",
+    "files": [
+      "native/blood/brand_media.blood"
+    ],
+    "fixed": [
+      "brand-media"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "brand-media"
+    ],
+    "proposal_sha256": "3c0491c997ddf5f48cf2fede27ce88b4d3eda3926b47d09926754cde28c3185b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Generate the repository brand SVG files and PNG social card natively in Blood"
+  },
+  "name": "Blood CLI cannot generate brand assets with the repo templates",
+  "opened_round": 1,
+  "problem_id": "P-333dee6e",
+  "proposal_id": "r1-s1-3c0491c997",
+  "schema_version": 1
+}

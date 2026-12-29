@@ -1,5 +1,5 @@
 {
-  "description": "Claude Code worker guards (100% pure Rust via `dmb hook claude`): active deepmodebot sessions fence file writes, check Bash for reward hacking, enforce Spec-to-100 and Rust-only policy, check exclusive worker slices and nested spawns, and enforce owner rule approval.",
+  "description": "Claude Code worker guards (via `dmb hook claude`): active deepmodebot sessions fence file writes, check Bash for reward hacking, enforce Spec-to-100 and the runtime policy, check exclusive worker slices and nested spawns, and enforce owner rule approval.",
   "hooks": {
     "SessionStart": [
       {

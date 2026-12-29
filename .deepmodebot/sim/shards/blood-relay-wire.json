@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Directory-level proposal blood-relay-adapter did not account for two nested paths",
+    "domain": "runtime",
+    "files": [
+      "plugins/deepmodebot/skills/app-automation-relay/assets/relay_server.ts",
+      "plugins/deepmodebot/skills/app-automation-relay/references/wire-protocol.md"
+    ],
+    "fixed": [
+      "wire"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "wire"
+    ],
+    "proposal_sha256": "880d996da30f8bda2ca9d12d791d022c653a433eaf5424029595571dd56d238a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Retire the Bun relay starter and document extracting and testing the editable native adapter"
+  },
+  "name": "Directory-level proposal blood-relay-adapter did not account for two nested paths",
+  "opened_round": 1,
+  "problem_id": "P-31198bb0",
+  "proposal_id": "blood-relay-wire",
+  "schema_version": 1
+}

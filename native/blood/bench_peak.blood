@@ -1,0 +1,88 @@
+namespace dmb
+
+priv extern service BenchHost {
+    fn null_file(@ptr name: [u16], access: u32, share: u32, @ptr attrs: [u64], mode: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn job(sa: u64, name: u64) -> u64 = "CreateJobObjectW"
+    fn start(app: u64, @ptr mut cmd: [u16], sa: u64, ta: u64, inherit: i32, flags: u32, env: u64, dir: u64, @ptr startup: [u64], @ptr mut info: [u64]) -> i32 = "CreateProcessW"
+    fn assign(job: u64, proc: u64) -> i32 = "AssignProcessToJobObject"
+    fn resume(thread: u64) -> u32 = "ResumeThread"
+    fn wait(handle: u64, timeout: u32) -> u32 = "WaitForSingleObject"
+    fn exit_code(handle: u64, @ptr mut code: [u32]) -> i32 = "GetExitCodeProcess"
+    fn stop(handle: u64, code: u32) -> i32 = "TerminateProcess"
+    fn query(job: u64, class: u32, @ptr mut data: [u64], size: u32, used: u64) -> i32 = "QueryInformationJobObject"
+    fn wait4(pid: i32, @ptr mut status: [i32], options: i32, @ptr mut usage: [u64]) -> i32 = "wait4"
+}
+
+priv fn bench_quote(arg: str) -> str {
+    let out = "\""
+    let slashes = ""
+    for c in arg.chars() {
+        if c == 92 { slashes.push("\\"); continue }
+        out.push(slashes)
+        if c == 34 { out.push(slashes); out.push("\\") }
+        slashes = ""
+        std.text.push_char(mut out,c)
+    }
+    out.push(slashes)
+    out.push(slashes)
+    out.push("\"")
+    out
+}
+
+// CREATE_SUSPENDED keeps even short-lived subprocesses inside the accounting job.
+// STARTUPINFOW and JOBOBJECT_EXTENDED_LIMIT_INFORMATION use the Win64 layout.
+priv fn bench_windows(argv: Vec<str>) -> (bool,u64) needs { BenchHost,CiVolumes,std.Unsafe } {
+    let job = BenchHost.job(0,0)
+    if job == 0 { return (false,0) }
+    defer { let _ = CiVolumes.close(job) }
+    let words: Vec<str> = []
+    for arg in argv { words.push(bench_quote(arg)) }
+    let line = ci_wide(std.text.join(words," "))
+    let startup = Vec.filled<u64>(13,0)
+    startup[0] = 104
+    let sink = BenchHost.null_file(ci_wide("NUL"),0xc0000000,3,[24,0,1],3,0,0)
+    if sink == std.u64.MAX { return (false,0) }
+    defer { let _ = CiVolumes.close(sink) }
+    startup[7] = 256 * 4294967296
+    startup[10] = sink
+    startup[11] = sink
+    startup[12] = sink
+    let info = Vec.filled<u64>(3,0)
+    if BenchHost.start(0,mut line,0,0,1,0x08000004,0,0,startup,mut info) == 0 { return (false,0) }
+    defer { let _ = CiVolumes.close(info[1]); let _ = CiVolumes.close(info[0]) }
+    if BenchHost.assign(job,info[0]) == 0 || BenchHost.resume(info[1]) == std.u32.MAX {
+        let _ = BenchHost.stop(info[0],1)
+        return (false,0)
+    }
+    if BenchHost.wait(info[0],std.u32.MAX) != 0 { return (false,0) }
+    let code: Vec<u32> = [1]
+    let data = Vec.filled<u64>(18,0)
+    if BenchHost.query(job,9,mut data,144,0) == 0 { return (false,0) }
+    (BenchHost.exit_code(info[0],mut code) != 0 && code[0] == 0,data[17])
+}
+
+priv fn bench_measure(argv: Vec<str>) -> (bool,u64) needs { BenchHost,CiVolumes,std.Unsafe,std.sys.Process } {
+    if std.os.target() == .Windows { return bench_windows(argv) }
+    let cmd = std.sys.command(argv[0])
+    cmd.args = argv.slice(1,argv.len())
+    let opts = std.sys.SpawnOptions { stdin:.Inherit,stdout:.Null,stderr:.Null,own_group:false,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,opts) ?? { return (false,0) }
+    let pid = match std.sys.IoChild.detach(move child) {
+        .Ok(id) => id
+        .Err(error) => {
+            let std.sys.IoDetachError { child:failed,error:_ } = move error
+            std.sys.IoChild.abort(move failed)
+            return (false,0)
+        }
+    }
+    if pid == 0 { return (false,0) }
+    let status: Vec<i32> = [0]
+    let usage = Vec.filled<u64>(32,0)
+    if BenchHost.wait4(pid.to_i32(),mut status,0,mut usage) < 0 { return (false,0) }
+    (status[0] == 0,usage[4] * if std.os.target() == .MacOs { 1 } else { 1024 })
+}
+
+test "benchmark quotes empty args, quotes and trailing separators" {
+    assert bench_quote("") == "\"\""
+    assert bench_quote("a\"b\\") == "\"a\\\"b\\\\\""
+}

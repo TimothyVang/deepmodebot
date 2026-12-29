@@ -1,0 +1,68 @@
+namespace dmb
+
+priv struct CampaignResult {
+    selected:str = "candidate", groups:Vec<Vec<ImpactTrial>> = [], runs:Vec<str> = [],
+}
+
+priv fn campaign_state(group:Vec<str>,trials:Vec<ImpactTrial>,manifest:std.json.Value,alpha:f64) -> std.json.Value fails { UsageError } {
+    let pins:Vec<str> = []
+    let models = outcome_judge_strings(manifest,"models")?
+    if models.len() != trials.len() { fail UsageError { message:"incomplete model cohort" } }
+    for i in 0..models.len() {
+        if trials[i].model != models[i] { fail UsageError { message:"changed campaign model" } }
+        pins.push(trials[i].frozen.digest.clone())
+    }
+    cockpit_object([("runs",outcome_model_list(group)),("plans",outcome_model_list(pins)),
+        ("alpha",outcome_judge_real(alpha)),("schedule",cockpit_str(review_score_digest(manifest))),
+        ("decision",campaign_evaluate(trials,alpha)?)])
+}
+
+priv fn campaign_execute_group(root:str,group:Vec<str>,pins:Vec<str>,manifest:std.json.Value,alpha:f64) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,Sqlite,std.Unsafe } fails { UsageError } {
+    let trials:Vec<ImpactTrial> = []
+    for i in 0..group.len() {
+        if pins[i].is_empty() { fail UsageError { message:"missing campaign plan" } }
+        let (status,_) = impact_execute_controls(root,["run","--id",group[i].clone(),"--allow-model-runs"],pins[i])?
+        if status != 0 { fail UsageError { message:"campaign run blocked" } }
+        let trial = trial_verify(root,group[i])?
+        if trial.frozen.digest != pins[i] { fail UsageError { message:"changed campaign evidence" } }
+        trials.push(trial)
+    }
+    campaign_state(group,trials,manifest,alpha)?
+}
+
+priv fn campaign_schedule(name:str,manifest:std.json.Value) -> (Vec<Vec<str>>,f64) fails { UsageError } {
+    if (manifest.get("plan_only") ?? .Null).as_bool() != .Some(false) {
+        fail UsageError { message:"a plan-only campaign is not dispatch authority" }
+    }
+    let cycles = isum_count(manifest,"cycles")?
+    let family = if omp_keys(manifest).contains("family_size") { isum_count(manifest,"family_size")? } else { 1 }
+    if family < 1 { fail UsageError { message:"invalid campaign family" } }
+    let models = outcome_judge_strings(manifest,"models")?
+    let groups = campaign_groups(CampaignConfig { plan:ImpactPlanOptions { id:name.clone() },models,cycles })?
+    let runs:Vec<std.json.Value> = []
+    for group in groups { runs.push(outcome_model_list(group)) }
+    if !eval_json_equal(tour_rows(runs),manifest.get("runs") ?? .Null) { fail UsageError { message:"campaign changed after scheduling" } }
+    (groups,0.05/(cycles.to_f64()*family.to_f64()))
+}
+
+priv fn campaign_resolve(root:str,name:str) -> CampaignResult needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    if !impact_valid_id(name) { fail UsageError { message:"invalid campaign ID" } }
+    let dir = impact_evidence_directory(root,".scratch/impact/campaigns/$name")?
+    let manifest = trial_object(dir,"schedule.json")?
+    let (groups,alpha) = campaign_schedule(name,manifest)?
+    let result = CampaignResult {}
+    for i in 0..groups.len() {
+        let state = trial_object(dir,"cycle-${i+1}.json")?
+        let trials:Vec<ImpactTrial> = []
+        for id in groups[i] {
+            trials.push(trial_verify(root,id)?)
+            result.runs.push(id.clone())
+        }
+        let expected = campaign_state(groups[i],trials,manifest,alpha)?
+        if !eval_json_equal(expected,state) { fail UsageError { message:"changed campaign evidence" } }
+        if board_display(state.get("decision") ?? .Null,"selected") != "candidate" { result.selected = "baseline" }
+        result.groups.push(trials)
+    }
+    result
+}

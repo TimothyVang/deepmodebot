@@ -1,0 +1,70 @@
+namespace dmb
+
+priv struct InstallAgyPaths { src: str, dst: str, home: str }
+
+priv fn install_agy_locked(text: str) -> bool {
+    let low = std.text.ascii_lower_str(text)
+    low.contains("being used by another process") || low.contains("access is denied") || low.contains("ebusy") || low.contains("eperm")
+}
+
+priv fn install_agy_finish(paths: InstallAgyPaths, version: str, result: InstallCommand) -> ClientResult needs { std.sys.Fs } {
+    let method = "agy plugin install"
+    if !result.ok {
+        if !install_agy_locked(result.out) || !(std.sys.Fs.exists(paths.dst) ?? false) {
+            return install_failed("agy",method,result)
+        }
+        // Only the plugin's own directory may be mirrored. Mirroring prunes stale files.
+        let name = std.path.file_name_in(std.path.host_flavor(),paths.dst) ?? ""
+        if name != INSTALL_PLUGIN || !(inside(paths.dst,paths.home) ?? false) || (inside(paths.home,paths.dst) ?? true) {
+            return ClientResult { id:"agy",ok:false,detail:"refusing unmanaged plugin destination: ${paths.dst}" }
+        }
+        install_mirror(paths.src,paths.dst) catch {
+            UsageError { message } => {
+                return ClientResult { id:"agy",ok:false,detail:"agy is running and holds plugin files ($message); close agy and it retries next hour" }
+            }
+        }
+        method = "in-place copy (agy was running)"
+    }
+    let left = install_tree_diffs(paths.src,paths.dst,5)
+    if !left.is_empty() {
+        return ClientResult { id:"agy",ok:false,detail:"files still differ after $method (${std.text.join(left,", ")}); retries next hour" }
+    }
+    ClientResult { id:"agy",ok:true,detail:"installed $version via $method (files verified)" }
+}
+
+priv fn install_ensure_agy(pkg_root: str, version: str, home: str) -> ClientResult needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let src = native_join(pkg_root,"plugins/$INSTALL_PLUGIN")
+    let info = install_plugin_info("agy") ?? .Null
+    let dst = hook_string(info,"path") ?? native_join(home,".gemini/config/plugins/$INSTALL_PLUGIN")
+    if install_tree_diffs(src,dst,5).is_empty() {
+        return ClientResult { id:"agy",ok:true,detail:"already $version (files verified)" }
+    }
+    let result = install_command("agy",["plugin","install",src.clone()])
+    install_agy_finish(InstallAgyPaths { src,dst,home:home.clone() },version,result)
+}
+
+priv fn install_uninstall_failure(plugin: InstallCommand, market: InstallCommand) -> str {
+    let first = first_chars(plugin.out.trim(),160)
+    let second = first_chars(market.out.trim(),160)
+    if !first.is_empty() && !second.is_empty() { return "plugin uninstall failed ($first); marketplace remove failed ($second)" }
+    if !first.is_empty() { return "plugin uninstall failed ($first)" }
+    if !second.is_empty() { return "marketplace remove failed ($second)" }
+    "plugin uninstall exited ${plugin.code} and marketplace remove exited ${market.code}"
+}
+
+priv fn install_uninstall_client(id: str) -> ClientResult needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let client = install_client_by_id(id) ?? { return ClientResult { id:id.clone(),ok:false,detail:"unknown client: $id" } }
+    if id == "agy" {
+        let result = install_command(client.bin,["plugin","uninstall",INSTALL_PLUGIN])
+        let detail = if result.ok { "removed plugin" } else if result.out.trim().is_empty() {
+            "agy plugin uninstall exited ${result.code}"
+        } else { first_chars(result.out.trim(),200) }
+        return ClientResult { id:"agy",ok:result.ok,detail }
+    }
+    let action = if id == "codex" { "remove" } else { "uninstall" }
+    let plugin = install_command(client.bin,["plugin",action,INSTALL_PLUGIN_ID])
+    let market = install_command(client.bin,["plugin","marketplace","remove",INSTALL_MARKETPLACE])
+    let ok = plugin.ok || market.ok
+    let detail = if ok { "removed plugin and marketplace" } else { install_uninstall_failure(plugin,market) }
+    ClientResult { id:id.clone(),ok,detail }
+}

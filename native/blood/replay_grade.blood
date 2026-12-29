@@ -1,0 +1,87 @@
+namespace dmb
+
+priv fn replay_skip(text:str,start:u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let ch = std.text.decode_char_bounded(text,at,text.len())
+        if !std.text.is_whitespace(ch.c) && !(ch.c >= 28 && ch.c <= 31) { break }
+        at += ch.len
+    }
+    at
+}
+
+// Replace complete timing records only. Preserve the original whitespace before
+// the label and the last line separator, as in the multiline reference pattern.
+priv fn replay_timing(text:str,start:u64) -> Option<(u64,u64)> {
+    let at = replay_skip(text,start)
+    if text[at..].starts_with("# ") { at += 2 }
+    if !text[at..].starts_with("duration_ms") { return .None }
+    at += 11
+    if at < text.len() && text.byte(at) == 58 { at += 1 }
+    let label_end = at
+    at = replay_skip(text,at)
+    if at == label_end { return .None }
+    let number = at
+    while at < text.len() {
+        let c = text.byte(at)
+        if c != 46 && !(c >= 48 && c <= 57) { break }
+        at += 1
+    }
+    if at == number { return .None }
+    let end = replay_skip(text,at)
+    if end == text.len() { return .Some((label_end,end)) }
+    while end > at {
+        end -= 1
+        if text.byte(end) == 10 { return .Some((label_end,end)) }
+    }
+    .None
+}
+
+priv fn replay_hash_output(stdout:str) -> str {
+    let normalized = ""
+    let start:u64 = 0
+    while start < stdout.len() {
+        if replay_timing(stdout,start) is .Some((label,end)) {
+            normalized.push(stdout[start..label])
+            normalized.push(" <elapsed>")
+            start = end
+        }
+        let next = stdout[start..].find("\n") ?? { normalized.push(stdout[start..]); break }
+        normalized.push(stdout[start..start+next+1])
+        start += next+1
+    }
+    std.enc.hex_32(std.crypto.sha256(cq_json_ascii(normalized).replace("\u{7f}","\\u007f")))
+}
+
+priv fn replay_grade(result:std.json.Value,baseline:Option<(std.json.Value,std.json.Value)>) -> std.json.Value fails { UsageError } {
+    if baseline is .Some((before,oracle)) { return outcome_verdict(result,before,oracle)? }
+    let rows = rules_rows(result,"results")
+    let passing:Vec<str> = []
+    let failed:Vec<str> = []
+    for row in rows {
+        let name = (row.get("name") ?? .Null).as_str() ?? { fail UsageError { message:"missing TAP result name" } }
+        if mcp_bool(row,"ok") { passing.push(name) } else { failed.push(name) }
+    }
+    passing.sort()
+    failed.sort()
+    cockpit_object([("passed",result.get("pass") ?? .Null),("total",cockpit_num(rows.len())),
+        ("exit",result.get("exit") ?? .Null),("passing",std.json.Value.parse(std.json.encode(passing)) ?? .Null),
+        ("failed",std.json.Value.parse(std.json.encode(failed)) ?? .Null)])
+}
+
+priv fn replay_grade_packet(packet:std.json.Value) -> std.json.Value fails { UsageError } {
+    let result = outcome_tap(packet.get("result") ?? .Null)?
+    let baseline = packet.get("baseline") ?? .Null
+    if baseline is .Null { return replay_grade(result,.None)? }
+    let .List { items } = baseline else { fail UsageError { message:"expected baseline and oracle" } }
+    if items.len() != 2 { fail UsageError { message:"expected baseline and oracle" } }
+    replay_grade(result,.Some((outcome_tap(items[0])?,items[1].clone())))?
+}
+
+test "replay digests normalize TAP durations without masking other values" {
+    let a = "ok 1 - win\n  duration_ms: 0.25\n  ...\n# duration_ms 123.5\n"
+    let b = "ok 1 - win\n  duration_ms: 44\n  ...\n# duration_ms 3"
+    assert replay_hash_output(a) == replay_hash_output(b)
+    assert replay_hash_output("duration_ms: 1 sec") != replay_hash_output("duration_ms: 2 sec")
+    assert replay_hash_output("test duration_ms: 1") != replay_hash_output("test duration_ms: 2")
+}

@@ -1,0 +1,265 @@
+namespace dmb
+
+priv const LOOP_SME_GATE_MESSAGE: str = "SME gate required before advancing; run sme-review / questionnaire and mark sme_gate: cleared"
+
+priv struct LoopScope {
+    product: str,
+    sprint: Option<i64>,
+    active: Vec<std.json.Value>,
+    deferred: Vec<std.json.Value>,
+    later: Vec<str>,
+    counts: Map<str,u64>,
+    pending: Vec<str>,
+    blockers: Vec<str>,
+    inventory: bool,
+}
+
+priv fn loop_manifest_sprint(item: std.json.Value) -> i64 {
+    (item.get("sprint") ?? .Null).as_i64() ?? 1
+}
+
+priv fn loop_partition_manifest_slices(data: std.json.Value, sprint: Option<i64>) -> (Vec<std.json.Value>,Vec<std.json.Value>) {
+    let active: Vec<std.json.Value> = []
+    let deferred: Vec<std.json.Value> = []
+    for item in rules_rows(data,"slices") {
+        if sprint is .Some(sp) {
+            if loop_manifest_sprint(item) > sp { deferred.push(item.clone()); continue }
+        }
+        active.push(item.clone())
+    }
+    (active,deferred)
+}
+
+priv fn loop_summarize_inventory(data: std.json.Value) -> (Map<str,u64>,Vec<str>) {
+    let counts = Map.new<str,u64>()
+    let pending: Vec<str> = []
+    for key in LOOP_INVENTORY_STATUSES { counts.insert(key.clone(),0) }
+    for item in rules_rows(data,"inventory") {
+        let status = board_display(item,"status")
+        if (try counts.get(status)) is .Ok(n) { counts.insert(status.clone(),n+1) }
+        if status == "pending" {
+            if (item.get("id") ?? .Null).as_str() is .Some(id) { pending.push(id.trim()) }
+        }
+    }
+    (counts,pending)
+}
+
+priv fn loop_active_sme_blockers(data: std.json.Value, active: Vec<std.json.Value>) -> Vec<str> {
+    let blockers: Vec<str> = []
+    if board_display(data,"sme_gate") == "required" { blockers.push("manifest") }
+    for item in active {
+        if board_display(item,"sme_gate") == "required" { blockers.push("slice:${loop_trim(item,"id")}") }
+    }
+    blockers
+}
+
+priv fn loop_manifest_scope(data: std.json.Value, sprint: Option<i64>) -> LoopScope {
+    let (active,deferred) = loop_partition_manifest_slices(data,sprint)
+    let later: Vec<str> = []
+    for item in deferred { later.push(loop_trim(item,"id")) }
+    let (counts,pending) = loop_summarize_inventory(data)
+    let blockers = loop_active_sme_blockers(data,active)
+    LoopScope { product:board_display(data,"product"),sprint,active,deferred,later,counts,pending,blockers,
+        inventory:(try data.get("inventory")) is .Ok(_) }
+}
+
+priv fn loop_manifest_scope_lines(mut lines: Vec<str>, scope: LoopScope) {
+    if !scope.deferred.is_empty() {
+        for item in scope.deferred {
+            let id = loop_trim(item,"id")
+            let title = loop_trim(item,"title")
+            lines.push("  [DEFERRED sprint ${loop_manifest_sprint(item)}] $id: $title")
+        }
+        lines.push("  (total scope incomplete: ${scope.later.len()} slice(s) remain deferred in later sprints: ${std.text.join(scope.later,", ")})")
+    }
+    if scope.inventory {
+        let parts: Vec<str> = []
+        for key in LOOP_INVENTORY_STATUSES { parts.push("$key=${scope.counts.get(key) ?? 0}") }
+        lines.push("Inventory: ${std.text.join(parts,", ")}")
+    }
+    if !scope.pending.is_empty() {
+        lines.push("[inventory gate failed] ${scope.pending.len()} unclassified pending inventory item(s): ${std.text.join(scope.pending,", ")}")
+    }
+}
+
+priv fn loop_manifest_fields(scope: LoopScope) -> Map<str,std.json.Value> {
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("active_sprint",std.json.Value.parse(std.json.encode(scope.sprint)) ?? .Null)
+    fields.insert("total_slices",cockpit_num(scope.active.len()+scope.later.len()))
+    fields.insert("deferred_slices",model_list(scope.later))
+    fields.insert("inventory_counts",std.json.Value.parse(std.json.encode(scope.counts)) ?? .Null)
+    fields.insert("pending_inventory",model_list(scope.pending))
+    fields.insert("sme_gate_blocked",.Bool { value:!scope.blockers.is_empty() })
+    fields.insert("sme_gate_blockers",model_list(scope.blockers))
+    fields
+}
+
+priv fn loop_build_scope_summary(rel: str, data: std.json.Value, sprint: Option<i64>, summary: Option<std.json.Value>, source: Option<str>) -> std.json.Value {
+    let scope = loop_manifest_scope(data,sprint)
+    let fields = loop_manifest_fields(scope)
+    let result = summary ?? .Null
+    fields.insert("manifest",cockpit_str(rel))
+    fields.insert("passed_slices",cockpit_num((result.get("passed") ?? .Null).as_u64() ?? 0))
+    fields.insert("active_slices",cockpit_num(scope.active.len()))
+    fields.insert("scope_complete",.Bool { value:mcp_bool(result,"scope_complete") })
+    if source is .Some(value) { fields.insert("active_sprint_source",cockpit_str(value)) }
+    rules_obj(fields)
+}
+
+priv fn loop_manifest_summary(scope: LoopScope, passed: u64, ready: bool, results: Vec<std.json.Value>) -> std.json.Value {
+    let fields = loop_manifest_fields(scope)
+    let sum: f64 = 0.0
+    for row in results { sum += (row.get("score") ?? .Null).as_f64() ?? 0.0 }
+    let avg = if results.is_empty() { 0.0 } else { std.f64.round(sum / results.len().to_f64() * 10.0) / 10.0 }
+    fields.insert("product",cockpit_str(scope.product))
+    fields.insert("passed",cockpit_num(passed))
+    fields.insert("total",cockpit_num(scope.active.len()))
+    fields.insert("ready",.Bool { value:ready })
+    fields.insert("scope_complete",.Bool { value:ready && scope.later.is_empty() })
+    fields.insert("avg_spec_score",std.json.Value.parse(ws_one(avg)) ?? .Null)
+    fields.insert("slices",tour_rows(results))
+    rules_obj(fields)
+}
+
+priv fn loop_manifest_entry(item: std.json.Value, code: Option<i32>, output: str, include_sprint: bool) -> std.json.Value {
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("id",cockpit_str(loop_trim(item,"id")))
+    fields.insert("title",cockpit_str(loop_trim(item,"title")))
+    fields.insert("exit",std.json.Value.parse(std.json.encode(code)) ?? .Null)
+    fields.insert("passed",.Bool { value:code == .Some(0) })
+    fields.insert("output",cockpit_str(output))
+    let score: u64 = 100
+    let gap = ""
+    match code {
+        .None => { score = 0; gap = "timed out; optimize or fix hang" }
+        .Some(0) => ()
+        .Some(n) => {
+            score = 50
+            let tail = "check failed"
+            for line in output.lines() {
+                if !line.trim().is_empty() { tail = first_chars(line.trim(),160) }
+            }
+            gap = "exit $n: $tail"
+        }
+    }
+    fields.insert("score",cockpit_num(score))
+    fields.insert("gap_to_100",cockpit_str(gap))
+    if include_sprint || (try item.get("sprint")) is .Ok(_) {
+        fields.insert("sprint",std.json.Value.parse("${loop_manifest_sprint(item)}") ?? .Null)
+    }
+    rules_obj(fields)
+}
+
+priv fn loop_manifest_header(scope: LoopScope, passed: u64) -> str {
+    let green = "$passed/${scope.active.len()}"
+    if scope.sprint is .Some(sp) {
+        if !scope.later.is_empty() {
+            let total = scope.active.len()+scope.later.len()
+            return "[manifest sprint $sp: $green active slices green; ${scope.later.len()} deferred of $total total] Product: ${scope.product}"
+        }
+        return "[manifest sprint $sp: $green slices green] Product: ${scope.product}"
+    }
+    "[manifest $green slices green] Product: ${scope.product}"
+}
+
+priv fn loop_manifest_report(scope: LoopScope, header: str, results: Vec<std.json.Value>, timeout: bool) -> str {
+    let lines: Vec<str> = [header.clone()]
+    for row in results {
+        let code = row.get("exit") ?? .Null
+        let tag = if mcp_bool(row,"passed") { "PASS" } else if code is .Null { "TIMEOUT" } else { "FAIL exit ${code.encode()}" }
+        let gap = board_display(row,"gap_to_100")
+        let suffix = if timeout || gap.is_empty() { "" } else { " | left_to_100: $gap" }
+        lines.push("  [$tag] ${board_display(row,"id")} (${board_render_score(row,"score")}/100): ${board_display(row,"title")}$suffix")
+    }
+    loop_manifest_scope_lines(mut lines,scope)
+    "${std.text.join(lines,"\n")}\n"
+}
+
+priv fn loop_evaluate_manifest(data: std.json.Value, root: str, protect: Vec<str>, minutes: f64, sprint: Option<i64>)
+    -> (Option<i32>,str,std.json.Value) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    let scope = loop_manifest_scope(data,sprint)
+    let results: Vec<std.json.Value> = []
+    if !scope.blockers.is_empty() {
+        let header = "[manifest blocked by sme_gate] Product: ${scope.product}\n  $LOOP_SME_GATE_MESSAGE (blocked by: ${std.text.join(scope.blockers,", ")})"
+        return (.Some(1),loop_manifest_report(scope,header,results,false),loop_manifest_summary(scope,0,false,results))
+    }
+    if sprint is .Some(sp) {
+        if scope.active.is_empty() {
+            let n = scope.later.len()
+            let header = "[manifest failed] no slices match active_sprint <= $sp ($n deferred of $n total) for Product: ${scope.product}"
+            return (.Some(1),loop_manifest_report(scope,header,results,false),loop_manifest_summary(scope,0,false,results))
+        }
+    }
+    let passed: u64 = 0
+    let first: Option<i32> = .None
+    let detail = ""
+    for item in scope.active {
+        let id = loop_trim(item,"id")
+        let cmd = loop_trim(item,"check")
+        let (code,output) = loop_feedback_check(cmd,root,protect,minutes) catch {
+            DbError { message } => {
+                let summary = loop_manifest_summary(scope,passed,false,results)
+                return (.Some(4),"Slice $id: $message",tour_put(summary,"invalid_feedback",.Bool { value:true }))
+            }
+        }
+        results.push(loop_manifest_entry(item,code,output,sprint.is_some()))
+        let .Some(exit_code) = code else {
+            let header = "[manifest timeout on $id] Product: ${scope.product}"
+            let report = loop_manifest_report(scope,header,results,true)
+            if !output.trim().is_empty() { report.push("\nTimed-out slice ($id) output:\n$output\n") }
+            return (.None,report,loop_manifest_summary(scope,passed,false,results))
+        }
+        if exit_code == 0 { passed += 1 }
+        else if first.is_none() {
+            first = .Some(exit_code)
+            detail = "\nFirst failing slice ($id - ${loop_trim(item,"title")}):\n${output.trim_end()}\n"
+        }
+    }
+    let report = loop_manifest_report(scope,loop_manifest_header(scope,passed),results,false)
+    report.push(detail)
+    let ready = first.is_none() && scope.pending.is_empty()
+    let code: i32 = first ?? if ready { 0 } else { 1 }
+    (.Some(code),report,loop_manifest_summary(scope,passed,ready,results))
+}
+
+test "loop manifest scopes distinguish a green sprint from full completion and count pending inventory" {
+    let data = std.json.Value.parse(r#"{"product":"App","slices":[{"id":"a","title":"One"},{"id":" b ","title":"Two","sprint":2,"sme_gate":"required"}],"inventory":[{"id":" x ","status":"pending"},{"status":"included"}]}"#)?
+    let scope = loop_manifest_scope(data,.Some(1))
+    assert scope.blockers.is_empty() && scope.active.len() == 1
+    assert scope.pending.len() == 1 && scope.pending[0] == "x"
+    let lines = loop_manifest_report(scope,loop_manifest_header(scope,1),[],false)
+    assert lines.contains("[DEFERRED sprint 2] b: Two")
+    assert lines.contains("Inventory: included=1, duplicate=0, non_target=0, blocked=0, pending=1")
+    assert lines.contains("[inventory gate failed] 1 unclassified pending inventory item(s): x")
+    let result = loop_manifest_summary(scope,1,true,[])
+    assert mcp_bool(result,"ready") && !mcp_bool(result,"scope_complete")
+    let summary = loop_build_scope_summary("manifest.json",data,.Some(1),.Some(result),.Some("cli"))
+    assert board_render_score(summary,"passed_slices") == 1 && board_render_score(summary,"total_slices") == 2
+    assert board_display(summary,"active_sprint_source") == "cli"
+}
+
+test "loop manifest SME and deferred-only checks stop before dispatch" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Process.Test,std.sys.Clock.Fixed } {
+        let data = std.json.Value.parse(r#"{"product":"App","slices":[{"id":"a","sprint":2,"sme_gate":"required"}]}"#)?
+        let (code,text,summary) = loop_evaluate_manifest(data,"/repo",[],1.0,.None)
+        assert code == .Some(1) && text.contains("blocked by: slice:a")
+        assert mcp_bool(summary,"sme_gate_blocked") && rules_rows(summary,"slices").is_empty()
+        let (other,report,_) = loop_evaluate_manifest(data,"/repo",[],1.0,.Some(1))
+        assert other == .Some(1) && report.contains("no slices match active_sprint <= 1")
+        let invalid = std.json.Value.parse(r#"{"slices":[{"id":"a","check":"false"}]}"#)?
+        let (status,message,result) = loop_evaluate_manifest(invalid,"/repo",[],1.0,.None)
+        assert status == .Some(4) && message.starts_with("Slice a: No acceptance check configured.")
+        assert mcp_bool(result,"invalid_feedback") && !mcp_bool(result,"ready")
+    }
+}
+
+test "loop manifest feedback scoring handles timeouts and preserves the last nonblank failure line" {
+    let row = std.json.Value.parse(r#"{"id":"a","title":"A"}"#)?
+    let fail_row = loop_manifest_entry(row,.Some(3),"trace\n failed test \n \n",true)
+    assert board_display(fail_row,"gap_to_100") == "exit 3: failed test"
+    assert board_render_score(fail_row,"score") == 50 && board_render_score(fail_row,"sprint") == 1
+    let timeout = loop_manifest_entry(row,.None,"partial",false)
+    assert timeout.get("exit")? is .Null && board_render_score(timeout,"score") == 0
+    assert board_display(timeout,"gap_to_100") == "timed out; optimize or fix hang"
+}
+

@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The direct and GitHub trending suites still use Node HTTP",
+    "domain": "testing",
+    "files": [
+      "test/cli/main.blood",
+      "test/cli/loopback.blood",
+      "test/cli/trending_net.blood",
+      "test/cli/direct.blood",
+      "native/blood/direct.test.mjs",
+      "native/blood/trending_net.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "direct",
+      "trending"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "parity",
+    "predicted": [
+      "direct",
+      "trending"
+    ],
+    "proposal_sha256": "14135745d47cc07e100c7663490400d42931a2a7a9e40b04bc80a0b19a614a80",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Serve deterministic loopback HTTP fixtures inside the Blood CLI comparison suite"
+  },
+  "name": "The direct and GitHub trending suites still use Node HTTP",
+  "opened_round": 1,
+  "problem_id": "P-4ebee750",
+  "proposal_id": "blood-loopback",
+  "schema_version": 1
+}

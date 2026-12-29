@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Blood split of reference tooling turned its own input identities into violations and duplicated upstream identifiers among workflow tests",
+    "domain": "cli",
+    "files": [
+      "native/blood/*.blood",
+      "native/blood/dev.test.mjs",
+      "native/blood/workflows.test.mjs",
+      "native/crates/dmb-tools/src/dev_tools.rs"
+    ],
+    "fixed": [
+      "integrity"
+    ],
+    "missed": [],
+    "passed": 17,
+    "policy": "Keep the complete name matcher and all name diagnostics for other source and fixtures. No file or directory exclusions.",
+    "predicted": [
+      "integrity"
+    ],
+    "proposal_sha256": "db4f242374f9268e7eba933bb3e6efa37bc8a62437d718b22bc1428dfe645fc4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 17,
+    "what": "Keep the upstream inventory identifiers and white label matcher in a single checked catalog with regression tests for stray names in any other source"
+  },
+  "name": "The Blood split of reference tooling turned its own input identities into violations and duplicated upstream identifiers among workflow tests",
+  "opened_round": 1,
+  "problem_id": "P-f162ece3",
+  "proposal_id": "r1-s1-db4f242374",
+  "schema_version": 1
+}

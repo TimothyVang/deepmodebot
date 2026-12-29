@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood verification commands lack the review benchmark evaluator",
+    "domain": "cli",
+    "files": [
+      "native/blood/review_cli.blood",
+      "native/blood/review_score.blood",
+      "native/blood/review_binding.blood",
+      "native/blood/review_reliability.blood",
+      "native/blood/review_reproduce.blood"
+    ],
+    "fixed": [
+      "reviews"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "reviews"
+    ],
+    "proposal_sha256": "36465f3131341add0bc16396b5e7138f3fd00f754a6c008bf5c5568e52a78587",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Port review benchmark scoring, evidence binding and approved regression checks to Blood"
+  },
+  "name": "Blood verification commands lack the review benchmark evaluator",
+  "opened_round": 1,
+  "problem_id": "P-6f266fa9",
+  "proposal_id": "r1-s1-36465f3131",
+  "schema_version": 1
+}

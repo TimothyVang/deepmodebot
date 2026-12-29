@@ -1,0 +1,89 @@
+namespace parity
+
+// Inert scanner inputs. The fixture never invokes a language interpreter.
+priv fn quality_sources(repo:str) needs {std.sys.Fs} fails {Failure,std.sys.IoError} {
+    write_json(repo,"src/lib.rs","/* nested /* if false { } */ still comment */\npub fn dispatch(code: u32) -> &'static str {\n    match code { 1 => \"one\", 2 => \"two\", 3 => \"three\", _ => \"other\" }\n}\npub fn longest<'a, 'b>(x: &'a str, y: &'b str) -> &'a str {\n    if x.len() > y.len() { x } else { y }\n}\n")?
+    write_json(repo,"src/order.ts","export function cost(o: Order): number {\n  if (o.paid) {\n    if (o.inStock) {\n      if (o.express) { return 20; } else { return 5; }\n    } else { return 0; }\n  } else { return 0; }\n}\nexport const activeNames = (users: User[]) => {\n  return users.filter(u => u.active).map(u => u.name);\n};\n")?
+    write_json(repo,"src/filter.js","export function normalize(x) { return clean(x); }\nexport function find(items, enabled) {\n  // if (x) { return fake(); }\n  for (const item of items) {\n    if (enabled && item.ready || item.force) return normalize(item);\n  }\n  return null;\n}\n")?
+    write_json(repo,"src/service.py","class Service:\n    async def fetch(self, key, fallback=None):\n        \"\"\"if this is a string: return fake()\"\"\"\n        if key and key.isalpha():\n            return await lookup(key)\n        elif fallback is not None:\n            return fallback\n        raise ValueError(key)\n\ndef positive(items):\n    return [x for x in items if x > 0]\n")?
+    write_json(repo,"src/store.go","func (s *Store) Check(a bool, b bool) int {\n  if a { return 1 }\n  if b { return 2 }\n  return 0\n}\n")?
+    write_json(repo,"src/abs.c","int abs_value(int n) {\n    return n < 0 ? -n : n;\n}\n")?
+    write_json(repo,"src/order.spec.ts","function testOrder() { return cost({}); }\n")?
+    write_json(repo,"tests/demo.rs","fn test_demo() { assert_eq!(dispatch(2), \"two\"); }\n")?
+    write_json(repo,"src/test_service.py","from service import positive\n\ndef test_positive():\n    assert positive([-1, 0, 3]) == [3]\n")?
+    write_json(repo,"node_modules/pkg/index.js","function vendorOnly() {}\n")?
+    write_json(repo,"src/app.min.js","function bundledOnly() {}\n")?
+    write_json(repo,"target/built.rs","fn generated_only() {}\n")?
+    write_json(repo,"src/notes.txt","function thisIsNotCode() {}\n")?
+}
+
+priv fn scan_cases(mut c:Quality,label:str) needs {std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    if label == "languages" {
+        let report=quality_scan(mut c,["--json"])?
+        count(field(report,"overview")?,"files",6)?
+        count(field(report,"overview")?,"test_files",3)?
+        count(field(report,"overview")?,"functions",10)?
+        let functions=array_of(field(report,"functions")?)?
+        let cost:std.json.Value = .Null
+        let active:std.json.Value = .Null
+        let dispatch:std.json.Value = .Null
+        let longest:std.json.Value = .Null
+        let normalize:std.json.Value = .Null
+        let service=false
+        for i in 0..functions.len() {
+            let fnc=functions[i].clone()
+            let name=field(fnc,"name")?.as_str() ?? ""
+            if name == "cost" { cost=fnc.clone() }
+            if name == "activeNames" { active=fnc.clone() }
+            if name == "dispatch" { dispatch=fnc.clone() }
+            if name == "longest" { longest=fnc.clone() }
+            if name == "normalize" { normalize=fnc.clone() }
+            if (field(fnc,"file")?.as_str() ?? "") == "src/service.py" && (field(fnc,"cognitive")?.as_i64() ?? 0) > 0 { service=true }
+        }
+        count(cost,"cognitive",9)?
+        count(cost,"nesting",3)?
+        count(active,"cognitive",0)?
+        count(dispatch,"cyclomatic",4)?
+        count(longest,"params",2)?
+        require(field(normalize,"trivial_wrapper")?.as_bool() == .Some(true),"normalize is not trivial")?
+        require(service,"Python service was not scanned")?
+        let all=quality_scan(mut c,["--include-tests","--json"])?
+        count(field(all,"overview")?,"test_files",0)?
+        count(field(all,"overview")?,"files",9)?
+        count(field(all,"overview")?,"functions",13)?
+        let alias=quality_scan(mut c,["--json"],0,true)?
+        require(equivalent(alias,report),"codequality alias differs")?
+    } else if label == "selection" {
+        let pair=quality_scan(mut c,["--json","src/lib.rs","src/order.ts","src/lib.rs"])?
+        count(field(pair,"overview")?,"files",2)?
+        count(field(pair,"overview")?,"functions",4)?
+        let only=quality_scan(mut c,["--json","tests"])?
+        count(field(only,"overview")?,"test_files",1)?
+        require(array_of(field(only,"functions")?)?.len() == 0,"tests should have no functions")?
+        let empty=quality_scan(mut c,["--json","missing.py","README.md"])?
+        require(array_of(field(empty,"files")?)?.len() == 0,"missing inputs were selected")?
+        let text=quality_scan(mut c,["--functions","README.md"])?
+        require((text.as_str() ?? "").contains("no functions found"),"empty function report missing")?
+    } else if label == "text" {
+        let overview=quality_scan(mut c,[])?
+        let sections = std.text.splitn(overview.as_str() ?? "","Overview",2)
+        require(sections.len() == 2 && sections[1].contains("Complexity") && !sections[1].starts_with("Complexity"),"overview text missing")?
+        let files=quality_scan(mut c,["--files","--top=2"])?
+        require((files.as_str() ?? "").contains("2 of 6"),"file ranking missing")?
+        let all=quality_scan(mut c,["--files","--all","--top","1","--include-tests"])?
+        require((all.as_str() ?? "").contains("9 of 9"),"all file ranking missing")?
+        let metrics=quality_scan(mut c,["--functions","--metrics"," NPATH, cognitive,params,fan_out","--top","3"])?
+        require((metrics.as_str() ?? "").contains("worst npath first (3 of 10)"),"metric ranking missing")?
+        let wrappers=quality_scan(mut c,["--functions","--all","--metrics=lines,exits,nesting,cyclomatic"])?
+        require((wrappers.as_str() ?? "").contains("[wrapper]"),"wrapper marker missing")?
+        let zero=quality_scan(mut c,["--functions","--top","0"])?
+        require((zero.as_str() ?? "").contains("0 of 10"),"zero ranking missing")?
+    } else if label == "arguments" {
+        require((quality_scan(mut c,["--help"])?.as_str() ?? "").contains("Usage:"),"help text missing")?
+        let cases:Vec<(Vec<str>,str)> = [(["--files","--functions"],"mutually exclusive"),(["--metrics","bad,cognitive,other"],"unknown metric"),(["--metrics"],"metrics"),(["--top","-1"],"invalid --top"),(["--top"],"top"),(["--root","absent"],"root does not exist"),(["--root"],"root"),(["--unknown"],"unknown flag")]
+        for (args,reason) in cases {
+            let err=quality_scan(mut c,args,2)?
+            require((err.as_str() ?? "").contains(reason),"missing argument error $reason")?
+        }
+    }
+}

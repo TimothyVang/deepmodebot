@@ -1,0 +1,250 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct PromptRoute {
+    anchors: u64,
+    checkpoint_before_code: bool,
+    de_anchor_required: bool,
+    effort: str,
+    intent: str,
+    mode: str,
+    model_tier: str,
+    panel_seats: Vec<str>,
+    reason: str,
+    reference_seeds: Vec<Seed>,
+    self_grill: str,
+    size: str,
+    vagueness: str,
+}
+
+priv fn prompt_explicit_reason(mode: str) -> (str,str) {
+    match mode {
+        "pr-review" => ("low","Explicit PR or branch review request.")
+        "pr-conversation" => ("low","Autonomous PR landing request.")
+        "babysit" => ("low","PR babysitting and check resolution request.")
+        "issue-conversation" => ("low","Bot issue conversation request.")
+        "github-app" => ("low","GitHub App bot setup or control request.")
+        "project-brief" => ("low","Maintainer contributor-onboarding request.")
+        "contribute" => ("low","Contributor task-picking request.")
+        "work-a-queue" => ("low","Queue, factory, or backlog execution request.")
+        "setup" => ("low","Repository tracker and conventions setup request.")
+        "triage" => ("low","Issue or PR triage request.")
+        "sme-review" => ("low","Complex-domain SME review or gate check.")
+        "goal-review" => ("medium","Goal milestone drafting and three-reviewer goal review.")
+        "suggest" => ("low","Repository gap/overclaim scan and full-scope prompt suggestion request.")
+        "gen-ui" => ("low","Declarative A2UI v1.0 surface or interactive human cockpit request.")
+        "self-grill" => ("low","Adversarial Prosecutor self-grill audit of gaps, overclaims, checks, or diff.")
+        "grill" => ("medium","Plan or design stress-test request.")
+        "spec" => ("low","Specification authoring request.")
+        "tickets" => ("low","Ticket breakdown request.")
+        "phased-build" => ("low","Spec implementation across tickets or incremental sprints.")
+        "authoring-a-skill" => ("low","Skill authoring request.")
+        "writing-for-agents" => ("low","Agent instruction or brief authoring request.")
+        "self-authoring" => ("low","Self-authoring workflow request.")
+        "domain-model" => ("low","Glossary or ADR domain-modeling request.")
+        "research" => ("low","Cited repository research note request.")
+        "flows" => ("low","Workflow explanation request.")
+        "tdd" => ("low","Test-first build or integration test request.")
+        "architecture-review" => ("low","Codebase structural refactoring scan.")
+        "retro" => ("low","Session retrospective request.")
+        "wizard" => ("low","Guided human-step wizard request.")
+        "course" => ("low","Multi-session learning course request.")
+        "questionnaire" => ("low","Stakeholder questionnaire request.")
+        "re-explain" => ("low","Plain-language re-explanation request.")
+        "handoff" => ("low","Session handoff document request.")
+        "git-guardrails" => ("low","Git safety hook setup request.")
+        "pre-commit" => ("low","Pre-commit hook setup request.")
+        "run-a-goal" => ("low","Sustained autonomous goal execution request.")
+        "scrape" => ("low","Media or page archive request.")
+        "wayfinder" => ("high","Multi-session foggy route mapping request.")
+        "refactoring" => ("low","Behavior-preserving structural change.")
+        "security-audit" => ("low","Security audit request.")
+        "no-comments" => ("low","Code comment removal and workaround cleanup request.")
+        "formal-verification" => ("low","Formal verification, theorem proving, model checking, or invariant check.")
+        "correct" => ("low","Codebase gardening and structural anti-pattern elimination request.")
+        "swarm" => ("low","Release fuzzing swarm over the real build.")
+        "prompt-upgrade" => ("low","Prompt review and full-scope Deepmode prompt compilation request.")
+        "video-forensics" => ("low","Shot-by-shot video forensics, VIDEO.md breakdown, or remake plan.")
+        "pr-agent" => ("low","PR-Agent review pass request.")
+        "prior-art" => ("low","Prior-art search request.")
+        "inner-loop" => ("low","Inner-loop gate hardening or audit request.")
+        "eval" => ("low","Skill or workflow evaluation request.")
+        "hillclimb" => ("low","Iterative metric-improvement loop request.")
+        "visual-e2e" => ("low","Visual E2E recording and image-review request.")
+        "open-design-evidence" => ("low","Editable design evidence or Penpot workflow request.")
+        "agent-collaboration" => ("low","Native agent collaboration and ACP handoff mechanics.")
+        "tool-routing" => ("low","Tool and capability routing request.")
+        "prototype" => ("low","Empirical prototype to settle a technical fork.")
+        "opening-a-pr" => ("low","PR preparation and opening workflow.")
+        "shipping" => ("low","PR shipping and post-merge verification workflow.")
+        "pause-safely" => ("low","Safe pause and resume-note capture.")
+        "session-pickup" => ("low","Resuming work from a handoff or paused session.")
+        "worktree-cleanup" => ("low","Git worktree and branch cleanup.")
+        "workspace-map" => ("low","Workspace, worktree, PR, or FTS5 symbol index lookup.")
+        "visual-parity" => ("low","Pixel-exact UI visual parity work.")
+        "reference-rebuild" => ("low","UI rebuild against a named reference app.")
+        "runtime-forensics" => ("low","Live runtime symptom forensics.")
+        "trace-forensics" => ("low","Profile, trace, or heap-dump forensics.")
+        "teach" => ("low","Guided conceptual explanation request.")
+        "blast-radius" => ("low","Diff blast-radius and hidden breakage analysis.")
+        "sharpen" => ("medium","Prompt deepening and external-oracle sharpening request.")
+        "reflect" => ("low","Session transcript reflection and skill improvement request.")
+        "recall" => ("low","Recent work and thread recall request.")
+        "arena" => ("medium","Parallel candidate bakeoff with cross-judge and grafting.")
+        "interrogate" => ("low","Run-proved adversarial interrogation request.")
+        "deep-stack" => ("low","Stack choice only, no build requested.")
+        "end-to-end" => ("low","Full-scope product delivery across every slice.")
+        _ => ("low","")
+    }
+}
+
+priv fn prompt_checkpoint(text: str) -> bool {
+    let pattern = compile_rule(r"(?i)(?:\b(?:let|allow)\s+me\s+(?:choose|pick|select|approve)\b|\b(?:ask|consult)\s+me\s+(?:first|before)\b|\b(?:wait|pause|stop)\s+(?:for|until|at|before)\b|\b(?:approval|permission|consent|sign[- ]?off)\s+(?:first|before\s+(?:you\s+)?(?:code|coding|implementation|implementing|building|editing))\b|\b(?:do\s+not|don't|don\u{2019}t|never)\s+(?:\w+\s+){0,2}(?:build|code|implement|modify|edit)\b|\b(?:no|without)\s+(?:code|coding|implementation|production\s+(?:edits|changes))\b|\b(?:choose|pick|select|approve)\s+(?:first|before\s+(?:coding|implementation|building))\b|\bonly\s+(?:propose|research|plan|discuss)\b)")
+    find_rule(pattern,text,0).is_some()
+}
+
+priv fn prompt_greenfield(rules:Map<str,Pattern>,text:str) -> Option<(QuotaRoute,str,str)> {
+    let leads = captures(rules,"greenfield_lead",text)
+    if !leads.is_empty() {
+        let rest = md_trim(text[leads[0].end..]," .,:;-")
+        if !rest.is_empty() && (quota_anchor_count(rules,strip_reference_links_with_rules(rules,rest)) > 0 ||
+            matches(rules,"concrete_action",rest) || matches(rules,"behavior_hint",rest)) {
+            return .Some((quota_route("prior-art","execute"),"low","Greenfield app with concrete behaviors starts at prior-art."))
+        }
+        return .Some((quota_tournament(rules,text),"high","Greenfield request has no concrete behaviors yet, so explore competing system shapes first."))
+    }
+    .None
+}
+
+priv fn prompt_select(rules: Map<str,Pattern>, text: str, anchors: u64, external: bool, has_factory: bool, empty_dir: bool) -> (QuotaRoute,str,str) {
+    let explicit = quota_explicit(rules,text,has_factory)
+    if !explicit.mode.is_empty() {
+        let (vagueness,reason) = prompt_explicit_reason(explicit.mode)
+        return (explicit,vagueness,reason)
+    }
+    let lower = std.text.ascii_lower_str(text)
+    if matches(rules,"tournament_explicit",text) {
+        let vag = if anchors == 0 { "high" } else { "medium" }
+        return (quota_tournament(rules,text),vag,"Prompt asks for tournament competition or architecture and research gap discovery.")
+    }
+    if matches(rules,"open_ambition",text) && anchors <= 1 {
+        return (quota_tournament(rules,text),"high","High-level open architectural or research ambition without concrete implementation anchors.")
+    }
+    if matches(rules,"question_lead",lower) && !matches(rules,"mutation_verb",lower) {
+        return (quota_route("investigation","question"),"low","Read-only codebase question.")
+    }
+    if matches(rules,"perf_issue",lower) {
+        return (quota_route("perf-issue","execute"),"low","Measured performance regression or backend hot-path optimization.")
+    }
+    if empty_dir || matches(rules,"new_app",lower) {
+        if prompt_greenfield(rules,text) is .Some(choice) { return choice }
+    }
+    if seed_defect(rules,text) {
+        return (quota_route("bug-fix","execute"),"low","Concrete defect reproduction and fix.")
+    }
+    if anchors == 0 && external {
+        if matches(rules,"build_request",lower) {
+            return (quota_route("prior-art","execute"),"medium","Build request seeded by an outside link starts at prior-art to compare it with alternatives.")
+        }
+        return (quota_route("research","question"),"medium","An outside link without a build request needs a multi-source comparison.")
+    }
+    let action = matches(rules,"concrete_action",text)
+    if anchors >= 1 || (action && matches(rules,"concrete_surface",text)) {
+        return (quota_route("feature","execute"),"low","Concrete feature request with identifiable target behavior.")
+    }
+    if action {
+        return (quota_route("grill","stress-test"),"medium","Goal names an action without concrete UI or API details, so resolve decisions before coding.")
+    }
+    (quota_tournament(rules,text),"high","Underspecified goal with no concrete file, symbol, or behavioral anchor.")
+}
+
+priv fn prompt_tier(mode: str, size: str, sensitive: bool) -> (str,str) {
+    if size == "S" { return ("S","low") }
+    match mode {
+        "investigation" | "recall" | "flows" | "worktree-cleanup" | "workspace-map" => { return ("S","medium") }
+        "tournament" | "architecture-review" | "security-audit" | "interrogate" | "arena" | "formal-verification" => { return ("L","xhigh") }
+        _ => {}
+    }
+    if size == "L" { return ("L","xhigh") }
+    match mode {
+        "grill" | "self-grill" | "sharpen" | "reflect" | "sme-review" | "goal-review" | "pr-review" |
+        "blast-radius" | "eval" | "prompt-upgrade" | "suggest" => ("L","high")
+        _ => if sensitive { ("L","high") } else { ("M","medium") }
+    }
+}
+
+priv fn prompt_panel(mode: str, size: str) -> Vec<str> {
+    let panel = match mode {
+        "tournament" | "arena" | "interrogate" | "security-audit" | "shipping" | "work-a-queue" | "phased-build" => true
+        _ => size == "L"
+    }
+    if panel { return ["claude-haiku-5-5-high","gpt-6-luna","gemini-4-flash"] }
+    []
+}
+
+priv fn classify_prompt(prompt: str, has_factory: bool, empty_dir: bool) -> PromptRoute {
+    let rules = quota_rules()
+    let text = std.text.join(std.text.split_whitespace(prompt)," ")
+    let anchors = quota_anchor_count(rules,strip_reference_links_with_rules(rules,text))
+    let seeds = analyze_seeds_with_rules(rules,text)
+    let (route,vagueness,reason) = prompt_select(rules,text,anchors,has_unpinned_link(seeds),has_factory,empty_dir)
+    let checkpoint = route.mode == "tournament" && (route.intent == "discover" || prompt_checkpoint(text))
+    let sensitive = matches(rules,"sensitive_prompt",text) || matches(rules,"env_anchor",text)
+    let size = menu_route_size(rules,text,route,empty_dir,sensitive)
+    let grill = match route.mode {
+        "self-grill" => "checks"
+        "grill" | "wayfinder" | "spec" | "architect" | "sme-review" | "goal-review" => "plan"
+        _ => if size == "L" || (size == "M" && sensitive) { "both" } else if size == "M" { "checks" } else { "none" }
+    }
+    let (tier,effort) = prompt_tier(route.mode,size,sensitive)
+    let panel_seats = prompt_panel(route.mode,size)
+    PromptRoute {
+        anchors,checkpoint_before_code:checkpoint,de_anchor_required:seeds.de_anchor_required,effort,
+        intent:route.intent,mode:route.mode,model_tier:tier,panel_seats,reason,reference_seeds:seeds.seeds,
+        self_grill:grill,size,vagueness,
+    }
+}
+
+test "prompt routes prioritize explicit workflows and honor repository factory signals" {
+    let review = classify_prompt(" Review  PR #42 and check the factory ",true,false)
+    assert review.mode == "pr-review" && review.intent == "audit" && review.size == "none"
+    assert review.reason == "Explicit PR or branch review request." && review.model_tier == "L" && review.effort == "high"
+    let queue = classify_prompt("check the factory",true,false)
+    assert queue.mode == "work-a-queue" && queue.size == "L" && queue.panel_seats.len() == 3
+    assert queue.self_grill == "both" && !queue.checkpoint_before_code
+    assert classify_prompt("check the factory",false,false).mode != "work-a-queue"
+    assert quota_classify(quota_rules(),"check the factory").mode != "work-a-queue"
+}
+
+test "tournament routing distinguishes discovery from execution with a required checkpoint" {
+    let discovery = classify_prompt("run a tournament",false,false)
+    assert discovery.mode == "tournament" && discovery.intent == "discover" && discovery.checkpoint_before_code
+    assert discovery.vagueness == "high" && discovery.effort == "xhigh" && discovery.panel_seats.len() == 3
+    let build = classify_prompt("Tournament and build src/tool.rs",false,false)
+    assert build.mode == "tournament" && build.intent == "execute" && !build.checkpoint_before_code
+    assert build.anchors == 1 && build.vagueness == "medium"
+    let held = classify_prompt("Tournament and build src/tool.rs, but let me choose first",false,false)
+    assert held.intent == "execute" && held.checkpoint_before_code
+}
+
+test "prompt routing separates reference links, concrete defects and greenfield behaviors" {
+    let seeded = classify_prompt("build me a desktop app like https://github.com/acme/os1-her",false,false)
+    assert seeded.mode == "prior-art" && seeded.de_anchor_required && seeded.anchors == 0
+    assert seeded.reference_seeds.len() == 1 && seeded.intent == "execute"
+    assert classify_prompt("https://github.com/acme/os1-her",false,false).mode == "research"
+    let bug = classify_prompt("Fix the typo in README.md",false,false)
+    assert bug.mode == "bug-fix" && bug.size == "S" && bug.effort == "low" && bug.model_tier == "S"
+    assert classify_prompt("build an app",false,true).mode == "tournament"
+    let concrete = classify_prompt("build an app that exports reports",false,true)
+    assert concrete.mode == "prior-art" && concrete.size == "L" && concrete.vagueness == "low"
+}
+
+test "prompt profiles adjust for sensitive work and preserve read-only intent" {
+    let sensitive = classify_prompt("add a token validation field",false,false)
+    assert sensitive.mode == "feature" && sensitive.size == "M" && sensitive.self_grill == "both"
+    assert sensitive.model_tier == "L" && sensitive.effort == "high"
+    let question = classify_prompt("where is src/main.rs used?",false,false)
+    assert question.mode == "investigation" && question.size == "none"
+    assert question.model_tier == "S" && question.effort == "medium" && question.panel_seats.is_empty()
+}
+

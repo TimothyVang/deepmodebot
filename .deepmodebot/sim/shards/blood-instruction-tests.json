@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Managed instruction tests require Node",
+    "domain": "testing",
+    "files": [
+      "test/cli/main.blood",
+      "test/cli/instructions.blood",
+      "native/blood/agents.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "agents"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "agents"
+    ],
+    "proposal_sha256": "3f8a7e427d3e37e03c582ce1608a35e24817445a6d1748e07dc4e03fdf59e76d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Exercise managed agent files and isolated home in Blood"
+  },
+  "name": "Managed instruction tests require Node",
+  "opened_round": 1,
+  "problem_id": "P-a86e3b9d",
+  "proposal_id": "blood-instruction-tests",
+  "schema_version": 1
+}

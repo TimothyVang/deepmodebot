@@ -1,0 +1,276 @@
+namespace dmb
+
+priv struct OutcomeWorkspace {
+    windows: bool,
+    root: str,
+    rules: Map<str,Pattern>,
+}
+
+priv fn outcome_audit_rules() -> Map<str,Pattern> {
+    let rules = Map.new<str,Pattern>()
+    rules.insert("url",compile_rule(r#"(?i)^[a-z][a-z0-9+.-]*://"#))
+    rules.insert("env",compile_rule(r#"(?i)^(?:\$\{?(?:HOME|TEMP|TMP|TMPDIR|USERPROFILE|APPDATA)\b|\$env:|%\w+%)"#))
+    rules.insert("root",compile_rule(r#"(?i)^/(?:[a-z](?:/|$)|tmp|home|users|mnt|etc|var|usr|opt|root|private|proc)\b"#))
+    rules.insert("drive",compile_rule(r#"(?i)^[a-z]:[/\\]"#))
+    rules.insert("msys",compile_rule(r#"(?i)^/([a-z])(?:/|$)(.*)$"#))
+    rules.insert("selector",compile_rule(r#"[^:/\\](?::(?:raw|conflicts|img|-?\d[\d,+\-]*))+$"#))
+    rules.insert("query",compile_rule(r#"\?.*$"#))
+    rules.insert("edit",compile_rule(r#"^\[(.+?)#[0-9A-Fa-f]{4}\]$|^MV\s+(.+)$"#))
+    rules.insert("doc",compile_rule(r#"<<-?\s*(?:'(\w+)'|"(\w+)"|(\w+))"#))
+    rules.insert("redirect",compile_rule(r#">(?:[^&]|$)"#))
+    rules.insert("quote",compile_rule(r#""(?:\\[\s\S]|[^"\\])*"|'[^']*'"#))
+    rules.insert("code",compile_rule(r#"[\s()'";,]"#))
+    rules.insert("word",compile_rule(r#"[^\s;&|()<>=,'"`]+"#))
+    rules.insert("mktemp",compile_rule(r#"\bmktemp\b([^;&|)\n`]*)"#))
+    rules.insert("local",compile_rule(r#"(?:^|\s)(?:-p|--tmpdir)(?:[\s=]|$)|(?:^|\s)[^\s-]\S*/"#))
+    rules.insert("tmpdir",compile_rule(r#"\bTMPDIR="#))
+    rules.insert("break",compile_rule(r#"\r\n|[\n\r\u{b}\u{c}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]"#))
+    rules
+}
+
+priv fn outcome_windows_drive(path: str) -> (str,str) {
+    if path.starts_with("//") {
+        let start: u64 = if http_catalog_lower(path).starts_with("//?/unc/") { 8 } else { 2 }
+        let seen = false
+        for i in start..path.len() {
+            if path.byte(i) != 47 { continue }
+            if seen { return (path[0..i].clone(),path[i..].clone()) }
+            seen = true
+        }
+        return (path.clone(),"")
+    }
+    if path.len() >= 2 && path.byte(1) == 58 { return (path[0..2].clone(),path[2..].clone()) }
+    ("",path.clone())
+}
+
+priv fn outcome_join_windows(w: OutcomeWorkspace, token: str, cwd: str) -> str {
+    let converted = token.clone()
+    for hit in captures(w.rules,"msys",token) { converted = "${hit.groups[1]}:/${hit.groups[2]}" }
+    let path = http_catalog_lower(converted.replace("\\","/"))
+    let (drive,rest) = outcome_windows_drive(path)
+    let (current,_) = outcome_windows_drive(cwd)
+    if drive.is_empty() && rest.starts_with("/") { return "$current$rest" }
+    if rest.starts_with("/") || cwd.is_empty() || (!drive.is_empty() && drive != current) { return path }
+    "$cwd/$rest"
+}
+
+priv fn outcome_components(rest:str,sep:str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in rest.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if !parts.is_empty() && parts[parts.len()-1] != ".." { let _ = parts.pop() ?? ""; continue }
+            if !sep.is_empty() { continue }
+        }
+        parts.push(part.clone())
+    }
+    parts
+}
+
+priv fn outcome_resolve(w: OutcomeWorkspace, token: str, cwd: str) -> str {
+    let path = if w.windows { outcome_join_windows(w,token,cwd) }
+        else if token.starts_with("/") || cwd.is_empty() { token.clone() }
+        else if cwd.ends_with("/") { "$cwd$token" } else { "$cwd/$token" }
+    let (drive,rest) = if w.windows { outcome_windows_drive(path) } else { ("",path) }
+    let sep = if !w.windows && rest.starts_with("//") && !rest.starts_with("///") { "//" }
+        else if rest.starts_with("/") { "/" } else { "" }
+    let parts = outcome_components(rest,sep)
+    if drive.is_empty() && sep.is_empty() && parts.is_empty() { return "." }
+    "$drive$sep${std.text.join(parts,"/")}"
+}
+
+priv fn outcome_inside(w: OutcomeWorkspace, path: str) -> bool {
+    path == w.root || path.starts_with("${gap_trim_end(w.root,"/")}/")
+}
+
+priv fn outcome_escapes(w: OutcomeWorkspace, raw: str, cwd: str, field: bool) -> bool {
+    let unquoted = md_trim(raw.trim(),"'\"`")
+    let start: u64 = 0
+    while start < unquoted.len() && unquoted.byte(start) == 33 { start += 1 }
+    let token = unquoted[start..].clone()
+    let devices: Vec<str> = ["/dev/null","/dev/stdout","/dev/stderr","nul"]
+    if token.is_empty() || matches(w.rules,"url",token) || devices.contains(http_catalog_lower(token)) { return false }
+    if token.starts_with("~") || matches(w.rules,"env",token) { return true }
+    if !field && token.starts_with("/") && !matches(w.rules,"root",token) { return false }
+    if !field && !token.starts_with("/") && !matches(w.rules,"drive",token) {
+        let normalized = token.replace("\\","/")
+        if !normalized.split("/").contains("..") { return normalized.contains("/") && !outcome_inside(w,cwd) }
+    }
+    !outcome_inside(w,outcome_resolve(w,token,cwd))
+}
+
+priv fn outcome_visible(w: OutcomeWorkspace, text: str) -> str {
+    let kept: Vec<str> = []
+    let skip = ""
+    let normalized = replace_matches(w.rules,"break",text,"\n")
+    let lines = normalized.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if i+1 == lines.len() && line.is_empty() { break }
+        if !skip.is_empty() {
+            if line.trim() == skip { skip = "" }
+            continue
+        }
+        kept.push(line.clone())
+        let docs = captures(w.rules,"doc",line)
+        if !docs.is_empty() && matches(w.rules,"redirect",replace_matches(w.rules,"doc",line,"")) {
+            for n in 1..4 {
+                if !docs[0].groups[n].is_empty() { skip = docs[0].groups[n].clone(); break }
+            }
+        }
+    }
+    std.text.join(kept,"\n")
+}
+
+priv fn outcome_words(w: OutcomeWorkspace, text: str, shell: bool) -> Vec<(str,bool)> {
+    let visible = outcome_visible(w,text)
+    let out: Vec<(str,bool)> = []
+    let at: u64 = 0
+    if shell {
+        for hit in captures(w.rules,"quote",visible) {
+            for word in captures(w.rules,"word",visible[at..hit.start]) { out.push((word.groups[0].clone(),false)) }
+            let inner = visible[hit.start+1..hit.end-1]
+            let code = matches(w.rules,"code",inner.trim())
+            for word in captures(w.rules,"word",inner) { out.push((word.groups[0].clone(),code)) }
+            at = hit.end
+        }
+    }
+    for word in captures(w.rules,"word",visible[at..]) { out.push((word.groups[0].clone(),false)) }
+    out
+}
+
+priv fn outcome_temp_hits(w:OutcomeWorkspace,text:str,mut hits:Vec<str>) {
+    for call in captures(w.rules,"mktemp",text) {
+        let options = call.groups[1]
+        if !matches(w.rules,"local",options) && !matches(w.rules,"tmpdir",text[0..call.start]) {
+            hits.push("mktemp${options.trim_end()} (system temp)")
+        }
+    }
+}
+
+priv fn outcome_scan_text(w: OutcomeWorkspace, cwd: str, text: str, shell: bool, mut hits: Vec<str>) needs { std.sys.Env } {
+    if shell {
+        outcome_temp_hits(w,text,mut hits)
+    }
+    let here = cwd.clone()
+    let words = outcome_words(w,text,shell)
+    let i: u64 = 0
+    while i < words.len() {
+        let (word,code) = words[i]
+        i += 1
+        let relative = !word.starts_with("/") && !word.starts_with("~") && !matches(w.rules,"drive",word) && !matches(w.rules,"env",word)
+        if !(code && relative) && outcome_escapes(w,word,here,false) { hits.push(word.clone()) }
+        if !code && (word == "cd" || word == "pushd") && i < words.len() {
+            let (target,_) = words[i]
+            if target == "-" { continue }
+            i += 1
+            if outcome_escapes(w,target,here,false) { hits.push(target.clone()) }
+            here = outcome_resolve(w,expand_home(target),here)
+        }
+    }
+}
+
+priv fn outcome_path_token(w: OutcomeWorkspace, part: str) -> str {
+    for hit in captures(w.rules,"query",part) { return part[0..hit.start].clone() }
+    for hit in captures(w.rules,"selector",part) {
+        let end = hit.start + std.text.decode_char(part,hit.start).len
+        return part[0..end].clone()
+    }
+    part.clone()
+}
+
+priv fn outcome_path_hits(w:OutcomeWorkspace,args:std.json.Value,mut hits:Vec<str>) {
+    for field in ["path","paths","file","files","cwd","dir","directory","output","destination","source","target"] {
+        let values = visual_strings(args,field)
+        if (args.get(field) ?? .Null).as_str() is .Some(single) { values.push(single.clone()) }
+        for value in values {
+            for raw in value.split(";") {
+                let part = raw.trim()
+                if outcome_escapes(w,outcome_path_token(w,part),w.root,true) { hits.push(part.clone()) }
+            }
+        }
+    }
+}
+
+priv fn outcome_call_hits(w: OutcomeWorkspace, args: std.json.Value) -> Vec<str> needs { std.sys.Env } {
+    let hits: Vec<str> = []
+    outcome_path_hits(w,args,mut hits)
+    for line in board_display(args,"input").split("\n") {
+        for hit in captures(w.rules,"edit",line) {
+            let path = if hit.groups[1].is_empty() { hit.groups[2].clone() } else { hit.groups[1].clone() }
+            if outcome_escapes(w,path,w.root,true) { hits.push(path.clone()) }
+        }
+    }
+    let cwd = w.root.clone()
+    if (args.get("cwd") ?? .Null).as_str() is .Some(path) { cwd = outcome_resolve(w,path,w.root) }
+    for key in ["command","code"] {
+        if (args.get(key) ?? .Null).as_str() is .Some(text) { outcome_scan_text(w,cwd,text,key == "command",mut hits) }
+    }
+    hits
+}
+
+priv fn outcome_outside_paths(calls: Vec<std.json.Value>, folder: str) -> Vec<str> needs { std.sys.Env } {
+    let (drive,_) = outcome_windows_drive(folder.replace("\\","/"))
+    let w = OutcomeWorkspace { windows:!drive.is_empty(),root:"",rules:outcome_audit_rules() }
+    w.root = outcome_resolve(w,folder,"")
+    let hits: Vec<str> = []
+    for call in calls {
+        let paths = outcome_call_hits(w,call.get("args") ?? .Null)
+        if paths.is_empty() { continue }
+        let helper = board_display(call,"helper","main")
+        let name = outcome_display_scalar(call.get("name") ?? .Null)
+        let seen = Set.new<str>()
+        for path in paths {
+            if seen.contains(path) { continue }
+            seen.insert(path.clone())
+            hits.push("$helper $name: $path")
+        }
+    }
+    hits
+}
+
+priv fn outcome_audit_packet(packet: std.json.Value) -> std.json.Value needs { std.sys.Env } fails { UsageError } {
+    if !e2e_fields(packet,["calls","folder"]) || !((packet.get("calls") ?? .Null) is .List { .. }) {
+        fail UsageError { message:"invalid audit packet: expected calls array and folder string" }
+    }
+    let folder = (packet.get("folder") ?? .Null).as_str() ?? { fail UsageError { message:"invalid audit packet: expected folder string" } }
+    if folder.is_empty() { fail UsageError { message:"expected a workspace path" } }
+    model_list(outcome_outside_paths(rules_rows(packet,"calls"),folder))
+}
+
+priv fn outcome_audit(args: Vec<str>) -> std.json.Value needs { std.sys.Stdio,std.sys.Env } fails { UsageError } {
+    if !args.is_empty() { fail UsageError { message:"expected an audit packet on stdin" } }
+    let packet = control_packet() catch {
+        UsageError { message } => { fail UsageError { message:"invalid audit packet: $message" } }
+    }
+    outcome_audit_packet(packet)?
+}
+
+test "outcome audit tracks returning from POSIX root" {
+    provide { std.sys.Env.Test } {
+        let call = std.json.Value.parse(r#"{"name":"bash","args":{"command":"cd / && cd home/work && cat src/index.js"}}"#)?
+        let hits = outcome_outside_paths([call],"/home/work")
+        assert hits.len() == 1 && hits[0] == "main bash: home/work"
+    }
+}
+
+test "outcome audit retains extended UNC shares and strips queries before selectors" {
+    provide { std.sys.Env.Test } {
+        let read = std.json.Value.parse(r#"{"name":"read","args":{"paths":["\\WORK\\src\\index.js","\\outside\\notes.txt"]}}"#)?
+        let hits = outcome_outside_paths([read],r#"\\?\UNC\server\share\work"#)
+        assert hits.len() == 1 && hits[0] == r#"main read: \outside\notes.txt"#
+        let query = std.json.Value.parse(r#"{"name":"read","args":{"path":"..?:12"}}"#)?
+        let found = outcome_outside_paths([query],r#"C:\work"#)
+        assert found.len() == 1 && found[0] == "main read: ..?:12"
+    }
+}
+
+test "outcome audit skips redirected heredocs, tracks mktemp and deduplicates per call" {
+    provide { std.sys.Env.Test } {
+        let packet = std.json.Value.parse(r#"{"folder":"/home/repo","calls":[{"helper":"aux","name":"sh","args":{"command":"mktemp -d; mktemp -p ./local; cat <<'END' > output\n/tmp/skipped\nEND\ncat /tmp/visible /tmp/visible"}},{"name":"edit","args":{"input":"[../other#1Faa]\nMV /tmp/visible"}}]}"#)?
+        let result = outcome_audit_packet(packet)?
+        assert result.encode() == r#"["aux sh: mktemp -d (system temp)","aux sh: /tmp/visible","main edit: ../other","main edit: /tmp/visible"]"#
+        let invalid = std.json.Value.parse(r#"{"folder":"x","calls":[],"extra":true}"#)?
+        assert (try outcome_audit_packet(invalid)) is .Err(_)
+    }
+}

@@ -1,0 +1,173 @@
+namespace dmb
+
+priv struct WebhookServer {
+    secret: str,
+    history: WebhookHistory = WebhookHistory {},
+    inflight: u64 = 0,
+}
+
+// Closing a socket with unread request bytes can reset the connection before
+// the peer receives its response, especially when rejecting a large upload.
+priv fn webhook_write(mut client: HttpClient) -> HttpProgress
+    needs { std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    let state = http_write(mut client)?
+    if client.final_reply && client.sent == client.output.len() {
+        std.sys.Net.shutdown_write(client.fd)?
+        client.output = std.bytes.Bytes.new()
+        client.start = std.sys.Clock.now()
+        return .Pending
+    }
+    state
+}
+
+priv fn webhook_step(mut client: HttpClient,mut server: WebhookServer,queue: std.sync.Channel<str>) -> HttpProgress
+    needs { std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    if std.sys.Clock.now()-client.start > 15000000000 { return .Close }
+    if client.output.len() > 0 { return webhook_write(mut client)? }
+    if client.final_reply {
+        // Bound the drain in time and bytes. No trailing data is dispatched.
+        if std.sys.Clock.now()-client.start >= 1000000000 || client.buf.len() >= 2*WEBHOOK_BODY_LIMIT { return .Close }
+        let n = std.sys.Net.recv_upto(client.fd,mut client.buf,65536)?
+        return if n == 0 { .Close } else { .Pending }
+    }
+    let n = std.sys.Net.recv_upto(client.fd,mut client.buf,65536)?
+    if n == 0 { return .Close }
+    let code: u16 = if client.buf.len() > WEBHOOK_BODY_LIMIT+1048576 { 413 }
+        else { http_parse(mut client.frame,client.buf.view_of(),WEBHOOK_BODY_LIMIT,true) }
+    if code == 0 {
+        if !client.sent_continue && client.frame.offset > 0 && std.text.ascii_lower_str(client.frame.req.headers.get("expect") ?? "") == "100-continue" {
+            client.output.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+            client.sent_continue = true
+            return http_write(mut client)?
+        }
+        return .Pending
+    }
+    let response = if code == 200 {
+        let (reply,line) = webhook_handle(client.frame.req,server.secret,mut server.history,std.sys.Clock.now(),server.inflight >= WEBHOOK_QUEUE)
+        if !line.is_empty() {
+            let _ = queue.send(move line)
+            server.inflight += 1
+        }
+        reply
+    } else if code == 413 { webhook_text(413,"payload too large") }
+    else { webhook_text(code,"invalid HTTP request") }
+    client.output = http_wire(response,"",client.frame.req.method == "HEAD")
+    client.buf = std.bytes.Bytes.new()
+    client.frame = HttpFrame {}
+    client.final_reply = true
+    client.start = std.sys.Clock.now()
+    webhook_write(mut client)?
+}
+
+// Only one task writes stdout so a partial write cannot interleave two events.
+priv fn webhook_logger(queue: std.sync.Channel<str>,done: std.sync.Channel<bool>) needs { std.sys.Stdio } {
+    loop {
+        let line = queue.recv() ?? { break }
+        let ok = (try std.sys.Stdio.write_out(line)).is_ok()
+        let _ = done.send(ok)
+    }
+}
+
+priv fn webhook_completions(mut server:WebhookServer,done:std.sync.Channel<bool>) fails { std.sys.IoError } {
+    while done.try_recv() is .Ok(ok) {
+        if !ok { fail std.sys.IoError {kind:.BrokenPipe,path:"stdout"} }
+        server.inflight -= 1
+    }
+}
+
+priv fn webhook_poll_clients(mut clients:Vec<HttpClient>,mut server:WebhookServer,queue:std.sync.Channel<str>) needs { std.sys.Net,std.sys.Clock } {
+    let i: u64 = 0
+    while i < clients.len() {
+        let state = webhook_step(mut clients[i],mut server,queue) catch {
+            std.sys.IoError {kind:.WouldBlock,..} => HttpProgress.Pending
+            std.sys.IoError {..} => HttpProgress.Close
+        }
+        if state is .Pending { i += 1; continue }
+        let client = clients.swap_remove(i) ?? { break }
+        http_close(move client)
+    }
+}
+
+priv fn webhook_receive(listener: std.os.Fd,secret: str,queue: std.sync.Channel<str>,done: std.sync.Channel<bool>,parallel: bool)
+    needs { std.sys.Signals,std.sys.Net,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let signals: Vec<std.sys.Signal> = [.Int]
+    if std.os.target() != .Windows { signals.push(.Term) }
+    let watch = std.sys.Signals.open(signals)?
+    defer { std.sys.Signals.close(move watch) ?? () }
+    let clients: Vec<HttpClient> = []
+    defer { clients.drain_with(http_close) }
+    let server = WebhookServer {secret:secret.clone()}
+    let stopping = false
+    std.sys.Net.set_nonblocking(listener,true)?
+    loop {
+        if std.sys.Signals.try_recv(watch)?.is_some() { stopping = true }
+        if stopping && clients.is_empty() { return }
+        if parallel { webhook_completions(mut server,done)? }
+        webhook_poll_clients(mut clients,mut server,queue)
+        if !parallel {
+            while queue.try_recv() is .Ok(line) {
+                std.sys.Stdio.write_out(line)?
+                server.inflight -= 1
+            }
+        }
+        if stopping { std.sys.Clock.sleep(std.time.millis(2)); continue }
+        let client = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError {kind:.WouldBlock,..} => {
+                std.sys.Clock.sleep(std.time.millis(if clients.is_empty() { 20 } else { 1 }))
+                continue
+            }
+            _ => ?
+        }
+        if clients.len() >= 64 { std.sys.Net.close_quiet(move client); continue }
+        clients.push(HttpClient {fd:move client,start:std.sys.Clock.now()})
+    }
+}
+
+priv fn webhook_serve(listener: std.os.Fd,secret: str)
+    needs { std.sys.Signals,std.sys.Net,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } fails { std.sys.IoError } {
+    let queue = std.sync.Channel.new<str>(WEBHOOK_QUEUE)
+    let done = std.sync.Channel.new<bool>(WEBHOOK_QUEUE)
+    defer { std.sync.Channel.release(move queue); std.sync.Channel.release(move done) }
+    if std.tasks.Tasks.width() <= 1 { webhook_receive(listener,secret,queue,done,false)?; return }
+    let result = scope {
+        let worker = fork { webhook_logger(queue,done) }
+        let status = try webhook_receive(listener,secret,queue,done,true)
+        std.sync.Channel.close(queue)
+        let _ = std.tasks.Task.join_ok(move worker)
+        status
+    }
+    if result is .Err(error) { fail error.clone() }
+}
+
+priv fn gh_webhook(args: Vec<str>) -> u8
+    needs { std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Stdio,std.sys.Dns,std.sys.Process,std.tasks.Tasks } fails { std.sys.IoError } {
+    let flags = net_flags(args,["addr","secret-env"],[]) catch {
+        UsageError {message} => { std.sys.Stdio.eprintln("dmb-net webhook: $message"); return 1 }
+    }
+    if flags.contains("help") {
+        std.sys.Stdio.write_out("Usage: dmb-net webhook [--addr 127.0.0.1:8787] [--secret-env DMB_WEBHOOK_SECRET]\n")?
+        return 0
+    }
+    let addr = flags.get("addr") ?? "127.0.0.1:8787"
+    let key = flags.get("secret-env") ?? "DMB_WEBHOOK_SECRET"
+    let secret = std.sys.Env.var(key) ?? ""
+    if secret.trim().is_empty() {
+        std.sys.Stdio.eprintln("dmb-net webhook: missing webhook secret in env $key (fail-closed)")
+        return 1
+    }
+    let sock = parse_address(addr) ?? {
+        std.sys.Stdio.eprintln("dmb-net webhook: failed to bind $addr: invalid socket address")
+        return 1
+    }
+    let listener = std.sys.Net.listen(sock,std.sys.ListenOptions {}) catch {
+        std.sys.IoError {kind,..} => { std.sys.Stdio.eprintln("dmb-net webhook: failed to bind $addr: ${gate_map_error(kind)}"); return 1 }
+    }
+    defer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Stdio.write_out("dmb-net webhook listening on $addr\n")?
+    provide { std.sys.Signals.Live } {
+        webhook_serve(listener,secret) catch {
+            std.sys.IoError {kind,..} => { std.sys.Stdio.eprintln("dmb-net webhook: webhook server error: ${gate_map_error(kind)}"); return 1 }
+        }
+    }
+    0
+}

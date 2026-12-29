@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "slop-parity",
+    "cause_key": "The Blood runtime still needs Rust for code mutation checks",
+    "domain": "deepmodebot",
+    "files": [
+      "native/blood/slop.blood",
+      "native/blood/slop_changes.blood",
+      "native/blood/slop_lines.blood",
+      "native/blood/slop_policy.blood",
+      "native/blood/slop_suppression.blood",
+      "native/blood/slop_tests.blood",
+      "native/blood/slop_linters.blood"
+    ],
+    "fixed": [
+      "slop-parity"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "blood",
+    "predicted": [
+      "slop-parity"
+    ],
+    "proposal_sha256": "eaf5c37b601deec216728eb7c15ab8fcf069e856f5d5db197a31e9cc6c5caa72",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Port the slop gate change selection and native rule evaluation into Blood with disposable Git comparisons"
+  },
+  "name": "The Blood runtime still needs Rust for code mutation checks",
+  "opened_round": 1,
+  "problem_id": "P-77b2052e",
+  "proposal_id": "r1-s1-eaf5c37b60",
+  "schema_version": 1
+}

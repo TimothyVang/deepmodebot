@@ -1,0 +1,74 @@
+namespace dmb
+
+test "local update accepts canonical checkout origins and rejects forks" {
+    assert ghu_canonical("https://github.com/TimothyVang/deepmodebot.git")
+    assert ghu_canonical("git@github.com:TimothyVang/deep-mode.git")
+    assert ghu_canonical(" ssh://git@github.com/TimothyVang/DeepModeBot/ ")
+    assert !ghu_canonical("https://github.com/someone-else/deepmodebot.git")
+    assert !ghu_canonical("https://github.com/TimothyVang/deepmodebot-backup.git")
+    assert ghu_generated("foo/__pycache__/bar.pyc")
+    assert !ghu_generated("src/lib.rs")
+    ghu_clean_status("?? foo/__pycache__/bar.pyc\u{0}",false)?
+    ghu_clean_status(".pytest_cache/status\u{0}",true)?
+    assert (try ghu_clean_status(" M .pytest_cache/status\u{0}",false)).is_err()
+    assert (try ghu_clean_status("?? new.md\u{0}",false)).is_err()
+    assert (try ghu_clean_status("private.txt\u{0}",true)).is_err()
+}
+
+test "local update copy planning rejects case collisions and preserves unknown files" {
+    let old = GhuTree {}
+    old.files.insert("README.md",("abc","100644"))
+    let current = old.clone()
+    current.files.insert("Notes.md",("def","100644"))
+    let plan = GhuPlan { previous:old.clone(),desired:old.clone(),base:"old",sha:"new" }
+    assert ghu_matches(old,current)
+    ghu_collisions(current,plan,false)?
+    plan.desired.files.insert("notes.md",("def","100644"))
+    assert (try ghu_collisions(current,plan,false)) is .Err(UsageError { message:"canonical file differs only in letter case from a local file: notes.md; preserved" })
+    assert plan.desired.files.remove("notes.md").is_some()
+    plan.desired.files.insert("Notes.md",("def","100644"))
+    assert (try ghu_collisions(current,plan,false)).is_err()
+    ghu_collisions(current,plan,true)?
+    current.files.insert("Notes.md",("changed","100644"))
+    assert (try ghu_collisions(current,plan,true)).is_err()
+}
+
+test "local update rejects nonregular canonical tree entries and paths outside prefix" {
+    let id = ghu_blob("")
+    let tree = ghu_parse_tree("100644 blob $id\tplugin/file\u{0}","plugin")?
+    assert tree.files.get("file")? == (id.clone(),"100644")
+    for bad in ["120000 blob $id\tplugin/link","100644 blob $id\tplugin/../file","100644 blob $id\tother/file","160000 commit $id\tplugin/submodule"] {
+        assert (try ghu_parse_tree(bad,"plugin")).is_err()
+    }
+    let expected = std.enc.hex_32(std.crypto.sha256("{\"file\":[\"$id\",\"100644\"]}"))
+    assert ghu_backup_key(tree) == expected
+}
+
+test "local update parses alias, copy source and preview flags" {
+    let opts = ghu_options(["--repo","copy","--source","source","--prefix","plugins/deepmodebot","--dry-run","--json"])?
+    assert opts.target == "copy" && opts.source == .Some("source") && opts.prefix == .Some("plugins/deepmodebot")
+    assert opts.json && opts.dry
+    assert (try ghu_options(["--target"])).is_err()
+    assert (try ghu_options(["--bad","value"])).is_err()
+}
+
+test "bot update reports missing target without consulting Git" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Process.Test,std.sys.Clock.Fixed,std.sys.Stdio.Capture,std.sys.Random.Fixed,CiVolumes,std.Unsafe } {
+        assert ghb_update("cache",["--json"])? == 2
+        let data = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
+        assert data.get("ok")? == (.Bool { value:false })
+        assert board_display(data,"canonical") == GHU_CANONICAL
+        assert board_display(data,"error").starts_with("bot update: specify --target")
+    }
+}
+
+test "local update rejects ambiguous case-only replacements on caseless hosts" {
+    let previous = GhuTree {}
+    previous.files.insert("File.md",("oid","100644"))
+    let desired = GhuTree {}
+    desired.files.insert("file.md",("oid","100644"))
+    let plan = GhuPlan { previous:previous.clone(),desired,base:"old",sha:"new" }
+    let rejected = (try ghu_collisions(previous,plan,false)).is_err()
+    assert rejected == (std.os.target() == .Windows || std.os.target() == .MacOs)
+}
+

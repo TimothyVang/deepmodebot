@@ -1,0 +1,39 @@
+namespace dmb
+
+priv fn board_now() -> f64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns.to_f64() / 1000000000.0
+}
+
+priv fn board_target(root: str, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { DbError } {
+    let session = board_option(args,"--session") ?? ""
+    board_resolve(root,board_option(args,"--slug"),.Some(session)) ?? {
+        fail DbError { message: "spec board not found; pass --slug or run init first" }
+    }
+}
+
+priv fn board_replace(path: str, text: str, mode: u32 = 384) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let tmp = "$path.tmp.${std.sys.Clock.wall().ns}.${std.sys.Clock.now()}"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp),.CreateNew,mode)?
+    errdefer { std.sys.Fs.remove(tmp) ?? () }
+    {
+        defer { std.sys.Fs.close(fd) ?? () }
+        std.sys.Fs.write_all(fd,text)?
+        std.sys.Fs.sync(fd,.Stable)?
+    }
+    std.sys.Fs.rename(tmp,path)?
+}
+
+priv fn board_atomic(root: str, path: str, text: str) needs { std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let resolved = board_contained(root,path)?
+    board_replace(resolved,text) catch {
+        std.sys.IoError { kind, .. } => { fail DbError { message: "write $path: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn board_sync(root: str, slug: str) -> BoardState needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Sqlite, std.Unsafe } fails { DbError } {
+    let state = board_evaluate(root,slug,false)?
+    let dir = board_existing_dir(root) ?? { fail DbError { message: "missing spec-rubric directory" } }
+    board_atomic(root,native_join(dir,"${board_slug(slug)?}.md"),board_markdown(board_json(state)?))?
+    state
+}
+

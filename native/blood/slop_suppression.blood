@@ -1,0 +1,252 @@
+namespace dmb
+
+priv fn slop_suppression_message(ext: str) -> str {
+    match ext {
+        "py" => "Inline Python lint/type suppression added."
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "css" => "Inline JS/TS/CSS lint/type suppression added."
+        "rs" => "Inline Rust lint suppression (`#[allow(`) added in production code."
+        "go" => "Inline Go lint suppression (`//nolint`) added."
+        _ => ""
+    }
+}
+
+priv fn suppression_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn suppression_word(b: u8) -> bool {
+    suppression_alpha(b) || (b >= 48 && b <= 57) || b == 95
+}
+
+priv fn suppression_directive(ext: str, body: str) -> bool {
+    if ext == "py" { return body.contains("# noqa") || body.contains("# type: ignore") || body.contains("# pyright: ignore") }
+    if ext == "go" {
+        let end: u64 = if body.starts_with("nolint") { 6 } else if body.starts_with(" nolint") { 7 } else { return false }
+        return body.len() == end || body.byte(end) == 58 || std.text.is_whitespace(std.text.decode_char(body,end).c)
+    }
+    for directive in ["@ts-ignore","@ts-expect-error","eslint-disable","biome-ignore"] {
+        let offset: u64 = 0
+        while offset < body.len() {
+            let idx = body[offset..body.len()].find(directive) ?? { break }
+            let start = offset + idx
+            if start == 0 || (!suppression_word(body.byte(start-1)) && body.byte(start-1) != 45) { return true }
+            offset = start + directive.len()
+        }
+    }
+    false
+}
+
+priv fn suppression_hits(mut hits: Vec<u64>, first: u64, last: u64, ranges: Vec<SlopRange>) {
+    for line in first..(last+1) {
+        if !hits.is_empty() && hits[hits.len()-1] >= line { continue }
+        let test_line = for span in ranges {
+            if line >= span.start && line <= span.end { break true }
+        } else { false }
+        if !test_line { hits.push(line) }
+    }
+}
+
+priv fn rust_suppression_hits(text: str, ranges: Vec<SlopRange>) -> Vec<u64> {
+    let tokens = slop_tokens(text,"rs")
+    let hits: Vec<u64> = []
+    for i in 0..tokens.len() {
+        if tokens[i].value != "#" { continue }
+        let open = if token_sequence(tokens,i,["#","[","allow","("]) { i+1 }
+                   else if token_sequence(tokens,i,["#","!","[","allow","("]) { i+2 }
+                   else { continue }
+        let close = tokens[open].pair ?? open
+        suppression_hits(mut hits,tokens[i].line,tokens[close].line,ranges)
+    }
+    hits
+}
+
+priv fn suppression_triple(text: str, i: u64, q: u8) -> bool {
+    i+2 < text.len() && text.byte(i) == q && text.byte(i+1) == q && text.byte(i+2) == q
+}
+
+priv fn suppression_quote(text: str, start: u64, python: bool, mut line: u64) -> u64 {
+    let quote = text.byte(start)
+    let triple = python && suppression_triple(text,start,quote)
+    let i = if triple { start+3 } else { start+1 }
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 92 && quote != 96 && i+1 < text.len() {
+            if text.byte(i+1) == 10 { line += 1 }
+            i += 2
+            continue
+        }
+        if b == 10 {
+            if !triple && quote != 96 { return i }
+            line += 1
+        }
+        if b == quote {
+            if !triple { return i+1 }
+            if suppression_triple(text,i,quote) { return i+3 }
+        }
+        i += 1
+    }
+    i
+}
+
+priv fn suppression_regex(text: str, start: u64) -> u64 {
+    let i = start+1
+    let in_class = false
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 10 { break }
+        if b == 92 && i+1 < text.len() && text.byte(i+1) != 10 { i += 2; continue }
+        i += 1
+        if b == 91 { in_class = true }
+        if b == 93 { in_class = false }
+        if b == 47 && !in_class {
+            while i < text.len() && suppression_alpha(text.byte(i)) { i += 1 }
+            break
+        }
+    }
+    i
+}
+
+// Template interpolations can contain both comments and nested templates.
+// Remember the brace depth at each interpolation to resume literal scanning.
+priv struct SuppressionJs {
+    template: bool = false,
+    regex: bool = true,
+    depth: u64 = 0,
+    interpolation: Vec<u64> = [],
+}
+
+priv fn suppression_js_token(text: str, i: u64, mut js: SuppressionJs) -> u64 {
+    let b = text.byte(i)
+    if b == 123 {
+        js.depth += 1
+        js.regex = true
+    } else if b == 125 {
+        if !js.interpolation.is_empty() && js.interpolation[js.interpolation.len()-1] == js.depth {
+            let _ = js.interpolation.pop() ?? 0
+            js.template = true
+        } else {
+            if js.depth > 0 { js.depth -= 1 }
+            js.regex = false
+        }
+    } else if suppression_word(b) || b == 36 {
+        let end = i+1
+        while end < text.len() && (suppression_word(text.byte(end)) || text.byte(end) == 36) { end += 1 }
+        js.regex = match text[i..end] {
+            "return" | "case" | "throw" | "typeof" | "void" | "delete" | "in" | "of" | "instanceof"
+            | "new" | "yield" | "await" | "else" | "do" => true
+            _ => false
+        }
+        return end
+    } else if (b == 43 || b == 45) && i+1 < text.len() && text.byte(i+1) == b {
+        js.regex = false
+        return i+2
+    } else if b != 32 && b != 9 && b != 13 {
+        let end = i + std.text.decode_char(text,i).len
+        js.regex = "(,=:[!&|?;+-*/%~^<>".contains(text[i..end])
+        return end
+    }
+    i+1
+}
+
+priv fn suppression_template(text: str, mut js: SuppressionJs, mut i: u64, mut line: u64) {
+    let b = text.byte(i)
+    let next = token_byte(text,i+1)
+    if b == 92 && i+1 < text.len() {
+        if next == 10 { line += 1 }
+        i += 2
+    } else if b == 36 && next == 123 {
+        js.interpolation.push(js.depth)
+        js.template = false
+        js.regex = true
+        i += 2
+    } else {
+        if b == 96 { js.template = false; js.regex = false }
+        i += 1
+    }
+}
+
+priv fn suppression_line(ext: str, text: str, start: u64, line: u64, mut hits: Vec<u64>) -> u64 {
+    let end = start
+    while end < text.len() && text.byte(end) != 10 { end += 1 }
+    if suppression_directive(ext,text[start..end]) { suppression_hits(mut hits,line,line,[]) }
+    end
+}
+
+priv fn suppression_block(ext: str, text: str, mut i: u64, mut line: u64, mut hits: Vec<u64>) {
+    let start = i+2
+    let first = line
+    i = start
+    while i < text.len() {
+        if text.byte(i) == 42 && i+1 < text.len() && text.byte(i+1) == 47 { break }
+        if text.byte(i) == 10 { line += 1 }
+        i += 1
+    }
+    if suppression_directive(ext,text[start..i]) { suppression_hits(mut hits,first,line,[]) }
+    if i < text.len() { i += 2 }
+}
+
+priv fn suppression_line_start(ext: str, b: u8, next: u8) -> bool {
+    if ext == "py" { return b == 35 }
+    ext != "css" && b == 47 && next == 47
+}
+
+priv fn suppression_string_start(ext: str, b: u8) -> bool {
+    b == 34 || b == 39 || (ext == "go" && b == 96)
+}
+
+priv fn slop_suppressions(ext: str, text: str, ranges: Vec<SlopRange>) -> Vec<u64> {
+    if ext == "rs" { return rust_suppression_hits(text,ranges) }
+    if slop_suppression_message(ext).is_empty() { return [] }
+    let python = ext == "py"
+    let javascript = !python && ext != "go" && ext != "css"
+    let js = SuppressionJs {}
+    let hits: Vec<u64> = []
+    let i: u64 = 0
+    let line: u64 = 1
+    while i < text.len() {
+        let b = text.byte(i)
+        let next = token_byte(text,i+1)
+        if b == 10 { line += 1; i += 1; continue }
+        if js.template {
+            suppression_template(text,mut js,mut i,mut line)
+        } else if suppression_string_start(ext,b) {
+            i = suppression_quote(text,i,python,mut line)
+            js.regex = false
+        } else if suppression_line_start(ext,b,next) {
+            i = suppression_line(ext,text,if python { i } else { i+2 },line,mut hits)
+        } else if !python && b == 47 && next == 42 {
+            suppression_block(ext,text,mut i,mut line,mut hits)
+        } else if javascript && b == 96 {
+            js.template = true
+            i += 1
+        } else if javascript && b == 47 && js.regex {
+            i = suppression_regex(text,i)
+            js.regex = false
+        } else if javascript {
+            i = suppression_js_token(text,i,mut js)
+        } else { i += 1 }
+    }
+    hits
+}
+
+test "slop detects JavaScript directives inside expressions but not template or regex literals" {
+    let text = "const p = /'/;\n// eslint-disable no-alert\n/*\neslint-disable no-console\n*/\nconst t1 = `$${\n// biome-ignore lint: real-comment-in-expr\n1}`;\nconst t2 = `outer $${`inner\n// biome-ignore lint: nested-literal\n`}`;\nlet n = 1; const q = n++ / 2; // eslint-disable-line no-unused-vars\n"
+    assert std.json.encode(slop_suppressions("ts",text,[])) == "[2,3,4,5,7,12]"
+    assert slop_suppressions("js","// no-eslint-disable _@ts-ignore",[]).is_empty()
+    assert slop_suppressions("js","// no-eslint-disable eslint-disable",[]).len() == 1
+}
+
+test "slop excludes CSS URLs, Python triple quotes and Go raw strings" {
+    let css = "a { content: \"biome-ignore\"; }\n.b { background: url(http://example.com/biome-ignore); }\n/* biome-ignore */"
+    assert std.json.encode(slop_suppressions("css",css,[])) == "[3]"
+    let py = "value = \"\"\"\n# noqa\n\"\"\"\nx = 1  # noqa\n"
+    assert std.json.encode(slop_suppressions("py",py,[])) == "[4]"
+    let go = "s := `\n//nolint\n`\n// Avoid nolint comments.\n// nolint:unused\n/*nolint:unused\n*/"
+    assert std.json.encode(slop_suppressions("go",go,[])) == "[5,6,7]"
+}
+
+test "slop matches Rust allow attributes across lines and excludes test ranges" {
+    let text = "#[\nallow(dead_code)\n]\nfn unused() {}\n\n#[allow(dead_code)]\n#[cfg(test)]\nmod tests {\n    #[allow(dead_code)]\n    fn helper() {}\n}\n#![allow(unused)]"
+    let hits = slop_suppressions("rs",text,[SlopRange { start: 6, end: 11 }])
+    assert std.json.encode(hits) == "[1,2,3,12]"
+}

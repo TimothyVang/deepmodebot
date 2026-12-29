@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood runtime lacks native network and PR agent commands",
+    "domain": "cli",
+    "files": [
+      "native/blood/webhook.blood",
+      "native/blood/fetch_papers.blood",
+      "native/blood/pr_agent.blood",
+      "native/blood/research_engine.blood"
+    ],
+    "fixed": [
+      "network"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "network"
+    ],
+    "proposal_sha256": "a8d9807a87cf63f8d09803988f89f118bb9d5822902fe4abd0c3fedbc44e77b6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Port network command dispatch and GitHub review reporting into Blood"
+  },
+  "name": "Blood runtime lacks native network and PR agent commands",
+  "opened_round": 1,
+  "problem_id": "P-d3799a6c",
+  "proposal_id": "r1-s1-a8d9807a87",
+  "schema_version": 1
+}

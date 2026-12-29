@@ -1,0 +1,118 @@
+namespace dmb
+
+priv fn install_package_valid(dir:str) -> bool needs { std.sys.Fs } {
+    !dir.is_empty() && file_exists(native_join(dir,"package.json")) && ws_is_dir(native_join(dir,"plugins/deepmodebot"))
+}
+
+priv fn install_git_root() -> Option<str> needs { std.sys.Fs } {
+    let dir = ws_real(".")
+    loop {
+        if std.sys.Fs.exists(native_join(dir,".git")) ?? false { return .Some(dir) }
+        let parent = std.path.parent_in(std.path.host_flavor(),dir) ?? { return .None }
+        if parent == dir { return .None }
+        dir = parent
+    }
+}
+
+priv fn install_pkg_local(state:InstallState) -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    let saved = (state.pkg_root ?? "").trim()
+    if install_package_valid(saved) { return .Some(ws_real(saved)) }
+    for key in ["DMB_DEEPMODE_ROOT","DEEPMODE_REPO_ROOT"] {
+        let dir = (std.sys.Env.var(key) ?? "").trim()
+        if dir.is_empty() || !(std.sys.Fs.exists(dir) ?? false) { continue }
+        if install_package_valid(dir) { return .Some(ws_real(dir)) }
+        break
+    }
+    let exe = studio_executable() ?? ""
+    while !exe.is_empty() {
+        let parent = std.path.parent_in(std.path.host_flavor(),exe) ?? { break }
+        if parent == exe { break }
+        if install_package_valid(parent) { return .Some(ws_real(parent)) }
+        exe = parent
+    }
+    if install_package_valid(".") { return .Some(ws_real(".")) }
+    let git = install_git_root() ?? { return .None }
+    if install_package_valid(git) { return .Some(git) }
+    .None
+}
+
+priv fn install_npm_root(doctor:bool) -> Option<str> needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    let output = ""
+    if doctor {
+        let (code,stdout) = install_doctor_command("npm",["root","-g"]) catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("deepmodebot doctor: npm package lookup $message"); return .None }
+        }
+        if code != 0 { return .None }
+        output = stdout
+    } else {
+        let result = install_command("npm",["root","-g"])
+        if !result.ok { return .None }
+        output = result.stdout
+    }
+    if output.trim().is_empty() { return .None }
+    let dir = native_join(output.trim(),"deepmodebot")
+    if install_package_valid(dir) { return .Some(ws_real(dir)) }
+    .None
+}
+
+priv fn install_pkg_root(state:InstallState,doctor:bool) -> str
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { UsageError } {
+    if install_pkg_local(state) is .Some(root) { return root }
+    if install_npm_root(doctor) is .Some(root) { return root }
+    fail UsageError { message:"cannot locate a verified deepmodebot package root containing plugins/deepmodebot; run `dmb setup` from a deepmodebot checkout or set DMB_DEEPMODE_ROOT (or DEEPMODE_REPO_ROOT)" }
+}
+
+priv fn install_pkg_version(root:str) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(native_join(root,"package.json")) ?? { return DMB_VERSION }
+    let value = std.json.Value.parse(raw) ?? { return DMB_VERSION }
+    board_display(value,"version",DMB_VERSION)
+}
+
+priv fn install_executable_fingerprint(path:str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let data = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+    }
+    std.enc.hex_32(std.crypto.sha256(data.view_of()))
+}
+
+priv fn install_runtime_fingerprint(root:str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let plugin = native_join(root,"plugins/deepmodebot")
+    let stack:Vec<str> = [""]
+    let files:Vec<str> = []
+    while !stack.is_empty() {
+        let rel = stack.pop() ?? { break }
+        let dir = native_join(plugin,rel)
+        let entries = std.sys.Fs.list(dir) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:"$dir: ${gate_map_error(kind)}" } }
+        }
+        for entry in entries {
+            let name = entry.name
+            let path = if rel.is_empty() { name.clone() } else { "$rel/$name" }
+            if entry.kind == .Symlink { fail UsageError { message:"runtime contains symlink: ${native_join(plugin,path)}" } }
+            if entry.kind == .Dir { stack.push(path) }
+            else if entry.kind == .File { files.push(path) }
+        }
+    }
+    files.sort()
+    let rows:Vec<Vec<str>> = []
+    for path in files {
+        let digest = install_executable_fingerprint(native_join(plugin,path))?
+        rows.push([path.clone(),digest])
+    }
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(rows)))
+}
+
+test "installer hashes every runtime file regardless of cache ignores" {
+    provide { std.sys.MemFs } {
+        let root = "/app"
+        let dir = native_join(root,"plugins/deepmodebot")
+        std.sys.Fs.make_dir_all(dir)?
+        assert !install_package_valid(root)
+        std.sys.write_text(native_join(root,"package.json"),"{\"version\":\"1.2.3\"}")?
+        assert install_package_valid(root)
+        assert install_pkg_version(root) == "1.2.3"
+        let before = install_runtime_fingerprint(root)?
+        std.sys.write_text(native_join(dir,"bun.lock"),"entry")?
+        assert install_runtime_fingerprint(root)? != before
+    }
+}

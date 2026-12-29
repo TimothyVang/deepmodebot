@@ -1,0 +1,286 @@
+namespace dmb
+
+priv fn hook_target_root(target: str,allowed: Vec<str>) -> Option<str> needs { std.sys.Fs,std.sys.Process } {
+    let dir = target.clone()
+    loop {
+        if std.sys.Fs.exists(native_join(dir,".git")) ?? false {
+            let top = ws_git_text(dir,["rev-parse","--show-toplevel"]) ?? { return .None }
+            let root = ws_real(top)
+            if ws_key(root) != ws_key(dir) { return .None }
+            return .Some(root)
+        }
+        let parent = std.path.parent_in(std.path.host_flavor(),dir) ?? { break }
+        if parent == dir { break }
+        dir = parent.clone()
+    }
+    let best = ""
+    for path in allowed {
+        let root = ws_real(path)
+        if root.len() > best.len() && (inside(target,root) ?? false) { best = root }
+    }
+    if best.is_empty() { .None } else { .Some(best) }
+}
+
+priv fn hook_target_capture(mut gates: HookTargetGates,target: str,project: Vec<str>) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let path = ws_real(target)
+    let allowed = project.clone()
+    for other in hook_extra_write_roots_for(project) { allowed.push(other.clone()) }
+    if !hook_path_inside_any(path,allowed) { return .None }
+    let root = hook_target_root(path,allowed) ?? { return .None }
+    if hook_is_non_scratch_repo_write(root,path) {
+        for known in gates.roots {
+            if ws_key(known) == ws_key(root) { return .Some(root) }
+        }
+        gates.roots.push(root.clone())
+    }
+    .Some(root)
+}
+
+priv fn hook_target_roots(gates: HookTargetGates,fallback: str) -> Vec<str> needs { std.sys.Fs } {
+    if gates.roots.is_empty() { [ws_real(fallback)] } else { gates.roots.clone() }
+}
+
+priv fn hook_target_unavailable(root: str) -> Option<str> needs { std.sys.Fs } {
+    if !ws_is_dir(root) || ws_key(root) != ws_key(real_path(root) ?? "") {
+        return .Some("Target $root is missing or its canonical identity changed; restore the authorized target before verification.")
+    }
+    .None
+}
+
+priv fn hook_target_common(root: str) -> Option<str> needs { std.sys.Process } {
+    ws_git_text(root,["rev-parse","--path-format=absolute","--git-common-dir"])
+}
+
+priv fn hook_target_registered(list: str,root: str,tip: (str,str)) -> bool needs { std.sys.Fs } {
+    let (sha,branch) = tip
+    for row in list.split("\u{0}\u{0}") {
+        let fields = row.split("\u{0}")
+        if fields.is_empty() || fields.contains("detached") { continue }
+        let path = fields[0].strip_prefix("worktree ") ?? { continue }
+        if fields.contains("branch refs/heads/$branch") && fields.contains("HEAD $sha") &&
+           ws_key(ws_real(path)) == ws_key(root) { return true }
+    }
+    false
+}
+
+priv fn hook_pinned_worktree_args(command: str) -> Option<(str,str,str)> {
+    let pattern = compile_rule(r"^ *git +-C +(\.worktrees/[a-zA-Z0-9_][a-zA-Z0-9_.-]*) +push +(?:--dry-run +)?origin +([0-9a-f]{40}|[0-9a-f]{64}):refs/heads/([a-zA-Z0-9_][a-zA-Z0-9_./-]*) *$")
+    let args = find_rule(pattern,command,0) ?? { return .None }
+    let branch = args.groups[3]
+    if ci_in(["main","master","trunk"],branch) { return .None }
+    .Some((args.groups[1].clone(),args.groups[2].clone(),branch.clone()))
+}
+
+priv fn hook_pinned_worktree(cwd: str,sid: str,command: str) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    let (path,sha,branch) = hook_pinned_worktree_args(command) ?? { return .None }
+    let root = ws_real(native_join(cwd,path))
+    let list = ws_git_text(cwd,["worktree","list","--porcelain","-z"]) ?? ""
+    let dir = std.path.parent_in(std.path.host_flavor(),root) ?? ""
+    if ws_key(dir) != ws_key(native_join(ws_real(cwd),".worktrees")) || !hook_target_registered(list,root,(sha,branch)) {
+        fail DbError { message:"Push requires a registered worktree with matching HEAD and branch." }
+    }
+    let parent = hook_target_common(cwd) ?? { fail DbError { message:"Cannot resolve the parent Git repository." } }
+    let origin = hook_push_origin(cwd) ?? { fail DbError { message:"Cannot resolve one origin push URL for the parent." } }
+    if hook_target_common(root) != .Some(parent) || hook_push_origin(root) != .Some(origin) {
+        fail DbError { message:"Shipping worktree must share the parent Git repository and origin." }
+    }
+    if hook_spec_rubric_mode(root) == .Off || !hook_has_session_board(root,sid) {
+        fail DbError { message:"Push requires this session's verification board in $root." }
+    }
+    if !hook_push_config(root) { fail DbError { message:"Cannot guarantee a single branch push with this Git configuration." } }
+    .Some(root)
+}
+
+priv fn hook_merge_dir(raw: str) -> str fails { DbError } {
+    let dir = raw.trim()
+    let path = if hook_shell_quoted(dir) { dir[1..dir.len()-1].clone() } else { dir.clone() }
+    for token in [";","|","&","$$","`","<",">","\n","\r","\"","'"] {
+        if path.is_empty() || path.contains(token) {
+            fail DbError { message:"Merge directory $dir must be one plain path. Use `cd <worktree> && gh pr merge ...` with no other shell syntax." }
+        }
+    }
+    path
+}
+
+priv fn hook_merge_origin(url: str,repo: str) -> bool {
+    for prefix in ["https://github.com/","git@github.com:","ssh://git@github.com/"] {
+        let slug = url.strip_prefix(prefix) ?? { continue }
+        let end = slug.len()
+        while end > 0 && slug.byte(end-1) == 47 { end -= 1 }
+        let clean = slug[0..end].clone()
+        return std.text.ascii_lower_str(clean.strip_suffix(".git") ?? clean) == std.text.ascii_lower_str(repo)
+    }
+    false
+}
+
+priv fn hook_target_pinned(cwd: str,sid: str,command: str) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    if command.trim_start().starts_with("git ") { return hook_pinned_worktree(cwd,sid,command)? }
+    let pattern = compile_rule(r"^ *(?:cd +(.+?) *&& *)?gh(?:\.exe)? +pr +merge +[1-9][0-9]* +(?:-R|--repo) +([a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+) +--(?:squash|merge|rebase) +--match-head-commit +([0-9a-fA-F]{40}) *$")
+    let args = find_rule(pattern,command,0) ?? { return .None }
+    let repo = args.groups[2]
+    let sha = args.groups[3]
+    let root = ws_real(cwd)
+    let has_dir = !args.groups[1].is_empty()
+    if has_dir {
+        root = ws_real(native_join(cwd,hook_merge_dir(args.groups[1])?))
+        let common = hook_target_common(root) ?? ""
+        if !ws_is_dir(root) || common.is_empty() || ws_key(ws_real(common)) != ws_key(ws_real(hook_target_common(cwd) ?? "")) {
+            fail DbError { message:"Merge directory $root is missing or belongs to a different repository. Merge from a worktree of this checkout." }
+        }
+    }
+    let top = ws_git_text(root,["rev-parse","--show-toplevel"]) ?? ""
+    if top.is_empty() || ws_key(ws_real(top)) != ws_key(root) {
+        if has_dir { fail DbError { message:"Merge directory $root must be the worktree root, not a subdirectory." } }
+        fail DbError { message:"Run this merge from the worktree root, not subdirectory $root." }
+    }
+    let head = ws_git_text(root,["rev-parse","HEAD"]) ?? ""
+    if std.text.ascii_lower_str(head) != std.text.ascii_lower_str(sha) {
+        fail DbError { message:"Run this merge from the verified worktree with HEAD at $sha. Set the tool cwd there or prefix `cd <worktree> &&`, then retry." }
+    }
+    if !hook_merge_origin(ws_git_text(root,["remote","get-url","origin"]) ?? "",repo) {
+        fail DbError { message:"Merge target $repo does not match this checkout's GitHub origin. Retry in its verified worktree." }
+    }
+    .Some(root)
+}
+
+priv fn hook_target_ship(gates: HookTargetGates,fallback: str,sid: str,enforced: bool,edited: bool,command: str) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,Sqlite,std.Unsafe,CiVolumes } {
+    let pinned = hook_target_pinned(fallback,sid,command) catch { DbError { message } => { return .Some(message) } }
+    let roots: Vec<str> = match pinned { .Some(path) => [path], .None => hook_target_roots(gates,fallback) }
+    for root in roots {
+        if hook_target_unavailable(root) is .Some(reason) { return .Some(reason) }
+        let mode = hook_spec_rubric_mode(root)
+        if hook_check_pre_ship_verdict_for_cmd(root,sid,mode,enforced || mode == .Always,edited,command) is .Some(reason) {
+            return .Some("Target $root: $reason")
+        }
+    }
+    .None
+}
+
+priv fn hook_target_busy(root: str) -> bool needs { std.sys.Fs } {
+    let path = native_join(root,".scratch/spec-rubric/verification.lock")
+    if !file_exists(path) || (board_contained(root,path) ?? "") != path { return false }
+    let fd = std.sys.Fs.open(path,.ReadWriteNoFollow) ?? { return false }
+    defer { std.sys.Fs.close(fd) ?? () }
+    std.sys.Fs.lock(fd,.ExclusiveNonBlocking) catch {
+        std.sys.IoError { kind,.. } => { return kind == .WouldBlock }
+    }
+    false
+}
+
+priv fn hook_target_inputs(roots: Vec<str>,sid: str) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let inputs = ""
+    for root in roots {
+        inputs.push(ws_key(root))
+        if hook_target_unavailable(root).is_some() { continue }
+        inputs.push(board_tree(root))
+        for file in [".scratch/spec-rubric/sessions/$sid.json",".scratch/code-quality/receipt.json"] {
+            let path = board_contained(root,file) ?? { continue }
+            let digest = board_digest(path)
+            if digest.len() == 64 { inputs.push(digest) }
+        }
+    }
+    inputs
+}
+
+priv fn hook_target_failure(mut gates: HookTargetGates,inputs: str,failures: Vec<str>) -> Option<(str,bool)> {
+    if failures.is_empty() { gates.failure = ""; return .None }
+    let reason = std.text.join(failures,"\n")
+    let fingerprint = std.enc.hex_32(std.crypto.sha256("$inputs$reason"))
+    let repeated = gates.failure == fingerprint
+    gates.failure = fingerprint
+    let prefix = if repeated { "Unchanged failure: pause automated continuation; this is NOT approval. " } else { "" }
+    .Some(("$prefix$reason\nRecovery: run `dmb spec reverify-all --root <target>` and `dmb gate quality diff --root <target>` on the named target after fixing the reported failure, then retry. Shipping remains blocked until fresh target-bound receipts pass.",repeated))
+}
+
+priv fn hook_target_stop_with_deadline(mut gates: HookTargetGates,fallback: str,sid: str,enforced: bool,edited: bool,active: bool,deadline: Option<u64>) -> Option<(str,bool)>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
+    let roots = hook_target_roots(gates,fallback)
+    let failures: Vec<str> = []
+    for root in roots {
+        if hook_target_unavailable(root) is .Some(reason) { failures.push(reason); continue }
+        let mode = hook_spec_rubric_mode(root)
+        let required = enforced || mode == .Always
+        let result = match deadline {
+            .Some(end) => {
+                let deferred = gates.deferred_recovery.get(root) ?? .None
+                let verdict = hook_check_stop_recovering(root,sid,mode,required,edited,active,end,mut deferred)
+                gates.deferred_recovery.insert(root.clone(),deferred)
+                verdict
+            }
+            .None => hook_check_stop_verdict(root,sid,mode,required,edited,active)
+        }
+        let reason = result ?? { continue }
+        if hook_target_busy(root) {
+            gates.failure = ""
+            return .Some(("Verification is still running in $root. Work independently or wait with sleep 30, then check again. Do not start a second verifier. Shipping still requires a passing result.",false))
+        }
+        failures.push("Target $root: $reason")
+    }
+    let retained = Map.new<str,Option<str>>()
+    for key in gates.deferred_recovery.keys_view() {
+        let entry = gates.deferred_recovery.get(key) ?? .None
+        if entry.is_some() { retained.insert(key.clone(),entry) }
+    }
+    gates.deferred_recovery = retained
+    let inputs = if failures.is_empty() { "" } else { hook_target_inputs(roots,sid) }
+    hook_target_failure(mut gates,inputs,failures)
+}
+
+priv fn hook_target_stop(mut gates: HookTargetGates,fallback: str,sid: str,enforced: bool,edited: bool,active: bool) -> Option<(str,bool)>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
+    hook_target_stop_with_deadline(mut gates,fallback,sid,enforced,edited,active,.None)
+}
+
+priv fn hook_target_stop_recovering(mut gates: HookTargetGates,fallback: str,sid: str,enforced: bool,edited: bool,active: bool) -> Option<(str,bool)>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
+    hook_target_stop_with_deadline(mut gates,fallback,sid,enforced,edited,active,.Some(std.sys.Clock.now()+20000000000))
+}
+
+test "target stop repeats only for unchanged evidence and clears on pass" {
+    let gates = HookTargetGates {}
+    let first = hook_target_failure(mut gates,"tree",["blocked"])
+    let again = hook_target_failure(mut gates,"tree",["blocked"])
+    let changed = hook_target_failure(mut gates,"new",["blocked"])
+    assert first == changed
+    assert first != again
+    assert hook_target_failure(mut gates,"",[]).is_none()
+    assert gates.failure.is_empty()
+}
+
+test "target push selection only recognizes pinned feature worktrees" {
+    let sha = "1234567890123456789012345678901234567890"
+    let cmd = "git -C .worktrees/topic push --dry-run origin $sha:refs/heads/"
+    assert hook_pinned_worktree_args("${cmd}feat/one") == .Some((".worktrees/topic",sha.clone(),"feat/one"))
+    assert hook_pinned_worktree_args("${cmd}main").is_none()
+    assert hook_pinned_worktree_args("${cmd}feat/one && pwd").is_none()
+}
+
+test "target merge accepts a plain quoted worktree and the exact GitHub repository" {
+    assert (hook_merge_dir("'work tree'") ?? "") == "work tree"
+    assert (hook_merge_dir("a && b") ?? "").is_empty()
+    assert hook_merge_origin("git@github.com:Owner/Repo.git/","owner/repo")
+    assert !hook_merge_origin("https://github.com/owner/other","owner/repo")
+}
+
+test "target capture skips scratch and deduplicates authorized edits" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let root = ws_real("/repo")
+        let gates = HookTargetGates {}
+        assert hook_target_capture(mut gates,native_join(root,".scratch/x"),[root.clone()]).is_some()
+        assert gates.roots.is_empty()
+        assert hook_target_capture(mut gates,"/outside/x",[root.clone()]).is_none()
+        for file in ["x","y"] {
+            assert hook_target_capture(mut gates,native_join(root,file),[root.clone()]).is_some()
+        }
+        assert gates.roots == [root.clone()]
+        let record = "worktree $root\u{0}HEAD abc\u{0}branch refs/heads/topic\u{0}\u{0}"
+        assert hook_target_registered(record,root,("abc","topic"))
+        assert !hook_target_registered(record,root,("abc","other"))
+        assert !hook_target_registered(record,root,("def","topic"))
+    }
+}

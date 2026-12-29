@@ -1,0 +1,141 @@
+namespace dmb
+
+priv fn ws_workspace_line(item: std.json.Value) -> str {
+    let branch = ws_pr_field(item,"branch")
+    if branch.is_empty() {
+        let head = ws_pr_field(item,"head_sha")
+        branch = "detached@$head"
+    }
+    let dirty = "clean"
+    if ((item.get("is_dirty") ?? .Null).as_i64() ?? 0) != 0 {
+        let count = (item.get("dirty_count") ?? .Null).as_i64() ?? 0
+        dirty = "dirty($count)"
+    }
+    let pr = item.get("pr") ?? .Null
+    let suffix = if (pr.get("number") ?? .Null).as_i64() is .Some(n) { " PR#$n" } else { "" }
+    let path = ws_pr_field(item,"path")
+    let source = ws_pr_field(item,"source","git")
+    "$path [$branch] $dirty ($source)$suffix"
+}
+
+priv fn ws_pr_line(item: std.json.Value) -> str {
+    let draft = if ((item.get("is_draft") ?? .Null).as_i64() ?? 0) != 0 { "draft " } else { "" }
+    let bits: Vec<str> = []
+    for key in ["merge_state","review_decision","checks_summary"] {
+        let value = ws_pr_field(item,key)
+        if !value.is_empty() { bits.push(value) }
+    }
+    let status = if bits.is_empty() { ws_pr_field(item,"state","OPEN") } else { std.text.join(bits,", ") }
+    let number = (item.get("number") ?? .Null).as_i64() ?? 0
+    let head = ws_pr_field(item,"head_branch")
+    let base = ws_pr_field(item,"base_branch")
+    let title = ws_pr_field(item,"title")
+    let path = ws_pr_field(item,"worktree_path","none")
+    "#$number [$draft$head->$base] $title | $status | wt=$path"
+}
+
+priv fn ws_list_output(items: Vec<std.json.Value>, prs: bool, json: bool) -> str {
+    if json {
+        let key = if prs { "prs" } else { "workspaces" }
+        let doc = "{\"count\":${items.len()},\"${key}\":${std.json.encode(items)}}"
+        return "${pretty_json(doc)}\n"
+    }
+    if items.is_empty() {
+        return if prs { "no open PRs indexed\n" } else { "no workspaces indexed\n" }
+    }
+    let out = ""
+    for item in items {
+        out.push(if prs { ws_pr_line(item) } else { ws_workspace_line(item) })
+        out.push("\n")
+    }
+    out
+}
+
+priv fn ws_refresh_trees(db: u64, repo: WsRepo, opts: WsOpts)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Sqlite, std.Unsafe }
+    fails { DbError } {
+    let plan = ws_prepare_worktrees(repo,opts.no_orca,opts.use_global,opts.fast)
+    {
+        execute(db,"BEGIN IMMEDIATE")?
+        errdefer { execute(db,"ROLLBACK") ?? () }
+        let _ = ws_apply_worktrees(db,repo,plan)?
+        execute(db,"COMMIT")?
+    }
+    let records = ws_scan_states(repo.checkout_root)
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    let _ = ws_apply_states(db,repo,records)?
+    execute(db,"COMMIT")?
+}
+
+priv fn ws_refresh_prs(db: u64, repo: WsRepo, opts: WsOpts)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Sqlite, std.Unsafe }
+    fails { DbError } {
+    let plan = ws_prepare_prs(db,repo,opts.offline,opts.force_prs)?
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    let _ = ws_apply_prs(db,repo,plan)?
+    execute(db,"COMMIT")?
+}
+
+priv fn ws_list_repo(db:u64,info:WsRepo,opts:WsOpts,sync:WsOpts,prs:bool,exists:bool) -> Option<str> needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } fails { DbError } {
+    let key:Option<str> = .None
+    let known = ws_query_has_repo(db,info.repo_key)
+    // An explicit index may describe a different repository from the caller's checkout.
+    if known || !opts.db.is_some() {
+        if !opts.all_repos { key = .Some(info.repo_key.clone()) }
+        if prs {
+            if !known { ws_upsert_repo(db,info,true)? }
+            ws_refresh_prs(db,info,opts)?
+        } else if exists {
+            if known { ws_refresh_trees(db,info,opts)? }
+            else { let _ = ws_sync(db,info,sync)? }
+        }
+    }
+    key
+}
+
+priv fn ws_lists(opts: WsOpts) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sqlite, std.Unsafe }
+    fails { DbError, std.sys.IoError } {
+    let prs = opts.cmd == "prs"
+    let repo = ws_repo(opts.positionals.get(0) ?? ".")
+    let file = ws_db_path(opts.db,opts.use_global,repo)
+    let exists = std.sys.Fs.exists(file) ?? false
+    let sync = if prs { WsOpts { offline:opts.offline, no_orca:true, force_prs:opts.force_prs, use_global:opts.use_global, fast:true } }
+        else { WsOpts { offline:true, no_orca:opts.no_orca, use_global:opts.use_global, fast:opts.fast } }
+    if !exists {
+        let .Some(info) = repo else { fail DbError { message:"index DB does not exist: $file" } }
+        let init = ws_open(file,false)?
+        defer { let _ = Sqlite.close(init) }
+        let _ = ws_sync(init,info,sync)?
+    }
+    let db = ws_open(file,false)?
+    defer { let _ = Sqlite.close(db) }
+    let key: Option<str> = .None
+    if repo is .Some(info) {
+        key = ws_list_repo(db,info,opts,sync,prs,exists)?
+    }
+    let items = if prs { ws_collect_prs(db,key)? } else { ws_collect_workspaces(db,key)? }
+    std.sys.Stdio.write_out(ws_list_output(items,prs,opts.as_json))?
+    0
+}
+
+test "workspace listing formats detached checkouts, PR links and empty indexes" {
+    let tree = std.json.Value.parse(r#"{"path":"/src","head_sha":"123","is_dirty":1,"dirty_count":3,"source":"git+orca","pr":{"number":42}}"#)?
+    assert ws_workspace_line(tree) == "/src [detached@123] dirty(3) (git+orca) PR#42"
+    let clean = std.json.Value.parse(r#"{"path":"/main","branch":"main"}"#)?
+    assert ws_workspace_line(clean) == "/main [main] clean (git)"
+    assert ws_list_output([],false,false) == "no workspaces indexed\n"
+    assert ws_list_output([],true,false) == "no open PRs indexed\n"
+    let doc = std.json.Value.parse(ws_list_output([tree.clone()],false,true))?
+    assert doc.get("count")?.as_i64() == .Some(1)
+    assert doc.get("workspaces")?.len() == 1
+}
+
+test "workspace listing preserves draft and merge review details" {
+    let pr = std.json.Value.parse(r#"{"number":7,"is_draft":1,"head_branch":"fix","base_branch":"main","title":"Bug fix","merge_state":"CLEAN","review_decision":"APPROVED","checks_summary":"2 passed","worktree_path":"/fix"}"#)?
+    assert ws_pr_line(pr) == "#7 [draft fix->main] Bug fix | CLEAN, APPROVED, 2 passed | wt=/fix"
+    let basic = std.json.Value.parse(r#"{"number":2,"head_branch":"topic","base_branch":"main","title":"Feature","worktree_path":null}"#)?
+    assert ws_pr_line(basic) == "#2 [topic->main] Feature | OPEN | wt=none"
+}

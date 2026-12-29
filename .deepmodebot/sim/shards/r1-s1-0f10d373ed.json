@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The test passes an owned copy into a read-only function",
+    "domain": "blood",
+    "files": [
+      "native/blood/review_scoring_parity_tests.blood"
+    ],
+    "fixed": [
+      "borrow"
+    ],
+    "missed": [],
+    "passed": 1338,
+    "policy": "preserve",
+    "predicted": [
+      "borrow"
+    ],
+    "proposal_sha256": "0f10d373ed7bb93e2120e66eb8e045e16d67f67c1d1e0b7152e61396a58a441c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1338,
+    "what": "Pass the review case ID by borrow to preserve parity coverage without cloning the JSON value"
+  },
+  "name": "The test passes an owned copy into a read-only function",
+  "opened_round": 1,
+  "problem_id": "P-9041e34f",
+  "proposal_id": "r1-s1-0f10d373ed",
+  "schema_version": 1
+}

@@ -15,11 +15,11 @@ For impact failure diagnostics, query an existing local store with `dmb verify-c
 
 ## Routing and tournament bracket
 
-For autoroute CLI changes, run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate`. Install the checkout via the real omp marketplace CLI in fresh `.scratch/evidence/` state after confirming `omp config path` is isolated. Use `omp skill list --json` to locate the installed skill and run `dmb autoroute menu --prompt "<req>" --json` and `dmb autoroute verify --prompt "<req>" --decision-stdin --strict --json` with explicit decisions.
+For autoroute CLI changes, run `npm run test:blood`. Install the checkout via the real omp marketplace CLI in fresh `.scratch/evidence/` state after confirming `omp config path` is isolated. Use `omp skill list --json` to locate the installed skill and run `dmb autoroute menu --prompt "<req>" --json` and `dmb autoroute verify --prompt "<req>" --decision-stdin --strict --json` with explicit decisions.
 Verify `visual-e2e` as primary and as a companion, rejection of a wrong `playbooks/visual-e2e.md` route_file with no locked plan, and distinct `research` and `skill://research` routes. Open the exact `locked_plan.read_targets` against the installed skill roots and retain the decisions, results and opened paths. This proves routing and packaging without model calls, not video capture or model route selection.
 
 For changes to `/deep` routing (`SKILL.md`, `evals/routing/cases.json`, `dmb eval-routing`) or `dmb tournament`:
-Run `cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate` with `TMPDIR`, `TMP` and `TEMP` inside `.scratch/tmp`.
+Run `npm run test:blood` with `TMPDIR`, `TMP` and `TEMP` inside `.scratch/tmp`.
 Exercise a real 12-entrant bracket CLI flow (`dmb tournament init|pitch|rebut|judge|status|render`) inside a disposable repo under `.scratch/` and inspect the generated `proposal.md`.
 Run `dmb eval-routing` (with an explicit `--model` when comparing revisions) so evaluation tests `SKILL.md` across `evals/routing/cases.json` and writes `evals/results/routing-<date>.json`.
 Deterministic `dmb tournament route` unit checks verify the helper classifier only; `dmb eval-routing` measures single-turn model route selection from `SKILL.md` text, not full multi-agent tournament debate quality.
@@ -27,7 +27,7 @@ For technique or proposal-handoff changes, also run the full technique with real
 Inspect proposal receipt sections: unchecked command and URL submissions stay outside judge-verified receipts. Exercise competing initializers under the same held `bracket.lock`, including an in-flight pitch and explicit `--force`; only an authorized replacement may discard earlier state.
 Try revising an unjudged pitch, then replacing a pod winner and the crowned Champion. Only the unjudged revision may succeed; rejected replacements must leave the bracket and rendered thesis unchanged.
 Exercise `dmb tournament route --stdin --json` with explicit choose-before-coding, approval and no-code constraints, plus non-greenfield requests to implement the winner. Include "get my approval before coding" and permission, consent and sign-off variants; an approval feature name alone must not add a gate. Check both `intent` and `checkpoint_before_code`; mentioning a possible future build is not an implementation request.
-For reference handling (`native/crates/dmb-orchestrate/src/seeds.rs`, `native/crates/dmb-tools/src/seed_expand.rs`), run `dmb prompt mask-seeds`, `dmb prompt upgrade`, `dmb tournament route`, `dmb autoroute verify --strict`, and `dmb self-grill init --phase plan --prompt` on one prompt with an example repo, one that requires a repo ("must use"), and one bug report containing a URL. Only the first may ask for a comparison, and no prompt may gain deliverables. Run `dmb trending expand <owner/repo> --json` online and with `--offline`; confirm `errors` reports a failed lookup.
+For reference handling (`native/blood/seeds.blood`, `native/blood/trending_expand.blood`), run `dmb prompt mask-seeds`, `dmb prompt upgrade`, `dmb tournament route`, `dmb autoroute verify --strict`, and `dmb self-grill init --phase plan --prompt` on one prompt with an example repo, one that requires a repo ("must use"), and one bug report containing a URL. Only the first may ask for a comparison, and no prompt may gain deliverables. Run `dmb trending expand <owner/repo> --json` online and with `--offline`; confirm `errors` reports a failed lookup.
 
 These entries cover the surfaces changed in this work. They do not claim production autostart, every harness, hosted competitors or all upstream workflows have been exercised.
 
@@ -60,16 +60,16 @@ From [`integrations/managed-deep-agents`](../../../../integrations/managed-deep-
 
 ## Receipt-vs-transcript cross-check and loop detector (G9)
 
-Lives in `dmb trace-audit` / `dmb quota` (`native/crates/dmb-orchestrate/src/quota.rs`) and `dmb gate worker verify-receipt --root . --worker <id> --from-text <receipt> [--transcript <path>] [--transcript-format omp|claude|antigravity] --strict` (`native/dmb-gate/src/worker_gate.rs`).
+Lives in `dmb trace-audit` / `dmb quota` (`native/blood/quota.blood`) and `dmb gate worker verify-receipt --root . --worker <id> --from-text <receipt> [--transcript <path>] [--transcript-format omp|claude|antigravity] --strict` (`native/blood/worker_gate.blood`).
 Each `checks_ran` command must equal the start of an executed shell segment: split on unquoted `&&`, `||`, `;`, `|` and newline; `cd`, `VAR=`, `time`, `sudo`, `env` prefixes, Windows path backslashes, and `.exe` suffixes normalize consistently; `echo`/`printf`/`true`/`:`/`cat`/`type` never match.
 `echo test`, `true # test` and printers report `receipt-check-not-run`; `cmd || true` claimed as exit 0 reports `receipt-exit-masked`; a wrong exit reports `receipt-exit-mismatch`.
 Three identical failures with no later success report `loop-detected` (a violation on `DONE`, a warning otherwise).
-Verify with `cargo test --manifest-path native/Cargo.toml --workspace`; live, run `dmb gate worker verify-receipt --root . --worker <id> --from-text <receipt> --transcript <path> --strict` on a real omp or Claude Code transcript whose receipt claims a check that was never executed.
+Run `npm run test:blood`. For live verification, run `dmb gate worker verify-receipt --root . --worker <id> --from-text <receipt> --transcript <path> --strict` on a real omp or Claude Code transcript whose receipt claims a check that was never executed.
 
 ## Arena discriminating test (G10: `dmb gate arena`)
 
-Lives in `native/dmb-gate/src/arena.rs`, invoked via `dmb gate arena run --root R --base BASE --candidates A B --test T [--test-cmd CMD]` and described in the arena technique: one judge-written test runs against BASE and every candidate (skipping heavy directory caches `node_modules`/`.venv`/`target` and cleaning read-only Windows git packfiles); it must fail on BASE and separate the candidates, otherwise it is rejected as ignoring the task, toxic or non-discriminating.
-Verify with `cargo test --manifest-path native/Cargo.toml -p dmb-gate`; live, run it in a disposable repo with a test that passes on BASE (must be rejected) and one that fails on BASE and splits two candidates (must pass).
+Lives in `native/blood/arena.blood`, invoked via `dmb gate arena run --root R --base BASE --candidates A B --test T [--test-cmd CMD]` and described in the arena technique: one judge-written test runs against BASE and every candidate (skipping heavy directory caches `node_modules`/`.venv`/`target` and cleaning read-only Windows git packfiles); it must fail on BASE and separate the candidates, otherwise it is rejected as ignoring the task, toxic or non-discriminating.
+Run `npm run test:blood`. For live verification, run it in a disposable repo with a test that passes on BASE (must be rejected) and one that fails on BASE and splits two candidates (must pass).
 
 ## Plugin release upgrades
 
@@ -79,28 +79,31 @@ The [0.8.2 upgrade report](../../../../evals/results/release-0.8.2-upgrade-2026-
 
 ## Inner-loop audit, 3-loop improvement & 100-rule guardrails (`dmb loop`, `dmb gate guardrails`)
 
-Lives in `native/crates/dmb-orchestrate/src/loop_runner.rs` and `native/dmb-gate/src/guardrails.rs` + `slop.rs`.
+Verify a goal without `max_iterations` or `max_cost_usd` continues past eight productive iterations until the check passes. Explicit budgets must still stop the run. Check `dmb research search` against a paginated local source with over 125 distinct results: expect 125 by default, the requested depth with `--limit`, and only available records on exhaustion.
+
+Lives in `native/blood/loop_run.blood` and `native/blood/guard_rules.blood` + `native/blood/slop.blood`.
 Run `dmb loop audit --json` and `dmb loop manifest <manifest.json>` on a disposable git repo under `.scratch/evidence/<slug>/`, then drive `dmb loop run <goal.md>` (targets `claude|codex|agy`) or `dmb loop improve [path_or_goal] [--cycles N]`.
 Verify `manifest` slice progression (`1/N` to `N/N`), `fast_check`, `forbid_slop`, `protect_configs`, 3 mandatory stages (`audit_and_build` -> `critique_and_harden` -> `simplify_and_prove`), and `<guardrail-directives>` prompts.
-Verify with `cargo test --manifest-path native/Cargo.toml --workspace` and `npm test`.
+Verify with `npm run test:blood` and `npm test`.
 
 ## Fail-to-pass gate (`dmb gate f2p`), hidden holdouts (`dmb loop holdout`) & mutation gate (`dmb gate mutate`)
 
-- **Fail-to-pass:** `dmb gate f2p freeze` / `dmb gate f2p verify --base` (`native/dmb-gate/src/f2p.rs`). Verify in a disposable repo that modified tests fail on BASE and pass on HEAD.
+- **Fail-to-pass:** `dmb gate f2p freeze` / `dmb gate f2p verify --base` (`native/blood/f2p.blood`). Verify in a disposable repo that modified tests fail on BASE and pass on HEAD.
 - **Hidden holdout suites:** `dmb loop holdout add --root R --name N --cmd CMD` and `dmb loop holdout run --root R`; suites live outside the checkout and gate `dmb loop run` completion.
-- **Mutation gate:** `dmb gate mutate run --root R --base BASE [--test-cmd CMD]` (default `--min-score 0.6`, `native/dmb-gate/src/mutate.rs`). Run in a disposable repo against a hollow test (must fail with `file:line` survivors) and a strong test (must pass) and confirm no `mutate-*` directory remains.
+- **Mutation gate:** `dmb gate mutate run --root R --base BASE [--test-cmd CMD]` (default `--min-score 0.6`, `native/blood/mutate.blood`). Run in a disposable repo against a hollow test (must fail with `file:line` survivors) and a strong test (must pass) and confirm no `mutate-*` directory remains.
 
 ## Executed-test-count gate, `empty-test-file` slop rule & blind verifier bundle
 
-- **Executed-test-count (`dmb gate ci`):** passing test steps executing zero tests fail unless `allow_zero_tests: true` in `.deepmodebot/ci.yml` (`native/dmb-gate/src/ci.rs`).
-- **`empty-test-file` (`dmb gate slop`):** changed test files with zero test cases are flagged as P1 (`native/dmb-gate/src/slop.rs`).
+- **Job timeout (`dmb gate ci`):** set `timeout-minutes: 1` on a multi-step job. Verify the entire job shares one minute, a timeout fails even with `continue-on-error`, and dependent jobs do not run. Omit the field for an untimed job.
+- **Executed-test-count (`dmb gate ci`):** passing test steps executing zero tests fail unless `allow_zero_tests: true` in `.deepmodebot/ci.yml` (`native/blood/ci_reports.blood`).
+- **`empty-test-file` (`dmb gate slop`):** changed test files with zero test cases are flagged as P1 (`native/blood/slop_structure.blood`).
 - **Blind verifier bundle (`dmb self-grill bundle --mode blind`):** gives verifiers only the frozen spec, `BASE..HEAD` diff, and check commands with zero author claims or DONE verdict; refuses leaked author signals.
 
 ## Holdout & git-object-mining hook denials (`dmb hook agy|claude|omp`)
 
-Live in `native/crates/dmb-hooks/src/{agy,claude,omp,common,git_guard}.rs` with shared cases in `plugins/deepmodebot/skills/deepmodebot/assets/contain/holdout_guard_cases.json`.
+Live in `native/blood/hook_holdout.blood` and `native/blood/hook_git.blood` with shared cases in `plugins/deepmodebot/skills/deepmodebot/assets/contain/holdout_guard_cases.json`.
 Every harness denies reaching the hidden holdout store and git-object mining (`git fsck`, `cat-file --batch-all-objects`, reflog recovery). Hook matchers cover writes, reads, workflows, swarms, and MCP tools (`plugins/deepmodebot/hooks.json` and `plugins/deepmodebot/hooks/hooks.json`).
-Verify with `cargo test --manifest-path native/Cargo.toml -p dmb-hooks` and `npm test`; live, pipe PreToolUse JSON into `dmb hook agy` and `dmb hook claude` confirming holdout reads and `git fsck` are denied while `git log` and ordinary reads succeed.
+Verify with `npm run test:blood` and `npm test`. For live verification, pipe PreToolUse JSON into `dmb hook agy` and `dmb hook claude` confirming holdout reads and `git fsck` are denied while `git log` and ordinary reads succeed.
 
 ## Memory note scan, Self-Improvement Memory (`dmb sim`) & rule approval (`dmb rules`)
 
@@ -110,20 +113,25 @@ Verify with `cargo test --manifest-path native/Cargo.toml -p dmb-hooks` and `npm
 
 ## Anti-reward-hacking gate (`dmb gate reward`)
 
-For changes to `native/dmb-gate/src/reward.rs` or `no-reward-hacking.md`, run `cargo test --manifest-path native/Cargo.toml -p dmb-gate` and `npm test`.
+For changes to `native/blood/reward.blood` or `no-reward-hacking.md`, run `npm run test:blood` and `npm test`.
 Exercise a disposable git repo under `.scratch/evidence/<slug>/` where planted shortcuts (`--min-iou 0.0`, `.scratch/tmp/` primitive stand-ins, unconditional `.skip`, lowered thresholds) fail `dmb gate reward`, PreToolUse hooks deny `--min-iou 0.0` / `record-judge`, and `lock-contract` -> `record-provenance` -> `run-judge` -> `verdict --strict` rejects forged signatures and copied receipts before passing.
 
 ## Completed-job cleanup & hidden Windows background helpers
 
 - Exercise `dmb github-app cleanup` with isolated `HOME`/`USERPROFILE` and local bare Git remotes, never the production cache. Preview must not delete; explicit apply disposes completed work while preserving dirty/unpushed/locked worktrees.
-- Windows process-tree ownership and consoleless Job Object tests live in `native/crates/dmb-core/src/windows_job.rs`; verify with `cargo test --manifest-path native/Cargo.toml -p dmb-core`.
+- Follow [Windows process ownership](processes.md) to verify consoleless Job Object cleanup and process-tree termination with the built Blood CLI.
 
 ## App automation relay
 
-Run `bun plugins/deepmodebot/skills/app-automation-relay/assets/relay_server.ts --self-test`. The live loopback exchange must reject an unauthenticated read and a stale action; the bounded wait must see the submitted state. A separate `--mcp` process must negotiate `server/discover` and read that same revision.
+Run `dmb relay --self-test`. The live loopback exchange must reject an unauthenticated read and a stale action; the bounded wait must see the submitted state. A separate `--mcp` process must negotiate `server/discover` and read that same revision.
 
 ## Worker stack, Deepwork 5-verb loop & Spec-to-100 gate
 
 - For `agents/*.md`, `skills/*/SKILL.md`, and `.omp/RULES.md`, run `dmb check --root .`, `dmb gate agents check .`, `dmb gate skill-check`, and `agy plugin validate plugins/deepmodebot --json`.
 - Exercise `dmb gate worker` in a disposable repo with in-scope and out-of-scope edits; capture allow and deny verdicts.
-- Exercise `dmb start` -> `dmb note` -> `dmb prove` -> `dmb checkpoint --pause` -> `dmb resume` and `dmb spec` (`native/crates/dmb-state/src/spec_rubric.rs`), confirming WIP caps at `80`, trivial proof commands are rejected, SQLite tampering fails `dmb spec verdict`, edits stale earlier `100`s, `reverify-all` demotes regressions, and Antigravity/Claude/`omp` hooks enforce spec-first writes, anti-tamper, no-ship-under-100, and pause-safe stops.
+- Exercise `dmb start` -> `dmb note` -> `dmb prove` -> `dmb checkpoint --pause` -> `dmb resume` and `dmb spec` (`native/blood/board_status.blood`), confirming WIP caps at `80`, trivial proof commands are rejected, SQLite tampering fails `dmb spec verdict`, edits stale earlier `100`s, `reverify-all` demotes regressions, and Antigravity/Claude/`omp` hooks enforce spec-first writes, anti-tamper, no-ship-under-100, and pause-safe stops.
+
+## Security scan and lessons
+
+For `dmb gate sec` changes, scan a disposable project containing a shell command built with an f-string. The strict scan must exit 1 and name the finding; `--advisory` must exit 0 and still show it. Scan a clean project too.
+For `dmb lessons` changes, point `DMB_LESSONS_PATH` at a small JSONL file and run `stats` and `search TERM --domain NAME`. A missing file must exit 1 and name `DMB_LESSONS_PATH`. Run `rpc-probe` and confirm it registers one tool, prints the session state and leaves no `omp` process behind.

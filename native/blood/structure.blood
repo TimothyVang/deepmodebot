@@ -1,0 +1,619 @@
+namespace dmb
+
+priv const STRUCTURE_USAGE: str = "dmb gate structure [scan|init|index FOLDER] [--root DIR] [--staged] [--json]"
+priv const STRUCTURE_POLICY: str = ".deepmodebot/policy.xml"
+priv const STRUCTURE_LEDGER: str = ".deepmodebot/rules/ledger.json"
+
+priv struct StructureTree {
+    root: str,
+    staged: bool = false,
+    files: Vec<str> = [],
+    folders: Vec<str> = [],
+}
+
+priv struct StructurePolicy {
+    required: bool = false,
+    entry: str = "AGENTS.md",
+    entry_lines: u64 = 60,
+    glossary: str = "",
+    step_tokens: u64 = 8000,
+}
+
+priv fn structure_finding(rule: str, file: str, line: u64, message: str, fix: str) -> SlopFinding {
+    SlopFinding { severity: "P1", rule: rule.clone(), file: file.clone(), line, message: message.clone(), fix: fix.clone() }
+}
+
+priv fn structure_leaf(path: str) -> str {
+    let parts = path.split("/")
+    parts.pop() ?? ""
+}
+
+priv fn structure_parent(path: str) -> str {
+    let parts = path.split("/")
+    let _ = parts.pop() ?? ""
+    std.text.join(parts,"/")
+}
+
+priv fn structure_within(path: str, folder: str) -> bool {
+    folder.is_empty() || path.starts_with("$folder/")
+}
+
+priv fn structure_skipped(path: str) -> bool {
+    for part in path.split("/") {
+        if part.starts_with(".") || part == "_archive" || part == "_templates" || part == "raw" || GATE_SKIP_DIRS.contains(part) { return true }
+    }
+    false
+}
+
+priv fn structure_tree(root: str, staged: bool) -> StructureTree needs { std.sys.Fs, std.sys.Process } {
+    let args: Vec<str> = ["ls-files","-t","-z","--cached"]
+    if !staged { args.push("--others"); args.push("--deleted"); args.push("--exclude-standard") }
+    let listed = Set.new<str>()
+    let deleted = Set.new<str>()
+    for item in slop_git_paths(root,args) {
+        let pos = item.find(" ") ?? { continue }
+        let path = item[pos+1..item.len()].clone()
+        if item.starts_with("R ") { deleted.insert(path) } else { listed.insert(path) }
+    }
+    let files: Vec<str> = []
+    for path in listed.items_view() {
+        if !deleted.contains(path) { files.push(path.clone()) }
+    }
+    if files.is_empty() && !staged { files = gate_walk_files(root,[]) }
+    files.sort()
+    let folders = Set.new<str>()
+    for file in files {
+        let parent = structure_parent(file)
+        while !parent.is_empty() && !folders.contains(parent) {
+            folders.insert(parent.clone())
+            parent = structure_parent(parent)
+        }
+    }
+    StructureTree { root: root.clone(), staged, files, folders: slop_unique(folders) }
+}
+
+priv fn tree_read(tree: StructureTree, path: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    slop_source(tree.root,path,tree.staged && tree.files.contains(path),4194304)
+}
+
+priv fn tree_size(tree: StructureTree, path: str) -> u64 needs { std.sys.Fs } {
+    let meta = std.sys.Fs.stat(native_join(tree.root,path)) ?? { return 0 }
+    if meta.kind == .File { meta.len } else { 0 }
+}
+
+priv fn tree_exists(tree: StructureTree, path: str) -> bool needs { std.sys.Fs } {
+    if tree.files.contains(path) || tree.folders.contains(path) { return true }
+    if !(std.sys.Fs.exists(native_join(tree.root,path)) ?? false) { return false }
+    let key = std.text.ascii_lower_str(path)
+    for file in tree.files { if std.text.ascii_lower_str(file) == key { return false } }
+    for folder in tree.folders { if std.text.ascii_lower_str(folder) == key { return false } }
+    true
+}
+
+priv fn structure_policy(root: str) -> StructurePolicy needs { std.sys.Fs } {
+    let xml = slop_strip_comments(std.sys.Fs.read_text(native_join(root,STRUCTURE_POLICY)) ?? "")
+    for line in xml.lines() {
+        let tag = line.trim()
+        if !tag.starts_with("<structure ") { continue }
+        return StructurePolicy {
+            required: (slop_xml_attr(tag,"required") ?? "false") == "true",
+            entry: slop_xml_attr(tag,"entry") ?? "AGENTS.md",
+            entry_lines: std.num.parse_u64(slop_xml_attr(tag,"entry-lines") ?? "") ?? 60,
+            glossary: slop_xml_attr(tag,"glossary") ?? "",
+            step_tokens: std.num.parse_u64(slop_xml_attr(tag,"step-tokens") ?? "") ?? 8000,
+        }
+    }
+    StructurePolicy {}
+}
+
+priv fn md_prose_lines(text: str) -> Vec<SlopLine> {
+    let fence = ""
+    let out: Vec<SlopLine> = []
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        let t = line.trim()
+        let marker = if t.starts_with("```") { "```" } else if t.starts_with("~~~") { "~~~" } else { "" }
+        if !fence.is_empty() {
+            if fence == marker { fence = "" }
+        } else if !marker.is_empty() { fence = marker }
+        else { out.push(SlopLine { number, text: line.clone() }) }
+    }
+    out
+}
+
+priv fn md_heading(line: str) -> Option<(u64,str)> {
+    let level: u64 = 0
+    while level < line.len() && line.byte(level) == 35 { level += 1 }
+    if level == 0 || level > 6 || level == line.len() || line.byte(level) != 32 { return .None }
+    let title = line[level+1..line.len()].trim()
+    let end = title.len()
+    while end > 0 && title.byte(end-1) == 35 { end -= 1 }
+    .Some((level,title[0..end].trim().clone()))
+}
+
+priv fn md_section(lines: Vec<SlopLine>, name: str) -> Option<Vec<SlopLine>> {
+    let level: u64 = 0
+    let body: Vec<SlopLine> = []
+    for line in lines {
+        if md_heading(line.text) is .Some(head) {
+            if level == 0 && std.text.ascii_lower_str(head.1) == std.text.ascii_lower_str(name) { level = head.0; continue }
+            if head.0 <= level { break }
+        }
+        if level > 0 { body.push(line.clone()) }
+    }
+    if level > 0 { .Some(body) } else { .None }
+}
+
+priv fn md_trim(text: str, chars: str) -> str {
+    let start: u64 = 0
+    let end = text.len()
+    while start < end && text.byte(start) < 128 && chars.contains(text[start..start+1]) { start += 1 }
+    while end > start && text.byte(end-1) < 128 && chars.contains(text[end-1..end]) { end -= 1 }
+    text[start..end].clone()
+}
+
+priv fn md_table_rows(lines: Vec<SlopLine>, headers: Vec<str>) -> Vec<(u64,Vec<str>)> {
+    let rows: Vec<(u64,Vec<str>)> = []
+    let in_table = false
+    let wanted = false
+    for line in lines {
+        if !line.text.trim().starts_with("|") { in_table = false; continue }
+        let cells: Vec<str> = []
+        for cell in md_trim(line.text.trim(),"|").split("|") { cells.push(cell.trim().clone()) }
+        if cells.is_empty() { continue }
+        if !in_table {
+            in_table = true
+            let header = std.text.ascii_lower_str(cells[0])
+            if headers.contains("type") {
+                header = md_trim(header,"`")
+                while header.ends_with(":") { header = header[0..header.len()-1].clone() }
+            }
+            wanted = headers.contains(header)
+        } else if wanted && !md_trim(cells[0],":- ").is_empty() {
+            rows.push((line.number,cells))
+        }
+    }
+    rows
+}
+
+priv fn md_code_spans(line: str) -> Vec<str> {
+    let parts = line.split("`")
+    let spans: Vec<str> = []
+    let i: u64 = 1
+    while i+1 < parts.len() {
+        let valid = for c in parts[i].chars() { if std.text.is_whitespace(c) { break false } } else { true }
+        if valid { spans.push(parts[i].clone()) }
+        i += 2
+    }
+    spans
+}
+
+priv fn md_without_code(line: str) -> str {
+    let parts = line.split("`")
+    let prose: Vec<str> = []
+    let i: u64 = 0
+    while i < parts.len() { prose.push(parts[i].clone()); i += 2 }
+    std.text.join(prose,"``")
+}
+
+priv fn md_has_placeholder(line: str) -> bool {
+    if !line.contains("{") { return false }
+    find_rule(compile_rule(r"\{[A-Za-z][^{}]*\}"),md_without_code(line),0).is_some()
+}
+
+priv fn md_relative(target: str) -> bool {
+    if target.starts_with("#") || target.starts_with("/") || target.contains("{") { return false }
+    if (try target.find(":")) is .Ok(end) {
+        for i in 0..end { if !std.text.is_ascii_alnum(target.byte(i)) { return true } }
+        return false
+    }
+    true
+}
+
+priv fn md_relative_links(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if line.contains("](") {
+        let rules = Map.new<str,Pattern>()
+        rules.insert("link",compile_rule(r"\]\((<[^>]+>|[^)\s]+)[^)]*\)"))
+        for hit in captures(rules,"link",md_without_code(line)) {
+            let target = md_trim(hit.groups[1],"<>")
+            if md_relative(target) { out.push(target) }
+        }
+    }
+    if line.trim().starts_with("@") {
+        if find_rule(compile_rule(r"^@([^~/\s][^\s:]*\.md)$"),line.trim(),0) is .Some(hit) {
+            if md_relative(hit.groups[1]) { out.push(hit.groups[1].clone()) }
+        }
+    }
+    out
+}
+
+priv fn md_front_matter(text: str) -> str {
+    let i: u64 = 0
+    while i < text.len() && text[i..text.len()].starts_with("\u{feff}") { i += 3 }
+    if !text[i..text.len()].starts_with("---") { return "" }
+    i += 3
+    let end = text[i..text.len()].find("\n---") ?? { return "" }
+    text[i..i+end].clone()
+}
+
+priv fn md_field(text: str, name: str) -> Option<str> {
+    for line in md_front_matter(text).lines() {
+        if !line.starts_with("$name:") { continue }
+        let value = line[name.len()+1..line.len()].trim().clone()
+        let result = if value.starts_with("\"") || value.starts_with("'") {
+            value[1..value.len()].clone().split(value[0..1].clone())[0].clone()
+        } else { value.split(" #")[0].trim().clone() }
+        if result.is_empty() { return .None }
+        return .Some(result)
+    }
+    .None
+}
+
+priv fn md_typed_links(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in md_front_matter(text).lines() {
+        if !line.starts_with("consumes:") && !line.starts_with("produces:") { continue }
+        let words = line.replace("["," ").replace("]"," ").replace(","," ").replace("\""," ").replace("'"," ")
+        for target in words.split(" ") {
+            if target.ends_with(".md") && md_relative(target) { out.push(target.clone()) }
+        }
+    }
+    out
+}
+
+priv fn md_join(folder: str, target: str) -> Option<str> {
+    let parts: Vec<str> = []
+    for part in folder.split("/") { if !part.is_empty() { parts.push(part.clone()) } }
+    let path = target.split("#")[0].replace("%20"," ")
+    for part in path.split("/") {
+        if part == ".." { let _ = parts.pop() ?? { return .None } }
+        else if part != "" && part != "." { parts.push(part.clone()) }
+    }
+    .Some(std.text.join(parts,"/"))
+}
+
+priv fn structure_own_lines(text: str) -> u64 {
+    let generated = false
+    let count: u64 = 0
+    for line in text.lines() {
+        if line.starts_with("<!-- deepmodebot:begin") { generated = true }
+        else if line.starts_with("<!-- deepmodebot:end") { generated = false }
+        else if !generated { count += 1 }
+    }
+    count
+}
+
+priv fn structure_top(tree: StructureTree) -> Vec<str> {
+    let result: Vec<str> = []
+    for folder in tree.folders {
+        if !folder.contains("/") && !structure_skipped(folder) { result.push(folder.clone()) }
+    }
+    result
+}
+
+priv fn structure_map(tree: StructureTree, entry: str, text: str, mut out: Vec<SlopFinding>) needs { std.sys.Fs } {
+    let rows = folder_rows(text)
+    let listed = Set.new<str>()
+    for row in rows { listed.insert(row.1.clone()) }
+    let vague: Vec<str> = ["misc","miscellaneous","other","random","stuff","various"]
+    for folder in structure_top(tree) {
+        if vague.contains(std.text.ascii_lower_str(folder)) {
+            out.push(structure_finding("folder-name-vague",folder,1,"`$folder/` does not name one job.",
+                "Move its files to the folders that own them, or name the folder for what it holds."))
+        } else if !listed.contains(folder) {
+            out.push(structure_finding("folder-unlisted",folder,1,"`$folder/` has no row in the folder map in `$entry`.",
+                "Put the files in an existing folder, or add a row that gives the new folder its one job."))
+        }
+    }
+    let jobs = Map.new<str,str>()
+    for row in rows {
+        let path = row.1
+        let job = row.2
+        if !tree_exists(tree,path) {
+            out.push(structure_finding("folder-map-stale",entry,row.0,"The folder map lists `$path/`, which does not exist.",
+                "Remove the row, or correct the path."))
+        }
+        if job.is_empty() || md_has_placeholder(job) {
+            out.push(structure_finding("folder-job-missing",entry,row.0,"`$path/` has no job in the folder map.",
+                "Say in one line what the folder holds or does."))
+        } else {
+            let key = ""
+            for c in job.chars() { std.text.push_char(mut key,std.text.lower_char(c)) }
+            if jobs.get_view(key) is .Some(other) {
+                out.push(structure_finding("folder-job-duplicate",entry,row.0,"`$other/` and `$path/` have the same job.",
+                    "Merge the folders, or say how their jobs differ."))
+            }
+            jobs.insert(key,path.clone())
+        }
+    }
+}
+
+priv fn structure_entry(tree: StructureTree, policy: StructurePolicy, mut out: Vec<SlopFinding>) needs { std.sys.Fs, std.sys.Process } {
+    let entry = policy.entry
+    let .Some(text) = tree_read(tree,entry) else {
+        out.push(structure_finding("entry-missing",entry,1,"There is no `$entry`, so an agent cannot tell where anything lives.",
+            "Run `dmb gate structure init`, then write one job per folder."))
+        return
+    }
+    let count = structure_own_lines(text)
+    if count > policy.entry_lines {
+        out.push(structure_finding("entry-too-long",entry,1,"The entry file has $count lines of its own, over the limit of ${policy.entry_lines}.",
+            "Keep it a map. Move content into the folder it describes and link to it."))
+    }
+    for pointer in ["CLAUDE.md","GEMINI.md"] {
+        if tree.files.contains(pointer) && !(tree_read(tree,pointer) ?? "").contains(entry) {
+            out.push(structure_finding("entry-pointer-missing",pointer,1,"`$pointer` does not point at `$entry`, so agents read two different maps.",
+                "Replace its content with a one-line pointer such as `@AGENTS.md`."))
+        }
+    }
+    structure_map(tree,entry,text,mut out)
+}
+
+priv fn structure_workspaces(tree: StructureTree, policy: StructurePolicy, mut out: Vec<SlopFinding>) needs { std.sys.Fs, std.sys.Process } {
+    let schemas = schema_folders(tree)
+    let roots = Set.new<str>()
+    for sequence in structure_sequences(tree) {
+        structure_check_stages(tree,sequence,policy.step_tokens,mut out)
+        if !sequence.workspace.is_empty() { roots.insert(sequence.workspace.clone()) }
+        if !sequence.folder.is_empty() { roots.insert(sequence.folder.clone()) }
+    }
+    for base in schemas {
+        structure_check_schema(tree,base,schemas,mut out)
+        if !base.is_empty() { roots.insert(base.clone()) }
+    }
+    for file in tree.files {
+        if !file.ends_with(".md") || structure_skipped(file) { continue }
+        let governed = for folder in roots.items_view() {
+            if structure_within(file,folder) { break true }
+        } else { file == policy.entry }
+        if governed { structure_check_links(tree,file,mut out) }
+        if structure_leaf(file) == "_index.md" { structure_check_index(tree,file,mut out) }
+    }
+}
+
+priv fn structure_scan(root: str, policy: StructurePolicy, staged: bool, changed: Option<Vec<str>>) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process } {
+    let tree = structure_tree(root,staged)
+    let out: Vec<SlopFinding> = []
+    structure_entry(tree,policy,mut out)
+    structure_workspaces(tree,policy,mut out)
+    if !policy.glossary.is_empty() {
+        let glossary = glossary_load(tree,policy.glossary,mut out)
+        if changed is .Some(files) {
+            let targets: Vec<str> = []
+            for file in files { if tree.files.contains(file) { targets.push(file.clone()) } }
+            glossary_paths(glossary,targets,mut out)
+        } else { glossary_paths(glossary,tree.files,mut out) }
+    }
+    out
+}
+
+priv fn structure_required(root: str, staged: bool, changed: Vec<str>) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process } {
+    let policy = structure_policy(root)
+    if !policy.required { return [] }
+    structure_scan(root,policy,staged,.Some(changed.clone()))
+}
+
+priv fn required_glossary(root: str) -> Option<Glossary> needs { std.sys.Fs, std.sys.Process } {
+    let policy = structure_policy(root)
+    if !policy.required || policy.glossary.is_empty() || !file_exists(native_join(root,policy.glossary)) { return .None }
+    let ignored: Vec<SlopFinding> = []
+    .Some(glossary_load(StructureTree { root: root.clone() },policy.glossary,mut ignored))
+}
+
+priv fn structure_with_rows(tree: StructureTree, text: str) -> str {
+    let rows = folder_rows(text)
+    let listed = Set.new<str>()
+    for row in rows { listed.insert(row.1.clone()) }
+    let missing = ""
+    for folder in structure_top(tree) {
+        if !listed.contains(folder) { missing.push("| `$folder/` | {one job} |\n") }
+    }
+    if missing.is_empty() { return text.clone() }
+    if rows.is_empty() {
+        let gap = if text.is_empty() { "" } else if text.ends_with("\n") { "\n" } else { "\n\n" }
+        return "$text${gap}## Where things live\n\n| Folder | Its one job |\n|---|---|\n$missing"
+    }
+    let last = rows[rows.len()-1].0
+    let current: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) != 10 { continue }
+        current += 1
+        if current == last { return "${text[0..i+1]}$missing${text[i+1..text.len()]}" }
+    }
+    "$text\n$missing"
+}
+
+priv fn structure_write(root: str, path: str, text: str) needs { std.sys.Fs } fails { UsageError } {
+    let target = native_join(root,path)
+    let parent = std.path.parent_in(std.path.host_flavor(),target) ?? root.clone()
+    let link = if (try std.sys.Fs.lstat(target)) is .Ok(info) { info.kind == .Symlink } else { false }
+    if link || !(inside(parent,root) ?? false) || !(inside(target,root) ?? false) {
+        fail UsageError { message: "refusing to write $path: it is a link or lies outside the project" }
+    }
+    std.sys.write_text(target,text) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message: "cannot write $path: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn structure_init(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { UsageError } {
+    if file_exists(native_join(root,STRUCTURE_LEDGER)) {
+        fail UsageError { message: "this project's rule files need owner approval; draft the change in .scratch/ and run `dmb rules propose`" }
+    }
+    let actions: Vec<str> = []
+    let xml = std.sys.Fs.read_text(native_join(root,STRUCTURE_POLICY)) ?? ""
+    if !xml.contains("<structure ") {
+        if (try xml.find("  </enforcement>")) is .Ok(at) {
+            let line = "    <structure required=\"true\" entry=\"AGENTS.md\" glossary=\"GLOSSARY.md\"/>\n"
+            structure_write(root,STRUCTURE_POLICY,"${xml[0..at]}$line${xml[at..xml.len()]}")?
+            actions.push("updated $STRUCTURE_POLICY")
+        }
+    }
+    let policy = structure_policy(root)
+    if !policy.glossary.is_empty() && !(std.sys.Fs.exists(native_join(root,policy.glossary)) ?? false) {
+        let name = structure_leaf((real_path(root) ?? "").replace("\\","/"))
+        structure_write(root,policy.glossary,"# $name glossary\n\nThe project's own words, one per concept.\n\n## Terms\n")?
+        actions.push("updated ${policy.glossary}")
+    }
+    let text = std.sys.Fs.read_text(native_join(root,policy.entry)) ?? ""
+    let updated = structure_with_rows(structure_tree(root,false),text)
+    if updated != text {
+        structure_write(root,policy.entry,updated)?
+        actions.push("updated ${policy.entry}")
+    }
+    actions
+}
+
+priv fn structure_seed_required(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { UsageError } {
+    if file_exists(native_join(root,STRUCTURE_LEDGER)) || !structure_policy(root).required { return [] }
+    structure_init(root)?
+}
+
+priv fn structure_index(root: str, raw: str) needs { std.sys.Fs, std.sys.Process } fails { UsageError } {
+    let folder = md_join("",raw.replace("\\","/")) ?? { fail UsageError { message: "the folder is outside the project" } }
+    let dir = native_join(root,folder)
+    let valid = if (try std.sys.Fs.stat(dir)) is .Ok(info) { info.kind == .Dir } else { false }
+    if folder.is_empty() || !valid { fail UsageError { message: "no such folder: $folder" } }
+    structure_write(root,"$folder/_index.md",render_index(structure_tree(root,false),folder))?
+}
+
+@derive(std.Json)
+priv struct StructureIssue {
+    file: str,
+    fix: str,
+    line: u64,
+    message: str,
+    rule: str,
+    severity: str,
+}
+
+priv fn structure_report(rows: Vec<SlopFinding>, required: bool, json: bool) -> str {
+    let ok = rows.is_empty()
+    if json {
+        let items: Vec<StructureIssue> = []
+        for row in rows {
+            items.push(StructureIssue { file: row.file.clone(), fix: row.fix.clone(), line: row.line, message: row.message.clone(),
+                rule: row.rule.clone(), severity: row.severity.clone() })
+        }
+        return "{\"findings\":${std.json.encode(items)},\"ok\":$ok,\"required\":$required}\n"
+    }
+    let status = if ok { "OK" } else { "BLOCKED" }
+    let result = "dmb-gate structure [$status]: required=$required findings:${rows.len()}\n"
+    for row in rows {
+        result.push("  ${row.file}:${row.line} [${row.severity}:${row.rule}] ${row.message} -> ${row.fix}\n")
+    }
+    result
+}
+
+priv fn structure_args(args:Vec<str>,mut help:bool,mut root:str,mut words:Vec<str>) -> bool needs { std.sys.Stdio } {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--help" || arg == "-h" { help = true; continue }
+        if arg == "--staged" || arg == "--json" { continue }
+        if arg == "--root" {
+            if i == args.len() || args[i].is_empty() || args[i].starts_with("-") {
+                std.sys.Stdio.eprintln("dmb-gate structure: expected a value after $arg\nUsage: $STRUCTURE_USAGE")
+                return false
+            }
+            root = args[i].clone()
+            i += 1
+        } else if arg.starts_with("--root=") && arg.len() > 7 && arg.byte(7) != 45 {
+            root = arg[7..arg.len()].clone()
+        } else if !arg.starts_with("-") && !arg.is_empty() && words.len() < 2 {
+            words.push(arg.clone())
+        } else {
+            std.sys.Stdio.eprintln("dmb-gate structure: unexpected argument $arg\nUsage: $STRUCTURE_USAGE")
+            return false
+        }
+    }
+    true
+}
+
+priv fn structure_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let root = "."
+    let words: Vec<str> = []
+    let help = false
+    if !structure_args(args,mut help,mut root,mut words) { return 2 }
+    if help { std.sys.Stdio.write_out("Usage: $STRUCTURE_USAGE\n")?; return 0 }
+    if words.is_empty() || (words.len() == 1 && words[0] == "scan") {
+        let policy = structure_policy(root)
+        let rows = structure_scan(root,policy,args.contains("--staged"),.None)
+        std.sys.Stdio.write_out(structure_report(rows,policy.required,args.contains("--json")))?
+        if rows.is_empty() { return 0 }
+        return 1
+    }
+    if words.len() == 1 && words[0] == "init" {
+        let actions = structure_init(root) catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate structure: $message"); return 1 }
+        }
+        let output = if actions.is_empty() { "nothing to add" } else { std.text.join(actions,"\n") }
+        std.sys.Stdio.write_out("$output\n")?
+        return 0
+    }
+    if words.len() == 2 && words[0] == "index" {
+        structure_index(root,words[1]) catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate structure: $message"); return 1 }
+        }
+        return 0
+    }
+    std.sys.Stdio.eprintln("Usage: $STRUCTURE_USAGE")
+    2
+}
+
+test "structure Markdown preserves heading levels, code exclusions, links and frontmatter" {
+    let lines = md_prose_lines("# One\n## Inputs ##\n```\n## Hidden\n```\n### Details\nbody\n## Next")
+    let .Some(body) = md_section(lines,"inputs") else { assert false; return }
+    assert body.len() == 2 && body[0].number == 6 && body[1].text == "body"
+    assert md_has_placeholder("Name {one job}") && !md_has_placeholder("Name `{one job}`")
+    assert md_code_spans("`one` `two words` `unclosed").len() == 1
+    let links = md_relative_links("`[unused](path)` [ok](<my doc.md>) [site](https://example.org)")
+    assert links.len() == 1 && links[0] == "my doc.md"
+    assert md_relative_links("@docs/README.md").len() == 1
+    assert md_join("docs/notes","../read%20me.md#intro") == .Some("docs/read me.md")
+    assert md_join("docs","../../outside").is_none()
+    let text = "\u{feff}---\ntitle: 'A # name'\nconsumes: [a.md, \"b.md\"]\n---\n"
+    assert md_field(text,"title") == .Some("A # name")
+    assert md_typed_links(text).len() == 2
+}
+
+test "structure initialization adds missing jobs once, preserving project instructions" {
+    let tree = StructureTree { root: "/repo", folders: [".git","_archive","bin","bin/child","src","target"] }
+    let first = structure_with_rows(tree,"Existing rules.\n")
+    assert first == "Existing rules.\n\n## Where things live\n\n| Folder | Its one job |\n|---|---|\n| `bin/` | {one job} |\n| `src/` | {one job} |\n"
+    assert structure_with_rows(tree,first) == first
+    assert structure_own_lines("a\n<!-- deepmodebot:begin -->\nb\n<!-- deepmodebot:end -->\nc\n") == 2
+    let next = StructureTree { root: "/repo", folders: ["bin","src","web"] }
+    assert structure_with_rows(next,"$first\n## Other\n").ends_with("| `web/` | {one job} |\n\n## Other\n")
+}
+
+test "structure detects stale, vague, missing and duplicate folder jobs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let rows: Vec<SlopFinding> = []
+        let tree = StructureTree { root: "/repo", folders: ["misc","src","web"] }
+        structure_map(tree,"AGENTS.md","| Folder | Job |\n|---|---|\n| src/ | code |\n| old/ | CODE |\n",mut rows)
+        assert rows.len() == 4
+        assert rows[0].rule == "folder-name-vague" && rows[1].rule == "folder-unlisted"
+        assert rows[2].rule == "folder-map-stale" && rows[3].rule == "folder-job-duplicate"
+        assert structure_report([],true,true) == "{\"findings\":[],\"ok\":true,\"required\":true}\n"
+    }
+}
+
+test "structure writes cannot leave the repository through policy paths or links" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.write_text("/outside/file","keep")?
+        std.sys.Fs.symlink("/outside/file","/repo/AGENTS.md")?
+        std.sys.Fs.symlink("/outside","/repo/link")?
+        assert (try structure_write("/repo","../outside/file","bad")) is .Err(_)
+        assert (try structure_write("/repo","AGENTS.md","bad")) is .Err(_)
+        assert (try structure_write("/repo","link/file","bad")) is .Err(_)
+        assert std.sys.Fs.read_text("/outside/file")? == "keep"
+        structure_write("/repo","GLOSSARY.md","terms")?
+        assert std.sys.Fs.read_text("/repo/GLOSSARY.md")? == "terms"
+    }
+}

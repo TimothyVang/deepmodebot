@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Two shared routing functions exceed the project cognitive complexity gate",
+    "domain": "runtime",
+    "files": [
+      "native/blood/http.blood",
+      "native/blood/impact_cli.blood"
+    ],
+    "fixed": [
+      "dispatch"
+    ],
+    "missed": [],
+    "passed": 1283,
+    "policy": "blood",
+    "predicted": [
+      "dispatch"
+    ],
+    "proposal_sha256": "723c5a84cd12a74769345d241ffca536c5af1f2c812488fc05ff32b7bfe5278a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1283,
+    "what": "Separate header validation and packet dispatch from impact route selection"
+  },
+  "name": "Two shared routing functions exceed the project cognitive complexity gate",
+  "opened_round": 1,
+  "problem_id": "P-705b4f24",
+  "proposal_id": "r1-s1-723c5a84cd",
+  "schema_version": 1
+}

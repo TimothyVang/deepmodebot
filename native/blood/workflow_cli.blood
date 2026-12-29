@@ -1,0 +1,117 @@
+namespace dmb
+
+priv fn wf_read(path:str) -> Vec<u8> needs { std.sys.Fs } fails { UsageError } {
+    std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn wf_parse(bytes:[u8],name:str) -> std.json.Value fails { UsageError } {
+    let text = std.text.from_utf8_slice(bytes) ?? { fail UsageError { message:"$name: invalid UTF-8" } }
+    std.json.Value.parse(text) catch {
+        bad => { fail UsageError { message:"$name: ${guard_json_error(text,bad)}" } }
+    }
+}
+
+priv fn wf_load(path:str) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    wf_parse(wf_read(path)?,path)?
+}
+
+priv fn wf_digest(value:std.json.Value) -> str {
+    wf_hash_ascii(ordered_json(value))
+}
+
+priv fn wf_valid_id(id:str) -> bool {
+    if id.is_empty() || id.len() > 64 || id.starts_with("-") { return false }
+    for c in std.bytes.of_str(id) {
+        if !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) && c != 45 { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct WfCheckSchema { id:str,passed:Option<bool> = .None }
+
+@derive(std.Json)
+priv struct WfScenarioSchema {
+    id:str,
+    runner:str,
+    manifest:Option<str> = .None,
+    seed:Option<str> = .None,
+    prompts:Vec<str> = [],
+    instructions:Option<str> = .None,
+    checks:Vec<WfCheckSchema> = [],
+    artifacts:Vec<str> = [],
+}
+
+priv fn wf_suite(here:str) -> Map<str,std.json.Value> needs { std.sys.Fs } fails { UsageError } {
+    let path = native_join(here,"scenarios.json")
+    let doc = wf_load(path)?
+    let .List { items } = doc.get("scenarios") ?? .Null else { fail UsageError { message:"$path: expected scenarios array" } }
+    let suite = Map.new<str,std.json.Value>()
+    for i in 0..items.len() {
+        let raw = items[i].encode()
+        let scenario = std.json.decode<WfScenarioSchema>(raw) catch {
+            err => { fail UsageError { message:guard_json_error(raw,err) } }
+        }
+        if suite.contains(scenario.id) { fail UsageError { message:"duplicate scenario ID: ${scenario.id}" } }
+        suite.insert(scenario.id.clone(),items[i].clone())
+    }
+    suite
+}
+
+priv fn wf_action(root:str,sub:str,args:Vec<str>) -> (bool,std.json.Value)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random } fails { UsageError } {
+    if sub == "workflows-prepare" { return (true,workflow_prepare(root,args)?) }
+    if sub == "workflows-capture" { return workflow_capture(root,args)? }
+    if sub == "workflows-report" { return (true,workflow_report(root)?) }
+    let pair = (args.len() == 2 || args.len() == 4) && args[0] == "--id"
+    if sub == "workflows-probe" {
+        if !pair || (args.len() == 4 && args[2] != "--output-name") {
+            fail UsageError { message:"expected --id ID [--output-name NAME]" }
+        }
+        return workflow_probe(root,args[1],args.get(3) ?? "artifact-checks")?
+    }
+    if !pair || (args.len() == 4 && args[2] != "--assessment") {
+        fail UsageError { message:"expected --id ID [--assessment FILE]" }
+    }
+    let file:Option<str> = try args.get(3)
+    workflow_collect(root,args[1],file)?
+}
+
+priv fn wf_run(root:str,sub:str,args:Vec<str>) -> (bool,str)
+    needs { HostCalendar,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random } fails { UsageError } {
+    if sub == "workflows-refresh" { return (true,workflow_refresh(root,args)?) }
+    if sub == "workflows-check-live" { return workflow_check_live(root,args)? }
+    if sub == "workflows-validate" {
+        let count = workflow_validate(root)?
+        return (true,"$count upstream items accounted for; evidence references valid\n")
+    }
+    let (success,doc) = wf_action(root,sub,args)?
+    (success,"${pretty_json(ordered_json(doc))}\n")
+}
+
+priv fn wf_command(root:str,sub:str,args:Vec<str>) -> (i32,str,str)
+    needs { HostCalendar,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random } {
+    if (sub == "workflows-report" || sub == "workflows-validate") && !args.is_empty() {
+        return (2,"","verify-control $sub: unexpected arguments\n")
+    }
+    let (success,text) = wf_run(root,sub,args) catch {
+        UsageError { message } => { return (2,"","error: $message\n") }
+    }
+    let code:i32 = if success { 0 } else { 1 }
+    (code,text,"")
+}
+
+test "workflow suite preserves additional metadata and rejects duplicate scenario IDs" {
+    provide { std.sys.MemFs } {
+        let path = "/scenarios.json"
+        let scenario = r#"{"id":"example","runner":"local","extra":true}"#
+        std.sys.write_text(path,"{\"scenarios\":[$scenario]}")?
+        let suite = wf_suite("/")?
+        assert mcp_bool(suite.get("example")?,"extra")
+        std.sys.write_text(path,"{\"scenarios\":[$scenario,$scenario]}")?
+        assert (try wf_suite("/")) is .Err(_)
+        assert wf_valid_id("2026-a") && !wf_valid_id("-a") && !wf_valid_id("../a")
+    }
+}

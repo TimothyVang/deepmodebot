@@ -1,0 +1,36 @@
+namespace dmb
+
+priv fn http_run_args(id: str, doc: std.json.Value) -> std.json.Value {
+    let prompt = stream_string(doc,["prompt"])
+    if prompt.is_empty() {
+        let input = doc.get("input") ?? .Null
+        if ((input.get("prompt") ?? .Null).as_str()) is .Some(p) {
+            prompt = p.clone()
+        } else if ((input.get("query") ?? .Null).as_str()) is .Some(q) {
+            prompt = q.clone()
+        } else if (input.get("messages") ?? .Null) is .List { items } {
+            if items.len() > 0 { prompt = stream_string(items[items.len()-1],["content"]) }
+        }
+    }
+    let config = doc.get("config") ?? .Null
+    let options = config.get("configurable") ?? .Null
+    let harness = stream_string(doc,["harness"])
+    let model = stream_string(doc,["model"])
+    if harness.is_empty() { harness = stream_string(options,["harness"]) }
+    if model.is_empty() { model = stream_string(options,["model"]) }
+    let force = mcp_bool(doc,"force_code_gates")
+    let raw = "{\"thread_id\":${std.json.encode(id)},\"prompt\":${std.json.encode(prompt)},\"harness\":${std.json.encode(harness)},\"model\":${std.json.encode(model)},\"force_code_gates\":$force}"
+    std.json.Value.parse(raw) ?? .Null
+}
+
+test "HTTP run inputs follow LangGraph precedence" {
+    let doc = std.json.Value.parse(r#"{"input":{"messages":[{"content":"one"},{"content":"two"}]},"config":{"configurable":{"harness":"claude","model":"local"}},"model":"override","force_code_gates":true}"#)?
+    let args = http_run_args("abc",doc)
+    assert stream_string(args,["prompt"]) == "two"
+    assert stream_string(args,["model"]) == "override"
+    assert stream_string(args,["harness"]) == "claude"
+    assert mcp_bool(args,"force_code_gates")
+    let nested = std.json.Value.parse(r#"{"input":{"prompt":"","query":"ignored"}}"#)?
+    assert stream_string(http_run_args("id",nested),["prompt"]) == ""
+}
+

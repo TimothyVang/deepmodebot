@@ -1,0 +1,66 @@
+namespace dmb
+
+priv struct StudioWorkspace {
+    proxy_port: u16 = 0, proxy_token: str = "",
+    container_id: str = "", ssh_host: str = "",
+    id: str, name: str, tier: str, thread: str, repo: str, dir: str, base: str, created: str,
+}
+
+priv fn box_time() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    std.time.format_rfc3339(std.time.Timestamp { ns:now.ns/1000000000*1000000000 })
+}
+
+// Only register paths returned by creation in this process. Persisted thread
+// records alone never authorize removing a checkout.
+priv fn studio_register(mut server: StudioMcp, id: str, repo: str, tier: str, sb: LiveSandbox) needs { Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
+    if sb.root_path.is_empty() || (repo.is_empty() && tier != "ssh") { return }
+    let name = sandbox_name(id)?
+    if server.workspaces.get_view(name).is_some() { fail DbError { message:"sandbox \"$name\" already exists" } }
+    let ws = StudioWorkspace {
+        id:live_id(server.db)?, name:name.clone(), tier:tier.clone(), thread:id.clone(),
+        repo:repo.clone(), dir:sb.root_path.clone(), base:sb.base_commit.clone(), created:box_time(),
+        container_id:sb.container_id.clone(),ssh_host:sb.ssh_host.clone(),
+    }
+    server.workspaces.insert(name,ws)
+}
+
+priv fn studio_forget(mut server: StudioMcp, id: str) needs { std.sys.Env,std.sys.Fs,std.sys.Process } {
+    let name = sandbox_name(id) ?? { return }
+    let ws = server.workspaces.get(name) ?? { return }
+    if ws.thread != id { return }
+    box_forget(mut server,name)
+}
+
+priv fn box_forget(mut server: StudioMcp, name: str) needs { std.sys.Env,std.sys.Fs,std.sys.Process } {
+    let ws = server.workspaces.remove(name) ?? { return }
+    if ws.tier == "docker" { box_docker_remove(ws.container_id); return }
+    if ws.tier != "worktree" { return }
+    if same_workspace(ws.repo,ws.dir) { return }
+    for key in ["GIT_DIR","GIT_WORK_TREE","GIT_COMMON_DIR","GIT_INDEX_FILE"] {
+        if std.sys.Env.var(key).is_some() { return }
+    }
+    let t = LiveThread { id:ws.thread.clone(),repo:ws.repo.clone(),dir:ws.dir.clone(),model:"",harness:"",base:"" }
+    let dir = mcp_workspace(server.cfg,t,name) ?? { return }
+    if !same_workspace(dir,ws.dir) || !file_exists(native_join(dir,".git")) { return }
+    // Let Git refuse a dirty or locked worktree. Never recursively delete a path.
+    let _ = git_text(ws.repo,["worktree","remove","--",dir.clone()])
+}
+
+priv fn http_workspace(mut server: StudioMcp, req: HttpRequest, reply: HttpResponse) needs { std.sys.Env,std.sys.Fs,std.sys.Process,Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
+    if reply.status != 200 { return }
+    if req.method == "DELETE" {
+        let doc = std.json.Value.parse(reply.body) ?? { return }
+        studio_forget(mut server,stream_string(doc,["deleted"]))
+    } else if req.method == "POST" && (req.path == "/threads" || req.path.ends_with("/copy")) {
+        let doc = std.json.Value.parse(reply.body) ?? { return }
+        let requested = stream_string(http_body(req),["sandbox_tier"])
+        let tier = if requested.is_empty() || req.path.ends_with("/copy") { server.cfg.default_sandbox.clone() } else { requested.clone() }
+        if tier != "none" {
+            let .Some(sb) = reply.sandbox else { return }
+            studio_register(mut server,stream_string(doc,["thread_id"]),stream_string(doc,["repo_root"]),tier,sb) catch {
+                err => { box_docker_remove(sb.container_id); fail err }
+            }
+        }
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "CI cache requires file identity checks on supported local volumes",
+    "domain": "cli",
+    "files": [
+      "native/blood/package.blood",
+      "native/blood/ci_incremental.blood"
+    ],
+    "fixed": [
+      "ci-cache"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "ci-cache"
+    ],
+    "proposal_sha256": "1581303419d64a5b9dcd91908e40d8d6bbfdbd9afc7faea4e61d2d427034bb41",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Use file and volume metadata for stable CI input identity checks"
+  },
+  "name": "CI cache requires file identity checks on supported local volumes",
+  "opened_round": 1,
+  "problem_id": "P-74ee2957",
+  "proposal_id": "r1-s1-1581303419",
+  "schema_version": 1
+}

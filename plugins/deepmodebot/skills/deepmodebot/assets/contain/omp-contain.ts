@@ -1,4 +1,4 @@
-// Thin omp extension adapter: delegates 100% of hook logic directly to native Rust `dmb hook omp` (zero Python).
+// Thin omp extension adapter: delegates 100% of hook logic directly to native Blood `dmb hook omp` (zero Python).
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,7 +8,7 @@ const FALLBACK_SESSION_ID = `omp-pid-${process.pid}`;
 const PUSH_REVOCATIONS = Symbol.for("deepmodebot.omp.pushRevocations");
 const shared = globalThis as typeof globalThis & { [PUSH_REVOCATIONS]?: Set<string> };
 // Stop checks tree freshness and quality receipts; stay below omp's 30s extension handler timeout
-// (and above Rust's 20s stop recovery deadline) so child processes are reaped cleanly on stall.
+// (and above the CLI's 20s stop recovery deadline) so child processes are reaped cleanly on stall.
 const HOOK_TIMEOUT_MS = 10_000;
 const STOP_HOOK_TIMEOUT_MS = 25_000;
 // Commit, push and merge commands re-check the spec board and the full-CI receipt, which hash the whole
@@ -30,14 +30,8 @@ export function hookTimeoutMs(kind: string, event: unknown): number {
 
 function resolveDmbBin(): string {
 	const ext = process.platform === "win32" ? ".exe" : "";
-	const home = os.homedir();
-	for (const candidate of [
-		path.join(home, ".deepmodebot", "bin", `dmb${ext}`),
-		path.join(home, ".cargo", "bin", `dmb${ext}`),
-	]) {
-		if (fs.existsSync(candidate)) return candidate;
-	}
-	return `dmb${ext}`;
+	const candidate = path.join(os.homedir(), ".deepmodebot", "bin", `dmb${ext}`);
+	return fs.existsSync(candidate) ? candidate : `dmb${ext}`;
 }
 
 function resolveSessionId(ctx: Record<string, unknown>): { sessionId: string; sessionFile: string } {

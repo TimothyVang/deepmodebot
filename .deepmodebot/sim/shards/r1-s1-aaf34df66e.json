@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Inferred object properties widened the exit code to number",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/run.ts"
+    ],
+    "fixed": [
+      "chart-types"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "blood",
+    "predicted": [
+      "chart-types"
+    ],
+    "proposal_sha256": "aaf34df66eab79f92ecab450b0e9477467998bbf9c4dd745be08c9bfcf72449f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Retain the exact exit code union at the typed statechart driver boundary"
+  },
+  "name": "Inferred object properties widened the exit code to number",
+  "opened_round": 1,
+  "problem_id": "P-164604fd",
+  "proposal_id": "r1-s1-aaf34df66e",
+  "schema_version": 1
+}

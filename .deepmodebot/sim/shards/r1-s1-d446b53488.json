@@ -1,0 +1,45 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-56bf0a2c",
+    "domain": "blood",
+    "files": [
+      "native/blood/paths.blood",
+      "native/blood/pattern.blood",
+      "native/blood/perf_js.blood",
+      "native/blood/pr_frame.blood",
+      "native/blood/pr_gist_json.blood",
+      "native/blood/replay_docker_run.blood",
+      "native/blood/replay_stage.blood",
+      "native/blood/repo_ops.blood",
+      "native/blood/review_reproduce_json.blood",
+      "native/blood/review_reproduce_snapshot.blood",
+      "native/blood/trace_commands.blood",
+      "native/blood/trace_parse.blood",
+      "native/blood/normalize.blood",
+      "native/blood/github_cleanup_ownership.blood"
+    ],
+    "fixed": [
+      "parser"
+    ],
+    "missed": [],
+    "passed": 1314,
+    "policy": "preserve",
+    "predicted": [
+      "parser"
+    ],
+    "proposal_sha256": "d446b534882b15b40ae467be83e5ed552c1449734a68d22aaf8db02d46f7abfb",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1314,
+    "what": "Separate pattern matching, command parsing, snapshot capture and stream handling in the Blood runtime"
+  },
+  "name": "Nested branches in the Blood port combine parsing, decisions and output",
+  "opened_round": 1,
+  "problem_id": "P-56bf0a2c",
+  "proposal_id": "r1-s1-d446b53488",
+  "schema_version": 1
+}

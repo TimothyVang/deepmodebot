@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Repository operations are missing from the Blood CLI",
+    "domain": "cli",
+    "files": [
+      "native/blood/repo_ops.blood",
+      "native/blood/trending.blood",
+      "native/blood/roadmap.blood",
+      "native/blood/overlap.blood"
+    ],
+    "fixed": [
+      "repoops"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "repoops"
+    ],
+    "proposal_sha256": "757fd302fdfafb8eec2b45ed54df966ea046e5358007ffa823491bd4fd331404",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Implement repository catalog, PR overlap and roadmap commands in Blood"
+  },
+  "name": "Repository operations are missing from the Blood CLI",
+  "opened_round": 1,
+  "problem_id": "P-4bca9bd5",
+  "proposal_id": "r1-s1-757fd302fd",
+  "schema_version": 1
+}

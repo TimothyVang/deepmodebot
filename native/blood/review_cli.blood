@@ -1,0 +1,76 @@
+namespace dmb
+
+priv fn rv_stdin() -> Vec<u8> needs { std.sys.Stdio } fails { UsageError } {
+    let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? { fail UsageError { message:"cannot read stdin" } }
+    let raw = bytes.to_str() ?? { fail UsageError { message:"invalid UTF-8 on stdin" } }
+    let out:Vec<u8> = []
+    for b in std.bytes.of_str(raw) { out.push(b) }
+    out
+}
+
+priv fn rv_array(value:std.json.Value,name:str) -> Vec<std.json.Value> fails { UsageError } {
+    impact_summary_array(value,"$name must be an array")?
+}
+
+priv fn rv_optional(value:std.json.Value,key:str) -> Vec<std.json.Value> fails { UsageError } {
+    if (try value.get(key)) is .Ok(field) { return rv_array(field,key)? }
+    []
+}
+
+priv fn rv_text(value:std.json.Value,name:str) -> str fails { UsageError } {
+    let s = value.as_str() ?? ""
+    if s.is_empty() { fail UsageError { message:"missing or invalid $name" } }
+    s
+}
+
+priv fn rv_parse(bytes:[u8]) -> std.json.Value fails { UsageError } {
+    let raw = std.text.from_utf8_slice(bytes) ?? { fail UsageError { message:"invalid UTF-8" } }
+    std.json.Value.parse(raw) catch {
+        bad => { fail UsageError { message:guard_json_error(raw,bad) } }
+    }
+}
+
+priv fn rv_load(path:str) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    rv_parse(wf_read(path)?)?
+}
+
+priv fn rv_score_args(root:str,args:Vec<str>) -> std.json.Value needs { std.sys.Fs,std.sys.Stdio } fails { UsageError } {
+    if args.len() == 1 && args[0] == "--stdin" {
+        let packet = control_packet()?
+        return rv_score(packet.get("run") ?? .Null,packet.get("adjudication") ?? .Null,packet.get("corpus") ?? .Null,
+            rv_text(packet.get("run_digest") ?? .Null,"run digest")?)?
+    }
+    if args.len() == 2 { return rv_from_files(root,args[0],args[1])? }
+    fail UsageError { message:"expected RUN ADJUDICATION or --stdin" }
+}
+
+priv fn rv_output(root:str,sub:str,args:Vec<str>) -> (i32,str)
+    needs { std.sys.Fs,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.sys.Env } fails { UsageError } {
+    if sub == "review-prepare" {
+        if !args.is_empty() && (args.len() != 2 || args[0] != "--corpus") { fail UsageError { message:"expected [--corpus FILE]" } }
+        return (0,rv_prepare(root,args.get(1) ?? "evals/review/cases-v2.json")?)
+    }
+    if sub == "review-adjudicate" {
+        if args.len() != 3 || args[1] != "--out" { fail UsageError { message:"expected RUN --out OUTPUT" } }
+        return (0,"${rv_adjudicate(root,args[0],args[2])?}\n")
+    }
+    let result = match sub {
+        "review-score" => rv_score_args(root,args)?
+        "review-incremental" => rv_incremental(root,args)?
+        "review-bind-change" => rv_bind_change(root,args)?
+        "review-reliability" => rv_reliability(root,args)?
+        "review-rereview" => rv_rereview(root,args)?
+        _ => { fail UsageError { message:"unknown review command $sub" } }
+    }
+    let code:i32 = if sub == "review-rereview" && !mcp_bool(result,"converged") { 1 } else { 0 }
+    (code,"${pretty_json(ordered_json(result))}\n")
+}
+
+priv fn rv_command(root:str,sub:str,args:Vec<str>) -> (i32,str,str)
+    needs { std.sys.Fs,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.sys.Env,std.sys.Random,CiVolumes,std.Unsafe } {
+    if sub == "review-reproduce" { return rv_reproduce(root,args) }
+    let (code,out) = rv_output(root,sub,args) catch {
+        UsageError { message } => { return (2,"","error: $message\n") }
+    }
+    (code,out,"")
+}

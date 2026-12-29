@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Spec hook-check requires the Rust CLI",
+    "domain": "cli",
+    "files": [
+      "native/blood/board_hook.blood",
+      "native/blood/board_status.blood",
+      "native/blood/hook.test.mjs"
+    ],
+    "fixed": [
+      "spec-hook"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "spec-hook"
+    ],
+    "proposal_sha256": "1f0cc8b8d63061a2b482b0eb90e70d506df1e5613272f5dea3210e36fab4948c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Implement task board hook decisions and active verifier lock checks"
+  },
+  "name": "Spec hook-check requires the Rust CLI",
+  "opened_round": 1,
+  "problem_id": "P-9fdade8b",
+  "proposal_id": "r1-s1-1f0cc8b8d6",
+  "schema_version": 1
+}

@@ -1,0 +1,84 @@
+namespace dmb
+
+priv fn yt_watch_meta(html:str) -> Map<str,str> {
+    let rules = Map.new<str,Pattern>()
+    rules.insert("meta",compile_rule(r#"(?i)<meta\b[^>]*(?:name|property)=["']([^"']+)["'][^>]*content=["']([^"']*)["']|<meta\b[^>]*content=["']([^"']*)["'][^>]*(?:name|property)=["']([^"']+)["']"#))
+    let meta = Map.new<str,str>()
+    for hit in captures(rules,"meta",html) {
+        if hit.groups[1].is_empty() {
+            meta.insert(std.text.ascii_lower_str(hit.groups[4]),pt_unescape_html(hit.groups[3]))
+        } else {
+            meta.insert(std.text.ascii_lower_str(hit.groups[1]),pt_unescape_html(hit.groups[2]))
+        }
+    }
+    meta
+}
+
+priv fn yt_watch_fallback(text:Option<str>,details:std.json.Value,key:str,meta:Map<str,str>,name:str) -> Option<str> {
+    if text.is_some() { return text.clone() }
+    if hook_string(details,key) is .Some(s) { return .Some(s.clone()) }
+    if (try meta.get("og:$name")) is .Ok(s) { return .Some(s.clone()) }
+    let value:Option<str> = try meta.get(name)
+    value
+}
+
+priv fn yt_watch_chapters(initial:std.json.Value,description:str) -> std.json.Value {
+    let chapters:Vec<std.json.Value> = []
+    let seen = Set.new<str>()
+    for marker in yt_hits(initial,"macroMarkersListItemRenderer") {
+        let time = yt_text(marker.get("timeDescription") ?? .Null) ?? ""
+        let title = yt_text(marker.get("title") ?? .Null) ?? ""
+        let key = "${time.len()}:$time$title"
+        if time.is_empty() || seen.contains(key) { continue }
+        seen.insert(key)
+        chapters.push(cockpit_object([("start_seconds",yt_optional_number(yt_timestamp(time))),
+            ("time",cockpit_str(time)),("title",cockpit_str(title))]))
+    }
+    if chapters.is_empty() { return yt_chapters(description) }
+    tour_rows(chapters)
+}
+
+priv fn yt_watch_renderer(contents:Vec<std.json.Value>,key:str) -> std.json.Value {
+    for row in contents {
+        if (try row.get(key)) is .Ok(value) { return value.clone() }
+    }
+    .Null
+}
+
+priv fn yt_watch_html(vid:str,html:str) -> std.json.Value needs { std.sys.Clock } fails { YtError } {
+    let url = yt_watch_url(vid)
+    if !html.contains("ytInitialData") && (html.contains("LOGIN_REQUIRED") || html.contains("Sign in to confirm")) {
+        fail yt_blocked("$url&hl=en",200,"bot_or_login_wall","bot_or_login_wall (stopped immediately without retry)")
+    }
+    let initial = yt_initial(html)
+    let player = yt_initial(html,true)
+    let meta = yt_watch_meta(html)
+    if initial is .Null && player is .Null && meta.is_empty() {
+        fail YtError { message:"no ytInitialData or HTML meta found" }
+    }
+    let contents = rules_rows(yt_path(initial,"contents/twoColumnWatchNextResults/results/results"),"contents")
+    let primary = yt_watch_renderer(contents,"videoPrimaryInfoRenderer")
+    let secondary = yt_watch_renderer(contents,"videoSecondaryInfoRenderer")
+    let details = player.get("videoDetails") ?? .Null
+    let title = yt_watch_fallback(yt_text(primary.get("title") ?? .Null),details,"title",meta,"title")
+    if title.is_none() {
+        if find_rule(compile_rule(r"(?i)<title[^>]*>([\s\S]*?)</title>"),html,0) is .Some(hit) {
+            title = .Some(pt_unescape_html(hit.groups[1].trim()))
+        }
+    }
+    let date = yt_value(yt_text(primary.get("dateText") ?? .Null))
+    let views = yt_text(yt_path(primary,"viewCount/videoViewCountRenderer/viewCount"))
+    let likes = yt_hits(primary,"likeCountIfLikedNumber")
+    let channel = yt_text(yt_path(secondary,"owner/videoOwnerRenderer/title"))
+    if channel.is_none() { channel = hook_string(details,"author") }
+    let description = yt_watch_fallback(yt_path(secondary,"attributedDescription/content").as_str(),details,"shortDescription",meta,"description")
+    let text = description ?? ""
+    let seconds:Option<u64> = try std.num.parse_u64(board_display(details,"lengthSeconds"))
+    let has_captions = !rules_rows(yt_path(player,"captions/playerCaptionsTracklistRenderer"),"captionTracks").is_empty()
+    cockpit_object([("id",cockpit_str(vid)),("url",cockpit_str(url)),("state",cockpit_str("ok")),("source_tier",cockpit_str("tier2_watch_html")),
+        ("title",yt_value(title)),("channel_name",yt_value(channel)),("date",date.clone()),("date_text",date),("views_text",yt_value(views)),
+        ("likes",if likes.is_empty() { .Null } else { likes[0].clone() }),("length_seconds",yt_optional_number(seconds)),
+        ("description",yt_value(description)),("chapters",yt_watch_chapters(initial,text)),("has_captions",.Bool { value:has_captions }),
+        ("companion_links",yt_links([text.clone()],[])),("thumbnails",yt_thumbnails(vid)),("observed_utc",cockpit_str(cq_iso()))])
+}
+

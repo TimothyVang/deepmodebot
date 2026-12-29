@@ -1,0 +1,137 @@
+namespace dmb
+
+// models.yml accepts block and flow collections. Convert just this data
+// subset to values. An invalid document must never register partial entries.
+priv struct ProviderLine { indent:u64, text:str }
+
+priv fn provider_field_end(text:str,delimiter:u8) -> u64 fails { DbError } {
+    let quote:u8 = 0
+    let depth:u64 = 0
+    let i:u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if quote != 0 {
+            if quote == 34 && c == 92 { i += 2; continue }
+            if c == quote { quote = 0 }
+        } else if c == delimiter && depth == 0 { return i }
+        else if c == 34 || c == 39 { quote = c }
+        else if c == 123 || c == 91 { depth += 1 }
+        else if c == 125 || c == 93 {
+            if depth == 0 { fail DbError { message:"unexpected closing bracket in models.yml" } }
+            depth -= 1
+        }
+        i += 1
+    }
+    if quote != 0 || depth != 0 { fail DbError { message:"unterminated value in models.yml" } }
+    text.len()
+}
+
+priv fn provider_unquote(text:str) -> str fails { DbError } {
+    if text.starts_with("\"") {
+        return std.json.decode<str>(text) ?? { fail DbError { message:"invalid quoted provider value" } }
+    }
+    if text.starts_with("'") {
+        if text.len() < 2 || !text.ends_with("'") { fail DbError { message:"invalid quoted provider value" } }
+        return text[1..text.len()-1].clone().replace("''","'")
+    }
+    if text.starts_with("&") || text.starts_with("*") || text.starts_with("!") {
+        fail DbError { message:"unsupported YAML tag or alias" }
+    }
+    text.clone()
+}
+
+priv fn provider_pair(text:str) -> (str,str) fails { DbError } {
+    let i = provider_field_end(text,58)?
+    if i == 0 || i == text.len() { fail DbError { message:"invalid provider mapping" } }
+    (provider_unquote(text[0..i].trim())?,text[i+1..text.len()].trim().clone())
+}
+
+priv fn provider_inline(text:str,depth:u64) -> std.json.Value fails { DbError } {
+    if depth > 32 { fail DbError { message:"models.yml is too deeply nested" } }
+    let map = text.starts_with("{")
+    if !map && !text.starts_with("[") {
+        return match text {
+            "" | "null" | "~" => .Null
+            "true" | "True" | "TRUE" => .Bool { value:true }
+            "false" | "False" | "FALSE" => .Bool { value:false }
+            _ => cockpit_str(provider_unquote(text)?)
+        }
+    }
+    if (map && !text.ends_with("}")) || (!map && !text.ends_with("]")) { fail DbError { message:"unclosed provider collection" } }
+    let fields = Map.new<str,std.json.Value>()
+    let items:Vec<std.json.Value> = []
+    let rest = text[1..text.len()-1].trim().clone()
+    while !rest.is_empty() {
+        let end = provider_field_end(rest,44)?
+        let part = rest[0..end].trim().clone()
+        if map {
+            let (key,raw) = provider_pair(part)?
+            if fields.contains(key) { fail DbError { message:"duplicate provider mapping" } }
+            fields.insert(key.clone(),provider_inline(raw,depth+1)?)
+        } else {
+            items.push(provider_inline(part,depth+1)?)
+        }
+        if end == rest.len() { break }
+        rest = rest[end+1..rest.len()].trim().clone()
+    }
+    if map { rules_obj(fields) } else { tour_rows(items) }
+}
+
+priv fn provider_nested_value(lines:Vec<ProviderLine>,mut index:u64,indent:u64,depth:u64,list:bool,raw:str) -> std.json.Value fails { DbError } {
+    if !raw.is_empty() {
+        provider_inline(raw,depth+1)?
+    } else if index < lines.len() && (lines[index].indent > indent ||
+        (!list && lines[index].indent == indent && lines[index].text == "-")) {
+        provider_block(lines,mut index,depth+1)?
+    } else { std.json.Value.Null }
+}
+
+priv fn provider_block(lines:Vec<ProviderLine>,mut index:u64,depth:u64) -> std.json.Value fails { DbError } {
+    if depth > 32 { fail DbError { message:"models.yml is too deeply nested" } }
+    let indent = lines[index].indent
+    if lines[index].text.starts_with("{") || lines[index].text.starts_with("[") ||
+        (lines[index].text != "-" && !lines[index].text.contains(":")) {
+        let text = lines[index].text.clone()
+        index += 1
+        return provider_inline(text,depth)?
+    }
+    let list = lines[index].text == "-"
+    let fields = Map.new<str,std.json.Value>()
+    let items:Vec<std.json.Value> = []
+    while index < lines.len() && lines[index].indent == indent {
+        let text = lines[index].text.clone()
+        if (text == "-") != list { break }
+        index += 1
+        let (key,raw) = if list { ("","") } else { provider_pair(text)? }
+        let value = provider_nested_value(lines,mut index,indent,depth,list,raw)?
+        if list { items.push(value) }
+        else {
+            if fields.contains(key) { fail DbError { message:"duplicate provider mapping" } }
+            fields.insert(key.clone(),value)
+        }
+    }
+    if list { tour_rows(items) } else { rules_obj(fields) }
+}
+
+priv fn provider_yaml(text:str) -> std.json.Value fails { DbError } {
+    if (try std.json.Value.parse(text)) is .Ok(doc) { return doc }
+    let lines:Vec<ProviderLine> = []
+    for line in text.lines() {
+        let clean = ci_no_comment(line)
+        let indent = ci_indent(clean)
+        let value = clean.trim().clone()
+        if value.is_empty() || value == "---" || value == "..." { continue }
+        if value.starts_with("- ") {
+            lines.push(ProviderLine { indent,text:"-" })
+            let body = value[1..value.len()].trim().clone()
+            indent += value.len()-body.len()
+            value = body
+        }
+        lines.push(ProviderLine { indent,text:value.clone() })
+    }
+    if lines.is_empty() { return .Null }
+    let i:u64 = 0
+    let value = provider_block(lines,mut i,0)?
+    if i != lines.len() { fail DbError { message:"invalid indentation in models.yml" } }
+    value
+}

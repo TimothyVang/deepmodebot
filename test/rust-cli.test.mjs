@@ -10,10 +10,10 @@ const repoRoot = resolve(fileURLToPath(import.meta.url), "../..");
 const cliBin = join(repoRoot, "bin", "deepmodebot.mjs");
 const scratchRoot = join(repoRoot, ".scratch", "tmp");
 mkdirSync(scratchRoot, { recursive: true });
-const tmp = mkdtempSync(join(scratchRoot, "rust-cli-test-"));
-after(() => rmSync(tmp, { recursive: true, force: true }));
+const tmp = mkdtempSync(join(scratchRoot, "blood-cli-test-"));
+after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
 
-test("Rust dmb CLI serves version, help, net, studio, and hooks with zero Python/Go", () => {
+test("Blood dmb CLI serves version, help, net, studio, and hooks with zero Python/Go", () => {
   const ver = spawnSync(process.execPath, [cliBin, "version"], { encoding: "utf8", env: testEnv() });
   assert.equal(ver.status, 0, ver.stdout + ver.stderr);
   assert.match(ver.stdout.trim(), /^\d+\.\d+\.\d+$/);
@@ -28,20 +28,59 @@ test("Rust dmb CLI serves version, help, net, studio, and hooks with zero Python
 });
 
 test("bin/deepmodebot.mjs resolves its own binary when DMB_BIN is unset", () => {
-  const fakeTarget = join(tmp, "fresh-release-target");
+  const fakeTarget = join(tmp, "fresh-blood-target");
   const ext = process.platform === "win32" ? ".exe" : "";
   const releaseBin = join(fakeTarget, "release", `dmb${ext}`);
   mkdirSync(join(fakeTarget, "release"), { recursive: true });
   copyFileSync(dmbBin(), releaseBin);
   const future = new Date(Date.now() + 60_000);
   utimesSync(releaseBin, future, future);
-  const env = { ...envWithoutDmbBin(), CARGO_TARGET_DIR: fakeTarget };
+  const env = { ...envWithoutDmbBin(), DMB_BLOOD_TARGET_DIR: fakeTarget };
   const ver = spawnSync(process.execPath, [cliBin, "version"], { encoding: "utf8", env });
   assert.equal(ver.status, 0, ver.stdout + ver.stderr);
   assert.match(ver.stdout.trim(), /^\d+\.\d+\.\d+$/);
 });
 
-test("Rust dmb hook agy enforces rust-only-no-python policy on write_file", () => {
+test("Blood publishes a runnable cache from the current executable without a compiler", () => {
+  const target = join(tmp, "cache with spaces");
+  const release = join(target, "release");
+  const binary = join(release, process.platform === "win32" ? "dmb.exe" : "dmb");
+  const env = { ...envWithoutDmbBin(), PATH: release };
+  const run = exe => execFileSync(exe, ["prebuilt", "cache", target], { env, encoding: "utf8" }).trim();
+  assert.equal(resolve(run(dmbBin())), binary);
+  assert.equal(execFileSync(binary, ["--runtime"], { env, encoding: "utf8" }).trim(), "deepmodebot-runtime:blood");
+  const published = resolve(run(binary));
+  assert.equal(published, process.platform === "win32" ? join(release, "dmb-next.exe") : binary);
+  assert.ok(readFileSync(published).equals(readFileSync(dmbBin())));
+  const blocked = join(tmp, "invalid-cache");
+  mkdirSync(join(blocked, "release"), { recursive: true });
+  const unrelated = join(blocked, "release", process.platform === "win32" ? "dmb.exe" : "dmb");
+  writeFileSync(unrelated, "unrelated file");
+  const result = spawnSync(dmbBin(), ["prebuilt", "cache", blocked], { env, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /missing Blood runtime marker/);
+  assert.equal(readFileSync(unrelated, "utf8"), "unrelated file");
+});
+
+test("Windows launcher reuses the alternate Blood build after a locked update", {
+  skip: process.platform !== "win32",
+}, () => {
+  const target = join(tmp, "alternate-blood-target");
+  const dir = join(target, "release");
+  mkdirSync(dir, { recursive: true });
+  for (const [name, offset] of [["dmb.exe", -86400000], ["dmb-next.exe", 60000]]) {
+    const binary = join(dir, name);
+    copyFileSync(dmbBin(), binary);
+    const time = new Date(Date.now() + offset);
+    utimesSync(binary, time, time);
+  }
+  const env = { ...envWithoutDmbBin(), DMB_BLOOD_TARGET_DIR: target, PATH: dir };
+  const result = spawnSync(process.execPath, [cliBin, "--runtime"], { encoding: "utf8", env });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.stdout.trim(), "deepmodebot-runtime:blood");
+});
+
+test("Blood dmb hook agy enforces rust-only-no-python policy on write_file", () => {
   const demo = join(tmp, "rust-only-demo");
   mkdirSync(join(demo, ".deepmodebot"), { recursive: true });
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: demo });
@@ -114,7 +153,7 @@ writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, prompt }));
   });
 }
 
-test("Rust dmb mcp omp responds to JSON-RPC initialize and tools/list", () => {
+test("Blood dmb mcp omp responds to JSON-RPC initialize and tools/list", () => {
   const reqs = [
     JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } } }),
     JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
@@ -131,7 +170,7 @@ test("Rust dmb mcp omp responds to JSON-RPC initialize and tools/list", () => {
   assert.deepEqual(lines[1].result.tools.map((t) => t.name), ["omp_run", "omp_task", "omp_resolve"]);
 });
 
-test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) and spec-rubric alias", () => {
+test("Blood dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) and spec-rubric alias", () => {
   const demo = join(tmp, "deepwork-facade-demo");
   mkdirSync(demo, { recursive: true });
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: demo });
@@ -247,7 +286,7 @@ test("Rust dmb 5-verb Deepwork facade (start, note, checkpoint, resume, prove) a
   assert.equal(JSON.parse(proveAllRes.stdout).ok, true);
 });
 
-test("Rust dmb research forwards to gap research ledger (init-research, record-claim, record-gap, verify-research)", () => {
+test("Blood dmb research forwards to gap research ledger (init-research, record-claim, record-gap, verify-research)", () => {
   const demo = join(tmp, "research-demo");
   mkdirSync(demo, { recursive: true });
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: demo });
@@ -351,7 +390,7 @@ test("Rust dmb research forwards to gap research ledger (init-research, record-c
   assert.equal(vdata.ok, true);
 });
 
-test("Rust dmb check --json emits strictly valid JSON without agents banner pollution", () => {
+test("Blood dmb check --json emits strictly valid JSON without agents banner pollution", () => {
   const demo = join(tmp, "check-json-demo");
   mkdirSync(join(demo, ".omp"), { recursive: true });
   writeFileSync(join(demo, "AGENTS.md"), "# Agents\n<!-- deepmodebot:begin -->\nok\n<!-- deepmodebot:end -->\n");

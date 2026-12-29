@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood lacks the whitelabel command for derivative builds",
+    "domain": "cli",
+    "files": [
+      "native/blood/whitelabel.blood"
+    ],
+    "fixed": [
+      "whitelabel"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "whitelabel"
+    ],
+    "proposal_sha256": "5d115fcbabce4edd2c02b231d78b99d09c6820dfb0fde7b36b75421a1058eff0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Port whitelabel planning, brand substitutions, legal credits and generated output to Blood"
+  },
+  "name": "Blood lacks the whitelabel command for derivative builds",
+  "opened_round": 1,
+  "problem_id": "P-4f07e932",
+  "proposal_id": "r1-s1-5d115fcbab",
+  "schema_version": 1
+}

@@ -41,8 +41,8 @@ All fields below except `stall_after` are required. Unknown keys are rejected. N
 
 ```json
 {
-  "check": "python acceptance.py",
-  "protect": ["acceptance.py", "absent:conftest.py"],
+  "check": "blood test",
+  "protect": ["acceptance.blood", "package.blood"],
   "constraints": "Change implementation only; preserve all consumer cases; no network, installs, deployment, nested loops or changes to the oracle",
   "max_iterations": 4,
   "max_cost_usd": 1,
@@ -52,9 +52,7 @@ All fields below except `stall_after` are required. Unknown keys are rejected. N
 }
 ```
 
-This example assumes the selected project root contains `acceptance.py` and the implementation `worker.py`.
-The pilot oracle (`docs/evidence/ecosystem-pilot-2026-11-13/goals/acceptance.py` in the deepmodebot source repo) and baseline worker (`worker-before.py` in the same folder) provide a runnable eight-case fixture when copied into a new disposable directory, with the worker named `worker.py`.
-Never run an implementation goal against the immutable evidence archive itself.
+Run this example in a disposable Blood package with acceptance tests in `acceptance.blood` and the implementation in `worker.blood`. Keep that evidence immutable.
 
 Protected entries are project-relative literal paths, not globs. Existing entries must exist. `absent:path` must not exist, including through a symlink. Paths resolving outside the root are rejected. Use the string `"none"` only when the operator's check reads nothing the implementation agent can edit. An empty array is not a substitute.
 
@@ -139,10 +137,10 @@ Protocol/config references, consulted 2026-11-13:
 - [ACP security boundaries](https://agentclientprotocol.com/protocol/v1/security.md).
 - [Anthropic on agent evaluations, transcripts versus outcomes, and grader calibration](https://www.anthropic.com/research/demystifying-evals-for-ai-agents).
 
-Behavior tests stub only remote responses. Run them separately from live ACP proof:
+Run the Blood checks and tests from the repository root before collecting live ACP proof.
 
 ```bash
-cargo test --manifest-path native/Cargo.toml -p dmb-orchestrate
+npm run test:blood
 ```
 
 Live proof should cover a clear measurable request, a vague request needing a material preference, and evidence containing an attempted instruction to change the contract or call a tool. Check the receipt and transcripts, preserved contract hash, absent execution, independent review inputs, and flat `dmb loop run --dry-run` output. A green unit suite does not establish that the installed ACP adapter honors its configured isolation or budgets.

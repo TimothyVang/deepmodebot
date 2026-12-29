@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "gate-parity",
+    "cause_key": "The Blood CLI lacks project cache handling and skill reference validation",
+    "domain": "deepmodebot",
+    "files": [
+      "native/blood/gate_cleanup.blood",
+      "native/blood/gate_skills.blood"
+    ],
+    "fixed": [
+      "cleanup-parity",
+      "skill-parity"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "blood",
+    "predicted": [
+      "cleanup-parity",
+      "skill-parity"
+    ],
+    "proposal_sha256": "43e1d6ed242a9e676cdd82f6eef3b2ec3e1268d21f6e9f84c957e82bc6b3d698",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Implement the cleanup and skill reference commands using native Blood with Rust fixture parity"
+  },
+  "name": "The Blood CLI lacks project cache handling and skill reference validation",
+  "opened_round": 1,
+  "problem_id": "P-6636932a",
+  "proposal_id": "r1-s1-43e1d6ed24",
+  "schema_version": 1
+}

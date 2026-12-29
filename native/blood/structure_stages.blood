@@ -1,0 +1,264 @@
+namespace dmb
+
+priv struct StructureSequence { folder: str, workspace: str, stages: Vec<(u64,str)> }
+
+priv fn structure_stage_number(name: str) -> Option<u64> {
+    if name.len() < 4 || name.byte(2) != 95 || !std.text.is_ascii_digit(name.byte(1)) { return .None }
+    let first = name.byte(0)
+    if first != 43 && !std.text.is_ascii_digit(first) { return .None }
+    let tens = if first == 43 { 0 } else { (first-48).to_u64() * 10 }
+    .Some(tens + (name.byte(1)-48).to_u64())
+}
+
+priv fn stage_child(folder: str, name: str) -> str {
+    if folder.is_empty() { name.clone() } else { "$folder/$name" }
+}
+
+priv fn stage_workspace(tree: StructureTree, folder: str) -> str {
+    let current = folder.clone()
+    loop {
+        if tree.files.contains(stage_child(current,"CONTEXT.md")) { return current }
+        if current.is_empty() { break }
+        current = structure_parent(current)
+    }
+    if structure_leaf(folder) == "stages" { structure_parent(folder) } else { folder.clone() }
+}
+
+priv fn stage_order(a: (u64,str), b: (u64,str)) -> Ordering {
+    if a.0 < b.0 { return .Less }
+    if a.0 > b.0 { return .Greater }
+    if a.1 < b.1 { return .Less }
+    if a.1 > b.1 { return .Greater }
+    .Equal
+}
+
+priv fn structure_sequences(tree: StructureTree) -> Vec<StructureSequence> {
+    let grouped = Map.new<str,Vec<(u64,str)>>()
+    for folder in tree.folders {
+        if structure_skipped(folder) { continue }
+        let .Some(number) = structure_stage_number(structure_leaf(folder)) else { continue }
+        let parent = structure_parent(folder)
+        let stages = grouped.get(parent) ?? []
+        stages.push((number,folder.clone()))
+        grouped.insert(parent,move stages)
+    }
+    let folders: Vec<str> = []
+    for key in grouped.keys_view() { folders.push(key.clone()) }
+    folders.sort()
+    let sequences: Vec<StructureSequence> = []
+    for folder in folders {
+        let stages = grouped.get(folder) ?? []
+        let active = structure_leaf(folder) == "stages"
+        for stage in stages {
+            if tree.files.contains(stage_child(stage.1,"CONTEXT.md")) { active = true; break }
+        }
+        if !active { continue }
+        stages.sort_by(stage_order)
+        sequences.push(StructureSequence { folder:folder.clone(),workspace:stage_workspace(tree,folder),stages })
+    }
+    sequences
+}
+
+priv fn stage_path(span: str) -> bool {
+    if !span.contains("/") && !span.contains(".") { return false }
+    for part in ["{","}","<",">","*","?","|",":"] {
+        if span.contains(part) { return false }
+    }
+    true
+}
+
+priv fn stage_lookup_input(tree:StructureTree,stage:str,workspace:str,span:str,mut counted:Set<str>,mut bytes:u64) -> (bool,bool) needs { std.sys.Fs } {
+    let found = false
+    let later = false
+    for base in [stage.clone(),workspace.clone()] {
+        let .Some(place) = md_join(base,span) else { continue }
+        if tree_exists(tree,place) {
+            if counted.insert(place.clone()) { bytes += tree_size(tree,place) }
+            found = true
+            break
+        }
+        let folder = structure_parent(place)
+        if !folder.is_empty() && (tree_exists(tree,folder) ||
+            (structure_leaf(folder) == "output" && tree_exists(tree,structure_parent(folder)))) {
+            later = true
+        }
+    }
+    (found,later)
+}
+
+priv fn stage_inputs(tree: StructureTree, workspace: str, stage: str, inputs: Vec<SlopLine>, size: u64, limit: u64, mut out: Vec<SlopFinding>) needs { std.sys.Fs } {
+    let file = "$stage/CONTEXT.md"
+    let bytes = size + tree_size(tree,stage_child(workspace,"AGENTS.md"))
+    let counted = Set.new<str>()
+    for input in inputs {
+        let text = input.text.trim()
+        if !text.starts_with("-") && !text.starts_with("*") { continue }
+        let reference = std.text.ascii_lower_str(text).contains("reference")
+        for span in md_code_spans(text) {
+            if !stage_path(span) { continue }
+            let (found,later) = stage_lookup_input(tree,stage,workspace,span,mut counted,mut bytes)
+            if !found && (reference || !later) {
+                out.push(structure_finding("contract-input-missing",file,input.number,
+                    "Input `$span` does not exist.",
+                    "Point at the real path. This run's inputs may be missing only while their stage has not run."))
+            }
+        }
+    }
+    let tokens = bytes/4
+    if tokens > limit {
+        out.push(structure_finding("step-context-too-large",file,1,
+            "This step loads about $tokens tokens, over the $limit limit.",
+            "Split the stage, or list only the inputs it needs."))
+    }
+}
+
+priv fn stage_contract(tree: StructureTree, workspace: str, stage: str, text: str, limit: u64, mut out: Vec<SlopFinding>) needs { std.sys.Fs } {
+    let file = "$stage/CONTEXT.md"
+    let lines = md_prose_lines(text)
+    let missing: Vec<str> = []
+    for name in ["Inputs","Process","Outputs","Check"] {
+        let filled = for row in md_section(lines,name) ?? [] {
+            if !row.text.trim().is_empty() { break true }
+        } else { false }
+        if !filled { missing.push(name.clone()) }
+    }
+    if !missing.is_empty() {
+        let names = std.text.join(missing,"`, `## ")
+        out.push(structure_finding("contract-section-missing",file,1,
+            "The contract has no filled `## $names` section.",
+            "Every stage states what it reads, what it does, what it writes and how that is checked."))
+    }
+    for row in lines {
+        if md_has_placeholder(row.text) {
+            out.push(structure_finding("contract-placeholder",file,row.number,
+                "The contract still holds a template `{placeholder}`.",
+                "Replace it with the real text, or delete the line."))
+            break
+        }
+    }
+    let words: u64 = 0
+    let first: u64 = 0
+    let command = false
+    for row in md_section(lines,"Check") ?? [] {
+        if first == 0 && !row.text.trim().is_empty() { first = row.number }
+        words += std.text.split_whitespace(row.text).len()
+        if row.text.contains("`") { command = true }
+    }
+    if first != 0 && words < 4 && !command {
+        out.push(structure_finding("contract-check-vague",file,first,
+            "The check does not say who or what checks, or for what.",
+            "Name one concrete act, such as a person reading the draft aloud or a command that must exit 0."))
+    }
+    stage_inputs(tree,workspace,stage,md_section(lines,"Inputs") ?? [],text.len(),limit,mut out)
+}
+
+priv fn stage_product(tree: StructureTree, stage: str) -> bool needs { std.sys.Fs } {
+    let dir = native_join(tree.root,"$stage/output")
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        if entry.name != "check.md" && entry.name != ".gitkeep" && entry.name != ".keep" { return true }
+    }
+    false
+}
+
+priv fn stage_verdicts(tree: StructureTree, sequence: StructureSequence, mut out: Vec<SlopFinding>) needs { std.sys.Fs,std.sys.Process } {
+    let failed = ""
+    let reason = ""
+    for item in sequence.stages {
+        let stage = item.1
+        if !failed.is_empty() && stage_product(tree,stage) {
+            let name = structure_leaf(stage)
+            out.push(structure_finding("check-bypassed","$stage/output",1,
+                "`$failed` failed ($reason), but the later stage `$name` has output.",
+                "Fix the failed stage and check it again. Clear later output that was built on the failed result."))
+        }
+        let file = "$stage/output/check.md"
+        let .Some(text) = tree_read(tree,file) else { continue }
+        let first = (text.lines().get(0) ?? "").trim()
+        if first.starts_with("fail:") && !first[5..first.len()].trim().is_empty() {
+            if failed.is_empty() { failed = file.clone(); reason = first[5..first.len()].trim().clone() }
+        } else if first != "pass" {
+            out.push(structure_finding("check-verdict-invalid",file,1,
+                "The first line is `$first`, not a verdict.",
+                "Write `pass`, or `fail: <why>`, on the first line."))
+        }
+    }
+}
+
+priv fn structure_check_stages(tree: StructureTree, sequence: StructureSequence, step_tokens: u64, mut out: Vec<SlopFinding>) needs { std.sys.Fs,std.sys.Process } {
+    for i in 1..sequence.stages.len() {
+        let left = sequence.stages[i-1]
+        let right = sequence.stages[i]
+        if left.0 == right.0 {
+            let a = structure_leaf(left.1)
+            let b = structure_leaf(right.1)
+            out.push(structure_finding("stage-number-duplicate",right.1,1,
+                "`$a` and `$b` have the same number, so their order is unclear.",
+                "Renumber one of them. The number is the order the steps run in."))
+        }
+    }
+    for item in sequence.stages {
+        let stage = item.1
+        if tree_read(tree,"$stage/CONTEXT.md") is .Some(text) {
+            stage_contract(tree,sequence.workspace,stage,text,step_tokens,mut out)
+        } else {
+            out.push(structure_finding("stage-contract-missing",stage,1,
+                "Stage `$stage` has no `CONTEXT.md`.",
+                "Copy assets/structure/stage-CONTEXT.md into the stage and fill in its inputs, process, outputs and check."))
+        }
+    }
+    stage_verdicts(tree,sequence,mut out)
+}
+
+priv fn stage_link(tree: StructureTree, file: str, line: u64, target: str, mut out: Vec<SlopFinding>) needs { std.sys.Fs } {
+    let .Some(path) = md_join(structure_parent(file),target) else { return }
+    if !path.is_empty() && !tree_exists(tree,path) {
+        out.push(structure_finding("link-broken",file,line,
+            "Link `$target` does not resolve.","Point it at the file's current path, or remove it."))
+    }
+}
+
+priv fn structure_check_links(tree: StructureTree, file: str, mut out: Vec<SlopFinding>) needs { std.sys.Fs,std.sys.Process } {
+    let .Some(text) = tree_read(tree,file) else { return }
+    for target in md_typed_links(text) { stage_link(tree,file,1,target,mut out) }
+    for row in md_prose_lines(text) {
+        for target in md_relative_links(row.text) { stage_link(tree,file,row.number,target,mut out) }
+    }
+}
+
+test "structure stages group numbered folders by contract and use nearest workspace" {
+    let tree = StructureTree { root:"/repo",staged:false,
+        files:["flow/CONTEXT.md","other/01_start/CONTEXT.md"],
+        folders:["migrations/001_one","migrations/02_extra","flow/stages/02_end","flow/stages/01_start","other/01_start"] }
+    let groups = structure_sequences(tree)
+    assert groups.len() == 2 && groups[0].workspace == "flow" && groups[1].workspace == "other"
+    assert groups[0].stages[0].1 == "flow/stages/01_start"
+    assert structure_stage_number("22_").is_none() && structure_stage_number("001_step").is_none()
+}
+
+test "structure stage contracts distinguish future outputs from required references" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/stages/01_collect")?
+        let tree = StructureTree {root:"/repo",staged:false,files:[],folders:["stages/01_collect"]}
+        let issues: Vec<SlopFinding> = []
+        stage_contract(tree,"","stages/01_collect","## Inputs\n- `output/pending.md`\n- Reference `output/required.md`\n## Process\nRead\n## Outputs\nSave\n## Check\nLooks good\n",1000,mut issues)
+        assert issues.len() == 2 && issues[0].rule == "contract-check-vague"
+        assert issues[1].rule == "contract-input-missing" && issues[1].line == 3
+    }
+}
+
+test "structure stage verdicts keep the first failure and ignore placeholder outputs" {
+    provide { std.sys.MemFs,std.sys.SystemProcess } {
+        let tree = StructureTree { root:"/repo",folders:["stages/01_start","stages/02_build","stages/03_end"] }
+        for path in tree.folders { std.sys.Fs.make_dir_all("/repo/$path/output")? }
+        std.sys.write_text("/repo/stages/01_start/output/check.md","fail: bad inputs\n")?
+        std.sys.write_text("/repo/stages/02_build/output/.keep","")?
+        std.sys.write_text("/repo/stages/02_build/output/check.md","pass\n")?
+        std.sys.write_text("/repo/stages/03_end/output/check.md","fail:\n")?
+        std.sys.write_text("/repo/stages/03_end/output/result.md","draft")?
+        let issues: Vec<SlopFinding> = []
+        stage_verdicts(tree,structure_sequences(tree)[0],mut issues)
+        assert issues.len() == 2 && issues[0].rule == "check-bypassed"
+        assert issues[0].message.contains("bad inputs") && issues[0].file == "stages/03_end/output"
+        assert issues[1].rule == "check-verdict-invalid"
+    }
+}

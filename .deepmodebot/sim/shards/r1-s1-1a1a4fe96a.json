@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood lacks the local repository developer commands",
+    "domain": "cli",
+    "files": [
+      "native/blood/repo_check.blood",
+      "native/blood/dev_cli.blood"
+    ],
+    "fixed": [
+      "dev-cli"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "parity",
+    "predicted": [
+      "dev-cli"
+    ],
+    "proposal_sha256": "1a1a4fe96a07ce3c8ab5c4a49281ce7ddbc77b29698a318050c3b832b04ad966",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Add repository consistency checks, routing evaluation, diff coverage and documentation export to the Blood CLI"
+  },
+  "name": "Blood lacks the local repository developer commands",
+  "opened_round": 1,
+  "problem_id": "P-49761d00",
+  "proposal_id": "r1-s1-1a1a4fe96a",
+  "schema_version": 1
+}

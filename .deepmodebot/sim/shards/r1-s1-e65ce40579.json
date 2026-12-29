@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Missing gap gate and research ledger routing",
+    "domain": "cli",
+    "files": [
+      "native/blood/gap.blood",
+      "native/blood/gap_scan.blood",
+      "native/blood/gap_receipt.blood",
+      "native/blood/gap_ledger.blood",
+      "native/blood/gap_verify.blood",
+      "native/blood/gap_citations.blood",
+      "native/blood/gap_cli.blood",
+      "native/blood/gate_cli.blood",
+      "native/blood/main.blood"
+    ],
+    "fixed": [
+      "gap-ledger"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "gap-ledger"
+    ],
+    "proposal_sha256": "e65ce4057961467cab0839b0e79b77d9ac0a533aec06272387cf3001de45d4f9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Implement research ledger tracking, gap scans, citations and evidence checks in Blood"
+  },
+  "name": "Missing gap gate and research ledger routing",
+  "opened_round": 1,
+  "problem_id": "P-66214645",
+  "proposal_id": "r1-s1-e65ce40579",
+  "schema_version": 1
+}

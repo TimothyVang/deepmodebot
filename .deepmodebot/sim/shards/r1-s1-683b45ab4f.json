@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood lacks task journal and board state",
+    "domain": "cli",
+    "files": [
+      "native/blood/board_render.blood",
+      "native/blood/board_state.blood",
+      "native/blood/board_tree.blood",
+      "native/blood/board_db.blood",
+      "native/blood/board_note.blood",
+      "native/blood/main.blood",
+      "native/blood/board.test.mjs"
+    ],
+    "fixed": [
+      "note-parity"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "parity",
+    "predicted": [
+      "note-parity"
+    ],
+    "proposal_sha256": "683b45ab4f0c6fcdb1eeb49923c7ab6ccd297db0fefd72b01d9acdfab6d75d96",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Port Deepwork note and board state reader to Blood"
+  },
+  "name": "Blood lacks task journal and board state",
+  "opened_round": 1,
+  "problem_id": "P-23d63481",
+  "proposal_id": "r1-s1-683b45ab4f",
+  "schema_version": 1
+}

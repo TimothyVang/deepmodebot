@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The task CLI cannot yet verify locked checks",
+    "domain": "cli",
+    "files": [
+      "native/blood/board_verify.blood",
+      "native/blood/board_evidence.blood",
+      "native/blood/board_process.blood",
+      "native/blood/board_status.blood",
+      "native/blood/verify.test.mjs"
+    ],
+    "fixed": [
+      "spec-verify"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "parity",
+    "predicted": [
+      "spec-verify"
+    ],
+    "proposal_sha256": "9caeaef2a3cc8368f0d3408043739fe6b70a16256ccff092ee4083ea66769b3a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Execute existing proof definitions and persist verified receipts in Blood"
+  },
+  "name": "The task CLI cannot yet verify locked checks",
+  "opened_round": 1,
+  "problem_id": "P-6a50e906",
+  "proposal_id": "r1-s1-9caeaef2a3",
+  "schema_version": 1
+}

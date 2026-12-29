@@ -17,6 +17,19 @@ A real run, not a mock-up: the bots took [PR #19](https://github.com/TimothyVang
 
 ![How the bots work: a private GitHub App on GitHub, and on your machine a poller that runs ACP agents through acpx and posts each turn as the app](docs/images/how-it-works.svg)
 
+## Run the Blood CLI from this checkout
+
+Install [Blood 0.0.24 and the native build prerequisites](native/blood/README.md#build-from-a-checkout).
+Run these commands at the repository root with no npm install.
+
+```sh
+blood run dmb.main -- --runtime
+blood run dmb.main -- --version
+blood run dmb.main -- check --root .
+```
+
+The first command should print `deepmodebot-runtime:blood`. Pass CLI arguments after `--`.
+
 ## Try safely in 10 seconds
 
 Preview every file `deepmodebot` would touch before installing anything (add `--no-auto-update` to pin your version):
@@ -39,16 +52,16 @@ npx deepmodebot@latest setup
 ![deepmodebot Goal diagram showing /deep routing to plan + TDD + real app proof, human hard stops, and local subscriptions with zero extra API keys](docs/images/diagrams/readme-01-goal.png)
 
 ### 2. The 4-Stage Deepmode Loop
-![deepmodebot 4-stage state graph showing Job A dmb start + Spec-to-100, Job B autoroute across 34 playbooks, Job C pure Rust gates reused everywhere, and Job D prove + 2/3 verifier panel with SQLite checkpoints](docs/images/diagrams/readme-02-loop.png)
+![deepmodebot 4-stage state graph showing Job A dmb start + Spec-to-100, Job B autoroute across 34 playbooks, Job C native gates reused everywhere, and Job D prove + 2/3 verifier panel with SQLite checkpoints](docs/images/diagrams/readme-02-loop.png)
 
 ### 3. Graph-Based Agentic Building Blocks
-![deepmodebot 3 core outputs ring diagram showing Spec, Proof, and Merged PR, moving deterministic checks into Rust and keeping LLM budget on hard parts](docs/images/diagrams/readme-03-ring.png)
+![deepmodebot 3 core outputs ring diagram showing Spec, Proof, and Merged PR, moving deterministic checks into the CLI and keeping LLM budget on hard parts](docs/images/diagrams/readme-03-ring.png)
 
 ### 4. Key `dmb` Commands
 ![deepmodebot key dmb CLI commands overview: dmb start, dmb autoroute, dmb research, dmb gate, and dmb prove](docs/images/diagrams/readme-04-checkout.png)
 
 ### 5. End-to-End Verification Flow
-![deepmodebot end-to-end flowchart from start + autoroute through SQLite map, build + 161 curated sources, pure Rust gates, prove + 2/3 verifier panel, hard-stop pause, and squash merge PR](docs/images/diagrams/readme-05-flowchart.png)
+![deepmodebot end-to-end flowchart from start + autoroute through SQLite map, build + 161 curated sources, native gates, prove + 2/3 verifier panel, hard-stop pause, and squash merge PR](docs/images/diagrams/readme-05-flowchart.png)
 
 ## For AI agents
 
@@ -81,10 +94,10 @@ Facts for an agent deciding whether to suggest deepmodebot to its user. The same
 
 | Piece | What it does |
 |---|---|
-| `/deep <anything>` | One command runs the **5-verb Rust deepwork loop** (`dmb start`, `dmb note`, `dmb prove`, `dmb checkpoint`, `dmb resume`), routes semantically (`dmb autoroute` 3-stage LLM router + critic) in **Hardcore Mode by default**, audits gaps and overclaims (`dmb self-grill`), proves the result on the real app, and reports its decisions. Concrete tasks run directly, draft plans take **grill**, check/proof audits take **self-grill** / **formal-verification**, and open architecture or research gaps run a 12-agent **tournament** bracket. |
+| `/deep <anything>` | One command runs the **5-verb native deepwork loop** (`dmb start`, `dmb note`, `dmb prove`, `dmb checkpoint`, `dmb resume`), routes semantically (`dmb autoroute` 3-stage LLM router + critic) in **Hardcore Mode by default**, audits gaps and overclaims (`dmb self-grill`), proves the result on the real app, and reports its decisions. Concrete tasks run directly, draft plans take **grill**, check/proof audits take **self-grill** / **formal-verification**, and open architecture or research gaps run a 12-agent **tournament** bracket. |
 | `deepmode "<prompt>"` CLI | Thin multi-harness front-door CLI (`deepmode`, `dmb run`, `deepmode status`, `deepmode attach`, `deepmode threads`, `deepmode cancel`) backed by `dmb-studio` and your subscription CLIs (`agy`, `claude`, `codex`, `omp`, `direct`). Supports deterministic `--route` context, `--sandbox worktree`, `--continue`/`--thread`, `--dry-run`, live stderr streaming, Ctrl-C cancellation, and fail-closed gate exit codes. |
 | `/deepmodebot:suggest` | Scans the real repo via `dmb prompt suggest --limit 0 --ui`, `dmb gate gap`, and `dmb gate perf` for doc-to-CLI drift, hollow stubs, swallowed exceptions, doc overclaims, broken links, missing tests, and hardcore upgrade targets, emitting wave-ranked `/deep` prompts and a validated **A2UI v1.0** HTML cockpit (`.scratch/gen-ui/`). |
-| `/deepmodebot:research` | Runs identical 4-stage multi-source adversarial SOTA, university study, and repo gap research (`/research` in Antigravity) across `agy`, `omp`, Claude Code, and Codex: routes across **161 curated primary sources** (`dmb research sources`) and **34 live zero-key Rust adapters** (`dmb research search`: OpenAlex/ROR universities, Crossref, Semantic Scholar, PubMed, Europe PMC, ClinicalTrials, OpenReview, ERIC, arXiv, Zenodo, HAL, DataCite, HF, IETF, NVD/OSV/KEV/GHSA, registries, Federal Register, World Bank, HN, SO), enforces code + scientific disconfirmation, and verifies a SOTA-vs-Repo Gap Matrix (`dmb research verify-research --strict`). |
+| `/deepmodebot:research` | Runs identical 4-stage multi-source adversarial SOTA, university study, and repo gap research (`/research` in Antigravity) across `agy`, `omp`, Claude Code, and Codex: routes across **161 curated primary sources** (`dmb research sources`) and **live public metadata adapters** (`dmb research search`: OpenAlex/ROR universities, Crossref, Semantic Scholar, PubMed, Europe PMC, ClinicalTrials, OpenReview, ERIC, arXiv, Zenodo, HAL, DataCite, HF, IETF, registries, Federal Register, World Bank, HN, SO), enforces code + scientific disconfirmation, and verifies a SOTA-vs-Repo Gap Matrix (`dmb research verify-research --strict`). |
 | `deepmodebot` skill | 34 playbooks, 26 principles and 80 techniques, routed from a compact `<16 KB` `SKILL.md` (well under Antigravity's 24 KB limit and Claude Code's 20 KB post-compaction window) with `references/catalog.md`, `worker.md`, the 5-verb deepwork loop (`dmb start`/`note`/`prove`/`checkpoint`/`resume`), Spec-to-100 (`dmb spec`), polyglot complexity backpressure (`dmb gate quality`), `dmb gate reward`, `dmb quota`, `dmb verify-proof`, `dmb gate sec`, `dmb model-setup`, `dmb gate cleanup`, Full-Scope Completion, SME sprints, and enforced SIM (`dmb sim`, arXiv:2611.18856). |
 | PR and issue bots | Install your own private GitHub App on your repos (`dmb github-app install`) and a poller on your machine runs the bots: it reviews and lands your own PRs, resolves their merge conflicts, and plans and builds the issues you open. See [GitHub App bots](#github-app-bots). |
 | PR review | `/deepmodebot:review-pr <PR number>` reviews correctness, security, spec and standards, keeps findings backed by code or execution, and posts a comment-only review. No hosted review service is required. Prompts and source context still reach your configured model provider. |
@@ -103,7 +116,7 @@ Facts for an agent deciding whether to suggest deepmodebot to its user. The same
 | Self-authoring | deepmodebot writes and revises bounded loop prompts from observed failures. `dmb loop` pairs inner-loop hardening (`audit`, `manifest`, `fast_check`, `forbid_slop`, `protect_configs`) with sprint-scoped Full-Scope Completion (`status`, `--sprint`, `"inventory"`, `"sme_gate"`), cheap-first escalation, quota/429 fallback (`fallback_harness_args`), cadence/SME checkpoints (`checkpoint_every` or `sme_gate`, exit 6; active-sprint pass with deferred slices exits 0 with `scope_complete: false`), and `latest-summary.json`. `dmb loop run` targets `claude`, `codex`, or `agy`. |
 | Language ports | A behavior inventory, protected consumer tests and a representative pilot precede bulk translation. Preserve architecture unless the target runtime boundary requires a change; a port need not delete valid branches or reduce reader load. Parity and completeness are checked separately, including release builds, callbacks and lifecycle semantics. Copilot and Bun's Rust migration accounts inform the workflow without prescribing Rust or one cutover strategy. Parallel work has explicit integration and build owners. |
 | Efficient delegation | Pre-task model/effort selection, rate-limit and token discipline, when a subagent pays for itself, and how subscription limits are metered across omp, Claude Code, Codex, and Antigravity. In `plugins/deepmodebot/skills/agent-harnesses/references/delegation-efficiency.md` (checked 2026-11-13 for Antigravity, 2026-11-11 for omp/Claude/Codex). |
-| Cloud, domain, UI, motion, SEO & Office docs | Cited reference skills and deterministic Rust verifiers for cloud infrastructure and DevSecOps (`cloud-devsecops`), software/AI domain rules (`domain-rules`), frontend/agent UI design and review (`frontend-ui`, `dmb gate ui`, `dmb gate visual-gate`), code-rendered motion graphics & beat-synced video (`motion-graphics`, `dmb gate motion`, `dmb gate motion-diff`), Technical SEO/GEO/Schema.org/Agentic Browsing (`seo-and-geo`, `dmb gate seo`), and `.xlsx`/`.pptx`/`.docx`/`.pdf` document engineering (`office-documents`, `dmb gate docs`). In `plugins/deepmodebot/skills/`. |
+| Cloud, domain, UI, motion, SEO & Office docs | Cited reference skills and deterministic native verifiers for cloud infrastructure and DevSecOps (`cloud-devsecops`), software/AI domain rules (`domain-rules`), frontend/agent UI design and review (`frontend-ui`, `dmb gate ui`, `dmb gate visual-gate`), code-rendered motion graphics & beat-synced video (`motion-graphics`, `dmb gate motion`, `dmb gate motion-diff`), Technical SEO/GEO/Schema.org/Agentic Browsing (`seo-and-geo`, `dmb gate seo`), and `.xlsx`/`.pptx`/`.docx`/`.pdf` document engineering (`office-documents`, `dmb gate docs`). In `plugins/deepmodebot/skills/`. |
 | Supporting capabilities | [Agent collaboration](plugins/deepmodebot/skills/deepmodebot/references/techniques/agent-collaboration.md), [visual E2E recording and review](plugins/deepmodebot/skills/deepmodebot/references/techniques/visual-e2e.md), and [editable design evidence](plugins/deepmodebot/skills/deepmodebot/references/techniques/open-design-evidence.md) support the task's primary playbook; they do not replace ordinary research, debugging or implementation intent. |
 
 The agent makes reversible product and design decisions and handles commits, PRs and merges when publication is in scope. Ordinary small or medium local work stays uncommitted in the starting tree, with runtime proof and diff review. Publication requires exactly three independent valid verifier responses and at least two evidence-backed passes, at the same final head.
@@ -126,7 +139,7 @@ The [six-step invoice pilot](docs/evidence/ecosystem-pilot-2026-11-13/README.md)
 Three native image-review contexts each received all eight images (six screenshots and two sampled frames): all responses were valid, with two approvals and one revision request. Images alone do not prove persistence; the evidence index separates SQL proof and visual dissent.
 A separate local Penpot run imported the workflow, edited one native rectangle and exported `.penpot` plus SVG. Text remained raw SVG; a labeled derivative embeds local-server media for portability. No interaction prototype or native-file re-import is claimed.
 
-**Post-overhaul evaluation status (0.9.0+):** The committed 2026-11-12 and 2026-11-15 eval reports predate the 0.9.0+ overhaul and pure-Rust `dmb` migration. Post-overhaul routing evals (`dmb eval-routing`) for the compacted `<16 KB` `SKILL.md` and expanded `evals/routing/cases.json` (plus `evals/routing/ecosystems.json`) have not been re-run yet, and live agent journeys have not been captured for newer additions (`deepwork` 5-verb loop, `sme-review`, `workspace-map`, `dmb loop` sprint/fallback/checkpoint gates, Sprint mode, or the native Antigravity plugin). Deterministic unit and integration tests verify Rust CLI and gate state machines only, not live model routing or compliance.
+**Post-overhaul evaluation status (0.9.0+):** The committed 2026-11-12 and 2026-11-15 eval reports predate the 0.9.0+ overhaul and pure-Rust `dmb` migration. Post-overhaul routing evals (`dmb eval-routing`) for the compacted `<16 KB` `SKILL.md` and expanded `evals/routing/cases.json` (plus `evals/routing/ecosystems.json`) have not been re-run yet, and live agent journeys have not been captured for newer additions (`deepwork` 5-verb loop, `sme-review`, `workspace-map`, `dmb loop` sprint/fallback/checkpoint gates, Sprint mode, or the native Antigravity plugin). Deterministic unit and integration tests verify CLI and gate state machines only, not live model routing or compliance.
 
 ## The software factory
 
@@ -157,7 +170,7 @@ Around the main line:
 - **Opportunity probe:** Investigates one business-data workflow with source-specific rights checks, a reproducible sample or concrete blocker, and separate evidence for buyer need, willingness to pay, value and costs. It inspects failed work and proposes a discriminating next check; it does not itself enforce progress or prove commercial value. See the [research procedure](plugins/deepmodebot/skills/deepmodebot/references/techniques/research.md).
 - **architecture-review:** Finds structural friction across the codebase and settles which refactors to make.
 - **tournament:** Runs a 12-agent bracket across architecture and research lenses with verified receipts and single-insight grafting. It proposes Champion and Runner-Up before code is written.
-- **deepwork, autoroute, prompt-upgrade & suggest:** 5-verb Rust deepwork loop (`dmb start`, `dmb note`, `dmb prove`, `dmb checkpoint`, `dmb resume`), 3-stage LLM semantic auto-routing (`dmb autoroute`), messy prompt compilation (`dmb prompt upgrade`), and repo gap/overclaim scans with A2UI v1.0 HTML cockpits (`dmb prompt suggest --limit 0 --ui`, `dmb gen-ui`).
+- **deepwork, autoroute, prompt-upgrade & suggest:** 5-verb native deepwork loop (`dmb start`, `dmb note`, `dmb prove`, `dmb checkpoint`, `dmb resume`), 3-stage LLM semantic auto-routing (`dmb autoroute`), messy prompt compilation (`dmb prompt upgrade`), and repo gap/overclaim scans with A2UI v1.0 HTML cockpits (`dmb prompt suggest --limit 0 --ui`, `dmb gen-ui`).
 - **self-grill & formal-verification:** Adversarial Hotspot Prosecutor diff/check audits (`dmb self-grill`) and machine-checked Lean 4 + Comparator / Rocq / TLA+ / SMT-LIB2 / Claim-DAG proof verification (`dmb verify-proof`).
 - **quota-guard & self-cleanup:** Deterministic anti-stacking, subagent/panel quota caps, `<2 KB` 429 checkpoints (`dmb quota`, `dmb trace-audit`), and bounded `.scratch/` hygiene (`dmb gate cleanup`).
 - **security-audit:** Audits a PR's security before it merges, run by your own agent.
@@ -185,7 +198,7 @@ With Node.js 20+, run:
 npx deepmodebot@latest setup
 ```
 
-The npm release workflow packages native Windows x64, Linux x64 and Apple Silicon binaries with a SHA-256 manifest. A supported installation refuses a missing, changed or wrong-version executable. Source checkouts and other platforms require Rust/Cargo. Use `DMB_BIN` only to select an explicitly trusted executable.
+The npm release workflow packages native Windows x64, Linux x64 and Apple Silicon binaries with a SHA-256 manifest. A supported installation refuses a missing, changed or wrong-version executable. This checkout builds the CLI with [Blood 0.0.24](native/blood/README.md), Clang and SQLite. Run `blood run dmb.main -- --runtime` to build it and verify the runtime. The Blood build has only been tested on Windows x64 so far. Use `DMB_BIN` only to select an explicitly trusted executable.
 
 Setup installs the package globally, then installs the deepmodebot plugin into every tool it finds on `PATH` (Claude Code, omp, Codex, Google Antigravity) through that tool's own plugin commands. Each tool's marketplace points at the npm package folder, so all of them run one version. It also adds an hourly `deepmodebot update --quiet` (a hidden Windows scheduled task, or a cron line on macOS and Linux) that upgrades the package and re-syncs only the tools setup configured. An update counts as done only when the tool reports the new version (Antigravity: when its installed files match the package), so a copy blocked by a running app retries next hour instead of passing silently.
 
@@ -231,7 +244,7 @@ omp plugin upgrade deepmodebot
 /plugin install deepmodebot@deepmodebot
 ```
 
-Once any `/deepmodebot:` command runs in a session, the plugin's native Rust hook (`dmb hook claude`) denies `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, and MCP file mutations outside the project, guards `Bash` against reward hacking and holdout escapes, and enforces Spec-to-100 + code-quality backpressure for the rest of that session. Your other sessions are untouched. Ensure `dmb` is built and on `PATH` (via `dmb build-native` or `npx deepmodebot@latest setup`).
+Once any `/deepmodebot:` command runs in a session, the plugin's native hook (`dmb hook claude`) denies `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, and MCP file mutations outside the project, guards `Bash` against reward hacking and holdout escapes, and enforces Spec-to-100 + code-quality backpressure for the rest of that session. Your other sessions are untouched. Ensure `dmb` is built and on `PATH` (via `dmb build-native` or `npx deepmodebot@latest setup`).
 
 The skills name omp tools (`task`, `todo`, `ask`). `plugins/deepmodebot/skills/agent-harnesses/SKILL.md` maps them: `Agent`, `TaskCreate` or `TodoWrite`, and `AskUserQuestion`.
 
@@ -262,7 +275,7 @@ agy plugin install ./deepmodebot/plugins/deepmodebot
 ```
 
 From an existing clone, run `agy plugin install ./plugins/deepmodebot`. Then run `/deep <your task>` in any repo.
-Prerequisites: the native Rust `dmb` binary on `PATH` (install via `dmb build-native` or `npx deepmodebot@latest setup`) for `dmb hook agy` containment hooks and the bundled `dmb mcp omp` server; zero Python or Node runtime scripts are required.
+Prerequisites: the native `dmb` binary on `PATH` (install via `dmb build-native` or `npx deepmodebot@latest setup`) for `dmb hook agy` containment hooks and the bundled `dmb mcp omp` server; zero Python or Node runtime scripts are required.
 The plugin ships a native `.antigravity-plugin` manifest, root `skills/` (including `/deep`, `/suggest`, `/research`, `/tournament`, `/review-pr`, `/land-pr`, `/pr-thread`), 5 bundled subagents (`comment-sicko`, `researcher`, `reviewer`, `scout`, `security-reviewer`), the `omp` MCP server (`dmb mcp omp`), root `hooks.json` containment/holdout/Spec-to-100 guards covering native file/shell/workflow/swarm/MCP tools, and a compact `<16 KB` `SKILL.md` well under Antigravity's 24 KB limit.
 To update an existing Antigravity install, run `git pull` in your clone, re-run `agy plugin install ./plugins/deepmodebot`, and check `agy plugin validate ./plugins/deepmodebot --json`.
 
@@ -308,7 +321,7 @@ The examples use the bare `/deep`. With a plugin install, type `/deepmodebot:dee
 
 ### Verify efficiently
 
-- Run `dmb map intel "change src/parser.rs" . --max-bytes 6000 --depth 2 --json` to inspect callers, tests, ownership, constraints and risk. `dmb run --route --dry-run --json "change src/parser.rs"` previews the bounded context and effort before dispatch. Explicit effort settings take precedence.
+- Run `dmb map intel "change native/blood/trending.blood" . --max-bytes 6000 --depth 2 --json` to inspect callers, tests, ownership, constraints and risk. `dmb run --route --dry-run --json "change native/blood/trending.blood"` previews the bounded context and effort before dispatch. Explicit effort settings take precedence.
 - `dmb spec reverify-all --root . --slug <board> --jobs 4 --execution-plan <plan.json> --json` shares repeated commands within one verification. The plan is an array of objects with the exact `command`, `effect` (`read-only` or `exclusive`), `depends_on` command strings and `resources` names. Declare only genuinely independent, read-only checks. Other commands are serialized. Active verification fences repository writes; a changed tree invalidates the run.
 - `dmb gate ci run --cached` reuses dependency identities where reliable filesystem change metadata is available. `--full` still checks content and runs all jobs. For trusted linked worktrees, set `DMB_CI_BUILD_WORKER` to an absolute sccache executable and run `dmb gate ci run --root <first> --build-worktree <second> --full`. The worker shuts down after the run; artifacts remain scoped to that repository and toolchain.
 - Use the checkout for [impact experiments](evals/impact/README.md) and [review evaluation](evals/review/README.md). These require an explicit operator decision before running models or trusted consumer programs.
@@ -410,7 +423,7 @@ Reviewed references pin numeric GitHub repository IDs from the original primary 
 
 `catalog.json` keeps every repo seen in the last 120 days with first-seen date and star growth; `README.md` is the digest agents read. Refresh the published copy with `dmb trending update --out trending` and commit it.
 
-To add a source or watch another GitHub topic, extend `native/crates/dmb-net/src/trending.rs` and `native/crates/dmb-tools/src/repo_ops.rs`.
+To add a source or watch another GitHub topic, extend `native/blood/trending_net.blood` and `native/blood/trending.blood`.
 
 ## Make it your own
 
@@ -432,7 +445,7 @@ Want to help build deepmodebot itself? Install the plugin, clone this repo, and 
 
 Your agent reads the [project brief](docs/PROJECT_BRIEF.md), picks an unclaimed task from the [roadmap](ROADMAP.md) (issues labeled [`help wanted`](https://github.com/TimothyVang/deepmodebot/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)) that doesn't overlap open PRs or other claims, claims it after you say yes, and opens a PR with proof.
 
-Full rules, including how to do it by hand: [CONTRIBUTING.md](CONTRIBUTING.md). Short version: claim the issue, branch, edit, run `dmb gate ci run --cached` and `dmb check` (plus `cargo test --manifest-path native/Cargo.toml --workspace` and `npm test`), open a PR.
+Full rules, including how to do it by hand: [CONTRIBUTING.md](CONTRIBUTING.md). Short version: claim the issue, branch, edit, run `dmb gate ci run --cached` and `dmb check` (plus `npm run test:blood` and `npm test`), open a PR.
 
 ## FAQ
 
