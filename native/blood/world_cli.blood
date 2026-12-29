@@ -16,7 +16,7 @@ priv fn world_name_fits(name: str) -> bool {
     true
 }
 
-priv fn world_run(root: str, args: Vec<str>) -> u8 needs { WorldHost,CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } fails { UsageError } {
+priv fn world_run(root: str, args: Vec<str>) -> u8 needs { LeaseHost,WorldHost,CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } fails { UsageError } {
     let pool = world_open(root)?
     let split = args.len()
     for i in 0..args.len() { if args[i] == "--" { split = i; break } }
@@ -34,9 +34,17 @@ priv fn world_run(root: str, args: Vec<str>) -> u8 needs { WorldHost,CiVolumes,s
     let WorldLease { copy,lock } = world_lend(pool,world)?
     defer { std.sys.Fs.close(move lock) ?? () }
     let extra: Vec<str> = ["DMB_WORLD_PORT=${copy.port}","DMB_WORLD_URL=http://127.0.0.1:${copy.port}","DMB_WORLD_SLOT=${copy.slot}","DMB_WORLD_NAME=$world"]
-    let code = load_run(test_command,extra) catch {
+    load_bind_children()
+    let cmd = load_command(test_command)
+    cmd.env = .Some(load_env(extra))
+    let opts = std.sys.SpawnOptions { stdin:.Inherit,stdout:.Inherit,stderr:.Inherit,own_group:true,reset_sigpipe:true }
+    let child = leased_spawn(lock,cmd,opts) catch {
         std.sys.IoError { kind,.. } => { fail UsageError { message:"cannot start ${test_command[0]}: ${gate_map_error(kind)}" } }
     }
+    let status = leased_wait(move child) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"cannot wait for ${test_command[0]}: ${gate_map_error(kind)}" } }
+    }
+    let code: u8 = match status { .Code { code } => code, _ => 1 }
     if code != 0 { std.sys.Stdio.eprintln("world: the log of the app is in ${world_file(copy,"log")}") }
     code
 }
@@ -52,7 +60,7 @@ priv fn world_show(root: str, as_json: bool) needs { std.sys.Fs,std.sys.Net,std.
     }
 }
 
-priv fn world_execute(given: Vec<str>) -> u8 needs { WorldHost,CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } fails { UsageError } {
+priv fn world_execute(given: Vec<str>) -> u8 needs { LeaseHost,WorldHost,CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } fails { UsageError } {
     let args: Vec<str> = []
     let root = "."
     let own = true
@@ -85,7 +93,7 @@ priv fn world_execute(given: Vec<str>) -> u8 needs { WorldHost,CiVolumes,std.Uns
     fail UsageError { message:"unexpected ${std.text.join(args," ")}" }
 }
 
-priv fn world_cli(args: Vec<str>) -> u8 needs { WorldHost,CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } {
+priv fn world_cli(args: Vec<str>) -> u8 needs { LeaseHost,WorldHost,CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } {
     let help: Vec<str> = ["--help","-h","help"]
     let asked = args.is_empty()
     for arg in args {

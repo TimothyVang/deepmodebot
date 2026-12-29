@@ -75,14 +75,13 @@ priv fn work_last_line(log: str) -> str needs { std.sys.Fs } {
 priv fn work_failed(why: str, counts: bool) -> Option<WorkFailure> { .Some(WorkFailure { why:why.clone(),counts:counts }) }
 
 /// Starts an agent in the job's worktree, with the job on its standard input.
-priv fn work_start(command: str, brief: str, folder: str, log: str) -> std.sys.IoChild
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { std.sys.IoError } {
+priv fn work_start(lock: view std.os.Fd, command: str, brief: str, folder: str, log: str) -> LeasedChild
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process } fails { std.sys.IoError } {
     std.sys.Fs.write_atomic(log,"")?
     let opts = std.sys.SpawnOptions { stdin:.Pipe,stdout:.File { path:log.clone(),append:true },stderr:.File { path:log.clone(),append:true },own_group:true,reset_sigpipe:true,detached:false }
-    let child = std.sys.spawn_io(board_shell(folder,command),opts)?
-    // An agent that ends at once closes its input. Its exit status says more than this error.
-    std.sys.IoChild.write_all(mut child,std.bytes.of_str(brief)) ?? ()
-    std.sys.IoChild.close_stdin(mut child)
+    let child = leased_spawn(lock,board_shell(folder,command),opts)?
+    std.sys.IoChild.write_all(mut child.child,std.bytes.of_str(brief)) ?? ()
+    std.sys.IoChild.close_stdin(mut child.child)
     move child
 }
 
@@ -161,12 +160,12 @@ priv fn work_next(mut hand: WorkHand, agents: u64, agent: u64, result: std.Resul
 }
 
 /// Works until nothing is left that any worker could take.
-priv fn work_all(options: WorkOptions, place: WorkPlace)
-    needs { Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+priv fn work_all(options: WorkOptions, place: WorkPlace, lock: view std.os.Fd)
+    needs { LeaseHost,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
     let hands: Vec<WorkHand> = []
     for n in 0..options.workers { hands.push(WorkHand { owner:"worker-${n+1}",pause:WORK_FIRST_PAUSE,wake:0,rested:[],busy:false,done:false }) }
     let tries: Vec<WorkTry> = []
-    let kids: Vec<std.sys.IoChild> = []
+    let kids: Vec<LeasedChild> = []
     let count = options.agents.len()
     loop {
         for n in 0..hands.len() {
@@ -181,9 +180,9 @@ priv fn work_all(options: WorkOptions, place: WorkPlace)
             let .Ok(.Start { job }) = taken else { work_next(mut hands[n],count,0,taken); continue }
             let agent = worker_choose(count,job.failed,resting)
             let stem = native_join(place.logs,"${job.id}-${jobs_now()}")
-            let begun: std.Result<std.sys.IoChild,std.sys.IoError> = try {
+            let begun: std.Result<LeasedChild,std.sys.IoError> = try {
                 let command = worker_command(options.agents[agent],false,place.logs,"$stem.sessions")?
-                work_start(command,work_brief(job),job.worktree,"$stem.log")?
+                work_start(lock,command,work_brief(job),job.worktree,"$stem.log")?
             }
             match move begun {
                 .Ok(child) => {
@@ -203,7 +202,7 @@ priv fn work_all(options: WorkOptions, place: WorkPlace)
             let owner = hands[tries[at].hand].owner.clone()
             let status: Option<std.sys.Exit> = .None
             let ended: Option<WorkFailure> = .None
-            match try std.sys.IoChild.try_wait(mut kids[at]) {
+            match try std.sys.IoChild.try_wait(mut kids[at].child) {
                 .Ok(found) => { status = found }
                 .Err(err) => { ended = work_failed("cannot watch the agent: ${gate_map_error(err.kind)}",false) }
             }
@@ -213,7 +212,7 @@ priv fn work_all(options: WorkOptions, place: WorkPlace)
             }
             // This also ends what the agent left running.
             match move (try kids.remove(at)) {
-                .Ok(child) => std.sys.IoChild.abort(move child)
+                .Ok(child) => leased_abort(move child)
                 .Err(_) => ()
             }
             let attempt = tries.remove(at) ?? { break }
@@ -225,7 +224,7 @@ priv fn work_all(options: WorkOptions, place: WorkPlace)
         if !open { break }
         std.sys.Clock.sleep(std.time.millis(250))
     }
-    kids.drain_with(std.sys.IoChild.abort)
+    kids.drain_with(leased_abort)
 }
 
 priv fn work_report(jobs: Vec<WorkJob>) -> (u8,str) {
@@ -238,7 +237,7 @@ priv fn work_report(jobs: Vec<WorkJob>) -> (u8,str) {
 }
 
 priv fn work_run(options: WorkOptions) -> u8
-    needs { CiVolumes,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio }
+    needs { LeaseHost,CiVolumes,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio }
     fails { UsageError,DbError,std.sys.IoError } {
     let board = jobs_open(options.root)?
     defer { Sqlite.close(board.db) }
@@ -250,14 +249,14 @@ priv fn work_run(options: WorkOptions) -> u8
     std.sys.Fs.make_dir_all(logs)?
     load_bind_children()
     let too_short = std.num.parse_u64(std.sys.Env.var("DMB_WORK_TOO_SHORT_SECS") ?? "") ?? 300
-    work_all(options,WorkPlace { board:board.clone(),logs,too_short })
+    work_all(options,WorkPlace { board:board.clone(),logs,too_short },only)
     let (code,text) = work_report(jobs_read(board.db)?)
     rules_print(text)
     code
 }
 
 priv fn work_cli(args: Vec<str>) -> u8
-    needs { CiVolumes,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    needs { LeaseHost,CiVolumes,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
     for arg in args { if arg == "--help" || arg == "-h" { rules_print(WORK_USAGE); return 0 } }
     let options = work_options(args) catch {
         UsageError { message } => { std.sys.Stdio.eprintln("work: $message\n$WORK_USAGE"); return 2 }

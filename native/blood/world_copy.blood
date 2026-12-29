@@ -203,15 +203,15 @@ priv fn world_start(copy: WorldCopy, world: str, from: Option<str>) needs { Worl
     fail UsageError { message:"the app on port ${copy.port} $what\n${world_log_end(text)}" }
 }
 
-priv fn world_reset(copy: WorldCopy, world: str) needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { UsageError } {
+priv fn world_reset(copy: WorldCopy, world: str, lock: view std.os.Fd) needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process } fails { UsageError } {
     let .Some(reset) = copy.settings.reset else { return }
     let log = world_file(copy,"reset.log")
     let cmd = board_shell(copy.root,world_fill(copy,reset,world))
     let opts = std.sys.SpawnOptions { stdin:.Null,stdout:.File { path:log.clone() },stderr:.File { path:log.clone() },own_group:true,reset_sigpipe:true }
-    let child = std.sys.spawn_io(cmd,opts) catch {
+    let child = leased_spawn(lock,cmd,opts) catch {
         std.sys.IoError { kind,.. } => { fail UsageError { message:"cannot run the reset: ${gate_map_error(kind)}" } }
     }
-    let status = std.sys.IoChild.wait(move child) catch {
+    let status = leased_wait(move child) catch {
         std.sys.IoError { kind,.. } => { fail UsageError { message:"cannot run the reset: ${gate_map_error(kind)}" } }
     }
     if status == (.Code { code:0 }) { return }
@@ -219,16 +219,16 @@ priv fn world_reset(copy: WorldCopy, world: str) needs { std.sys.Fs,std.sys.Env,
 }
 
 /// Makes the copy run the current sources in the wanted world. A copy that cannot be reset is started anew once.
-priv fn world_prepare(copy: WorldCopy, world: str) needs { WorldHost,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process } fails { UsageError } {
+priv fn world_prepare(copy: WorldCopy, world: str, lock: view std.os.Fd) needs { LeaseHost,WorldHost,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process } fails { UsageError } {
     let from = world_source(copy)
     if from.is_some() && world_started(copy) is .Some(started) && started.from == from {
         if world_owner(started)? is .Some(process) {
             world_close(process)
-            if world_ready(copy) && (try world_reset(copy,world)).is_ok() { return }
+            if world_ready(copy) && (try world_reset(copy,world,lock)).is_ok() { return }
         }
     }
     world_start(copy,world,from)?
-    world_reset(copy,world)?
+    world_reset(copy,world,lock)?
 }
 
 test "the readiness answer must be a good or moved status" {

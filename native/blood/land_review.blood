@@ -94,7 +94,7 @@ priv fn land_resting(folder: str) -> bool needs { std.sys.Fs,std.sys.Clock } {
 
 /// The answer of the first model that gives a verdict.
 priv fn land_ask_models(root: str, models: Vec<Worker>, job: WorkJob, folder: str, task: str) -> LandAnswer
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
     if land_resting(folder) { fail DbError { message:LAND_NO_REVIEW } }
     for model in models {
         match try land_answer_of(root,model,job,folder,task) {
@@ -112,7 +112,7 @@ priv fn land_ask_models(root: str, models: Vec<Worker>, job: WorkJob, folder: st
 }
 
 priv fn land_answer_of(root: str, model: Worker, job: WorkJob, folder: str, task: str) -> str
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
     land_answer_or_io(root,model,job,folder,task) catch {
         std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
         DbError { message } => { fail DbError { message:message } }
@@ -120,14 +120,16 @@ priv fn land_answer_of(root: str, model: Worker, job: WorkJob, folder: str, task
 }
 
 priv fn land_answer_or_io(root: str, model: Worker, job: WorkJob, folder: str, task: str) -> str
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError,std.sys.IoError } {
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError,std.sys.IoError } {
     let sessions = native_join(folder,"${job.id}.sessions")
     std.sys.Fs.remove_tree(sessions) ?? ()
     let command = worker_command(model,true,folder,sessions)?
     let answer = native_join(folder,"${job.id}.txt")
     let errors = native_join(folder,"${job.id}.log")
     let place = if jobs_folder(job.worktree) { job.worktree.clone() } else { root.clone() }
-    let status = land_read_by(board_shell(place,command),task,answer,errors)?
+    let lock = std.sys.Fs.open(native_join(folder,"reviewer.lock"),.ReadWriteCreateNoFollow)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    let status = land_read_by(lock,board_shell(place,command),task,answer,errors)?
     let spent = work_used(sessions)
     std.sys.Stdio.eprintln("land: ${model.name} read ${job.id} with ${spent.tokens/1000} thousand tokens in ${spent.steps} steps")
     let good = match status {
@@ -140,16 +142,16 @@ priv fn land_answer_or_io(root: str, model: Worker, job: WorkJob, folder: str, t
     fail DbError { message:"${work_exit_text(status)} ${work_last_line(if log.trim().is_empty() { answer } else { errors })}" }
 }
 
-priv fn land_read_by(cmd: std.sys.Command, task: str, answer: str, errors: str) -> std.sys.Exit
-    needs { std.sys.Fs,std.sys.Process,std.sys.Clock } fails { DbError,std.sys.IoError } {
+priv fn land_read_by(lock: view std.os.Fd, cmd: std.sys.Command, task: str, answer: str, errors: str) -> std.sys.Exit
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError,std.sys.IoError } {
     let opts = std.sys.SpawnOptions { stdin:.Pipe,stdout:.File { path:answer.clone() },stderr:.File { path:errors.clone() },own_group:true,reset_sigpipe:true,detached:false }
-    let child = std.sys.spawn_io(cmd,opts)?
-    defer { std.sys.IoChild.abort(move child) }
-    std.sys.IoChild.write_all(mut child,std.bytes.of_str(task)) ?? ()
-    std.sys.IoChild.close_stdin(mut child)
+    let held = leased_spawn(lock,cmd,opts)?
+    defer { leased_abort(move held) }
+    std.sys.IoChild.write_all(mut held.child,std.bytes.of_str(task)) ?? ()
+    std.sys.IoChild.close_stdin(mut held.child)
     let started = std.sys.Clock.now()
     while true {
-        if std.sys.IoChild.try_wait(mut child)? is .Some(status) { return status }
+        if std.sys.IoChild.try_wait(mut held.child)? is .Some(status) { return status }
         if std.sys.Clock.now() > started+LAND_REVIEW_SECONDS*1000000000 { fail DbError { message:"it took too long" } }
         std.sys.Clock.sleep(std.time.millis(250))
     }

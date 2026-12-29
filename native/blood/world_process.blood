@@ -45,7 +45,7 @@ priv fn world_linux_start(stat: str, pid: u32) -> Option<str> {
 }
 
 priv fn world_close(process: WorldProcess) needs { WorldHost,std.Unsafe } {
-    if process.handle != 0 { let _ = WorldHost.close(process.handle) }
+    if std.os.target() == .Windows && process.handle != 0 { let _ = WorldHost.close(process.handle) }
 }
 
 /// The live process behind a pid with its creation time, or None when it is gone.

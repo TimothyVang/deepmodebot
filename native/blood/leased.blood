@@ -1,0 +1,109 @@
+namespace dmb
+
+priv extern service LeaseHost {
+    fn pipe(@ptr mut ends: [i32]) -> i32 = "pipe"
+    fn close(fd: i32) -> i32 = "close"
+    fn flags(fd: i32, command: i32, ...value: i32) -> i32 = "fcntl"
+    fn poll(@ptr mut event: [i32], count: u64, millis: i32) -> i32 = "poll"
+    fn subreaper(command: i32, ...enabled: u64) -> i32 = "prctl"
+    fn signal(pid: i32, signal: i32) -> i32 = "kill"
+    fn wait(pid: i32, @ptr mut status: [i32], flags: i32) -> i32 = "waitpid"
+}
+
+struct LeasedChild { child: std.sys.IoChild, cancel: i32 }
+
+priv fn leased_spawn(lock: view std.os.Fd, cmd: std.sys.Command, options: std.sys.SpawnOptions) -> LeasedChild
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process } fails { std.sys.IoError } {
+    if std.os.target() == .Windows { return LeasedChild { child:std.sys.spawn_io(cmd,options)?,cancel:-1 } }
+    let exe = studio_executable() ?? { fail std.sys.io(.NotFound,"dmb") }
+    let fd = std.os.BorrowedFd.raw_fd(std.os.Fd.borrow(lock))
+    leased_unix(fd,exe,cmd,options)?
+}
+
+/// Spawns are serialized by the worker loop. Only the supervisor inherits the duplicate and the read end.
+priv fn leased_unix(fd: i32, exe: str, cmd: std.sys.Command, options: std.sys.SpawnOptions) -> LeasedChild
+    needs { LeaseHost,std.sys.Process } fails { std.sys.IoError } {
+    let ends = Vec.filled<i32>(2,0)
+    if LeaseHost.pipe(mut ends) != 0 { fail std.sys.io(.Denied,"lease pipe") }
+    defer { let _ = LeaseHost.close(ends[0]) }
+    let lease = LeaseHost.flags(fd,0,3)
+    defer { if lease >= 0 { let _ = LeaseHost.close(lease) } }
+    if lease < 0 || LeaseHost.flags(ends[1],2,1) < 0 {
+        let _ = LeaseHost.close(ends[1])
+        fail std.sys.io(.Denied,"lease descriptors")
+    }
+    let guard = std.sys.command(exe)
+    guard.cwd = cmd.cwd.clone()
+    guard.env = cmd.env.clone()
+    guard.args = ["__leased","$lease","${ends[0]}",cmd.program.clone()]
+    for arg in cmd.args { guard.args.push(arg.clone()) }
+    match move (try std.sys.spawn_io(guard,options)) {
+        .Ok(child) => LeasedChild { child:move child,cancel:ends[1] }
+        .Err(err) => { let _ = LeaseHost.close(ends[1]); fail err }
+    }
+}
+
+priv fn leased_close(cancel: i32) needs { LeaseHost } {
+    if std.os.target() != .Windows { let _ = LeaseHost.close(cancel) }
+}
+
+priv fn leased_wait(move held: LeasedChild) -> std.sys.Exit needs { LeaseHost,std.sys.Process } fails { std.sys.IoError } {
+    let LeasedChild { child,cancel } = move held
+    defer { leased_close(cancel) }
+    std.sys.IoChild.wait(move child)?
+}
+
+priv fn leased_abort(move held: LeasedChild) needs { LeaseHost,std.sys.Process } {
+    let LeasedChild { child,cancel } = move held
+    if std.os.target() == .Windows { std.sys.IoChild.abort(move child); return }
+    leased_close(cancel)
+    let _ = try std.sys.IoChild.wait(move child)
+}
+
+priv fn leased_drain(group: i32) needs { LeaseHost,std.sys.Fs,std.sys.Clock } {
+    if std.os.target() == .MacOs {
+        while LeaseHost.signal(-group,9) == 0 { std.sys.Clock.sleep(std.time.millis(5)) }
+        return
+    }
+    let status = Vec.filled<i32>(1,0)
+    loop {
+        let pid = LeaseHost.wait(-1,mut status,1)
+        if pid < 0 { return }
+        if pid != 0 { continue }
+        let children = std.sys.Fs.read_text("/proc/thread-self/children") ?? ""
+        for word in std.text.split_whitespace(children) {
+            let orphan = std.num.parse_i32(word) ?? { continue }
+            if orphan > 0 { let _ = LeaseHost.signal(orphan,9) }
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv fn leased_supervise(args: Vec<str>) -> u8 needs { LeaseHost,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Stdio } {
+    if args.len() < 4 { return 2 }
+    let lock = std.num.parse_i32(args[1]) ?? { return 2 }
+    let cancel = std.num.parse_i32(args[2]) ?? { return 2 }
+    if lock < 3 || cancel < 3 || LeaseHost.flags(lock,2,1) < 0 || LeaseHost.flags(cancel,2,1) < 0 { return 2 }
+    if std.os.target() != .MacOs && LeaseHost.subreaper(36,1) != 0 { return 1 }
+    let cmd = std.sys.command(args[3])
+    cmd.args = args.slice(4,args.len())
+    let opts = std.sys.SpawnOptions { stdin:.Inherit,stdout:.Inherit,stderr:.Inherit,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,opts) catch {
+        std.sys.IoError { kind,.. } => { std.sys.Stdio.eprintln("cannot start ${cmd.program}: ${gate_map_error(kind)}"); return 1 }
+    }
+    let _ = LeaseHost.close(0)
+    let group = std.sys.IoChild.pid(child).to_i32()
+    let event: Vec<i32> = [cancel,1]
+    let result: u8 = 1
+    loop {
+        let status = std.sys.IoChild.try_wait(mut child) ?? { break }
+        if status is .Some(exit) {
+            if exit is .Code { code } { result = code }
+            break
+        }
+        if LeaseHost.poll(mut event,1,20) != 0 { break }
+    }
+    std.sys.IoChild.abort(move child)
+    leased_drain(group)
+    result
+}

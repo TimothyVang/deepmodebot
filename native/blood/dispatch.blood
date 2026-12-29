@@ -1,6 +1,6 @@
 namespace dmb
 
-priv fn studio_entry(command:str, args:Vec<str>) -> u8 needs { std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiMemory,LoadCpu,WorldHost,CiVolumes,HostCalendar,BenchHost,LoopPid, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn studio_entry(command:str, args:Vec<str>) -> u8 needs { LeaseHost,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiMemory,LoadCpu,WorldHost,CiVolumes,HostCalendar,BenchHost,LoopPid, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     if (command == "version" || command == "--version" || command == "-V") {
         std.sys.Stdio.write_out("dmb-studio $DMB_VERSION\n")?
         return 0
@@ -85,7 +85,7 @@ priv fn developer_entry(args:Vec<str>, explicit:bool) -> u8 needs { std.sys.Rand
     }
 }
 
-priv fn dispatch_cli(command:str, args:Vec<str>, studio:bool) -> u8 needs { std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiMemory,LoadCpu,WorldHost,CiVolumes,HostCalendar,BenchHost,LoopPid, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn dispatch_cli(command:str, args:Vec<str>, studio:bool) -> u8 needs { LeaseHost,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiMemory,LoadCpu,WorldHost,CiVolumes,HostCalendar,BenchHost,LoopPid, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let rest = if args.is_empty() { [] } else { args.slice(1,args.len()) }
     match command {
         "prebuilt" => prebuilt_cli(rest)

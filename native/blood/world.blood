@@ -118,13 +118,13 @@ priv fn world_free(pool: WorldPool) -> Option<WorldLease> needs { std.sys.Fs,std
 }
 
 /// Waits for a free copy and puts it into the wanted world. The copy is lent until the lock closes.
-priv fn world_lend(pool: WorldPool, world: str) -> WorldLease needs { WorldHost,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } fails { UsageError } {
+priv fn world_lend(pool: WorldPool, world: str) -> WorldLease needs { LeaseHost,WorldHost,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } fails { UsageError } {
     let told = false
     loop {
         match world_free(pool)? {
             .Some(lease) => {
                 let WorldLease { copy,lock } = move lease
-                match try world_prepare(copy,world) {
+                match try world_prepare(copy,world,lock) {
                     .Ok(_) => { return WorldLease { copy,lock:move lock } }
                     .Err(error) => { std.sys.Fs.close(move lock) ?? (); fail error }
                 }

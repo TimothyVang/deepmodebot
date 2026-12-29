@@ -124,7 +124,7 @@ priv layer LandByCommand(options: view LandOptions, hub: view LandGitHub): LandJ
 }
 
 priv layer LandByModels(options: view LandOptions, hub: view LandGitHub): LandReader
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
     fn read(job: WorkJob, folder: str, task: str) -> LandAnswer fails { DbError } {
         land_ask_models(hub.root,options.models,job,folder,task)?
     }
@@ -147,7 +147,7 @@ priv fn land_until_done(options: LandOptions, board: WorkBoard) -> u8
 }
 
 priv fn land_run(options: LandOptions) -> u8
-    needs { LoadCpu,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio }
+    needs { LeaseHost,LoadCpu,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio }
     fails { DbError } {
     let board = jobs_open(options.root)?
     defer { Sqlite.close(board.db) }
@@ -162,7 +162,7 @@ priv fn land_run(options: LandOptions) -> u8
 }
 
 priv fn land_cli(args: Vec<str>) -> u8
-    needs { LoadCpu,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio } {
+    needs { LeaseHost,LoadCpu,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio } {
     for arg in args { if arg == "--help" || arg == "-h" { rules_print(LAND_USAGE); return 0 } }
     let options = land_options(args) catch {
         UsageError { message } => { std.sys.Stdio.eprintln("land: $message\n$LAND_USAGE"); return 2 }
