@@ -62,7 +62,7 @@ One model saying yes is therefore not a security gate. Independent reviewers, a 
 | Capability | State | Where |
 |---|---|---|
 | Dependency waves for CI jobs | Present, CI jobs only | `native/blood/ci_scheduler.blood` |
-| Resource-aware proof scheduling | Present, proofs only | `native/crates/dmb-state/src/spec_rubric/execution.rs` |
+| Resource-aware proof scheduling | Present, proofs only | `native/blood/board_schedule.blood` |
 | Overlap between open pull requests | Present, reports only | `native/blood/overlap.blood` |
 | Worker file ownership | Present, scope declared by hand | `native/blood/worker_gate.blood` |
 | Review, three verifiers, merge, revert | Present, one item at a time per repository | `native/blood/github_app.blood` |
