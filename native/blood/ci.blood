@@ -33,6 +33,7 @@ priv struct CiOptions {
     memory_mb: Option<u64> = .None,
     job_memory_mb: u64 = 512,
     build_worktree: Option<str> = .None,
+    load: Vec<str> = [],
 }
 
 priv struct CiResult {

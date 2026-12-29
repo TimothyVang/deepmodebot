@@ -62,7 +62,7 @@ priv fn gate_sec_args(args:Vec<str>,standalone:bool) -> Vec<str> {
     forwarded
 }
 
-priv fn gate_cli(argv: Vec<str>, standalone: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Dns,CiMemory,CiVolumes,BenchHost, std.tasks.Tasks, Sqlite, std.Unsafe } fails { std.sys.IoError } {
+priv fn gate_cli(argv: Vec<str>, standalone: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Dns,CiMemory,LoadCpu,std.sys.Random,CiVolumes,BenchHost, std.tasks.Tasks, Sqlite, std.Unsafe } fails { std.sys.IoError } {
     let command = argv.get(0) ?? "help"
     let args: Vec<str> = if argv.is_empty() { [] } else { argv.slice(1,argv.len()) }
     if standalone && ci_in(["--version","-V"],command) {

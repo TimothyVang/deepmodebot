@@ -62,13 +62,19 @@ priv fn ci_results(name: str, results: Vec<CiResult>, elapsed: f64, ok: bool, js
 }
 
 priv fn ci_cached(root: str, all: CiWorkflow, wf: CiWorkflow, waves: Vec<Vec<str>>, opts: CiOptions, pool: Option<CiPool>) -> Vec<CiResult>
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,CiMemory,CiVolumes,std.Unsafe } {
+    needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,CiMemory,LoadCpu,std.sys.Random,CiVolumes,std.Unsafe } {
     let path = native_join(root,".scratch/dmb-ci-cache.kv")
     let shared = ci_shared_open(root,wf,waves)
     let cache = ci_load_cache(path)
     if shared is .Some(session) { ci_shared_load(session,mut cache) }
     let hashes = ci_hashes(root,all,waves,shared)
-    let results = ci_dispatch(root,wf,hashes,cache,opts,pool)
+    let work = opts.clone()
+    for id in wf.jobs.keys() {
+        if (hashes.get(id) ?? "") != "" && (cache.get(id) ?? "") == (hashes.get(id) ?? "") { continue }
+        work.load = load_hold_for_process("gate ci")
+        break
+    }
+    let results = ci_dispatch(root,wf,hashes,cache,work,pool)
     let after = ci_hashes(root,all,waves,shared)
     ci_cache_update(mut cache,results,after)
     if (move shared) is .Some(session) { ci_shared_finish(move session,root,cache) }
@@ -82,7 +88,7 @@ priv fn ci_print_waves(waves: Vec<Vec<str>>, json: bool) needs { std.sys.Stdio }
 }
 
 priv fn ci_worktree(root: str, opts: CiOptions, pool: Option<CiPool>) -> u8
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,CiMemory,CiVolumes,std.Unsafe } fails { UsageError } {
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,CiMemory,LoadCpu,std.sys.Random,CiVolumes,std.Unsafe } fails { UsageError } {
     let all = ci_workflow(root,false)?
     let wf = ci_subset(all,opts.jobs) catch {
         UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate ci: $message"); return 2 }
@@ -107,7 +113,11 @@ priv fn ci_worktree(root: str, opts: CiOptions, pool: Option<CiPool>) -> u8
     }
     let start = std.sys.Clock.now()
     let results = if opts.cached { ci_cached(root,all,wf,waves,opts,pool) }
-        else { ci_dispatch(root,wf,Map.new<str,str>(),Map.new<str,str>(),opts,pool) }
+        else {
+            let work = opts.clone()
+            work.load = load_hold_for_process("gate ci")
+            ci_dispatch(root,wf,Map.new<str,str>(),Map.new<str,str>(),work,pool)
+        }
     let passed = for result in results { if result.status == "failed" { break false } } else { true }
     if passed && opts.full {
         ci_record(root,wf,before) catch {
@@ -119,7 +129,7 @@ priv fn ci_worktree(root: str, opts: CiOptions, pool: Option<CiPool>) -> u8
 }
 
 priv fn ci_run(opts: CiOptions) -> u8
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.sys.Net,std.tasks.Tasks,CiMemory,CiVolumes,std.Unsafe } fails { UsageError } {
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.sys.Net,std.tasks.Tasks,CiMemory,LoadCpu,std.sys.Random,CiVolumes,std.Unsafe } fails { UsageError } {
     let root = real_path(opts.root) ?? opts.root.clone()
     if opts.action != "run" { return ci_worktree(root,opts,.None)? }
     let dirs: Vec<str> = []
@@ -146,7 +156,7 @@ priv fn ci_run(opts: CiOptions) -> u8
 }
 
 priv fn ci_cli(args: Vec<str>) -> u8
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.sys.Net,std.tasks.Tasks,CiMemory,CiVolumes,std.Unsafe } {
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.sys.Net,std.tasks.Tasks,CiMemory,LoadCpu,std.sys.Random,CiVolumes,std.Unsafe } {
     let opts = ci_options(args) catch {
         UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate ci: $message\n$CI_HELP"); return 2 }
     }

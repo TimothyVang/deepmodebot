@@ -1,0 +1,63 @@
+namespace dmb
+
+priv extern service LoadCpu {
+    fn windows(@ptr mut idle: [u64], @ptr mut kernel: [u64], @ptr mut user: [u64]) -> i32 = "GetSystemTimes"
+    fn mach() -> u32 = "mach_host_self"
+    fn stats(host: u32, flavor: i32, @ptr mut info: [u32], @ptr mut count: [u32]) -> i32 = "host_statistics"
+}
+
+@derive(Copy)
+struct LoadTicks { idle: u64, total: u64 }
+
+priv fn load_linux_ticks(stat: str) -> Option<LoadTicks> {
+    let line = stat.lines().get(0) ?? { return .None }
+    let fields = std.text.split_whitespace(line)
+    if fields.len() < 6 || fields[0] != "cpu" { return .None }
+    let ticks = LoadTicks { idle:0,total:0 }
+    for i in 1..std.num.min<u64>(9,fields.len()) {
+        let value = std.num.parse_u64(fields[i]) ?? { return .None }
+        ticks.total += value
+        if i == 4 || i == 5 { ticks.idle += value }
+    }
+    .Some(ticks)
+}
+
+priv fn load_ticks() -> Option<LoadTicks> needs { LoadCpu,std.sys.Fs } {
+    if std.os.target() == .Windows {
+        let idle = Vec.filled<u64>(1,0)
+        let kernel = Vec.filled<u64>(1,0)
+        let user = Vec.filled<u64>(1,0)
+        if LoadCpu.windows(mut idle,mut kernel,mut user) == 0 { return .None }
+        // Windows counts idle time inside kernel time.
+        return .Some(LoadTicks { idle:idle[0],total:kernel[0]+user[0] })
+    }
+    if std.os.target() == .MacOs {
+        let info = Vec.filled<u32>(4,0)
+        let count = Vec.filled<u32>(1,4)
+        if LoadCpu.stats(LoadCpu.mach(),3,mut info,mut count) != 0 { return .None }
+        return .Some(LoadTicks { idle:info[2].to_u64(),total:info[0].to_u64()+info[1].to_u64()+info[2].to_u64()+info[3].to_u64() })
+    }
+    load_linux_ticks(std.sys.Fs.read_text("/proc/stat") ?? { return .None })
+}
+
+priv fn load_busy_between(a: LoadTicks, b: LoadTicks) -> f64 {
+    if b.total <= a.total || b.idle < a.idle { return 1.0 }
+    let total = (b.total-a.total).to_f64()
+    let share = 1.0-(b.idle-a.idle).to_f64()/total
+    if share < 0.0 { 0.0 } else { share }
+}
+
+/// Share of the processor in use over the next `ms`. A processor that cannot be read counts as fully busy.
+priv fn load_busy(ms: i64) -> f64 needs { LoadCpu,std.sys.Fs,std.sys.Clock } {
+    let before = load_ticks() ?? { return 1.0 }
+    std.sys.Clock.sleep(std.time.millis(ms))
+    load_busy_between(before,load_ticks() ?? { return 1.0 })
+}
+
+test "load reads Linux processor counters" {
+    let a = load_linux_ticks("cpu  10 0 10 70 10 0 0 0 99 99\ncpu0 1 1 1 1") ?? { assert false; return }
+    assert a.idle == 80 && a.total == 100
+    assert load_busy_between(a,LoadTicks { idle:130,total:200 }) == 0.5
+    assert load_busy_between(a,a) == 1.0
+    assert load_linux_ticks("intr 5").is_none()
+}

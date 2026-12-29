@@ -124,17 +124,19 @@ priv struct CiWork {
 }
 
 // Environment access stays on the dispatch thread. Workers own their commands.
-priv fn ci_prepare(root: str, id: str, job: CiJob, hash: Option<str>, pool: Option<CiPool>, cpus: u64) -> CiWork
+priv fn ci_prepare(root: str, id: str, job: CiJob, hash: Option<str>, pool: Option<CiPool>, cpus: u64, load: Vec<str>) -> CiWork
     needs { CiMemory, std.sys.Fs, std.sys.Env } {
     let work = CiWork { root:root.clone(),id:id.clone(),hash:hash.clone(),timeout_minutes:job.timeout_minutes }
     let jobs = ci_cargo_jobs(root,cpus)
+    let held = load_cores(load)
     for step in job.steps {
         let cmd = board_shell(root,step.run)
         let env: Vec<str> = ["MIMALLOC_EAGER_COMMIT=0"]
         for pair in cmd.env ?? [] {
             if child_key(pair.split("=")[0]) != child_key("MIMALLOC_EAGER_COMMIT") { env.push(pair.clone()) }
         }
-        if jobs is .Some(n) { env.push("CARGO_BUILD_JOBS=$n") }
+        if jobs is .Some(n) { env.push("CARGO_BUILD_JOBS=${std.num.min<u64>(n,held)}") }
+        for pair in load { if !pair.starts_with("CARGO_BUILD_JOBS=") { env.push(pair.clone()) } }
         cmd.env = .Some(env)
         let error: Option<str> = .None
         if pool is .Some(p) {
@@ -282,7 +284,7 @@ priv fn ci_schedule(root: str, wf: CiWorkflow, hashes: Map<str,str>, cache: Map<
             pending.remove(id)
             active += 1
             let hash: Option<str> = if (try hashes.get(id)) is .Ok(h) { .Some(h) } else { .None }
-            let work = ci_prepare(root,id,job,hash,pool,cpus)
+            let work = ci_prepare(root,id,job,hash,pool,cpus,opts.load)
             ci_submit(move work,cap,commands,results)
         }
         let ready = !ci_ready(wf,ids,pending,done).is_empty()

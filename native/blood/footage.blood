@@ -1,0 +1,392 @@
+namespace dmb
+
+// Finds faults that only show over time in a recording of a running program. Vision models guess at
+// these (12 models scored 49.7 to 54.1 percent on a yes or no task), so they are measured.
+
+priv const FOOTAGE_WIDTH: u64 = 160
+priv const FOOTAGE_HEIGHT: u64 = 90
+priv const FOOTAGE_ACROSS: u64 = 20
+priv const FOOTAGE_DOWN: u64 = 10
+priv const FOOTAGE_BLOCKS: u64 = 200
+/// How much brightness changes in one step when something appears or goes away.
+priv const FOOTAGE_JUMP: u64 = 20
+
+@derive(std.Json)
+pub struct FootageFault {
+    detail: str,
+    end: f64,
+    kind: str,
+    /// Seconds from the start of the recording.
+    start: f64,
+}
+
+@derive(Copy)
+priv struct FootageSpan { start: u64, end: u64 }
+
+/// What is kept of every frame. Whole frames would need gigabytes for a long recording.
+priv struct FootagePicture {
+    rate: f64,
+    frames: u64,
+    /// Mean brightness of each part of the picture, `FOOTAGE_BLOCKS` for each frame.
+    blocks: Vec<u8>,
+    /// Mean change since the previous frame, and since the one before it.
+    changed: Vec<f64>,
+    changed_twice: Vec<f64>,
+    previous: Vec<u8>,
+    earlier: Vec<u8>,
+}
+
+priv fn footage_kinds() -> Vec<str> { ["freeze","black","flicker","flash","silence","clipping","mute"] }
+
+priv fn footage_rank(kind: str) -> u64 {
+    let at: u64 = 0
+    for name in footage_kinds() {
+        if name == kind { return at }
+        at += 1
+    }
+    at
+}
+
+priv fn footage_order(a: FootageFault,b: FootageFault) -> std.Ordering {
+    if a.start != b.start { return if a.start < b.start { .Less } else { .Greater } }
+    let (first,second) = (footage_rank(a.kind),footage_rank(b.kind))
+    if first < second { return .Less }
+    if first > second { .Greater } else { .Equal }
+}
+
+/// Stretches of consecutive `true` that last at least `shortest` items.
+priv fn footage_stretches(flags: Vec<bool>,shortest: u64) -> Vec<FootageSpan> {
+    let found: Vec<FootageSpan> = []
+    let least = std.num.max(shortest,1)
+    let since: u64 = 0
+    let open = false
+    for at in 0..flags.len()+1 {
+        let flag = at < flags.len() && flags[at]
+        if flag && !open { since = at }
+        if !flag && open && at-since >= least { found.push(FootageSpan { start:since,end:at }) }
+        open = flag
+    }
+    found
+}
+
+/// Faults of `found` that a known good recording of the same scene does not have at that time.
+priv fn footage_new(found: Vec<FootageFault>,good: Vec<FootageFault>) -> Vec<FootageFault> {
+    let slack = 0.5
+    let out: Vec<FootageFault> = []
+    for fault in found {
+        let known = false
+        for old in good {
+            if old.kind == fault.kind && old.start-slack <= fault.start && fault.end <= old.end+slack { known = true }
+        }
+        if !known { out.push(fault.clone()) }
+    }
+    out
+}
+
+priv fn footage_gap(a: u8,b: u8) -> u64 { if a > b { (a-b).to_u64() } else { (b-a).to_u64() } }
+
+/// A frame without one before it differs more than any real pair of frames can.
+priv fn footage_difference(a: Vec<u8>,b: [u8]) -> f64 {
+    if a.is_empty() { return 1000000.0 }
+    let total: u64 = 0
+    for at in 0..b.len() { total += footage_gap(a[at],b[at]) }
+    total.to_f64()/b.len().to_f64()
+}
+
+priv fn footage_picture(rate: f64) -> FootagePicture {
+    FootagePicture { rate,frames:0,blocks:[],changed:[],changed_twice:[],previous:[],earlier:[] }
+}
+
+/// Adds one frame of `FOOTAGE_WIDTH` by `FOOTAGE_HEIGHT` grey values.
+priv fn footage_push(mut picture: FootagePicture,frame: [u8]) {
+    picture.changed.push(footage_difference(picture.previous,frame))
+    picture.changed_twice.push(footage_difference(picture.earlier,frame))
+    let wide = FOOTAGE_WIDTH/FOOTAGE_ACROSS
+    let high = FOOTAGE_HEIGHT/FOOTAGE_DOWN
+    let sums = std.Vec.filled<u64>(FOOTAGE_BLOCKS,0)
+    let kept = std.Vec.with_capacity<u8>(frame.len())
+    for at in 0..frame.len() {
+        let block = at/FOOTAGE_WIDTH/high*FOOTAGE_ACROSS+at%FOOTAGE_WIDTH/wide
+        sums[block] = sums[block]+frame[at].to_u64()
+        kept.push(frame[at])
+    }
+    for sum in sums { picture.blocks.push((sum/(wide*high)).to_u8()) }
+    picture.earlier = picture.previous.clone()
+    picture.previous = kept
+    picture.frames += 1
+}
+
+priv fn footage_seconds(picture: FootagePicture) -> f64 { picture.frames.to_f64()/picture.rate }
+
+priv fn footage_frames(picture: FootagePicture,seconds: f64) -> u64 { std.f64.ceil(seconds*picture.rate).to_u64() }
+
+priv fn footage_fault(picture: FootagePicture,kind: str,span: FootageSpan,detail: str) -> FootageFault {
+    FootageFault { kind:kind.clone(),start:span.start.to_f64()/picture.rate,end:span.end.to_f64()/picture.rate,detail:detail.clone() }
+}
+
+/// Frames at which a brightness jumps between the same two levels, in runs of at least `fewest` jumps
+/// within `window` frames.
+priv fn footage_blinks(values: Vec<u8>,fewest: u64,window: u64) -> Vec<Vec<u64>> {
+    let same: u64 = 7
+    let runs: Vec<Vec<u64>> = []
+    let run: Vec<u64> = []
+    for at in 1..std.num.max(values.len(),1) {
+        let (before,after) = (values[at-1],values[at])
+        if footage_gap(before,after) < FOOTAGE_JUMP { continue }
+        let goes_on = false
+        if !run.is_empty() {
+            let last = run[run.len()-1]
+            let (from,to) = (values[last-1],values[last])
+            goes_on = footage_gap(before,to) <= same && footage_gap(after,from) <= same
+            for mid in last..at { if footage_gap(values[mid],to) > same { goes_on = false } }
+        }
+        if !goes_on {
+            runs.push(std.mem.take(mut run))
+        }
+        run.push(at)
+    }
+    runs.push(run)
+    let quick: Vec<Vec<u64>> = []
+    for jumps in runs {
+        for end in fewest-1..std.num.max(jumps.len(),fewest-1) {
+            if jumps[end]-jumps[end+1-fewest] <= window {
+                quick.push(jumps.clone())
+                break
+            }
+        }
+    }
+    quick
+}
+
+priv fn footage_jump(picture: FootagePicture,at: u64,block: u64) -> i64 {
+    picture.blocks[at*FOOTAGE_BLOCKS+block].to_i64()-picture.blocks[(at-1)*FOOTAGE_BLOCKS+block].to_i64()
+}
+
+priv fn footage_near(a: u64,b: u64,reach: u64) -> bool { a <= b+reach && b <= a+reach }
+
+/// Whether the brightness that this part loses or gains goes to or comes from nearby in the same
+/// frame, most of the time. That is something moving. What blinks shows up nowhere else.
+priv fn footage_moves(picture: FootagePicture,jumps: Vec<u64>,block: u64) -> bool {
+    let moved: u64 = 0
+    for at in jumps {
+        let up = footage_jump(picture,at,block) > 0
+        for other in 0..FOOTAGE_BLOCKS {
+            if !footage_near(other%FOOTAGE_ACROSS,block%FOOTAGE_ACROSS,6) || !footage_near(other/FOOTAGE_ACROSS,block/FOOTAGE_ACROSS,4) { continue }
+            let step = footage_jump(picture,at,other)
+            let against = if up { 0-step } else { step }
+            if against >= FOOTAGE_JUMP.to_i64() {
+                moved += 1
+                break
+            }
+        }
+    }
+    moved*2 > jumps.len()
+}
+
+priv fn footage_black(picture: FootagePicture) -> Vec<FootageFault> {
+    let dark: Vec<bool> = []
+    for at in 0..picture.frames {
+        let all = true
+        for block in 0..FOOTAGE_BLOCKS { if picture.blocks[at*FOOTAGE_BLOCKS+block].to_u64() > 12 { all = false } }
+        dark.push(all)
+    }
+    let out: Vec<FootageFault> = []
+    for span in footage_stretches(dark,footage_frames(picture,0.2)) { out.push(footage_fault(picture,"black",span,"the whole picture is black")) }
+    out
+}
+
+priv fn footage_freezes(picture: FootagePicture,longest: f64,black: Vec<FootageFault>) -> Vec<FootageFault> {
+    let still: Vec<bool> = []
+    for change in picture.changed { still.push(change <= 0.05) }
+    let out: Vec<FootageFault> = []
+    for span in footage_stretches(still,footage_frames(picture,longest)) {
+        let freeze = footage_fault(picture,"freeze",span,"nothing on the screen moves")
+        let hidden = false
+        for dark in black { if dark.start <= freeze.start+0.5 && freeze.end <= dark.end+0.5 { hidden = true } }
+        if !hidden { out.push(freeze) }
+    }
+    out
+}
+
+priv fn footage_flashes(picture: FootagePicture) -> Vec<FootageFault> {
+    let strong = 12.0
+    let out: Vec<FootageFault> = []
+    for at in 2..std.num.max(picture.changed.len(),2) {
+        let (there,back,across) = (picture.changed[at-1],picture.changed[at],picture.changed_twice[at])
+        if there >= strong && back >= strong && across <= std.f64.min(there,back)/4.0 {
+            let much = std.text.fmt_f64_fixed_ties_even(there,0)
+            out.push(footage_fault(picture,"flash",FootageSpan { start:at-1,end:at },"one frame differs by $much of 255 from the frames around it"))
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct FootageBlink { start: u64, end: u64, block: u64 }
+
+priv fn footage_blink_order(a: FootageBlink,b: FootageBlink) -> std.Ordering {
+    if a.start != b.start { return if a.start < b.start { .Less } else { .Greater } }
+    if a.end != b.end { return if a.end < b.end { .Less } else { .Greater } }
+    if a.block < b.block { return .Less }
+    if a.block > b.block { .Greater } else { .Equal }
+}
+
+priv fn footage_flicker(picture: FootagePicture) -> Vec<FootageFault> {
+    let found: Vec<FootageBlink> = []
+    for block in 0..FOOTAGE_BLOCKS {
+        let values = std.Vec.with_capacity<u8>(picture.frames)
+        for at in 0..picture.frames { values.push(picture.blocks[at*FOOTAGE_BLOCKS+block]) }
+        for run in footage_blinks(values,6,footage_frames(picture,1.0)) {
+            if !footage_moves(picture,run,block) { found.push(FootageBlink { start:run[0],end:run[run.len()-1],block }) }
+        }
+    }
+    found.sort_by(footage_blink_order)
+    let out: Vec<FootageFault> = []
+    let span = FootageSpan { start:0,end:0 }
+    let blocks: Vec<u64> = []
+    for blink in found {
+        if !blocks.is_empty() && blink.start > span.end {
+            out.push(footage_fault(picture,"flicker",span,footage_place(blocks)))
+            blocks = []
+        }
+        span = if blocks.is_empty() { FootageSpan { start:blink.start,end:blink.end } } else { FootageSpan { start:span.start,end:std.num.max(span.end,blink.end) } }
+        blocks.push(blink.block)
+    }
+    if !blocks.is_empty() { out.push(footage_fault(picture,"flicker",span,footage_place(blocks))) }
+    out
+}
+
+/// Where on the screen the parts are, in percent from the top left corner.
+priv fn footage_place(blocks: Vec<u64>) -> str {
+    let (left,right,top,bottom): (u64,u64,u64,u64) = (FOOTAGE_ACROSS,0,FOOTAGE_DOWN,0)
+    for block in blocks {
+        let (column,row) = (block%FOOTAGE_ACROSS,block/FOOTAGE_ACROSS)
+        left = std.num.min(left,column)
+        right = std.num.max(right,column+1)
+        top = std.num.min(top,row)
+        bottom = std.num.max(bottom,row+1)
+    }
+    "blinks at ${left*100/FOOTAGE_ACROSS} to ${right*100/FOOTAGE_ACROSS}% across, ${top*100/FOOTAGE_DOWN} to ${bottom*100/FOOTAGE_DOWN}% down"
+}
+
+/// `freeze` is how long the picture may stand still.
+priv fn footage_picture_faults(picture: FootagePicture,freeze: f64) -> Vec<FootageFault> {
+    let black = footage_black(picture)
+    let found = footage_freezes(picture,freeze,black)
+    for fault in footage_flicker(picture) { found.push(fault.clone()) }
+    for fault in footage_flashes(picture) { found.push(fault.clone()) }
+    for fault in black { found.push(fault.clone()) }
+    found.sort_by(footage_order)
+    found
+}
+
+/// Samples per measured step: a hundredth of a second.
+priv const FOOTAGE_STEP: u64 = 480
+
+priv struct FootageSound {
+    /// Loudness of each step as the root of the mean square.
+    level: Vec<f64>,
+    /// Steps in which the wave is cut off flat at the limit.
+    cut: Vec<bool>,
+}
+
+/// Adds one step of little-endian 32-bit samples.
+priv fn footage_hear(mut sound: FootageSound,step: [u8]) {
+    let limit = 0.999
+    let square = 0.0
+    let (high,low): (u64,u64) = (0,0)
+    let flat = false
+    for at in 0..step.len()/4 {
+        let bits = step[at*4].to_u32() | step[at*4+1].to_u32() << 8 | step[at*4+2].to_u32() << 16 | step[at*4+3].to_u32() << 24
+        let sample = std.f32.from_bits(bits).to_f64()
+        square = square+sample*sample
+        high = if sample >= limit { high+1 } else { 0 }
+        low = if sample <= 0.0-limit { low+1 } else { 0 }
+        if high >= 3 || low >= 3 { flat = true }
+    }
+    sound.level.push(std.f64.sqrt(square/(step.len()/4).to_f64()))
+    sound.cut.push(flat)
+}
+
+/// `silence` is how long it may be silent, and `length` how long the recording is. Sound that ends
+/// before the picture is silent from there on, and nobody hears what comes after the picture.
+priv fn footage_sound_faults(sound: FootageSound,silence: f64,length: f64) -> Vec<FootageFault> {
+    let fewest: u64 = 5
+    let steps = std.f64.ceil(length*100.0).to_u64()
+    let heard = std.num.min(sound.level.len(),steps)
+    let quiet: Vec<bool> = []
+    let cut: Vec<u64> = []
+    let loudest = 0.000001
+    for at in 0..steps {
+        quiet.push(at >= heard || sound.level[at] <= 0.00056)
+        if at >= heard { continue }
+        if sound.cut[at] { cut.push(at) }
+        if sound.level[at] > loudest { loudest = sound.level[at] }
+    }
+    let found: Vec<FootageFault> = []
+    for span in footage_stretches(quiet,std.f64.ceil(silence*100.0).to_u64()) {
+        found.push(FootageFault { kind:"silence",start:span.start.to_f64()/100.0,end:span.end.to_f64()/100.0,detail:"no sound" })
+    }
+    for end in fewest-1..std.num.max(cut.len(),fewest-1) {
+        if cut[end]-cut[end+1-fewest] > 100 { continue }
+        let level = std.text.fmt_f64_fixed_ties_even(20.0*std.f64.log10(loudest),0)
+        found.push(FootageFault { kind:"clipping",start:cut[0].to_f64()/100.0,end:(cut[cut.len()-1]+1).to_f64()/100.0,
+            detail:"the wave is cut off in ${cut.len()} moments, at up to $level dB" })
+        break
+    }
+    found.sort_by(footage_order)
+    found
+}
+
+priv fn footage_scene(frames: u64,paint: fn(u64,u64) -> u8) -> FootagePicture {
+    let picture = footage_picture(30.0)
+    for frame in 0..frames {
+        let shown = std.bytes.Bytes.new()
+        for at in 0..FOOTAGE_WIDTH*FOOTAGE_HEIGHT { shown.push_byte(paint(frame,at)) }
+        footage_push(mut picture,shown.view_of())
+    }
+    picture
+}
+
+priv fn footage_moving(frame: u64,at: u64) -> u8 { (60+(at/7+frame*3)%90).to_u8() }
+
+test "footage finds stills, black and single wrong frames" {
+    assert footage_picture_faults(footage_scene(90,footage_moving),1.0).is_empty()
+    let still = footage_picture_faults(footage_scene(60,|_,at| (at%200+20).to_u8()),1.0)
+    assert still.len() == 1 && still[0].kind == "freeze"
+    let black = footage_picture_faults(footage_scene(60,|_,_| 4),1.0)
+    assert black.len() == 1 && black[0].kind == "black"
+    let flash = footage_picture_faults(footage_scene(40,|frame,at| if frame == 20 { 250 } else { (100+at%30).to_u8() }),5.0)
+    assert flash.len() == 1 && flash[0].kind == "flash"
+    assert std.f64.abs(flash[0].start-20.0/30.0) < 0.001
+}
+
+test "footage tells blinking from moving" {
+    let blinking = footage_picture_faults(footage_scene(60,|frame,at| if at/160 < 9 && at%160 < 8 && frame%4 < 2 { 200 } else { 50 }),9.0)
+    assert blinking.len() == 1 && blinking[0].kind == "flicker"
+    assert blinking[0].detail == "blinks at 0 to 5% across, 0 to 10% down"
+    let hopping = footage_picture_faults(footage_scene(60,|frame,at| {
+        let column = at%160/8
+        if at/160 < 9 && column == (if frame%4 < 2 { 0 } else { 2 }) { 200 } else { 50 }
+    }),9.0)
+    assert hopping.is_empty()
+}
+
+test "footage hears silence and clipping" {
+    let sound = FootageSound { level:[],cut:[] }
+    for at in 0..400 {
+        sound.level.push(if at < 200 { 0.5 } else { 0.0 })
+        sound.cut.push(at >= 10 && at < 20)
+    }
+    let found = footage_sound_faults(sound,1.0,5.0)
+    assert found.len() == 2
+    assert found[0].kind == "clipping" && found[0].detail == "the wave is cut off in 10 moments, at up to -6 dB"
+    assert found[1].kind == "silence" && found[1].start == 2.0 && found[1].end == 5.0
+}
+
+priv fn footage_dark(start: f64,end: f64) -> FootageFault { FootageFault { kind:"black",start,end,detail:"" } }
+
+test "a fault the good footage has too is expected" {
+    let left = footage_new([footage_dark(1.2,2.3),footage_dark(1.2,4.0),footage_dark(7.0,7.5)],[footage_dark(1.0,2.0)])
+    assert left.len() == 2 && left[0].end == 4.0
+}
