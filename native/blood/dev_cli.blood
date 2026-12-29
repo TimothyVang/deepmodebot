@@ -111,7 +111,7 @@ priv fn dev_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys
     let rest: Vec<str> = if args.is_empty() { [] } else { args.slice(1,args.len()) }
     match cmd {
         "-V" | "--version" => { std.sys.Stdio.write_out("dmb-tools $DMB_VERSION\n")?; 0 }
-        "-h" | "--help" | "help" => { std.sys.Stdio.write_out("Usage: dmb dev <check|eval-routing|llms-full|media|whitelabel|diff-coverage|verify-control doctor> [args...]\n")?; 0 }
+        "-h" | "--help" | "help" => { std.sys.Stdio.write_out("Usage: dmb dev <trending|pr-overlap|sync-roadmap|check|eval-routing|whitelabel|llms-full|media|diff-coverage|verify-control|dl|check-agy> [args...]\n")?; 0 }
         "whitelabel" => whitelabel_cli(rest)?
         "check" => repo_check_cli(rest)?
         "llms-full" | "media" => brand_export_cli(cmd,rest)?

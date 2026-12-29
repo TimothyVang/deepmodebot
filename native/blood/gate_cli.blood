@@ -116,7 +116,7 @@ priv fn gate_cli(argv: Vec<str>, standalone: bool) -> u8 needs { std.sys.Stdio, 
             if gate_usage(command,args,"[--root DIR] [--out FILE] [--json]",["--json"],["--root","--out"])? is .Some(code) { return code }
             gate_map(args)?
         }
-        "help" | "--help" | "-h" => { std.sys.Stdio.write_out("Usage: dmb gate <agents|arena|bench|ci|f2p|gap|cleanup|docs|guard|guardrails|map|motion|motion-diff|mutate|perf|quality|reward|rules|sec|seo|sim|skill-check|slop|structure|taste-init|ui|visual-gate|worker> [args...]\n")?; 0 }
+        "help" | "--help" | "-h" => { std.sys.Stdio.write_out(gate_help())?; 0 }
         _ => { std.sys.Stdio.eprintln("dmb-gate: unknown subcommand `$command` (run `dmb-gate --help` for usage)"); 2 }
     }
 }
