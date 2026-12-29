@@ -310,20 +310,33 @@ test "nobody is blamed for a broken trunk" {
     }
 }
 
-test "a merge that breaks the trunk is undone without touching other work" {
+test "a squash merge that breaks the trunk is undone without touching other work" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
-        for merge_commits in ["","yes"] {
-            let world = land_t_world()?
-            defer { land_t_end(world) }
-            land_t_put(world.base,"merge_commits",merge_commits)?
-            land_t_work(world,"x","x","work")?
-            land_t_work(world,"a","a","work")?
-            land_t_put(world.base,"meanwhile","y")?
-            assert land_t_pass(world)? == "landed: back:a,x waiting: undone:a,x"
-            assert land_t_trunk(world)? == "y"
-            let job = land_t_job(world,"x")?
-            assert job.state == JOB_READY && job.note.contains("do not work together")
-        }
+        let world = land_t_world()?
+        defer { land_t_end(world) }
+        land_t_put(world.base,"merge_commits","")?
+        land_t_work(world,"x","x","work")?
+        land_t_work(world,"a","a","work")?
+        land_t_put(world.base,"meanwhile","y")?
+        assert land_t_pass(world)? == "landed: back:a,x waiting: undone:a,x"
+        assert land_t_trunk(world)? == "y"
+        let job = land_t_job(world,"x")?
+        assert job.state == JOB_READY && job.note.contains("do not work together")
+    }
+}
+
+test "a merge commit that breaks the trunk is undone without touching other work" {
+    provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
+        let world = land_t_world()?
+        defer { land_t_end(world) }
+        land_t_put(world.base,"merge_commits","yes")?
+        land_t_work(world,"x","x","work")?
+        land_t_work(world,"a","a","work")?
+        land_t_put(world.base,"meanwhile","y")?
+        assert land_t_pass(world)? == "landed: back:a,x waiting: undone:a,x"
+        assert land_t_trunk(world)? == "y"
+        let job = land_t_job(world,"x")?
+        assert job.state == JOB_READY && job.note.contains("do not work together")
     }
 }
 
