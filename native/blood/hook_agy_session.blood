@@ -157,13 +157,10 @@ priv fn agy_invocation(event: std.json.Value,session: AgySession) -> std.json.Va
 
 priv fn agy_stop(session: AgySession) -> std.json.Value needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
     let state = session.state.clone()
-    let verdict = hook_target_stop(mut state.gates,session.roots[0],session.sid,state.specEnforced,state.editedRepo,state.active)
+    let verdict = hook_target_stop(mut state.gates,session.roots[0],session.sid)
     agy_save(session.mark,state)
-    let .Some((reason,pause)) = verdict else { return cockpit_object([]) }
-    if pause || session.mark.is_empty() {
-        return cockpit_object([("systemMessage",cockpit_str(reason)),("pause",.Bool {value:true}),("incomplete",.Bool {value:true})])
-    }
-    cockpit_object([("decision",cockpit_str("continue")),("reason",cockpit_str(reason)),("pause",.Bool {value:false})])
+    let .Some(reason) = verdict else { return cockpit_object([]) }
+    cockpit_object([("decision",cockpit_str("continue")),("reason",cockpit_str(reason))])
 }
 
 test "AGY activation distinguishes read-only slash commands from unrelated prompts" {

@@ -127,12 +127,9 @@ priv fn codex_start(session: HookCodexSession) -> std.json.Value needs { std.sys
 
 priv fn codex_stop(session: HookCodexSession) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
     let state = codex_read_mark(session.mark) ?? HookSessionMark {}
-    let verdict = hook_target_stop_recovering(mut state.gates,session.roots[0],session.sid,state.spec_enforced,state.edited_repo,state.active)
+    let verdict = hook_target_stop_recovering(mut state.gates,session.roots[0],session.sid)
     hook_write_mark(session.mark,state)
-    let .Some((reason,pause)) = verdict else { return codex_allow() }
-    if pause || session.mark.is_empty() {
-        return cockpit_object([("continue",.Bool { value:false }),("stopReason",cockpit_str(reason))])
-    }
+    let .Some(reason) = verdict else { return codex_allow() }
     cockpit_object([("decision",cockpit_str("block")),("reason",cockpit_str(reason))])
 }
 

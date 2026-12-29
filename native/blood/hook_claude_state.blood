@@ -27,18 +27,17 @@ priv fn claude_context(event: str,body: str) -> Option<str> {
     .Some("{\"hookSpecificOutput\":{\"additionalContext\":${std.json.encode(body)},\"hookEventName\":${std.json.encode(event)}}}")
 }
 
-priv fn claude_stop_output(reason: str,pause: bool) -> Option<str> {
-    if pause { return .Some("{\"continue\":false,\"pause\":true,\"stopReason\":${std.json.encode(reason)}}") }
-    .Some("{\"decision\":\"block\",\"pause\":false,\"reason\":${std.json.encode(reason)}}")
+priv fn claude_stop_output(reason: str) -> str {
+    "{\"decision\":\"block\",\"reason\":${std.json.encode(reason)}}"
 }
 
 priv fn claude_stop(root: str,sid: str,mark: str) -> Option<str>
     needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
     let state = claude_read_mark(mark) ?? HookSessionMark {}
-    let verdict = hook_target_stop(mut state.gates,root,sid,state.spec_enforced,state.edited_repo,state.active)
+    let verdict = hook_target_stop(mut state.gates,root,sid)
     hook_write_mark(mark,state)
-    let .Some((reason,pause)) = verdict else { return .None }
-    claude_stop_output(reason,pause || mark.is_empty())
+    let .Some(reason) = verdict else { return .None }
+    .Some(claude_stop_output(reason))
 }
 
 priv fn claude_activation(prompt: str) -> (bool,bool) {
@@ -114,7 +113,6 @@ test "Claude slash command and context responses preserve hook wire format" {
     assert output.contains("\"permissionDecision\": \"deny\"")
     let obj = std.json.Value.parse(output)?
     assert board_display(obj.get("hookSpecificOutput")?,"permissionDecisionReason") == "quoted \"text\""
-    assert (claude_stop_output("stop",true) ?? "").contains("\"pause\":true")
-    assert (claude_stop_output("stop",false) ?? "").contains("\"decision\":\"block\"")
+    assert claude_stop_output("stop") == "{\"decision\":\"block\",\"reason\":\"stop\"}"
 }
 

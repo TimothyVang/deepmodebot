@@ -55,7 +55,7 @@ Use a disposable local bare origin. Leave unrelated files dirty in the session c
 
 For an ordinary review branch, pause the parent board and verify a registered `.worktrees/topic` checkout on `review/topic` in the same session. `git -C .worktrees/topic push origin <full-HEAD-sha>:refs/heads/review/topic` and its `--dry-run` form must check that checkout, not the parent. Change the branch, SHA or shipping files and confirm rejection. The parent must remain paused.
 
-Before the push, trigger a recoverable stop refusal and prove the exact checkout in its automatic continuation. Check the original push proceeds only with fresh proof, while retargeted pushes remain blocked. Confirm an unchanged failure that pauses the run ends the grant.
+Before the push, trigger a recoverable stop refusal and prove the exact checkout in its automatic continuation. Check the original push proceeds only with fresh proof, while retargeted pushes remain blocked. Confirm a repeated stop refusal leaves the grant in place.
 
 ## Persistent Codex hooks
 
@@ -63,7 +63,7 @@ Register `dmb hook codex` for `SessionStart`, `UserPromptSubmit`, `PreToolUse` a
 
 Check that `apply_patch` rejects outside-root paths, `*** Move to:` destinations outside the root, Python runtime files under a `no-python` policy, `.scratch/spec-rubric/` edits and patches without a parseable file header. Ordinary repository and `.scratch/tmp/` edits must pass. `Bash` must reject reward-hack flags and a `git push` with stale proof. A nested `spawn_agent` must be rejected unless the request carries `ALLOW_NESTED_SUBAGENTS`.
 
-At stop, a stale proof that still passes must refresh without a prompt. A broken proof returns a `block` decision so Codex keeps working. Repeating the unchanged failure returns `continue` set to false with a pause notice and does not rerun the proof.
+At stop, a stale proof that still passes must refresh without a prompt. A broken proof returns a `block` decision so Codex keeps working. Repeating the unchanged failure returns `block` again and never `continue` set to false. A session that edited files but owns no board stops without a prompt.
 
 ## Verified autonomy
 

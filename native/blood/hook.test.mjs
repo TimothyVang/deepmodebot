@@ -280,9 +280,44 @@ lifecycle("stop",({repo,id,data,run,env,state})=>{
   const start=run(["codex","activate",data],{...session,prompt:"$deepmodebot update notes"});
   assert.ok(start.hookSpecificOutput.additionalContext);
   assert.equal(state().spec_enforced,true);
-  const stop=()=>run(["codex","stop",data],session);
-  assert.equal(stop().decision,"block");
-  assert.equal(stop().continue,false);
+  const stops=()=>[
+    run(["codex","stop",data],session),
+    run(["claude","stop",data],session),
+    run(["agy","stop",data],session),
+    run(["omp","session-stop"],{ctx:{sessionId:id,cwd:repo,agent:{kind:"main"}},event:{}}),
+  ];
+  for(const out of [...stops(),...stops()]) {
+    assert.ok(!["block","continue"].includes(out?.decision),JSON.stringify(out));
+    assert.notEqual(out?.continue,false);
+    assert.notEqual(out?.pause,true);
+  }
+});
+
+test("an owned unfinished goal keeps every harness going, however often it repeats",()=>{
+  const {repo,options,init,setup}=fixture("goal-loop");
+  init();
+  const data=join(options.env.HOME,"data");
+  const session={session_id:"fixture-session",conversationId:"fixture-session",cwd:repo,workspacePaths:[repo]};
+  const calls=[
+    [["codex","stop",data],session,"block"],
+    [["claude","stop",data],session,"block"],
+    [["omp","session-stop"],{ctx:{sessionId:"fixture-session",cwd:repo,agent:{kind:"main"}},event:{}},"block"],
+  ];
+  const ask=([args,input])=>{
+    const result=spawnSync(verifiers[0][1],["hook",...args],{
+      ...options,input:JSON.stringify(input),encoding:"utf8",
+    });
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout||"{}");
+  };
+  for(const call of calls) for(let turn=0;turn<3;turn+=1) {
+    const out=ask(call);
+    assert.equal(out.decision,call[2],JSON.stringify(out));
+    assert.notEqual(out.continue,false);
+    assert.notEqual(out.pause,true);
+  }
+  setup("pause","--reason","Waiting for the user");
+  for(const call of calls) assert.notEqual(ask(call).decision,"block");
 });
 
 for(const [label,binary] of verifiers) test("Codex stop refreshes a stale locked proof with "+label,()=>{

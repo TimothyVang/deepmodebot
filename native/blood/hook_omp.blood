@@ -350,12 +350,10 @@ priv fn hook_omp_tool(e: HookOmpEvent,mut state: HookOmpState) -> std.json.Value
 priv fn hook_omp_stop(e: HookOmpEvent,mut state: HookOmpState) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
     let root = hook_resolve_project_roots(e.cwd)[0].clone()
     if state.inspectionTurn && hook_omp_can_inspect(state,root,e.sid,hook_spec_rubric_mode(root)) { return cockpit_object([]) }
-    let active = state.specTurnArmed || state.hasEditedRepo
-    let verdict = hook_target_stop_recovering(mut state.gates,root,e.sid,state.specTurnArmed,state.hasEditedRepo,active)
-    if verdict is .Some((reason,pause)) {
-        if pause { state.requestedPush = .None }
+    let verdict = hook_target_stop_recovering(mut state.gates,root,e.sid)
+    if verdict is .Some(reason) {
         hook_omp_save(e.sid,state)
-        return cockpit_object([("decision",cockpit_str("block")),("reason",cockpit_str(reason)),("pause",.Bool { value:pause })])
+        return cockpit_object([("decision",cockpit_str("block")),("reason",cockpit_str(reason))])
     }
     state.requestedPush = .None
     hook_omp_save(e.sid,state)

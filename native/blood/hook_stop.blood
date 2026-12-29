@@ -42,31 +42,9 @@ priv fn hook_refresh_proofs(root: str,sid: str,deadline: u64) -> Option<bool>
     .Some(passed && current.passed)
 }
 
-priv fn hook_stop_quality(root: str,deadline: Option<u64>) -> Option<str>
-    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } {
-    let opts = CqOptions { cmd:"hook-check",root:root.clone(),event:"stop",require_receipt:true }
-    let result = match try cq_gate_verdict(opts) {
-        .Ok(v) => v
-        .Err(e) => return .Some(e.message)
-    }
-    if !result.block { return .None }
-    let end = deadline ?? { return .Some(result.reason) }
-    if result.verdict == "RECEIPT_REQUIRED" && !result.acks_tampered && result.diff is .Some(diff) {
-        let (old,tampered) = cq_load_receipt(root)
-        if !tampered && old is .Some(prev) && !prev.staged && prev.code_tree_sha != result.code_tree_sha && std.sys.Clock.now() < end {
-            if (try cq_write_receipt(root,diff,"diff",false,result.code_tree_sha)) is .Ok(_) {
-                let current = cq_gate_verdict(opts) ?? { return .Some(result.reason) }
-                if !current.block { return .None }
-                return .Some(current.reason)
-            }
-        }
-    }
-    .Some(result.reason)
-}
-
-priv fn hook_stop_spec(root: str,sid: str,edited: bool,enforced: bool,deadline: Option<u64>,mut deferred: Option<str>) -> BoardHookResult
+priv fn hook_stop_spec(root: str,sid: str,deadline: Option<u64>,mut deferred: Option<str>) -> BoardHookResult
     needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
-    let result = hook_spec_hook_check(root,"stop",sid,edited,enforced)
+    let result = hook_spec_hook_check(root,"stop",sid,false,false)
     let end = deadline ?? { return result }
     if !result.block || result.slug.is_none() { deferred = .None; return result }
     let key = std.enc.hex_32(std.crypto.sha256("${board_tree(root)}\n${result.reason}"))
@@ -79,35 +57,22 @@ priv fn hook_stop_spec(root: str,sid: str,edited: bool,enforced: bool,deadline: 
                     let diff = cq_diff(root,.None,false,[],false)
                     let _ = cq_record(root,diff,"diff",false) ?? .None
                 }
-                return hook_spec_hook_check(root,"stop",sid,edited,enforced)
+                return hook_spec_hook_check(root,"stop",sid,false,false)
             }
             .Err(_) => {
                 if board_verification_write_fence(root,root).is_none() { deferred = .Some(key) }
             }
         }
     }
-    result.reason.push("\nAutomatic stale-proof refresh did not finish. Run the locked proofs with the normal recovery command before attempting to stop again.")
+    result.reason.push("\nAutomatic stale-proof refresh did not finish.")
     result
 }
 
-priv fn hook_stop_guard(root: str,sid: str,mode: HookSpecMode,enforced: bool,edited: bool,active: bool,deadline: Option<u64>,mut deferred: Option<str>) -> Option<str>
+/// The one thing a stop hook enforces: a session keeps working on its own unfinished board.
+priv fn hook_open_goal(root: str,sid: str,deadline: Option<u64>,mut deferred: Option<str>) -> Option<str>
     needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
-    if hook_board_paused(root,sid) { return .None }
-    if mode != .Off && (enforced || hook_has_session_board(root,sid)) {
-        let check = hook_stop_spec(root,sid,edited,enforced,deadline,mut deferred)
-        if check.block { return .Some(if check.reason.is_empty() { "Spec-to-100 board incomplete" } else { check.reason }) }
-    }
-    if (active || edited || enforced) && cq_enabled(root) { return hook_stop_quality(root,deadline) }
+    if !hook_has_session_board(root,sid) || hook_spec_rubric_mode(root) is .Off || hook_board_paused(root,sid) { return .None }
+    let check = hook_stop_spec(root,sid,deadline,mut deferred)
+    if check.block && check.total.is_some() { return .Some(check.reason) }
     .None
-}
-
-priv fn hook_check_stop_verdict(root: str,sid: str,mode: HookSpecMode,enforced: bool,edited: bool,active: bool) -> Option<str>
-    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
-    let deferred: Option<str> = .None
-    hook_stop_guard(root,sid,mode,enforced,edited,active,.None,mut deferred)
-}
-
-priv fn hook_check_stop_recovering(root: str,sid: str,mode: HookSpecMode,enforced: bool,edited: bool,active: bool,deadline: u64,mut deferred: Option<str>) -> Option<str>
-    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
-    hook_stop_guard(root,sid,mode,enforced,edited,active,.Some(deadline),mut deferred)
 }
