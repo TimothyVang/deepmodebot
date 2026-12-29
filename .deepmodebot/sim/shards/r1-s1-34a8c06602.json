@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "Stop hooks halted or refused ordinary sessions: a missing code-quality receipt, any edited file, any ordinary omp turn, an unchanged failure or a hook timeout ended the run instead of only keeping an owned unfinished goal going",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/hook_stop.blood",
+      "native/blood/hook_target.blood",
+      "native/blood/hook_claude_state.blood",
+      "native/blood/hook_codex.blood",
+      "native/blood/hook_agy_session.blood",
+      "native/blood/hook_omp.blood",
+      "native/blood/hook.test.mjs",
+      "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+      "plugins/deepmodebot/skills/deepmodebot/assets/git-guardrails/git-guard.ts",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/spec-rubric.md",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md",
+      "test/impact-stop.test.ts"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 13,
+    "policy": "hooks",
+    "predicted": [],
+    "proposal_sha256": "34a8c06602e206cdb0b091998b90fac860779af92230c4e14d4ffd23cf173612",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 13,
+    "what": "Stop hooks never pause or halt a session; they only ask a session to continue when it owns an unfinished, unpaused goal board"
+  },
+  "name": "Stop hooks halted or refused ordinary sessions: a missing code-quality receipt, any edited file, any ordinary omp turn, an unchanged failure or a hook timeout ended the run instead of only keeping an owned unfinished goal going",
+  "opened_round": 1,
+  "problem_id": "P-b4ba6d4d",
+  "proposal_id": "r1-s1-34a8c06602",
+  "schema_version": 1
+}
