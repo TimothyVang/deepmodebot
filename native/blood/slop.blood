@@ -144,7 +144,8 @@ priv fn slop_file_perf(rel: str, ext: str, text: str, mut result: SlopTestResult
     }
 }
 
-priv fn slop_file(changes: SlopChanges, rel: str, opts: GateScan, count: bool, exempt: Vec<str>, glossary: Option<Glossary>) -> SlopTestResult needs { std.sys.Fs, std.sys.Process } {
+priv fn slop_file(changes: SlopChanges, change: MovedFile, opts: GateScan, count: bool, exempt: Vec<str>, glossary: Option<Glossary>) -> SlopTestResult needs { std.sys.Fs, std.sys.Process } {
+    let rel = change.rel
     let result = SlopTestResult {}
     if !opts.allow_config && (SLOP_CONFIGS.contains(rel) || rel.starts_with(".deepmodebot/guardrails/")) {
         result.findings.push(SlopFinding { severity: "P1", rule: "config-tamper", file: rel.clone(), line: 1,
@@ -160,8 +161,7 @@ priv fn slop_file(changes: SlopChanges, rel: str, opts: GateScan, count: bool, e
     slop_collect(mut result.findings,slop_added_rules(rel,ext,text,added,exempt.contains(rel)))
     slop_file_stubs(changes,rel,ext,text,mut result)
     if changes.staged || !opts.files.is_empty() || !rel.starts_with(".scratch/") {
-        let (_,hunks) = reward_hunks(changes,rel)
-        slop_collect(mut result.findings,reward_scan(rel,added,hunks,text,false))
+        slop_collect(mut result.findings,reward_scan(rel,added,change.hunks,text,false))
     }
     if glossary is .Some(names) { glossary_types(names,rel,added,mut result.findings) }
     if !slop_test_file(rel) {
@@ -185,7 +185,8 @@ priv fn slop_files(changes: SlopChanges, opts: GateScan) -> Vec<SlopFinding> nee
     let count = !opts.allow_untested && opts.files.is_empty() && !slop_has_tests(changes.changed)
     let exempt = slop_allowed_suppressions(changes.root,changes.staged)
     let glossary = required_glossary(changes.root)
-    let scans = std.tasks.par_map(changes.changed,|rel| slop_file(changes,rel,opts,count,exempt,glossary))
+    let moved = moved_files(changes,changes.changed)
+    let scans = std.tasks.par_map(moved,|change| slop_file(changes,change,opts,count,exempt,glossary))
     let rows: Vec<SlopFinding> = []
     let total: u64 = 0
     let peak: u64 = 0
@@ -198,6 +199,7 @@ priv fn slop_files(changes: SlopChanges, opts: GateScan) -> Vec<SlopFinding> nee
         if scan.test_touched { tested = true }
         slop_collect(mut rows,scan.findings)
     }
+    rows = moved_drop(changes,moved,rows)
     if total >= 30 && !tested && slop_has_tests(changes.tracked) {
         rows.push(SlopFinding { severity: "P1", rule: "untested-code-diff", file, line: 1,
             message: "At least 30 production lines were added without changing any tests.",

@@ -64,14 +64,15 @@ priv fn reward_changes(opts: RewardOptions, scripts: Vec<str>) -> SlopChanges ne
     slop_snapshot(root,opts.staged,files,base,!head.is_empty())
 }
 
-priv fn reward_file(changes: SlopChanges, rel: str, opts: RewardOptions) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process } {
-    let (added,hunks) = reward_hunks(changes,rel)
+priv fn reward_file(changes: SlopChanges, change: MovedFile, opts: RewardOptions) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process } {
+    let rel = change.rel
+    let added = change.added.clone()
     let text = slop_source(changes.root,rel,opts.staged,18446744073709551615) ?? ""
     if added.is_empty() && !opts.files.is_empty() {
         for line in text.lines() { added.push(SlopLine { number: added.len()+1, text: line.clone() }) }
     }
-    if added.is_empty() && hunks.is_empty() { return [] }
-    reward_scan(rel,added,hunks,text,opts.primitives)
+    if added.is_empty() && change.hunks.is_empty() { return [] }
+    reward_scan(rel,added,change.hunks,text,opts.primitives)
 }
 
 @derive(std.Json)
@@ -97,7 +98,7 @@ priv fn reward_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.
         warnings = errors
     }
     let changes = reward_changes(opts,scripts)
-    let groups = std.tasks.par_map(changes.changed,|rel| reward_file(changes,rel,opts))
+    let groups = std.tasks.par_map(moved_files(changes,changes.changed),|change| reward_file(changes,change,opts))
     let rows: Vec<SlopFinding> = []
     for group in groups { slop_collect(mut rows,group) }
     slop_collect(mut rows,reward_contracts(opts.root))

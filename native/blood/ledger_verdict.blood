@@ -150,7 +150,7 @@ priv fn ledger_static(root: str) -> Vec<SlopFinding> needs { std.sys.Fs,std.sys.
     let opts = RewardOptions { root:real_path(root) ?? root.clone() }
     let (scripts,warnings) = reward_scratch(opts.root,true)
     let changes = reward_changes(opts,scripts)
-    let groups = std.tasks.par_map(changes.changed,|rel| reward_file(changes,rel,opts))
+    let groups = std.tasks.par_map(moved_files(changes,changes.changed),|change| reward_file(changes,change,opts))
     let rows: Vec<SlopFinding> = []
     for group in groups { slop_collect(mut rows,group) }
     slop_collect(mut rows,reward_contracts(opts.root))
