@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "A rejecting review without a comment was ignored, and a stop after a merge left the job stuck",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/board.rs",
+      "native/crates/dmb-state/src/board/plan.rs",
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/landing/github.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 80,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "f893960367f9bf8870e538da07599e9dfeaae72a7b1bfbc0538168230f9ef8f7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 80,
+    "what": "Respect requested changes, recognise earlier merges and write pull requests from the commits"
+  },
+  "name": "A rejecting review without a comment was ignored, and a stop after a merge left the job stuck",
+  "opened_round": 1,
+  "problem_id": "P-a2a74231",
+  "proposal_id": "r1-s1-f893960367",
+  "schema_version": 1
+}

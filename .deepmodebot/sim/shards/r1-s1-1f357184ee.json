@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Uncalled helpers counted as live and multi-line assertions were compared by their first lines",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/dmb-gate/src/moved.rs",
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 223,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "1f357184ee775549ef2f10de742f3866aa90138c2dd087edab598a4f0f86db84",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 223,
+    "what": "Credit moved assertions only inside tests that run, compared as whole statements"
+  },
+  "name": "Uncalled helpers counted as live and multi-line assertions were compared by their first lines",
+  "opened_round": 1,
+  "problem_id": "P-76e6aa53",
+  "proposal_id": "r1-s1-1f357184ee",
+  "schema_version": 1
+}

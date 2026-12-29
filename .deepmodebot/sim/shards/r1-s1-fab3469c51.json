@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "A worker fixed a finding, could not find its thread, and the job went back and forth",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing/github.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "fab3469c5166ea147dc17b78a067cc41d3a6a23669c617b712c5d70e53a378e8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Tell a worker where each open review comment is and how to answer and resolve it"
+  },
+  "name": "A worker fixed a finding, could not find its thread, and the job went back and forth",
+  "opened_round": 1,
+  "problem_id": "P-0fc58965",
+  "proposal_id": "r1-s1-fab3469c51",
+  "schema_version": 1
+}

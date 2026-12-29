@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Playbooks capped parallel work at two jobs because nothing showed which jobs really change the same files",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/swarm.md",
+      "native/crates/dmb-state/src/board.rs",
+      "native/crates/dmb-state/src/board/plan.rs",
+      "native/crates/dmb-state/src/lib.rs",
+      "native/crates/dmb-cli/src/main.rs"
+    ],
+    "fixed": [
+      "board-claims",
+      "board-stall"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "board-claims",
+      "board-stall"
+    ],
+    "proposal_sha256": "1f2879fb63ae38979330c56ff96ab8bbddbab6f927347496c5249b249f417b85",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Add dmb board and make the queue and swarm playbooks hand out jobs with it instead of a fixed cap of two"
+  },
+  "name": "Playbooks capped parallel work at two jobs because nothing showed which jobs really change the same files",
+  "opened_round": 1,
+  "problem_id": "P-f85034ad",
+  "proposal_id": "r1-s1-1f2879fb63",
+  "schema_version": 1
+}

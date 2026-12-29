@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "A hand-written bracket counter misread raw strings and a name-only call check matched methods",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/dmb-gate/src/moved.rs",
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 223,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "18c3e65c88699858a2f0a50ba6b3648c872c8eec4a55f0efc289dec5f6fef872",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 223,
+    "what": "Read whole statements with the source tokenizer and credit a helper only when its name has one meaning"
+  },
+  "name": "A hand-written bracket counter misread raw strings and a name-only call check matched methods",
+  "opened_round": 1,
+  "problem_id": "P-c5f4d305",
+  "proposal_id": "r1-s1-18c3e65c88",
+  "schema_version": 1
+}

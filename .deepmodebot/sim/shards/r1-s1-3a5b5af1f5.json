@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Every terminal assumed the whole machine was free, so builds and tests slowed each other and timing checks failed",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-core/src/load.rs",
+      "native/crates/dmb-core/src/load/cpu.rs",
+      "native/crates/dmb-core/src/load/turn.rs",
+      "native/crates/dmb-core/src/lib.rs",
+      "native/crates/dmb-cli/src/main.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/swarm.md"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 36,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "3a5b5af1f57880135ddd6d590124176d76977fbfd66ee6a84be16b29476d6ed0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 36,
+    "what": "Share the processor cores of the machine between the heavy commands of all terminals"
+  },
+  "name": "Every terminal assumed the whole machine was free, so builds and tests slowed each other and timing checks failed",
+  "opened_round": 1,
+  "problem_id": "P-9801f800",
+  "proposal_id": "r1-s1-3a5b5af1f5",
+  "schema_version": 1
+}

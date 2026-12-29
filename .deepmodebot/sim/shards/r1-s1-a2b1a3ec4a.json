@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "A closure that nothing calls counted as running test code",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/dmb-gate/src/moved.rs",
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 223,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "a2b1a3ec4a4e1661c95aa9b5c5ba5cdc627317f372893347773e4aa963116373",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 223,
+    "what": "Ignore code stored under a name that is never used again when crediting moved assertions"
+  },
+  "name": "A closure that nothing calls counted as running test code",
+  "opened_round": 1,
+  "problem_id": "P-fb0f3ee6",
+  "proposal_id": "r1-s1-a2b1a3ec4a",
+  "schema_version": 1
+}

@@ -15,6 +15,24 @@ Not: evidence command
 **Receipt**: A recorded result tied to the exact files it was made from. It goes stale when they change.
 Not: attestation
 
+**Work board**: The shared list of a repository's jobs. It shows who does each job, what it waits for and which jobs change the same files.
+Not: kanban, task list
+
+**Traffic light**: The one list of a machine's heavy commands. It gives each one processor cores, and lets the rest wait until cores are free.
+Not: slot, throttle
+
+**Warm worktree**: A new worktree that starts with the finished builds of another worktree, so its first build compiles only what differs.
+Not: seeded worktree
+
+**Merge queue**: The loop that tests finished jobs together, merges those that pass and sends the others back with the reason.
+Not: landing train, bors
+
+**Test world**: Running copies of the app that stay up between tests. Each test gets one copy for itself, reset to the world it asks for.
+Not: fixture server
+
+**Clash**: Two unfinished jobs that change the same file, so one waits for the other to land.
+Not: collision
+
 **Goal loop**: A run that repeats an agent turn until its check passes or its budget ends.
 Not: autoloop, ralph loop
 

@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Code inside a running test was assumed to run, and long assertions were compared by a prefix",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/dmb-gate/src/moved.rs",
+      "native/dmb-gate/src/slop.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 223,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "566ed779e7d0424d5e8a244b898d06f3d3f7532e29d937ef63a36c146dc26cc2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 223,
+    "what": "Credit nested functions only when called, helpers only when their name has no other use, and only assertions compared whole"
+  },
+  "name": "Code inside a running test was assumed to run, and long assertions were compared by a prefix",
+  "opened_round": 1,
+  "problem_id": "P-b01189de",
+  "proposal_id": "r1-s1-566ed779e7",
+  "schema_version": 1
+}

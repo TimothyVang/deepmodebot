@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Killing the wrapper on macOS or Linux freed the cores while the command still used them",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-core/src/load.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 36,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "2409b2e572a9a1675cad217d92a7f90bb0d8eb9b9334c05ef9057dda66f3c0a1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 36,
+    "what": "Let a heavy command inherit its core lock"
+  },
+  "name": "Killing the wrapper on macOS or Linux freed the cores while the command still used them",
+  "opened_round": 1,
+  "problem_id": "P-96c61c07",
+  "proposal_id": "r1-s1-2409b2e572",
+  "schema_version": 1
+}

@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Jobs started from whatever branch the main checkout was on, and the playbook never advanced claimed jobs",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/board.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md"
+    ],
+    "fixed": [
+      "board-trunk",
+      "board-claims"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "board-trunk",
+      "board-claims"
+    ],
+    "proposal_sha256": "a9ef4017b0ecba2e0deabc1cd04d35752381f1fa931bc9a5f5fa201c9785f84b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Start board jobs from the default branch and tell workers when to mark a job built, landed or sent back"
+  },
+  "name": "Jobs started from whatever branch the main checkout was on, and the playbook never advanced claimed jobs",
+  "opened_round": 1,
+  "problem_id": "P-42809cba",
+  "proposal_id": "r1-s1-a9ef4017b0",
+  "schema_version": 1
+}

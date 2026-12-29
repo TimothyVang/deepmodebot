@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "A sound track without samples passed as good sound",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-footage/src/cli.rs",
+      "native/crates/dmb-footage/src/media.rs",
+      "native/crates/dmb-footage/src/sound.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/visual-e2e.md"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "a161ecb31acc1f1dfb5bcbbe578cf0fcc1ee95f064af2950b5ca2821738a2c18",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Report an empty sound track and sound that ends early"
+  },
+  "name": "A sound track without samples passed as good sound",
+  "opened_round": 1,
+  "problem_id": "P-461d97d8",
+  "proposal_id": "r1-s1-a161ecb31a",
+  "schema_version": 1
+}

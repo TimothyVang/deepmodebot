@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "Every merge needed someone to watch checks, answer reviews, notice conflicts and repair the trunk",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs",
+      "native/crates/dmb-state/src/board.rs",
+      "native/crates/dmb-state/src/lib.rs",
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/landing/github.rs",
+      "native/crates/dmb-state/src/landing/cli.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/work-a-queue.md"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 84,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "6ef7954d9c1de937ae16a18f838d269a24ff0a45ece6ef5e5173f251cfc853d7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 84,
+    "what": "Land finished board jobs without a person: test together, merge, send back, undo"
+  },
+  "name": "Every merge needed someone to watch checks, answer reviews, notice conflicts and repair the trunk",
+  "opened_round": 1,
+  "problem_id": "P-9b003130",
+  "proposal_id": "r1-s1-6ef7954d9c",
+  "schema_version": 1
+}

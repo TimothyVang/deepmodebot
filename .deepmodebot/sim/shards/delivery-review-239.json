@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "delivery-cli",
+    "cause_key": "The multicall entrypoint bypasses lazy gate registration and unavailable Git state collapses world identity to the start command",
+    "domain": "delivery",
+    "files": [
+      "native/crates/dmb-cli/src/main.rs",
+      "native/crates/dmb-world/src/copy.rs",
+      "test/delivery.test.mjs",
+      "test/world.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "alias-budget",
+      "non-git-restart",
+      "unchanged-reuse"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "openai-codex/gpt-6.3-astra",
+    "predicted": [
+      "alias-budget",
+      "non-git-restart",
+      "unchanged-reuse"
+    ],
+    "proposal_sha256": "aba72f5a8f3fe1c9aaa86d6c86b9075cfd8af6af4a83e595246e3a94e62f1d63",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Register the lazy CI allocation before multicall dispatch and snapshot non-Git world sources before reuse, with real CLI regressions"
+  },
+  "name": "The multicall entrypoint bypasses lazy gate registration and unavailable Git state collapses world identity to the start command",
+  "opened_round": 1,
+  "problem_id": "P-1a10d054",
+  "proposal_id": "delivery-review-239",
+  "schema_version": 1
+}

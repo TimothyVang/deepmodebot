@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "a pull request that was pointed at another branch during the checks would have been merged there",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/landing/github.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 86,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "e7ff67f10911fc5574524b8cfb2fdb5a2a59d93ea6db6a43f0c60ee33971e0de",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 86,
+    "what": "the last look before a merge compares with the trunk the queue checked"
+  },
+  "name": "a pull request that was pointed at another branch during the checks would have been merged there",
+  "opened_round": 1,
+  "problem_id": "P-7d7ba2d6",
+  "proposal_id": "r1-s1-e7ff67f109",
+  "schema_version": 1
+}

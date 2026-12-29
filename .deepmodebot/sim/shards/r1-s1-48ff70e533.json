@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "A nearly finished job waited for an unrelated big job on the same files",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/board/plan.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 80,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "48ff70e533cffaa5ba8d3de993b737fc0bfe9d97f474481dca95cb4d4ac9f4a6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 80,
+    "what": "Let returned work start at once"
+  },
+  "name": "A nearly finished job waited for an unrelated big job on the same files",
+  "opened_round": 1,
+  "problem_id": "P-003f9baf",
+  "proposal_id": "r1-s1-48ff70e533",
+  "schema_version": 1
+}

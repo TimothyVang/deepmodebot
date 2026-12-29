@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "parallel-delivery",
+    "cause_key": "GitHub refuses to start a check again while another check of the same run still goes on, so the queue counted it as a real failure and sent the job back.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-state/src/landing/github.rs"
+    ],
+    "fixed": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "missed": [],
+    "passed": 81,
+    "policy": "parallel-delivery",
+    "predicted": [
+      "moved-code",
+      "gate-tests"
+    ],
+    "proposal_sha256": "f9d18ef6b6f08405cfbeb7046c70a81addb55f446f1338eab3a223a96dbec71c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 81,
+    "what": "A check that got no machine waits until the rest of its run is over and is started again then."
+  },
+  "name": "GitHub refuses to start a check again while another check of the same run still goes on, so the queue counted it as a real failure and sent the job back.",
+  "opened_round": 1,
+  "problem_id": "P-9198be94",
+  "proposal_id": "r1-s1-f9d18ef6b6",
+  "schema_version": 1
+}
