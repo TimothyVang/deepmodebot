@@ -3548,6 +3548,10 @@ fn collect_all_prompts_route_to_scrape_with_a_board_size() {
         "find all 2026 devpost and chinese hackathon winners and get every one of their open source github repos",
         "go get it t enumerate each devpost hackathon and find the winners",
         "clone every repo from the AdventureX hackathon",
+        "we are missing chinese hackthons thaya e better too",
+        "thats pretty good can you put all their githubs in one private repo? i dont need the refrence i need to clone",
+        "go get it t enumerate each devpost  and find the winners",
+        "is it all 2026 use omp relay and check every devpost and winners",
     ] {
         let got = route(prompt);
         assert_eq!(got["mode"], "scrape", "{prompt}");
@@ -3559,8 +3563,18 @@ fn collect_all_prompts_route_to_scrape_with_a_board_size() {
         "build a page that can list all hackathon winners",
         "find every place repositories are opened",
         "list all callers of the products endpoint",
+        "we are missing error handling in the repo loader",
+        "we are missing tests for the login page",
+        "put all docs in the repo",
+        "fix the page, you missed the winners",
     ] {
         assert_ne!(route(prompt)["mode"], "scrape", "{prompt}");
+    }
+    for prompt in ["i think you can do more", "do all", "keep going", "you give up too soon"] {
+        assert_eq!(route(prompt)["mode"], "run-a-goal", "{prompt}");
+    }
+    for prompt in ["do all the login forms validate email?", "what can you do more cheaply here?"] {
+        assert_ne!(route(prompt)["mode"], "run-a-goal", "{prompt}");
     }
     assert!(autoroute::FLEXIBLE_SIZE_MODES.contains(&"scrape"));
 }

@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-b4d600be",
+    "domain": "harness",
+    "files": [
+      "native/crates/dmb-orchestrate/src/tournament.rs",
+      "native/crates/dmb-orchestrate/tests/orchestrate_tests.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 9,
+    "policy": "P1",
+    "predicted": [],
+    "proposal_sha256": "45db204eabc0586d7fa3986b1a6dca9a09edfde2557fa8061708a82f8c32321b",
+    "round": 1,
+    "sample": "s3",
+    "split": "evolve",
+    "total": 9,
+    "what": "Route short follow-ups in a collection run: gap reports (we are missing X) and gather requests (put all their githubs in one repo) go to scrape, bare nudges (you can do more, do all) resume through run-a-goal instead of falling through to tournament"
+  },
+  "name": "Inventory only gates candidates already listed and scrape was pinned to size none, so collection stopped at partial coverage and the user had to re-prompt",
+  "opened_round": 1,
+  "problem_id": "P-b4d600be",
+  "proposal_id": "r1-s3-follow-up-routing",
+  "schema_version": 1
+}
