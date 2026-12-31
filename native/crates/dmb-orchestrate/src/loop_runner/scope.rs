@@ -95,6 +95,128 @@ fn validate_seed_ledger(
     Ok(())
 }
 
+fn validate_coverage(coverage: &Value, has_inventory: bool, source_label: &str) -> Result<(), String> {
+    let text = |v: &Value, key: &str| {
+        v.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string()
+    };
+    if !has_inventory {
+        return Err(format!(
+            "{source_label}: 'coverage' requires a non-empty 'inventory' of the collected items"
+        ));
+    }
+    let Some(sources) = coverage
+        .get("sources")
+        .and_then(Value::as_array)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(format!("{source_label}: coverage requires a non-empty 'sources' array"));
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    for (idx, source) in sources.iter().enumerate() {
+        let n = idx + 1;
+        let id = text(source, "id");
+        if id.is_empty() {
+            return Err(format!(
+                "{source_label}: coverage source #{n} requires a non-empty 'id' string"
+            ));
+        }
+        let status = text(source, "status");
+        if !COVERAGE_SOURCE_STATUSES.contains(&status.as_str()) {
+            return Err(format!(
+                "{source_label}: coverage source #{n} ({id}) 'status' must be one of {}",
+                COVERAGE_SOURCE_STATUSES.join(", ")
+            ));
+        }
+        if status != "pending" && text(source, "evidence").is_empty() {
+            return Err(format!(
+                "{source_label}: coverage source #{n} ({id}) status '{status}' requires non-empty 'evidence'"
+            ));
+        }
+        if !seen.insert(id.clone()) {
+            return Err(format!("{source_label}: duplicate coverage source id {id:?}"));
+        }
+    }
+    let Some(sweeps) = coverage.get("sweeps").and_then(Value::as_array) else {
+        return Err(format!("{source_label}: coverage requires a 'sweeps' array"));
+    };
+    for (idx, sweep) in sweeps.iter().enumerate() {
+        let counted = ["new_sources", "new_items"]
+            .iter()
+            .all(|key| sweep.get(*key).is_some_and(Value::is_u64));
+        if text(sweep, "query").is_empty() || !counted {
+            return Err(format!(
+                "{source_label}: coverage sweep #{} requires a 'query' string and non-negative integer 'new_sources' and 'new_items'",
+                idx + 1
+            ));
+        }
+    }
+    if !matches!(text(coverage, "artifacts").as_str(), "required" | "none") {
+        return Err(format!(
+            "{source_label}: coverage 'artifacts' must be 'required' or 'none'"
+        ));
+    }
+    Ok(())
+}
+
+fn artifact_present(raw: &str, root: &Path) -> bool {
+    let path = root.join(raw);
+    if rel_inside_root(&path, root).is_none() {
+        return false;
+    }
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_dir() => {
+            std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some())
+        }
+        Ok(meta) => meta.len() > 0,
+        Err(_) => false,
+    }
+}
+
+/// Reasons a collect-everything manifest is not finished; empty without a `coverage` object.
+fn coverage_gaps(manifest_data: &Value, root: &Path) -> Vec<String> {
+    let Some(coverage) = manifest_data.get("coverage").filter(|c| !c.is_null()) else {
+        return Vec::new();
+    };
+    let list = |v: &Value, key: &str| v.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let text = |v: &Value, key: &str| {
+        v.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string()
+    };
+    let mut gaps: Vec<String> = list(coverage, "sources")
+        .iter()
+        .filter(|s| text(s, "status") == "pending")
+        .map(|s| format!("source {} is still pending", text(s, "id")))
+        .collect();
+
+    let sweeps = list(coverage, "sweeps");
+    let dry = |s: &Value| ["new_sources", "new_items"].iter().all(|k| s[*k].as_u64() == Some(0));
+    let saturated = match sweeps.as_slice() {
+        [.., a, b] => {
+            dry(a) && dry(b) && !text(a, "query").eq_ignore_ascii_case(&text(b, "query"))
+        }
+        _ => false,
+    };
+    if !saturated {
+        gaps.push(
+            "the last two sweeps must use different queries and both find 0 new sources and 0 new items"
+                .to_string(),
+        );
+    }
+
+    if text(coverage, "artifacts") == "required" {
+        gaps.extend(
+            list(manifest_data, "inventory")
+                .iter()
+                .filter(|i| text(i, "status") == "included")
+                .filter(|i| {
+                    let artifact = text(i, "artifact");
+                    artifact.is_empty() || !artifact_present(&artifact, root)
+                })
+                .map(|i| format!("item {} has no downloaded 'artifact' under the root", text(i, "id"))),
+        );
+    }
+    gaps
+}
+
 pub fn validate_manifest_value(data: &Value, source_label: &str) -> Result<(), String> {
     let Some(obj) = data.as_object() else {
         return Err(format!("{source_label}: manifest must be a JSON object"));
@@ -274,6 +396,13 @@ pub fn validate_manifest_value(data: &Value, source_label: &str) -> Result<(), S
             }
         }
     }
+    if let Some(coverage) = obj.get("coverage").filter(|c| !c.is_null()) {
+        let has_inventory = obj
+            .get("inventory")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+        validate_coverage(coverage, has_inventory, source_label)?;
+    }
     Ok(())
 }
 
@@ -344,6 +473,7 @@ fn append_manifest_scope_lines(
     deferred_slices: &[Value],
     inv_counts: &BTreeMap<String, usize>,
     pending_ids: &[String],
+    coverage_gaps: &[String],
 ) {
     if !deferred_slices.is_empty() {
         let mut deferred_ids = Vec::new();
@@ -373,6 +503,10 @@ fn append_manifest_scope_lines(
             pending_ids.len(),
             pending_ids.join(", ")
         ));
+    }
+    if !coverage_gaps.is_empty() {
+        lines.push(format!("[coverage gate failed] {} gap(s):", coverage_gaps.len()));
+        lines.extend(coverage_gaps.iter().map(|gap| format!("  - {gap}")));
     }
 }
 
@@ -439,6 +573,7 @@ pub fn evaluate_manifest(
         .collect();
     let (inv_counts, pending_ids) = summarize_inventory(manifest_data);
     let sme_blockers = active_sme_blockers(manifest_data, &active_slices);
+    let coverage_gaps = coverage_gaps(manifest_data, root);
 
     let make_summary = |passed: usize, ready: bool, results: Vec<Value>| -> Value {
         let scope_complete = ready && deferred_ids.is_empty();
@@ -465,6 +600,7 @@ pub fn evaluate_manifest(
             "sme_gate_blockers": sme_blockers,
             "inventory_counts": inv_counts,
             "pending_inventory": pending_ids,
+            "coverage_gaps": coverage_gaps,
             "slices": results,
         })
     };
@@ -474,7 +610,7 @@ pub fn evaluate_manifest(
             format!("[manifest blocked by sme_gate] Product: {product}"),
             format!("  {SME_GATE_MESSAGE} (blocked by: {})", sme_blockers.join(", ")),
         ];
-        append_manifest_scope_lines(&mut lines, manifest_data, &deferred_slices, &inv_counts, &pending_ids);
+        append_manifest_scope_lines(&mut lines, manifest_data, &deferred_slices, &inv_counts, &pending_ids, &coverage_gaps);
         return (Some(1), format!("{}\n", lines.join("\n")), make_summary(0, false, vec![]));
     }
 
@@ -484,7 +620,7 @@ pub fn evaluate_manifest(
                 "[manifest failed] no slices match active_sprint <= {sp} ({} deferred of {total_slices} total) for Product: {product}",
                 deferred_ids.len()
             )];
-            append_manifest_scope_lines(&mut lines, manifest_data, &deferred_slices, &inv_counts, &pending_ids);
+            append_manifest_scope_lines(&mut lines, manifest_data, &deferred_slices, &inv_counts, &pending_ids, &coverage_gaps);
             return (Some(1), format!("{}\n", lines.join("\n")), make_summary(0, false, vec![]));
         }
     }
@@ -564,7 +700,7 @@ pub fn evaluate_manifest(
                     r["title"].as_str().unwrap_or("")
                 ));
             }
-            append_manifest_scope_lines(&mut lines, manifest_data, &deferred_slices, &inv_counts, &pending_ids);
+            append_manifest_scope_lines(&mut lines, manifest_data, &deferred_slices, &inv_counts, &pending_ids, &coverage_gaps);
             if !s_out.trim().is_empty() {
                 lines.push(format!("\nTimed-out slice ({sid}) output:\n{s_out}"));
             }
@@ -607,7 +743,7 @@ pub fn evaluate_manifest(
             r["title"].as_str().unwrap_or("")
         ));
     }
-    append_manifest_scope_lines(&mut lines, manifest_data, &deferred_slices, &inv_counts, &pending_ids);
+    append_manifest_scope_lines(&mut lines, manifest_data, &deferred_slices, &inv_counts, &pending_ids, &coverage_gaps);
     if let Some((fid, ftitle, fcode, fout)) = first_failure {
         lines.push(format!(
             "\nFirst failing slice ({fid} - {ftitle}):\n{}",
@@ -620,7 +756,7 @@ pub fn evaluate_manifest(
             make_summary(passed, false, results),
         );
     }
-    if !pending_ids.is_empty() {
+    if !pending_ids.is_empty() || !coverage_gaps.is_empty() {
         return (
             Some(1),
             format!("{}\n", lines.join("\n")),

@@ -1,6 +1,32 @@
 # scrape
 
-**Use when:** the user asks to scrape, pull, archive, or "get everything" from a web page, video, channel, playlist, or a diagram shown in a video.
+**Use when:** the user asks to scrape, pull, archive, or "get everything" from a web page, video, channel, playlist, or a diagram shown in a video, or to find or download every item of a kind ("find all 2026 hackathon winners and their repos").
+
+## Collect everything
+
+For "all/every/each" requests whose items live across many sites. One prompt runs to the end: a progress report is not a stop, and the user should never have to say "keep going" or name a source you could have found.
+
+1. **List sources before items.** Write down every platform, organizer, country, and language that could hold the items, including each one's local equivalent (Devpost -> DoraHacks, ModelScope, Gitee, and event pages in Chinese). Board the job (`dmb start`, size L when it spans several sources) with a manifest whose `coverage.sources` starts all `pending`.
+   Done when every platform, country, and language the request covers has a source row.
+2. **Work each source to its end.** Set `exhausted` with the evidence (last page, result count) or `blocked` with the observed denial. One blocked source never stops the others; the pacing and 403/429 rules below still apply per source.
+   Done when no source is `pending`.
+3. **Search until it stops paying.** Run sweeps with new wording, languages, and organizers; append `{"query", "new_sources", "new_items"}` for each and add whatever it found.
+   Done when the last two sweeps used different queries and both found zero.
+4. **Fetch the thing asked for.** "Get their code" means clones on disk, not links: `coverage.artifacts: "required"` and an `artifact` path on each `included` item. Never run downloaded code. Items that cannot be fetched are `blocked` with evidence and an unblock path. Use `"none"` only when the user wants a list.
+   Done when each path exists and a readback matches the origin and commit.
+5. **Prove coverage, not totals.** `dmb loop manifest <file>` is the proof command. A check that only recounts rows you already collected proves nothing about what is missing.
+
+```json
+"coverage": {
+  "sources": [{"id": "devpost", "status": "exhausted", "evidence": "page 57 returned 0 events"}],
+  "sweeps": [{"query": "2026 hackathon winners", "new_sources": 0, "new_items": 0}],
+  "artifacts": "required"
+}
+```
+
+The counts and evidence are your own record; the gate checks their shape and the files, not the web. Report the result as "every source listed", never as "every item that exists".
+
+## Pages, videos, and channels
 
 1. **Probe media-free, official sources first.** For YouTube, exhaust zero-playback sources via `dmb yt-enrich` before opening a video player or touching `googlevideo.com`: Atom/RSS (`feed`), oEmbed (`oembed`), YouTube Data API v3 (`api-channel`, `api-video --comments --captions-meta`), single-GET watch HTML (`inspect`), and companion repos/slides/canvases/podcasts (`links` — export `docs/images/`, tldraw, Excalidraw, or Figma canvases directly rather than screenshotting video).
    Done when you know what official and companion sources provide and what still requires playback or signed-in access.

@@ -3541,6 +3541,136 @@ fn seeded_prompts_route_to_comparison_and_bugs_stay_bugs() {
 }
 
 #[test]
+fn collect_all_prompts_route_to_scrape_with_a_board_size() {
+    let route = |prompt: &str| tournament::classify_prompt(prompt, false, false);
+    for prompt in [
+        "https://devpost.com/?x=1  scrape devpost the usally  share winning githubs opensource i need to fine the m find the creators find allk winning githubs for 2026",
+        "find all 2026 devpost and chinese hackathon winners and get every one of their open source github repos",
+        "go get it t enumerate each devpost hackathon and find the winners",
+        "clone every repo from the AdventureX hackathon",
+        "we are missing chinese hackthons thaya e better too",
+        "thats pretty good can you put all their githubs in one private repo? i dont need the refrence i need to clone",
+        "go get it t enumerate each devpost  and find the winners",
+        "is it all 2026 use omp relay and check every devpost and winners",
+    ] {
+        let got = route(prompt);
+        assert_eq!(got["mode"], "scrape", "{prompt}");
+        assert_ne!(got["size"], "none", "{prompt}");
+    }
+    for prompt in [
+        "find all bugs in every repo",
+        "fix the scrape command so it handles all repos",
+        "build a page that can list all hackathon winners",
+        "find every place repositories are opened",
+        "list all callers of the products endpoint",
+        "we are missing error handling in the repo loader",
+        "we are missing tests for the login page",
+        "put all docs in the repo",
+        "fix the page, you missed the winners",
+    ] {
+        assert_ne!(route(prompt)["mode"], "scrape", "{prompt}");
+    }
+    for prompt in ["i think you can do more", "do all", "keep going", "you give up too soon"] {
+        assert_eq!(route(prompt)["mode"], "run-a-goal", "{prompt}");
+    }
+    for prompt in ["do all the login forms validate email?", "what can you do more cheaply here?"] {
+        assert_ne!(route(prompt)["mode"], "run-a-goal", "{prompt}");
+    }
+    assert!(autoroute::FLEXIBLE_SIZE_MODES.contains(&"scrape"));
+}
+
+#[test]
+fn coverage_gate_blocks_until_sources_sweeps_and_artifacts_are_done() {
+    let tmp = TempDir::new("coverage-gate");
+    git_init_with_commit(tmp.path(), &[("projects/a/README.md", "a\n")]);
+    std::fs::create_dir_all(tmp.path().join("projects/empty")).unwrap();
+
+    let done = json!({
+        "product": "winners",
+        "slices": [{"id": "s1", "title": "catalog", "check": "git grep -q a projects/a/README.md"}],
+        "inventory": [
+            {"id": "a", "status": "included", "artifact": "projects/a"},
+            {"id": "b", "status": "blocked", "evidence": "clone asks for login", "unblock": "user token"}
+        ],
+        "coverage": {
+            "sources": [
+                {"id": "devpost", "status": "exhausted", "evidence": "last page 57 empty"},
+                {"id": "gitlab-edu", "status": "blocked", "evidence": "login wall"}
+            ],
+            "sweeps": [
+                {"query": "hackathon 2026 winners", "new_sources": 2, "new_items": 9},
+                {"query": "hackathon 2026 prize list", "new_sources": 0, "new_items": 0},
+                {"query": "黑客松 2026 获奖", "new_sources": 0, "new_items": 0}
+            ],
+            "artifacts": "required"
+        }
+    });
+    let run = |data: &Value| {
+        loop_runner::validate_manifest_value(data, "test").expect("valid manifest");
+        loop_runner::evaluate_manifest(data, tmp.path(), &[], 1.0, None)
+    };
+    let (code, text, summary) = run(&done);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(summary["scope_complete"], true);
+
+    let blocked = |pointer: &str, value: Value, expected: &str| {
+        let mut data = done.clone();
+        *data.pointer_mut(pointer).unwrap() = value;
+        let (code, text, summary) = run(&data);
+        assert_eq!(code, Some(1), "{pointer}: {text}");
+        assert_eq!(summary["ready"], false, "{pointer}");
+        assert_eq!(summary["coverage_gaps"].as_array().unwrap().len(), 1, "{pointer}: {text}");
+        assert!(text.contains("[coverage gate failed]") && text.contains(expected), "{text}");
+    };
+    blocked("/coverage/sources/0/status", json!("pending"), "source devpost");
+    blocked("/coverage/sweeps/2/new_items", json!(1), "last two sweeps");
+    blocked("/coverage/sweeps/1/new_sources", json!(1), "last two sweeps");
+    blocked("/coverage/sweeps/2/query", json!("Hackathon 2026 prize list"), "last two sweeps");
+    blocked("/coverage/sweeps", json!([]), "last two sweeps");
+    blocked("/inventory/0/artifact", json!("projects/missing"), "item a");
+    blocked("/inventory/0/artifact", json!("projects/empty"), "item a");
+    blocked("/inventory/0/artifact", json!("../outside"), "item a");
+    blocked("/inventory/0/artifact", json!(null), "item a");
+
+    let mut catalog_only = done.clone();
+    catalog_only["coverage"]["artifacts"] = json!("none");
+    catalog_only["inventory"][0]["artifact"] = json!(null);
+    assert_eq!(run(&catalog_only).0, Some(0));
+
+    let mut without = done.clone();
+    without.as_object_mut().unwrap().remove("coverage");
+    assert_eq!(run(&without).0, Some(0));
+}
+
+#[test]
+fn coverage_shape_rejects_unproven_claims() {
+    let base = json!({
+        "product": "winners",
+        "slices": [{"id": "s1", "title": "catalog", "check": "echo ok"}],
+        "inventory": [{"id": "a", "status": "included"}],
+        "coverage": {
+            "sources": [{"id": "devpost", "status": "exhausted", "evidence": "last page empty"}],
+            "sweeps": [{"query": "q", "new_sources": 0, "new_items": 0}],
+            "artifacts": "none"
+        }
+    });
+    loop_runner::validate_manifest_value(&base, "test").expect("valid manifest");
+    for (pointer, value, expected) in [
+        ("/coverage/sources/0/evidence", json!(" "), "requires non-empty 'evidence'"),
+        ("/coverage/sources/0/status", json!("done"), "'status' must be one of"),
+        ("/coverage/sources", json!([]), "non-empty 'sources'"),
+        ("/coverage/sweeps/0/new_items", json!(-1), "non-negative integer"),
+        ("/coverage/artifacts", json!("maybe"), "'artifacts' must be"),
+        ("/inventory", json!([]), "requires a non-empty 'inventory'"),
+    ] {
+        let mut data = base.clone();
+        *data.pointer_mut(pointer).unwrap() = value;
+        let err = loop_runner::validate_manifest_value(&data, "test").unwrap_err();
+        assert!(err.contains(expected), "{pointer}: {err}");
+    }
+}
+
+#[test]
 fn prompt_upgrade_separates_references_from_requirements() {
     let upgrade = |prompt: &str| prompt_tools::upgrade_prompt(prompt, None).unwrap();
     let flagged = |v: &Value| v["weaknesses"].as_array().unwrap().contains(&json!("seed_or_example_tunnel_risk"));

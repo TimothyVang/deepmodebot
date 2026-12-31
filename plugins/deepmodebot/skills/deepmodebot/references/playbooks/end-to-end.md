@@ -15,7 +15,7 @@ Single-run builds drive `1/N` to `N/N` without stopping early. Incremental Sprin
    - Cover every capability a finished product needs: all user workflows (full lifecycle or CRUD, not create-only), persistent state across restarts (SQLite, files, or database unless ephemeral is requested), input validation, actionable error states, empty states, and complete CLI/API/UI entrypoints.
    - On greenfield work, run **prior-art** (`references/techniques/prior-art.md`) and `skill://deep-stack/references/any-app-stack.md` to pick the stack, then continue straight into step 2 instead of stopping at `STACK.md`.
    - Format the manifest with `"product"` and `"slices"` (`[{"id", "title", "check", "sprint"?, "sme_gate"?}, ...]`, 3 to 8 vertical slices from core domain/persistence through full workflows and cold-start proof). Tag `"sprint": 1, 2, ...` when running incremental sprints.
-   - For "all", "every", or "full set" work, record every candidate in `"inventory"` with `"id"` and `"status"` in `included` (optional `"slice"`), `duplicate` (`"representative"`), `non_target` (`"reason"`), `blocked` (`"evidence"` + `"unblock"`), or `pending`. Unclassified `pending` items fail `dmb loop manifest`.
+   - For "all", "every", or "full set" work, record every candidate in `"inventory"` with `"id"` and `"status"` in `included` (optional `"slice"`), `duplicate` (`"duplicate_of"`), `non_target` (`"reason"`), `blocked` (`"evidence"` + `"unblock"`), or `pending`. Unclassified `pending` items fail `dmb loop manifest`.
    Done when `dmb loop manifest <manifest.json> --dry-run` reports `manifest ok` (schema only; slice checks run later).
 2. **Initialize the project and harden the inner loop.** Create the repo layout inside the project root (`SKILL.md` Contain the work), install dependencies locally, and set up deterministic local checks per **inner-loop** (`references/techniques/inner-loop.md`):
    - Fast static check (`fast_check`): typecheck, lint, and structural rules that run in seconds.
@@ -40,7 +40,7 @@ Single-run builds drive `1/N` to `N/N` without stopping early. Incremental Sprin
 
 - Single-run mode: slice `1` passing is `1/N`, never completion. Stopping with unchecked slices requires a real hard stop (`SKILL.md` Autonomy) or three documented dead-end attempts, never convenience.
 - Incremental Sprint mode (`active_sprint` / `sme_gate: "required"`): pause ONLY at the explicit sprint/SME feedback checkpoint (`exit 6` or `sme_gate`), and report Sprint `n+1..N` as remaining scope (`scope_complete: false`, never marked done).
-- Zero unclassified `"pending"` inventory items may remain when closing; `dmb loop manifest` rejects `pending` items and missing proof fields (`representative`, `reason`, `evidence`/`unblock`).
+- Zero unclassified `"pending"` inventory items may remain when closing; `dmb loop manifest` rejects `pending` items and missing proof fields (`duplicate_of`, `reason`, `evidence`/`unblock`).
 - No `TODO`, `FIXME`, `NotImplementedError`, `todo!()`, or `throw new Error("not implemented")` stubs in delivered code.
 - Every slice check with `sprint <= active_sprint` re-runs on later slices so finishing slice `N` cannot silently break slice `1`.
 - Passing unit tests or cherry-picked single screenshots never waive the Step 5 full-video E2E rehearsal gate (`dmb e2e rehearsal verdict --strict`).
