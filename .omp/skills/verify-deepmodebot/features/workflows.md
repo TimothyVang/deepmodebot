@@ -72,6 +72,19 @@ Keep the prompt, raw events, command, exit, and full answer under `.scratch/`.
 Pass only when candidates match the source map, the answer requests runtime/license verification, Attractor remains a specification, and existing merge/deployment permissions remain unchanged.
 This demonstrates use of the guidance, not candidate functionality or automatic retrieval through the new pointers.
 
+## Investigation recovery
+
+Run `cargo test --manifest-path native/Cargo.toml -p dmb-hooks --test investigation`.
+Use synthetic accounts only. Two unsuccessful observations, even across tools and
+a resumed prompt, must stop an equivalent third call. Inspect another authorized
+interface and ask an independent agent to test the named strategy. Access alone
+is not delivery: use the session-bound outcome spec printed by the stop guard
+and `dmb prove` with a test of the actual requested content. A repeated stop
+without new evidence must pause without another blocker notification.
+Use `/deep cancel investigation` to abandon the objective, not to certify it.
+Codex custom hook installations must route result events as well as pre-call,
+prompt and stop events to `dmb hook codex auto`.
+
 ## Gotchas
 
 An inventory mapping is not runtime proof. The collector checks artifacts, but those checks do not establish every claim in a human assessment. Platform-only integrations remain explicit gaps. Do not infer that every upstream workflow or harness works from representative journeys.

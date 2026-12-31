@@ -20,6 +20,12 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [{ "type": "command", "command": "dmb hook agy", "timeout": 10 }]
+      }
+    ],
     "Stop": [
       {
         "type": "command",

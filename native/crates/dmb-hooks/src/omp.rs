@@ -831,6 +831,9 @@ pub fn handle_omp_event(event_kind: &str, payload: &Value) -> Value {
         return json!({});
     }
     let (ev, ctx) = split_event_and_ctx(payload);
+    if let Some(reply) = investigation_reply(event_kind, payload, ev, ctx) {
+        return reply;
+    }
     match event_kind {
         "session-start" | "session_start" => handle_session_start(ev, ctx, payload),
         "before-agent-start" | "before_agent_start" => handle_before_agent_start(ev, ctx, payload),
@@ -839,6 +842,20 @@ pub fn handle_omp_event(event_kind: &str, payload: &Value) -> Value {
         "session-stop" | "session_stop" => handle_session_stop(ev, ctx, payload),
         _ => json!({}),
     }
+}
+
+fn investigation_reply(kind: &str, payload: &Value, ev: &Value, ctx: &Value) -> Option<Value> {
+    if is_subagent(ctx) {
+        return None;
+    }
+    let sid = resolve_omp_session_id(ev, ctx, payload);
+    let denial = crate::investigation::dispatch(
+        Some(&session_state_path(&sid)), &resolve_cwd(ctx, payload), &sid, kind, ev,
+    )?;
+    Some(match kind {
+        "session-stop" | "session_stop" => json!({"decision":"block","reason":denial.reason,"pause":denial.pause}),
+        _ => json!({"block":true,"reason":denial.reason}),
+    })
 }
 
 /// Parse raw omp hook JSON and produce the JSON verdict object.
@@ -853,7 +870,7 @@ pub fn handle_omp_json(event_kind: &str, raw_json: &str) -> Value {
 pub fn run_cli(args: &[String]) -> ExitCode {
     let Some(kind) = args.first().map(String::as_str) else {
         eprintln!(
-            "usage: dmb hook omp <session-start|before-agent-start|before-subagent-spawn|tool-call|session-stop>"
+            "usage: dmb hook omp <session-start|before-agent-start|before-subagent-spawn|tool-call|tool-result|session-stop>"
         );
         return ExitCode::from(1);
     };

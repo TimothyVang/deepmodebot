@@ -23,13 +23,29 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|Read|Grep|Glob|LS|NotebookRead|mcp__.*",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|AskUserQuestion|Read|Grep|Glob|LS|NotebookRead|mcp__.*",
         "hooks": [
           {
             "type": "command",
             "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; exec dmb hook claude if-active \"$d\""
           }
         ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [{
+          "type": "command",
+          "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; exec dmb hook claude post \"$d\""
+        }]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [{
+          "type": "command",
+          "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; exec dmb hook claude post \"$d\""
+        }]
       }
     ],
     "Stop": [

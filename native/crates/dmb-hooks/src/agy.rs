@@ -1004,6 +1004,12 @@ fn handle_agy_stop(event: &Value, mark_path: Option<&Path>, conv_id: &str) -> Va
         return json!({});
     }
     let stop_cwd = resolve_session_cwd(event);
+    if let Some(d) = crate::investigation::guard(mark_path, &stop_cwd, conv_id, crate::investigation::Event::Stop) {
+        return match d.pause {
+            true => json!({"systemMessage":d.reason,"pause":true,"incomplete":true}),
+            false => json!({"decision":"continue","reason":d.reason,"pause":false}),
+        };
+    }
     let stop_roots = resolve_project_roots(&stop_cwd);
     let stop_root = &stop_roots[0];
     let mut state = mark_path.and_then(read_mark_state).unwrap_or_default();
@@ -1188,6 +1194,12 @@ fn finalize_agy_shell_thrash(
     }
 }
 
+fn malformed_edit(kind: &AgyToolKind, args: &Value, target_count: usize) -> bool {
+    matches!(kind, AgyToolKind::Write { is_omp_edit: true })
+        && target_count == 0
+        && args["input"].as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
 pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
     if !event.is_object() {
         return json!({});
@@ -1204,10 +1216,15 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
     let is_pre_tool_use =
         hook_event == Some("PreToolUse") || (hook_event.is_none() && event.get("toolCall").is_some_and(|v| !v.is_null()));
 
+    use crate::investigation::Event;
+    let cwd = resolve_session_cwd(event);
+    let check = |action| crate::investigation::guard(mark_path.as_deref(), &cwd, &conv_id, action);
     if is_stop {
         return handle_agy_stop(event, mark_path.as_deref(), &conv_id);
     }
-    if !is_pre_tool_use {
+    let post = hook_event == Some("PostToolUse");
+    if !is_pre_tool_use && !post {
+        check(Event::Prompt(prompt_text));
         return handle_agy_pre_invocation(event, mark_path.as_deref(), &conv_id, prompt_text);
     }
 
@@ -1226,12 +1243,19 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         .filter(|v| v.is_object())
         .unwrap_or(&empty_obj);
     let (eff_tool_name, args) = unwrap_mcp_call(raw_tool_name, raw_args);
+    if post {
+        check(Event::After(eff_tool_name, args, event));
+        return json!({});
+    }
+    if let Some(d) = check(Event::Before(eff_tool_name, args)) {
+        return json!({"decision":"deny","reason":d.reason});
+    }
     let kind = classify_agy_tool(raw_tool_name, eff_tool_name);
     let is_mcp = raw_tool_name == "call_mcp_tool"
         || eff_tool_name.starts_with("mcp_")
         || eff_tool_name.starts_with("omp_");
 
-    let session_cwd = resolve_session_cwd(event);
+    let session_cwd = cwd;
     let rule_cwd = match kind {
         AgyToolKind::Shell | AgyToolKind::Eval | AgyToolKind::Workflow => {
             resolve_tool_cwd(args, &session_cwd)
@@ -1243,18 +1267,11 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         _ => (Vec::new(), 0),
     };
 
-    if let AgyToolKind::Write { is_omp_edit: true } = kind {
-        if args
-            .get("input")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-            && raw_target_count == 0
-        {
-            return json!({
-                "decision": "deny",
-                "reason": "deepmodebot: omp edit payload had non-empty input with no parseable [PATH#TAG] or MV targets; blocking fail-closed.",
-            });
-        }
+    if malformed_edit(&kind, args, raw_target_count) {
+        return json!({
+            "decision": "deny",
+            "reason": "deepmodebot: omp edit payload had non-empty input with no parseable [PATH#TAG] or MV targets; blocking fail-closed.",
+        });
     }
 
     let session_roots = resolve_project_roots(&session_cwd);
