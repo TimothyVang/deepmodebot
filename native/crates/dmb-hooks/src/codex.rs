@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
-const MODES: &[&str] = &["auto", "session-start", "session-notice", "activate", "if-active", "enforce", "stop"];
+const MODES: &[&str] = &["auto", "session-start", "session-notice", "activate", "if-active", "post", "enforce", "stop"];
 const PATCH_HEADERS: [&str; 4] = ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "];
 const UNPARSED_PATCH_REASON: &str = "deepmodebot: apply_patch input had no parseable `*** Add File:`, `*** Update File:`, `*** Delete File:` or `*** Move to:` target; blocking fail-closed.";
 const USAGE: &str = "usage: dmb hook codex [auto | session-start | activate | if-active | enforce | stop] [data-dir | --data-dir <dir>]";
@@ -475,6 +475,7 @@ fn auto_mode(event: &Value) -> &'static str {
         "SessionStart" => "session-start",
         "UserPromptSubmit" => "activate",
         "PreToolUse" => "if-active",
+        "PostToolUse" | "PostToolUseFailure" => "post",
         "Stop" => "stop",
         _ => "",
     }
@@ -486,6 +487,17 @@ pub fn handle_codex_event(mode: &str, data_dir: Option<&str>, event: &Value) -> 
     }
     let mark = session_mark(data_dir, event);
     let mode = if mode == "auto" { auto_mode(event) } else { mode };
+    if let Some(d) = crate::investigation::dispatch(mark.as_deref(), &resolve_cwd(event), &session_id(event), mode, event) {
+        if mode == "stop" {
+            let stdout = if d.pause {
+                json!({"continue":false,"stopReason":d.reason})
+            } else {
+                json!({"decision":"block","reason":d.reason})
+            };
+            return CodexOutput { stdout, stderr: None, denied: true };
+        }
+        return CodexOutput::deny(&d.reason);
+    }
     match mode {
         "session-start" | "session-notice" => session_start(event),
         "activate" => activate(event, mark.as_deref()),

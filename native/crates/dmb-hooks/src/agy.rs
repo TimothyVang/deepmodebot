@@ -1204,10 +1204,24 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
     let is_pre_tool_use =
         hook_event == Some("PreToolUse") || (hook_event.is_none() && event.get("toolCall").is_some_and(|v| !v.is_null()));
 
+    use crate::investigation::Event;
+    let cwd = resolve_session_cwd(event);
+    let check = |action| crate::investigation::guard(mark_path.as_deref(), &cwd, &conv_id, action);
     if is_stop {
+        if matches!(event["terminationReason"].as_str(), None | Some("" | "NO_TOOL_CALL")) {
+            if let Some(d) = check(Event::Stop) {
+                return if d.pause {
+                    json!({"systemMessage":d.reason,"pause":true,"incomplete":true})
+                } else {
+                    json!({"decision":"continue","reason":d.reason,"pause":false})
+                };
+            }
+        }
         return handle_agy_stop(event, mark_path.as_deref(), &conv_id);
     }
-    if !is_pre_tool_use {
+    let post = hook_event == Some("PostToolUse");
+    if !is_pre_tool_use && !post {
+        check(Event::Prompt(prompt_text));
         return handle_agy_pre_invocation(event, mark_path.as_deref(), &conv_id, prompt_text);
     }
 
@@ -1226,6 +1240,13 @@ pub fn handle_agy_event(event: &Value, enforce: bool) -> Value {
         .filter(|v| v.is_object())
         .unwrap_or(&empty_obj);
     let (eff_tool_name, args) = unwrap_mcp_call(raw_tool_name, raw_args);
+    if post {
+        check(Event::After(eff_tool_name, args, event));
+        return json!({});
+    }
+    if let Some(d) = check(Event::Before(eff_tool_name, args)) {
+        return json!({"decision":"deny","reason":d.reason});
+    }
     let kind = classify_agy_tool(raw_tool_name, eff_tool_name);
     let is_mcp = raw_tool_name == "call_mcp_tool"
         || eff_tool_name.starts_with("mcp_")

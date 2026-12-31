@@ -615,6 +615,20 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
         return ClaudeOutput::allow();
     }
     let mark = session_mark(data_dir, event);
+    if let Some(d) = crate::investigation::dispatch(mark.as_deref(), &resolve_cwd(event), &session_id(event), mode, event) {
+        if mode == "stop" {
+            let result = if d.pause {
+                json!({"continue":false,"stopReason":d.reason})
+            } else {
+                json!({"decision":"block","reason":d.reason})
+            };
+            return ClaudeOutput::stdout_json(result, true);
+        }
+        return ClaudeOutput::deny(&d.reason);
+    }
+    if mode == "post" {
+        return ClaudeOutput::allow();
+    }
 
     if mode == "session-notice" {
         let cwd = resolve_cwd(event);

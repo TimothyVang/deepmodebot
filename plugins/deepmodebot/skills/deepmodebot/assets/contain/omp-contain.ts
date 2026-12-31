@@ -169,6 +169,9 @@ export default function (api: {
 	});
 	api.on("before_subagent_spawn", async (ev, ctx) => callRustHook("before-subagent-spawn", ev, ctx));
 	api.on("tool_call", async (ev, ctx) => callRustHook("tool-call", ev, ctx, true));
+	api.on("tool_result", async (ev, ctx) => {
+		await callRustHook("tool-result", ev, ctx);
+	});
 	api.on("session_stop", async (ev, ctx) => {
 		const ui = ctx?.ui as
 			| { notify?(message: string, type: string): void; setStatus?(key: string, value?: string): void }
@@ -179,6 +182,7 @@ export default function (api: {
 			const { sessionId, sessionFile } = resolveSessionId(ctx);
 			(shared[PUSH_REVOCATIONS] ??= new Set()).add(sessionId || sessionFile);
 			ui?.setStatus?.("deepmodebot-pause", "Paused: verification incomplete");
+			if (result?.reason === "") return;
 			if (ctx.hasUI && ui?.notify) ui.notify(message, "warning");
 			else console.error(message);
 		});

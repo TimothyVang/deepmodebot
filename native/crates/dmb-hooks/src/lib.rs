@@ -3,6 +3,7 @@ pub mod claude;
 pub mod codex;
 pub mod common;
 pub mod git_guard;
+mod investigation;
 pub mod omp;
 mod requested_push;
 
@@ -19,9 +20,9 @@ pub fn print_help() {
         "dmb hook — native Rust cross-harness lifecycle hooks\n\
          Usage:\n\
            dmb hook agy [enforce]\n\
-           dmb hook claude [enforce | if-active <data-dir> | activate <data-dir> | session-notice | stop <data-dir>]\n\
-           dmb hook codex [auto | session-start | activate | if-active | enforce | stop] [data-dir | --data-dir <dir>]\n\
-           dmb hook omp <session-start | before-agent-start | before-subagent-spawn | tool-call | session-stop>\n\
+           dmb hook claude [enforce | if-active <data-dir> | post <data-dir> | activate <data-dir> | session-notice | stop <data-dir>]\n\
+           dmb hook codex [auto | session-start | activate | if-active | post | enforce | stop] [data-dir | --data-dir <dir>]\n\
+           dmb hook omp <session-start | before-agent-start | before-subagent-spawn | tool-call | tool-result | session-stop>\n\
            dmb hook git [--command <cmd> | --check <cmd>] [--cwd <dir>] [--json]"
     );
 }
