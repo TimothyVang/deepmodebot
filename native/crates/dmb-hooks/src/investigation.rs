@@ -1,6 +1,9 @@
 //! Result-driven guard. Session sidecars contain categories and digests, never prompts,
 //! commands, account names, tool output, or model-authored assertions of success.
-use dmb_core::{crypto::sha256_hex, paths::atomic_write_bytes};
+use dmb_core::{
+    crypto::{hmac_sha256_hex, random_hex, sha256_hex},
+    paths::atomic_write_bytes,
+};
 use dmb_state::spec_rubric::{evaluate_board, resolve_slug};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -9,6 +12,10 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 #[derive(Default, Serialize, Deserialize)]
 struct Investigation {
     objective: String,
+    #[serde(skip)]
+    key: Vec<u8>,
+    reported_accounts: Vec<String>,
+    ambiguous_account: bool,
     user_visible: bool,
     expected_account: Option<String>,
     confirmed_account: bool,
@@ -79,10 +86,14 @@ fn contains_any(s: &str, words: &[&str]) -> bool {
     words.iter().any(|w| s.contains(w))
 }
 
-fn observed_account(output: &str, objective: &str) -> Option<String> {
+fn fingerprint(key: &[u8], text: &str) -> String {
+    hmac_sha256_hex(key, text.as_bytes())[..24].to_owned()
+}
+
+fn observed_account(output: &str, key: &[u8]) -> Option<String> {
     if output.starts_with('{') {
         let fields: Value = serde_json::from_str(output).ok()?;
-        return account(fields["account"].as_str()?, objective);
+        return account(fields["account"].as_str()?, key);
     }
     let identity = output
         .split_once("signed in as ")
@@ -92,17 +103,17 @@ fn observed_account(output: &str, objective: &str) -> Option<String> {
     if identity.contains(char::is_whitespace) || identity.contains(['[', ']', '<', '>', ':']) {
         return None;
     }
-    account(identity, objective)
+    account(identity, key)
 }
 
-fn account(text: &str, objective: &str) -> Option<String> {
+fn account(text: &str, key: &[u8]) -> Option<String> {
     text.split(|c: char| !c.is_ascii_alphanumeric() && !".+-_@".contains(c))
         .find(|s| {
             s.contains('@')
                 && s.split_once('@')
                     .is_some_and(|(a, b)| !a.is_empty() && b.contains('.'))
         })
-        .map(|s| digest(&format!("{objective}:{}", s.trim_end_matches('.'))))
+        .map(|s| fingerprint(key, s.trim_end_matches('.')))
 }
 
 fn question(text: &str) -> String {
@@ -152,7 +163,7 @@ struct Strategy {
     target: Option<String>,
 }
 
-fn strategy(tool: &str, args: &Value) -> Strategy {
+fn strategy(tool: &str, args: &Value, secret: &[u8]) -> Strategy {
     let name = tool.to_ascii_lowercase();
     let command = ["command", "CommandLine", "code", "cmd"]
         .iter()
@@ -196,7 +207,7 @@ fn strategy(tool: &str, args: &Value) -> Strategy {
                 .skip(1)
                 .find(|s| !s.starts_with('-'))
         })
-        .map(|s| digest(s.trim_matches(['\'', '"']).trim_start_matches("./")));
+        .map(|s| fingerprint(secret, s.trim_matches(['\'', '"']).trim_start_matches("./")));
     let key = if browser && discovery {
         let app = args["app"].as_str().unwrap_or(&lower);
         let channel = if contains_any(app, &["tern", "auto"]) {
@@ -233,7 +244,7 @@ fn strategy(tool: &str, args: &Value) -> Strategy {
                 path.map(str::to_owned).unwrap_or_else(|| args.to_string())
             )
         };
-        digest(&identity)
+        fingerprint(secret, &identity)
     };
     Strategy {
         key,
@@ -292,10 +303,7 @@ impl Investigation {
             return;
         }
         if self.objective.is_empty() && !text.is_empty() {
-            self.objective = digest(&format!(
-                "{}:{text}",
-                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-            ));
+            self.objective = fingerprint(&self.key, &text);
         }
         self.user_visible |= contains_any(
             &text,
@@ -308,18 +316,7 @@ impl Investigation {
                 "logged in",
             ],
         );
-        for label in ["account ", "mailbox ", "inbox for ", "signed in as "] {
-            if let Some(id) = text
-                .split_once(label)
-                .and_then(|(_, rest)| rest.split_whitespace().next())
-                .and_then(|value| account(value, &self.objective))
-            {
-                if self.expected_account.as_ref() != Some(&id) {
-                    self.confirmed_account = false;
-                    self.expected_account = Some(id);
-                }
-            }
-        }
+        self.report_accounts(&text);
         if contains_any(
             &text,
             &[
@@ -347,6 +344,32 @@ impl Investigation {
             )
         {
             self.outcome_required = true;
+        }
+    }
+
+    fn report_accounts(&mut self, text: &str) {
+        for label in ["account ", "mailbox ", "inbox for ", "signed in as "] {
+            for (offset, _) in text.match_indices(label) {
+                let rest = &text[offset + label.len()..];
+                let Some(id) = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| account(v, &self.key))
+                else {
+                    continue;
+                };
+                if !self.reported_accounts.contains(&id) {
+                    self.reported_accounts.push(id.clone());
+                }
+                if self.expected_account.as_ref() != Some(&id) {
+                    self.ambiguous_account = self.expected_account.is_some();
+                    self.confirmed_account = false;
+                    self.expected_account = Some(id);
+                }
+                if text[..offset].split_whitespace().next_back() == Some("use") {
+                    self.ambiguous_account = false;
+                }
+            }
         }
     }
 
@@ -379,7 +402,9 @@ impl Investigation {
     }
 
     fn conflict(&self) -> &'static str {
-        if self.contradiction {
+        if self.ambiguous_account {
+            "Conflicting account reports. Preserve both; wait for an explicit 'use account <address>' instruction before treating either as the intended identity. "
+        } else if self.contradiction {
             "Tool visibility conflicts with the reported view or account. Preserve the user's observation; do not infer absence. "
         } else {
             ""
@@ -449,7 +474,7 @@ impl Investigation {
             }
             return;
         }
-        let s = strategy(tool, input);
+        let s = strategy(tool, input, &self.key);
         if s.key.starts_with("ask:") {
             return;
         }
@@ -497,7 +522,7 @@ impl Investigation {
         if let Some((expected, seen)) = self
             .expected_account
             .as_ref()
-            .zip(observed_account(output, &self.objective))
+            .zip(observed_account(output, &self.key))
         {
             self.confirmed_account = *expected == seen;
             self.contradiction = !self.confirmed_account;
@@ -520,7 +545,7 @@ impl Investigation {
     }
 
     fn record(&mut self, s: Strategy, output: &str, failure: Option<Hypothesis>) {
-        let fingerprint = digest(&format!("{}:{output}", self.objective));
+        let fingerprint = fingerprint(&self.key, output);
         let a = self.attempts.entry(s.key).or_default();
         a.target = s.target;
         let repeated = s.discovery
@@ -555,7 +580,8 @@ impl Investigation {
         let spec = format!("I{}", &self.objective[..self.objective.len().min(12)]);
         let board = resolve_slug(root, None, Some(sid))
             .and_then(|slug| evaluate_board(root, &slug, false).ok());
-        let identity_ok = self.expected_account.is_none() || self.confirmed_account;
+        let identity_ok =
+            !self.ambiguous_account && (self.expected_account.is_none() || self.confirmed_account);
         if identity_ok
             && board.is_some_and(|b| {
                 b["session_id"] == sid
@@ -626,6 +652,31 @@ pub(crate) fn guard(
     transaction(&path, cwd, sid, event).unwrap_or_else(|_| deny("Investigation state unavailable; preserve existing evidence and recover the session before continuing."))
 }
 
+fn investigation_key(path: &Path, existing: bool) -> io::Result<Vec<u8>> {
+    use std::io::Write;
+    if existing {
+        let bytes = fs::read(path)?;
+        if bytes.len() != 64 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        return Ok(bytes);
+    }
+    // The session lock also serializes recovery from an interrupted first write.
+    if path.try_exists()? {
+        fs::remove_file(path)?;
+    }
+    let mut options = fs::File::options();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let bytes = random_hex(32).into_bytes();
+    options.open(path)?.write_all(&bytes)?;
+    Ok(bytes)
+}
+
 fn transaction(path: &Path, cwd: &Path, sid: &str, event: Event<'_>) -> io::Result<Option<Denial>> {
     fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     let lock = fs::File::options()
@@ -639,13 +690,23 @@ fn transaction(path: &Path, cwd: &Path, sid: &str, event: Event<'_>) -> io::Resu
         Err(e) if e.kind() == io::ErrorKind::NotFound => Investigation::default(),
         Err(e) => return Err(e),
     };
+    let keys = path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .join("investigation-keys");
+    fs::create_dir_all(&keys)?;
+    let key_path = keys
+        .join(path.file_stem().ok_or(io::ErrorKind::InvalidInput)?)
+        .with_extension("key");
+    state.key = investigation_key(&key_path, !state.objective.is_empty())?;
     let verdict = match event {
         Event::Prompt(prompt) => {
             state.prompt(prompt);
             None
         }
         Event::Before(tool, input) => {
-            let s = strategy(tool, input);
+            let s = strategy(tool, input, &state.key);
             if !s.key.starts_with("ask:") && !state.attempts.contains_key(&s.key) {
                 return Ok(None);
             }
@@ -661,6 +722,7 @@ fn transaction(path: &Path, cwd: &Path, sid: &str, event: Event<'_>) -> io::Resu
         if path.try_exists()? {
             fs::remove_file(path)?;
         }
+        fs::remove_file(key_path)?;
     } else {
         atomic_write_bytes(path, &serde_json::to_vec(&state)?)?;
     }

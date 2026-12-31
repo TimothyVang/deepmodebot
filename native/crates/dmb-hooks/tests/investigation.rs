@@ -86,14 +86,33 @@ fn investigation_tern_wrong_account_and_unverified_proton_draft() {
         .as_str()
         .unwrap()
         .contains("No verified outcome"));
+    let original = |session: &str| {
+        handle_omp_event(
+            "before-agent-start",
+            &json!({
+                "ctx":{"cwd":dir.0,"sessionId":session}, "event":{"prompt":"I see mailbox office@example.test"}
+            }),
+        )
+    };
+    original("second-session");
+    let mut accounts = Vec::new();
     for file in fs::read_dir(dir.0.join("sessions/investigations")).unwrap() {
-        let state = fs::read_to_string(file.unwrap().path()).unwrap();
+        let path = file.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let state = fs::read_to_string(&path).unwrap();
+        let record: Value = serde_json::from_str(&state).unwrap();
+        accounts.push(record["expected_account"].as_str().unwrap().to_owned());
+        assert!(record.get("key").is_none());
         assert!(
             !state.contains("example.test")
                 && !state.contains("blank.xlsx")
                 && !state.contains("Draft a quote")
         );
     }
+    assert_eq!(accounts.len(), 2);
+    assert_ne!(accounts[0], accounts[1]);
 }
 
 #[test]
@@ -231,6 +250,11 @@ fn investigation_requires_fresh_content_test_bound_to_this_outcome() {
         )
     };
     readback("From: office@example.test");
+    assert!(stop().denied);
+    hook("activate", "I see mailbox second@example.test");
+    readback("Signed in as second@example.test");
+    assert!(stop().denied);
+    hook("activate", "Use account office@example.test");
     assert!(stop().denied);
     readback("Signed in as office@example.test");
     assert!(!stop().denied);
