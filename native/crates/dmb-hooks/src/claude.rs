@@ -610,6 +610,13 @@ fn handle_claude_write_tool(
     )
 }
 
+fn tool_rule_denial(cwd: &Path, name: &str, input: &Value, write_target: Option<&str>) -> Option<String> {
+    if name == "Bash" {
+        return rule_deny_reason(cwd, &[], input["command"].as_str().unwrap_or(""));
+    }
+    write_target.and_then(|t| rule_deny_reason(cwd, &[t.to_string()], ""))
+}
+
 pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) -> ClaudeOutput {
     if !event.is_object() {
         return ClaudeOutput::allow();
@@ -617,12 +624,7 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
     let mark = session_mark(data_dir, event);
     if let Some(d) = crate::investigation::dispatch(mark.as_deref(), &resolve_cwd(event), &session_id(event), mode, event) {
         if mode == "stop" {
-            let result = if d.pause {
-                json!({"continue":false,"stopReason":d.reason})
-            } else {
-                json!({"decision":"block","reason":d.reason})
-            };
-            return ClaudeOutput::stdout_json(result, true);
+            return ClaudeOutput::stdout_json(d.stop_response(), true);
         }
         return ClaudeOutput::deny(&d.reason);
     }
@@ -631,16 +633,10 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
     }
 
     if mode == "session-notice" {
-        let cwd = resolve_cwd(event);
-        if let Some(notice) = rules_watch_notice(&cwd, "claude") {
-            return ClaudeOutput {
-                stdout: Some(notice),
-                stderr: None,
-                exit_code: 0,
-                denied: false,
-            };
-        }
-        return ClaudeOutput::allow();
+        return ClaudeOutput {
+            stdout: rules_watch_notice(&resolve_cwd(event), "claude"),
+            ..ClaudeOutput::allow()
+        };
     }
 
     if mode == "stop" {
@@ -665,18 +661,7 @@ pub fn handle_claude_event(mode: &str, data_dir: Option<&str>, event: &Value) ->
         .filter(|s| !s.is_empty());
 
     // Rule approval runs unconditionally, active session or not.
-    let rule_reason = if tool_name == "Bash" {
-        let cmd = tool_input
-            .get("command")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        rule_deny_reason(&cwd, &[], cmd)
-    } else if is_write {
-        target_opt.and_then(|t| rule_deny_reason(&cwd, &[t.to_string()], ""))
-    } else {
-        None
-    };
-    if let Some(reason) = rule_reason {
+    if let Some(reason) = tool_rule_denial(&cwd, tool_name, tool_input, target_opt.filter(|_| is_write)) {
         return ClaudeOutput::deny(&reason);
     }
 

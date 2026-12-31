@@ -489,12 +489,7 @@ pub fn handle_codex_event(mode: &str, data_dir: Option<&str>, event: &Value) -> 
     let mode = if mode == "auto" { auto_mode(event) } else { mode };
     if let Some(d) = crate::investigation::dispatch(mark.as_deref(), &resolve_cwd(event), &session_id(event), mode, event) {
         if mode == "stop" {
-            let stdout = if d.pause {
-                json!({"continue":false,"stopReason":d.reason})
-            } else {
-                json!({"decision":"block","reason":d.reason})
-            };
-            return CodexOutput { stdout, stderr: None, denied: true };
+            return CodexOutput { stdout: d.stop_response(), stderr: None, denied: true };
         }
         return CodexOutput::deny(&d.reason);
     }

@@ -3,7 +3,7 @@
 use dmb_core::{crypto::sha256_hex, paths::atomic_write_bytes};
 use dmb_state::spec_rubric::{evaluate_board, resolve_slug};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
 #[derive(Default, Serialize, Deserialize)]
@@ -54,6 +54,16 @@ pub(crate) struct Denial {
     pub pause: bool,
 }
 
+impl Denial {
+    pub fn stop_response(self) -> Value {
+        if self.pause {
+            json!({"continue":false,"stopReason":self.reason})
+        } else {
+            json!({"decision":"block","reason":self.reason})
+        }
+    }
+}
+
 fn deny(reason: impl Into<String>) -> Option<Denial> {
     Some(Denial {
         reason: reason.into(),
@@ -69,14 +79,30 @@ fn contains_any(s: &str, words: &[&str]) -> bool {
     words.iter().any(|w| s.contains(w))
 }
 
-fn account(text: &str) -> Option<String> {
+fn observed_account(output: &str, objective: &str) -> Option<String> {
+    if output.starts_with('{') {
+        let fields: Value = serde_json::from_str(output).ok()?;
+        return account(fields["account"].as_str()?, objective);
+    }
+    let identity = output
+        .split_once("signed in as ")
+        .map_or(output, |(_, rest)| {
+            rest.split_whitespace().next().unwrap_or_default()
+        });
+    if identity.contains(char::is_whitespace) || identity.contains(['[', ']', '<', '>', ':']) {
+        return None;
+    }
+    account(identity, objective)
+}
+
+fn account(text: &str, objective: &str) -> Option<String> {
     text.split(|c: char| !c.is_ascii_alphanumeric() && !".+-_@".contains(c))
         .find(|s| {
             s.contains('@')
                 && s.split_once('@')
                     .is_some_and(|(a, b)| !a.is_empty() && b.contains('.'))
         })
-        .map(|s| digest(s.trim_end_matches('.')))
+        .map(|s| digest(&format!("{objective}:{}", s.trim_end_matches('.'))))
 }
 
 fn question(text: &str) -> String {
@@ -219,18 +245,22 @@ fn strategy(tool: &str, args: &Value) -> Strategy {
 
 fn failed(event: &Value) -> bool {
     event["hook_event_name"] == "PostToolUseFailure"
-        || event["isError"] == true
-        || event["is_error"] == true
-        || (!event["error"].is_null() && event["error"] != false && event["error"] != "")
-        || [event, &event["tool_response"], &event["details"]]
-            .iter()
-            .any(|v| {
-                v["isError"] == true
-                    || v["success"] == false
-                    || ["exitCode", "exit_code"]
-                        .iter()
-                        .any(|k| v[k].as_i64().is_some_and(|n| n != 0))
-            })
+        || [
+            event,
+            &event["tool_response"],
+            &event["details"],
+            &event["toolResult"],
+        ]
+        .iter()
+        .any(|v| {
+            v["isError"] == true
+                || v["is_error"] == true
+                || v["success"] == false
+                || (!v["error"].is_null() && v["error"] != false && v["error"] != "")
+                || ["exitCode", "exit_code"]
+                    .iter()
+                    .any(|k| v[k].as_i64().is_some_and(|n| n != 0))
+        })
 }
 
 fn observation(event: &Value) -> String {
@@ -282,7 +312,7 @@ impl Investigation {
             if let Some(id) = text
                 .split_once(label)
                 .and_then(|(_, rest)| rest.split_whitespace().next())
-                .and_then(account)
+                .and_then(|value| account(value, &self.objective))
             {
                 if self.expected_account.as_ref() != Some(&id) {
                     self.confirmed_account = false;
@@ -386,7 +416,7 @@ impl Investigation {
         }
     }
 
-    fn result(&mut self, tool: &str, input: &Value, event: &Value, sid: &str) {
+    fn replay(&mut self, event: &Value) -> bool {
         if let Some(id) = [
             "/toolCallId",
             "/tool_use_id",
@@ -398,12 +428,19 @@ impl Investigation {
         {
             let token = digest(id);
             if self.results.contains(&token) {
-                return;
+                return true;
             }
             if self.results.len() == 64 {
                 self.results.remove(0);
             }
             self.results.push(token);
+        }
+        false
+    }
+
+    fn result(&mut self, tool: &str, input: &Value, event: &Value, sid: &str) {
+        if self.replay(event) {
+            return;
         }
         let error = failed(event);
         if matches!(tool, "Agent" | "task" | "invoke_subagent" | "spawn_agent") {
@@ -421,92 +458,97 @@ impl Investigation {
             return;
         }
         let output = observation(event);
-        let mismatch = s.browser
-            && self
-                .expected_account
-                .as_ref()
-                .zip(account(&output))
-                .is_some_and(|(expected, seen)| expected != &seen);
-        let empty = s.discovery
-            && matches!(
-                output.as_str(),
-                "[]" | "null" | "{}" | "no targets" | "no tabs"
-            );
-        let login = s.browser
-            && self.integration
-            && contains_any(
-                &output,
-                &[
-                    "login required",
-                    "sign in to",
-                    "not signed in",
-                    "logged out",
-                ],
-            );
-        let unresolved = error || empty || mismatch || login;
+        if !error && output.is_empty() {
+            return;
+        }
+        let failure = self.classify(&s, &output, error);
         if s.browser {
             self.integration = true;
-            self.contradiction |= mismatch || (self.user_visible && unresolved);
-            if mismatch || login {
-                self.confirmed_account = false;
+            self.contradiction |= self.user_visible && failure.is_some();
+        }
+        if failure.is_none() {
+            self.alternative(&s);
+        }
+        self.record(s, &output, failure);
+    }
+
+    fn classify(&mut self, s: &Strategy, output: &str, error: bool) -> Option<Hypothesis> {
+        if error {
+            return Some(Hypothesis::ExecutionFailure);
+        }
+        if s.discovery && matches!(output, "[]" | "null" | "{}" | "no targets" | "no tabs") {
+            return Some(Hypothesis::InterfaceCannotSeeTarget);
+        }
+        if !s.browser {
+            return None;
+        }
+        if contains_any(
+            output,
+            &[
+                "login required",
+                "sign in to",
+                "not signed in",
+                "logged out",
+            ],
+        ) {
+            self.confirmed_account = false;
+            return Some(Hypothesis::AuthenticationRequired);
+        }
+        if let Some((expected, seen)) = self
+            .expected_account
+            .as_ref()
+            .zip(observed_account(output, &self.objective))
+        {
+            self.confirmed_account = *expected == seen;
+            self.contradiction = !self.confirmed_account;
+            if self.contradiction {
+                return Some(Hypothesis::WrongAccount);
             }
         }
-        if !error && !output.is_empty() {
-            self.capabilities |= s.discovery;
-            for (key, other) in &mut self.attempts {
-                if key != &s.key
-                    && ((s.browser && s.discovery && key.starts_with("browser:"))
-                        || (related && !s.browser && other.target == s.target))
-                {
-                    other.alternative = true;
-                }
+        None
+    }
+
+    fn alternative(&mut self, s: &Strategy) {
+        self.capabilities |= s.discovery;
+        for (key, other) in &mut self.attempts {
+            let interface = s.browser && s.discovery && key.starts_with("browser:");
+            let same_target = !s.browser && s.target.is_some() && other.target == s.target;
+            if key != &s.key && (interface || same_target) {
+                other.alternative = true;
             }
         }
-        let fingerprint = if error {
-            String::new()
-        } else {
-            digest(&output)
-        };
+    }
+
+    fn record(&mut self, s: Strategy, output: &str, failure: Option<Hypothesis>) {
+        let fingerprint = digest(&format!("{}:{output}", self.objective));
         let a = self.attempts.entry(s.key).or_default();
         a.target = s.target;
-        if unresolved || (s.discovery && a.observation == fingerprint && !output.is_empty()) {
-            a.hypothesis = Some(if mismatch {
-                Hypothesis::WrongAccount
-            } else if login {
-                Hypothesis::AuthenticationRequired
-            } else if empty {
-                Hypothesis::InterfaceCannotSeeTarget
-            } else if error {
-                Hypothesis::ExecutionFailure
-            } else {
-                Hypothesis::UnchangedReadback
-            });
+        let repeated = s.discovery
+            && a.observation == fingerprint
+            && matches!(a.hypothesis, None | Some(Hypothesis::UnchangedReadback));
+        if failure.is_some() || repeated {
+            a.hypothesis = failure.or(Some(Hypothesis::UnchangedReadback));
             a.stalls = a.stalls.saturating_add(1);
             if a.stalls >= 2 {
                 a.challenger = None;
                 a.alternative = false;
             }
             self.outcome_required |= s.browser || (self.integration && a.stalls >= 2);
-        } else if !output.is_empty() && a.observation != fingerprint {
+        } else if a.observation != fingerprint || a.hypothesis.is_some() {
             a.stalls = 0;
             a.hypothesis = None;
             a.challenger = None;
             self.revision += 1;
             self.blocked = false;
-            if s.browser
-                && self.expected_account.is_some()
-                && self.expected_account == account(&output)
-            {
-                self.contradiction = false;
-                self.confirmed_account = true;
-            }
         }
         a.observation = fingerprint;
     }
 
     fn stop(&mut self, cwd: &Path, sid: &str) -> Option<Denial> {
         if !self.outcome_required {
-            *self = Self::default();
+            if self.attempts.values().all(|a| a.stalls == 0) {
+                *self = Self::default();
+            }
             return None;
         }
         let root = &crate::common::resolve_project_roots(cwd)[0];
@@ -585,7 +627,7 @@ pub(crate) fn guard(
 }
 
 fn transaction(path: &Path, cwd: &Path, sid: &str, event: Event<'_>) -> io::Result<Option<Denial>> {
-    fs::create_dir_all(path.parent().unwrap())?;
+    fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     let lock = fs::File::options()
         .create(true)
         .truncate(false)

@@ -136,6 +136,15 @@ fn investigation_codex_and_claude_keep_evidence_scoped_to_session_and_project() 
         };
         assert!(denied(harness));
         assert!(!denied("unrelated"));
+        let failed = json!({"hook_event_name":"PostToolUse","session_id":harness,"cwd":dir.0,
+            "tool_name":"Read","tool_input":{"file_path":"report.csv"},
+            "tool_response":{"error":"no such file"}});
+        if harness == "codex" {
+            handle_codex_event("auto", dir.0.to_str(), &failed);
+        } else {
+            handle_claude_event("post", dir.0.to_str(), &failed);
+        }
+        assert!(denied(harness));
         invoke(
             "PostToolUse",
             "post",
@@ -167,7 +176,10 @@ fn investigation_requires_fresh_content_test_bound_to_this_outcome() {
             &json!({"cwd":root,"session_id":sid,"prompt":prompt}),
         )
     };
-    hook("activate", "Draft a quote from the inbox chart");
+    hook(
+        "activate",
+        "Draft a quote from the inbox chart using account office@example.test",
+    );
     let stop = || hook("stop", "");
     let blocked = stop();
     assert!(blocked.denied);
@@ -208,6 +220,19 @@ fn investigation_requires_fresh_content_test_bound_to_this_outcome() {
     assert!(stop().denied);
     fs::write(root.join("draft.txt"), "Two booths: 480").unwrap();
     assert_eq!(cli("verify", &["--id", id]), ExitCode::SUCCESS);
+    let readback = |text| {
+        handle_claude_event(
+            "post",
+            data.to_str(),
+            &json!({
+                "cwd":root, "session_id":sid, "tool_name":"browser_list_tabs",
+                "tool_input":{"app":"tern"}, "tool_response":text
+            }),
+        )
+    };
+    readback("From: office@example.test");
+    assert!(stop().denied);
+    readback("Signed in as office@example.test");
     assert!(!stop().denied);
 }
 
