@@ -191,6 +191,8 @@ struct TournamentRegexes {
     pre_commit: Regex,
     run_goal: Regex,
     scrape: Regex,
+    collect_all: Regex,
+    collect_all_excluded: Regex,
     wayfinder: Regex,
     refactoring: Regex,
     security_audit: Regex,
@@ -325,6 +327,8 @@ fn rx() -> &'static TournamentRegexes {
         pre_commit: Regex::new(r"\b(?:add|set\s+up)\s+pre-commit\s+hooks\b|\bset\s+up\s+(?:husky|lint-staged|lefthook|pre-commit)\b|\bformat\s+and\s+typecheck\s+on\s+commit\b").expect("valid regex"),
         run_goal: Regex::new(r"\bbe\s+my\s+chief\s+of\s+staff\b|\bgoing\s+to\s+bed\b|\bkeep\s+going\s+until\b|(?:^|[.;,]\s*)loop\s+until\b|\b(?:run|iterate|work|keep\s+running)\s+in\s+a\s+loop\s+until\b|\bloop\s+until\s+(?:it'?s?\s+|all\s+)?(?:green|done|passing|passes|clean|tests?\s+pass)\b|\bkeep\s+pushing\s+(?:it|this\s+goal)\s+forward\s+across\s+sessions\b|\bown\s+this\s+(?:goal|migration)\b").expect("valid regex"),
         scrape: Regex::new(r"\b(?:scrape|pull|archive)\b.*\b(?:page|video|channel|playlist)\b|\bget\s+his\s+diagram\b").expect("valid regex"),
+        collect_all: Regex::new(r"^(?:https?://\S+\s+|please\s+|go\s+)*scrape\s|\b(?:find|get|collect|gather|clone|download|list|enumerate|catalog|scrape|archive)\s+(?:me\s+)?(?:all|every|each)\s+(?:[\w'-]+\s+){0,8}?(?:winners?|winning|hackathons?|githubs?|repos?|repositories|listings?|datasets?|papers?|companies|products?)\b").expect("valid regex"),
+        collect_all_excluded: Regex::new(r"\b(?:fix|build|implement|refactor|debug|change|remove|delete|update)\b|\b(?:all|every|each)\s+(?:[\w'-]+\s+){0,8}?(?:bugs?|errors?|failures?|tests?|callers?|usages?|references?|places?|functions?|vulnerabilit\w+|secrets?|leaks?|todos?)\b").expect("valid regex"),
         wayfinder: Regex::new(r"\bwayfinder\b|\bchart\s+the\s+way\b|\bplan\s+this\s+migration\s+before\s+anyone\s+builds\b").expect("valid regex"),
         refactoring: Regex::new(r"\b(?:rename|extract|dedupe)\b|^\s*inline\b|\binline\s+(?:the|this|that|these|those|helper|function|method|variable|const|class|module)\b|\b(?:port|rewrite|migrate)\b.*\bto\s+another\s+language\b|\b(?:port|rewrite)\b.*\bpreserving\s+behavior\b").expect("valid regex"),
         security_audit: Regex::new(r"\bsecurity-audit\b|\baudit\s+every\s+pr\b|\badd\s+a\s+security\s+gate\b|\bsecurity\s+audit\s+of\b").expect("valid regex"),
@@ -657,6 +661,9 @@ pub fn classify_prompt(prompt: &str, has_factory: bool, empty_dir: bool) -> Valu
     }
     if r.scrape.is_match(&lower) {
         return out("scrape", "execute", "low", "Media or page archive request.", false);
+    }
+    if r.collect_all.is_match(&lower) && !r.collect_all_excluded.is_match(&lower) {
+        return out("scrape", "execute", "low", "Collect-everything request across every source.", false);
     }
     if r.wayfinder.is_match(&lower) {
         return out("wayfinder", "chart", "high", "Multi-session foggy route mapping request.", false);

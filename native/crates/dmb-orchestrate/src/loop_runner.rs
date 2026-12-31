@@ -67,6 +67,7 @@ pub use scope::*;
 pub const REQUIRED_GOAL_FIELDS: &[&str] = &["goal", "check", "protect", "max_iterations"];
 pub const INVENTORY_STATUSES: &[&str] = &["included", "duplicate", "non_target", "blocked", "pending"];
 pub const SEED_STATUSES: &[&str] = &["adopted", "superseded", "reference_only"];
+pub const COVERAGE_SOURCE_STATUSES: &[&str] = &["exhausted", "blocked", "pending"];
 pub const SME_GATE_VALUES: &[&str] = &["none", "required", "cleared"];
 pub const SME_GATE_MESSAGE: &str =
     "SME gate required before advancing; run sme-review / questionnaire and mark sme_gate: cleared";
