@@ -1,0 +1,148 @@
+namespace dmb
+
+priv fn trending_t_catalog(updated:str,revision:str) -> Catalog {
+    let cat = Catalog { updated:.Some(updated.clone()),reference_revision:.Some(revision.clone()) }
+    cat.repos.insert("acme/probe",CatalogEntry { name:"acme/probe",url:"https://github.com/acme/probe",description:"A probe",stars:9,last_seen:updated.clone(),pushed:updated.clone(),seen_in:["github-search"] })
+    cat
+}
+
+test "a catalog is stale after a day or when the bundled references change" {
+    assert !trending_stale(trending_t_catalog("2027-01-02","r"),"2027-01-02","r")
+    assert trending_stale(trending_t_catalog("2027-01-01","r"),"2027-01-02","r")
+    assert trending_stale(trending_t_catalog("2027-01-02","old"),"2027-01-02","r")
+    assert trending_stale(Catalog {},"2027-01-02","r")
+}
+
+test "a published catalog replaces an older local one but never with other references" {
+    let ours = trending_t_catalog("2026-12-20","r")
+    assert trending_adoptable(ours,trending_t_catalog("2027-01-02","r"),"2027-01-02","r")
+    assert !trending_adoptable(ours,trending_t_catalog("2026-12-20","r"),"2027-01-02","r")
+    assert !trending_adoptable(ours,trending_t_catalog("2027-01-02","other"),"2027-01-02","r")
+    assert trending_adoptable(Catalog {},trending_t_catalog("2027-01-02","other"),"2027-01-02","r")
+    assert !trending_adoptable(Catalog {},Catalog {},"2027-01-02","r")
+}
+
+test "discovery asks for public repositories created this week and this month" {
+    let req = trending_discovery(TrendingRequest { topics:["mcp"] },"2027-01-08")
+    assert req.topics == ["mcp"] && req.queries.len() == 2
+    assert req.queries[0].query.contains("is:public created:>=2027-01-01 stars:>=30")
+    assert req.queries[1].query.contains("created:>=2026-12-09")
+}
+
+test "a discovered repository keeps its own topics and not the query name" {
+    let row = std.json.Value.parse(r#"{"full_name":"acme/new","id":5,"topics":["agents"],"stargazers_count":40}"#)?
+    let cat = Catalog {}
+    trending_merge_items(mut cat,[trending_net_item(row,"","new-this-week")?],"2027-01-02")
+    let entry = cat.repos.get("acme/new")?
+    assert entry.topics == ["agents"] && entry.seen_in == ["github-search:new-this-week"]
+}
+
+test "find without a network warns, leaves the files alone and searches the stale catalog" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Process.Test,std.tasks.Tasks.Deterministic,std.sys.Clock.Fixed,std.sys.Dns.Memory,std.sys.Stdio.Capture } {
+        trending_save("/catalog",trending_t_catalog("2020-01-01","r"),"2020-01-01")?
+        let before = std.sys.Fs.read_text("/catalog/catalog.json")?
+        assert trending_cli(["find","probe","--out","/catalog"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("acme/probe")
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("searching the stale catalog")
+        assert std.sys.Fs.read_text("/catalog/catalog.json")? == before
+    }
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Process.Test,std.tasks.Tasks.Deterministic,std.sys.Clock.Fixed,std.sys.Dns.Memory,std.sys.Stdio.Capture } {
+        trending_save("/catalog",trending_t_catalog("2020-01-01","r"),"2020-01-01")?
+        assert trending_cli(["find","probe","--no-refresh","--out","/catalog"])? == 0
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+priv fn doc_t_source() -> DocSource { DocSource { name:"acme",url:"https://docs.acme.dev/llms.txt",prefix:"" } }
+
+test "a doc index reports new, changed and removed pages after the first reading" {
+    let src = doc_t_source()
+    let state = DocState {}
+    let first = doc_pages("- [One](/one): first\n- [Two](https://docs.acme.dev/two.md): second\n- [Bad](http://x.dev/a)",src)
+    assert first.len() == 2
+    assert doc_diff(mut state,"acme",first,"2027-01-01").is_empty()
+    let next = doc_pages("- [One](/one): rewritten\n- [Three `x` <b>](/three#part): third",src)
+    let rows = doc_diff(mut state,"acme",next,"2027-01-02")
+    let kinds:Vec<str> = []
+    for row in rows { kinds.push("${row.kind} ${row.url}") }
+    assert kinds == ["new https://docs.acme.dev/three","changed https://docs.acme.dev/one","removed https://docs.acme.dev/two.md"]
+    assert rows[0].title == "Three 'x' &lt;b&gt;"
+    assert doc_diff(mut state,"acme",next,"2027-01-03").is_empty()
+}
+
+priv fn doc_t_sitemap(day:str,count:u64) -> str {
+    let text = "<loc>https://docs.acme.dev/blog</loc>"
+    for i in 0..count { text.push("<url><loc>https://docs.acme.dev/docs/$i</loc><lastmod>$day</lastmod></url>") }
+    text
+}
+
+test "a rebuilt sitemap that restamps every page reports only the added page" {
+    let src = DocSource { name:"acme",url:"https://docs.acme.dev/sitemap.xml",prefix:"https://docs.acme.dev/docs/" }
+    let state = DocState {}
+    assert doc_diff(mut state,"acme",doc_pages(doc_t_sitemap("2027-01-01",30),src),"2027-01-01").is_empty()
+    let rows = doc_diff(mut state,"acme",doc_pages(doc_t_sitemap("2027-01-02",31),src),"2027-01-02")
+    assert rows.len() == 1 && rows[0].kind == "new" && rows[0].url.ends_with("/docs/30")
+}
+
+priv fn doc_t_state() -> DocState {
+    let acme = Map.new<str,str>()
+    for url in ["https://docs.acme.dev/hooks/reference","https://docs.acme.dev/hooks","https://docs.acme.dev/other"] { acme.insert(url.clone(),"1") }
+    let bolt = Map.new<str,str>()
+    bolt.insert("https://bolt.dev/hooks","1")
+    let state = DocState { updated:.Some("2027-01-02"),changes:[DocChange { date:"2027-01-02",kind:"changed",source:"acme",url:"https://docs.acme.dev/hooks" }] }
+    state.sources.insert("acme",acme)
+    state.sources.insert("bolt",bolt)
+    state
+}
+
+priv fn doc_t_lines(rows:Vec<DocChange>) -> Vec<str> {
+    let out:Vec<str> = []
+    for row in rows { out.push("${row.kind} ${row.url}") }
+    out
+}
+
+test "a doc search lists changes, then unchanged pages once each, within the limit" {
+    let state = doc_t_state()
+    assert doc_t_lines(doc_search(state,["HOOKS"],9,[])) == ["changed https://docs.acme.dev/hooks","page https://bolt.dev/hooks","page https://docs.acme.dev/hooks/reference"]
+    assert doc_t_lines(doc_search(state,["hooks"],2,[])).len() == 2
+    assert doc_t_lines(doc_search(state,["hooks"],9,["bolt"])) == ["page https://bolt.dev/hooks"]
+    assert doc_t_lines(doc_search(state,[],9,[])) == ["changed https://docs.acme.dev/hooks"]
+    assert doc_search(state,["absent"],9,[]).is_empty()
+}
+
+test "a skill selects its own documentation and an unknown skill names the choices" {
+    let sources:Vec<DocSource> = [DocSource { name:"acme",url:"u",prefix:"",skill:"tools" },DocSource { name:"bolt",url:"u",prefix:"",skill:"cloud" }]
+    assert doc_skill_sources("tools",sources)? == ["acme"]
+    let message = try { doc_skill_sources("nope",sources)?; "" } catch { UsageError { message } => { message } }
+    assert message.ends_with("use one of: cloud, tools")
+}
+
+priv fn doc_t_named(name:str) -> DocSource { DocSource { name:name.clone(),url:"u",prefix:"",skill:"tools" } }
+
+test "a source added since today's check is due, and one that failed today is not" {
+    let state = doc_t_state()
+    assert doc_current(state,[doc_t_named("acme"),doc_t_named("bolt")],"2027-01-02")
+    assert !doc_current(state,[doc_t_named("acme")],"2027-01-03")
+    assert !doc_current(state,[doc_t_named("acme"),doc_t_named("added")],"2027-01-02")
+    state.errors.insert("added","offline")
+    assert doc_current(state,[doc_t_named("acme"),doc_t_named("added")],"2027-01-02")
+}
+
+test "every bundled documentation source names a skill that ships" {
+    provide { std.sys.SystemFs,std.sys.Env.Test } {
+        let root = local_repo_root("")?
+        std.sys.Env.Test.set("DMB_PACKAGE_ROOT",root.clone())
+        for source in doc_sources()? {
+            let shipped = std.sys.Fs.exists(native_join(root,"plugins/deepmodebot/skills/${source.skill}/SKILL.md"))?
+            assert shipped
+        }
+    }
+}
+
+test "only listed documentation hosts pass the egress check" {
+    provide { std.sys.Env.Test } {
+        assert (try net_target("https://docs.acme.dev/a")) is .Err(_)
+        assert net_target("https://docs.acme.dev/a",["docs.acme.dev"])?.host == "docs.acme.dev"
+        assert (try net_target("http://docs.acme.dev/a",["docs.acme.dev"])) is .Err(_)
+    }
+}

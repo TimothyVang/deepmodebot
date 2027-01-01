@@ -1,0 +1,61 @@
+name: Refresh trending
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: refresh-trending
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: bot/refresh-trending
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: ./.github/actions/setup-blood
+        with:
+          target: linux-x64
+      - name: Refresh the published repository catalog and documentation index
+        run: |
+          set -euo pipefail
+          mkdir -p .scratch
+          blood run dmb.main -- trending update --out trending
+          blood run dmb.main -- trending docs --out trending --limit 100 | tee .scratch/docs-changes.txt
+      - name: Propose the refresh as one rolling pull request
+        run: |
+          set -euo pipefail
+          git add trending
+          if git diff --cached --quiet; then
+            echo "Nothing changed today."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -m "Refresh trending repositories and documentation index"
+          git push --force origin "$BRANCH"
+          {
+            echo "Daily refresh of \`trending/\`. Review the changes below and merge to publish them."
+            echo
+            echo '```text'
+            cat .scratch/docs-changes.txt
+            echo '```'
+          } > .scratch/pr-body.md
+          if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            gh pr edit "$BRANCH" --body-file .scratch/pr-body.md
+          else
+            gh pr create --head "$BRANCH" --title "Refresh trending repositories and documentation index" --body-file .scratch/pr-body.md
+          fi

@@ -7,6 +7,8 @@ metadata:
 
 # Cloud security and DevSecOps reference
 
+Vendor docs change daily. Before relying on a dated fact here, run `dmb trending docs --skill cloud-devsecops [words]`. It lists new and changed pages for the docs this skill tracks, or the pages matching your words. Read the page, then act.
+
 Condensed, agent-facing rules distilled on 2026-11-11 from the cited reports in `TimothyVang/cloud-devsecops` (private): https://github.com/TimothyVang/cloud-devsecops. Each file links its full report and keeps the primary-source links for the claims that matter most. `[unverified]` and `[inference]` marks carry over from the reports. Versions, prices, and dates go stale; recheck anything you act on.
 Docker/container and Kubernetes references were checked against public primary documentation on 2026-11-13. Other references retain their own check dates.
 

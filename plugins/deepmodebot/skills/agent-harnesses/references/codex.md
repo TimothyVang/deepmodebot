@@ -4,6 +4,8 @@ Read when deepmodebot is running inside OpenAI Codex (CLI `codex`, the IDE exten
 
 Checked 2026-11-11 against codex-cli 0.163.0 (local `--help` reconciled against codex-cli 0.167.2 on 2026-11-17), learn.chatgpt.com/docs (Codex docs moved there from developers.openai.com/codex), and github.com/openai/codex. Note in 0.167.2: `--dangerously-bypass-hook-trust` skips persisted hook trust (do not infer containment) and `--add-dir` widens writable roots. Re-check `codex --help` if flags differ.
 
+Release notes for 0.180.0 (2026-12-23) merged 2027-01-01. Flags were not re-run on that version; check `codex --help` if one differs.
+
 ## 1. Install, update, auth, models
 
 - Install: `npm install -g @openai/codex`, `brew install --cask codex`, or the install.sh / install.ps1 scripts ([README](https://github.com/openai/codex)). Update: `codex update`. Health check: `codex doctor` (codex 0.163.0 --help).
@@ -76,6 +78,7 @@ Checked 2026-11-11 against codex-cli 0.163.0 (local `--help` reconciled against 
 - `--full-auto` and `--yolo` are absent from 0.163.0 `--help`. Use `-s workspace-write -a on-request` ("Auto" preset) or `--approve-for-me` (auto-review in workspace-write) (codex 0.163.0 --help; [approvals & security](https://learn.chatgpt.com/docs/agent-approvals-security)).
 - `--dangerously-bypass-approvals-and-sandbox`: no prompts, no sandbox; only inside external isolation (codex 0.163.0 --help).
 - `approvals_reviewer = "user" | "auto_review"`; `approval_policy = { granular = {...} }` for per-category prompts ([config-reference](https://learn.chatgpt.com/docs/config-file/config-reference); [approvals & security](https://learn.chatgpt.com/docs/agent-approvals-security)).
+- Since 0.180.0, eligible `workspace-write` sessions default to automatic approval review. An explicit choice or managed policy still wins, so set `approvals_reviewer = "user"` when a person must approve ([0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)).
 - Network off by default in workspace-write; enable with `[sandbox_workspace_write] network_access = true` or a permission profile with `network.enabled = true` (+ `features.network_proxy = true` to enforce domains) ([approvals & security](https://learn.chatgpt.com/docs/agent-approvals-security)).
 - Unversioned folders default to read-only; untrusted dirs may start read-only until trusted via `/permissions` ([approvals & security](https://learn.chatgpt.com/docs/agent-approvals-security)).
 - Windows native sandbox: `windows.sandbox = "mxc" | "elevated" | "unelevated"`; MXC recommended, `unelevated` has weaker network isolation and no denied read paths ([Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox); [config-reference](https://learn.chatgpt.com/docs/config-file/config-reference)). `codex sandbox [CMD]` runs a command under it (codex 0.163.0 --help).
@@ -85,6 +88,7 @@ Checked 2026-11-11 against codex-cli 0.163.0 (local `--help` reconciled against 
 
 - `codex exec [PROMPT|-]` (alias `e`); stdin appended as `<stdin>` when both given (codex 0.163.0 --help). Default sandbox for exec is read-only ([non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode)).
 - Flags: `--json` (JSONL events `thread.started`, `turn.started|completed|failed`, `item.*`, `error`), `-o/--output-last-message FILE`, `--output-schema FILE`, `--ephemeral`, `--skip-git-repo-check`, `--ignore-user-config`, `--ignore-rules`, `-C DIR`, `--add-dir`, `--worktree` (codex 0.163.0 --help; [non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode)).
+- Since 0.180.0, `codex exec` and `codex review` take `--effort`; local runs also take `--verbosity` and `--reasoning-summary`. Local `codex exec` adds `--service-tier`, `--approvals-reviewer`, `--web-search` and per-run control of memory reads ([0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)).
 - Chain runs: `codex exec resume --last "next step"` or `codex exec resume <SESSION_ID>`; `codex exec fork` (same sources).
 - Git repo required unless `--skip-git-repo-check` ([non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode)).
 - Review: `codex review [--uncommitted | --base BRANCH | --commit SHA] [instructions]`; also `codex exec review` (codex 0.163.0 --help).
@@ -98,6 +102,7 @@ Checked 2026-11-11 against codex-cli 0.163.0 (local `--help` reconciled against 
 - User `~/.codex/config.toml`; project `.codex/config.toml` from root down to cwd (trusted projects only); precedence: CLI flags and `-c key=value` > project > profile > user > cloud-managed > `/etc/codex/config.toml` > defaults ([config-basic](https://learn.chatgpt.com/docs/config-file/config-basic)).
 - Trust: `[projects."/abs/path"] trust_level = "trusted" | "untrusted"`; untrusted skips project `.codex/` config, hooks, rules ([config-reference](https://learn.chatgpt.com/docs/config-file/config-reference)).
 - Project-local config ignores provider, `notify`, `profile(s)`, `otel` keys; put them in user config ([config-reference](https://learn.chatgpt.com/docs/config-file/config-reference)).
+- OTLP export accepts custom resource attributes in config, and rotating TUI logs are on by default (0.180.0) ([0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)).
 - Features: `[features] name = true` or `--enable/--disable NAME`; list with `codex features list` (0.163.0 shows `multi_agent`, `hooks`, `plugins`, `goals`, `worktrees`, `memories` stable+on). `--strict-config` rejects unknown keys (codex 0.163.0 --help).
 - `notify = ["cmd", ...]` gets a JSON payload ([config-reference](https://learn.chatgpt.com/docs/config-file/config-reference)).
 - Hooks: `~/.codex/hooks.json`, `<repo>/.codex/hooks.json`, or inline `[hooks]` in either config.toml; all layers load; non-managed hooks need trust review. Events include `SessionStart`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `UserPromptSubmit`, `SubagentStop`, `Stop` ([hooks](https://learn.chatgpt.com/docs/hooks)).
@@ -105,6 +110,7 @@ Checked 2026-11-11 against codex-cli 0.163.0 (local `--help` reconciled against 
 ## 9. MCP and app server
 
 - Add: `codex mcp add NAME [--env K=V] -- CMD ARGS` or `--url URL [--bearer-token-env-var VAR]`; also `list`, `get`, `remove`, `login`, `logout` (codex 0.163.0 --help). This writes user config; agents must not run it unasked.
+- Long-running MCP tasks are followed to completion with live progress (0.180.0) ([0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)).
 - Config: `[mcp_servers.NAME]` with `command`, `args`, `env`, or `url`; `startup_timeout_sec` (10), `tool_timeout_sec` (60), `enabled`, `required`, `enabled_tools`, `disabled_tools`, `default_tools_approval_mode = auto|prompt|writes|approve` ([MCP](https://learn.chatgpt.com/docs/extend/mcp)).
 - MCP tool names in hooks: `mcp__<server>__<tool>` ([hooks](https://learn.chatgpt.com/docs/hooks)).
 - `codex mcp-server` is removed; Codex is no longer an MCP server ([MCP server removal](https://learn.chatgpt.com/docs/mcp-server)).

@@ -105,7 +105,7 @@ priv fn repo_get_prepare(base:str,path:str) -> RepoRequest needs { std.sys.Fs,st
        path.contains("\\") || path.contains("\n") || path.contains("\r") || path.contains("\u{0}") {
         fail UsageError { message:"unsupported GitHub API URL" }
     }
-    if origin == "https://api.github.com" && !(std.sys.Env.var("GITHUB_TOKEN") ?? "").is_empty() && doctor_tool("gh") is .Some(gh) {
+    if origin == "https://api.github.com" && !(std.sys.Env.var("GITHUB_TOKEN") ?? std.sys.Env.var("GH_TOKEN") ?? "").is_empty() && doctor_tool("gh") is .Some(gh) {
         let cmd = omp_command(gh,["api","--hostname","github.com","-H","Accept: application/vnd.github+json",path.clone()])?
         return RepoRequest { cmd,gh:true }
     }

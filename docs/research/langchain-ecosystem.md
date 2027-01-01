@@ -119,8 +119,8 @@ All entries below were accessed **2026-11-13**. Titles are the returned page tit
 | ID | Page title and actual URL read | Evidence scope |
 |---|---|---|
 | I00 | [Docs by LangChain — llms.txt](https://docs.langchain.com/llms.txt) | Entry point and recursive index discovery. |
-| I01 | [Docs by LangChain: AGENT DEVELOPMENT LIFECYCLE Build Python](https://docs.langchain.com/_llms/agent-development-lifecycle/build/python.txt) | Official page inventory, including migration/versioning links. |
-| I02 | [Docs by LangChain: AGENT DEVELOPMENT LIFECYCLE Build TypeScript](https://docs.langchain.com/_llms/agent-development-lifecycle/build/type-script.txt) | TS counterpart inventory through graph/frontend sections. |
+| I01 | [Docs by LangChain: agent runtime, build, Python](https://docs.langchain.com/_llms/agent-runtime/build/python.txt) | Official page inventory, including migration/versioning links. |
+| I02 | [Docs by LangChain: agent runtime, build, TypeScript](https://docs.langchain.com/_llms/agent-runtime/build/type-script.txt) | TS counterpart inventory through graph/frontend sections. |
 | S01 | [Agents — Python](https://docs.langchain.com/oss/python/langchain/agents.md) | Factory, core arguments, tool definition. |
 | S02 | [Agents — TypeScript](https://docs.langchain.com/oss/javascript/langchain/agents.md) | CamelCase factory/options; shared-prose limitation. |
 | S03 | [LangGraph overview — Python](https://docs.langchain.com/oss/python/langgraph/overview.md) | Runtime boundary, graph imports, LangChain independence. |

@@ -2,12 +2,12 @@ namespace dmb
 
 priv struct NetUrl { url:str,origin:str,host:str,local:bool }
 
-priv fn net_validate_origin(host:str,port:Option<u16>,scheme:str) -> bool needs { std.sys.Env } fails { UsageError } {
+priv fn net_validate_origin(host:str,port:Option<u16>,scheme:str,hosts:Vec<str> = []) -> bool needs { std.sys.Env } fails { UsageError } {
     let flag = std.text.ascii_lower_str((std.sys.Env.var("DMB_ALLOW_LOCAL_API_BASE") ?? "").trim())
     let local = (flag == "1" || flag == "true") && (host == "localhost" || host == "127.0.0.1" || host == "::1")
     if scheme != "https" && !(local && scheme == "http") { fail UsageError { message:"egress URL must use https:// (got \"$scheme\")" } }
     if !local {
-        if !ci_in(["api.github.com","github.com","export.arxiv.org","arxiv.org","api.openalex.org","api.ror.org",
+        if !hosts.contains(host) && !ci_in(["api.github.com","github.com","raw.githubusercontent.com","export.arxiv.org","arxiv.org","api.openalex.org","api.ror.org",
             "api.crossref.org","api.semanticscholar.org","www.ebi.ac.uk","eutils.ncbi.nlm.nih.gov","api2.openreview.net",
             "api.ies.ed.gov","clinicaltrials.gov","api.biorxiv.org","zenodo.org","api.archives-ouvertes.fr","api.datacite.org",
             "huggingface.co","datatracker.ietf.org","registry.npmjs.org","crates.io","pypi.org","api.deps.dev","www.federalregister.gov",
@@ -19,7 +19,7 @@ priv fn net_validate_origin(host:str,port:Option<u16>,scheme:str) -> bool needs 
     local
 }
 
-priv fn net_target(raw:str) -> NetUrl needs { std.sys.Env } fails { UsageError } {
+priv fn net_target(raw:str,hosts:Vec<str> = []) -> NetUrl needs { std.sys.Env } fails { UsageError } {
     let url = raw.trim()
     if url.is_empty() { fail UsageError { message:"empty egress URL" } }
     for c in url.chars() {
@@ -37,7 +37,7 @@ priv fn net_target(raw:str) -> NetUrl needs { std.sys.Env } fails { UsageError }
     let authority = std.text.ascii_lower_str(rest[0..pos].clone())
     if authority.contains("@") { fail UsageError { message:"egress URL must not contain embedded credentials" } }
     let (host,port) = http_split_host_port(authority)
-    let local = net_validate_origin(host,port,scheme)?
+    let local = net_validate_origin(host,port,scheme,hosts)?
     let name = if host == "::1" { "[::1]" } else { host.clone() }
     let origin = "$scheme://$name"
     if port is .Some(p) && p != (if scheme == "https" { 443 } else { 80 }) { origin.push(":$p") }
@@ -125,22 +125,22 @@ priv fn net_transfer(target:NetUrl,max_bytes:u64,timeout_ms:u64,json:bool) -> Ne
     net_response(raw,max_bytes)?
 }
 
-priv fn net_request(url:str,max_bytes:u64,timeout_ms:u64,json:bool) -> NetResponse
+priv fn net_request(url:str,max_bytes:u64,timeout_ms:u64,json:bool,hosts:Vec<str> = []) -> NetResponse
     needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
-    let target = net_target(url)?
+    let target = net_target(url,hosts)?
     for _ in 0..5 {
         let resp = net_transfer(target,max_bytes,timeout_ms,json)?
         if resp.redirect.is_empty() || resp.status < 300 || resp.status >= 400 { return resp }
-        let next = net_target(resp.redirect)?
+        let next = net_target(resp.redirect,hosts)?
         if next.origin != target.origin { fail UsageError { message:"blocked cross-origin redirect from ${target.origin} to ${next.origin}" } }
         target = move next
     }
     fail UsageError { message:"too many redirects" }
 }
 
-priv fn net_get(url:str,max_bytes:u64,timeout_ms:u64) -> (u16,str)
+priv fn net_get(url:str,max_bytes:u64,timeout_ms:u64,hosts:Vec<str> = []) -> (u16,str)
     needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
-    let resp = net_request(url,max_bytes,timeout_ms,false)?
+    let resp = net_request(url,max_bytes,timeout_ms,false,hosts)?
     (resp.status,resp.body)
 }
 
