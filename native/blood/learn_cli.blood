@@ -34,6 +34,7 @@ priv fn learn_take_notes(db: u64) -> u64 needs { Sqlite,std.Unsafe,std.sys.Fs,st
 priv fn learn_step(db: u64, config: LearnConfig) -> bool needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
     if learn_find(db,config)? { return true }
     if learn_word(db,config)? { return true }
+    if learn_reword(db,config)? { return true }
     if learn_challenge(db,config)? { return true }
     learn_replay(db,config)?
 }

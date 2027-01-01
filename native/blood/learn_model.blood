@@ -111,6 +111,7 @@ priv fn learn_ask_once(ask: LearnAsk) -> LearnReply needs { std.sys.Fs,std.sys.E
     let good = match status { .Code { code } => code == 0, _ => false }
     if !good {
         let said = std.text.from_utf8_lossy(std.sys.Fs.read(err) ?? [])
+        if said.trim().is_empty() { said = std.text.from_utf8_lossy(std.sys.Fs.read(out) ?? []) }
         fail DbError { message:"$harness ${work_exit_text(status)}: ${learn_tail(said.trim(),300)}" }
     }
     learn_answer_of(harness,std.text.from_utf8_lossy(std.sys.Fs.read(out) ?? []),std.text.from_utf8_lossy(std.sys.Fs.read(answer) ?? []))?
