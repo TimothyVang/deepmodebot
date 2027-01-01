@@ -7,7 +7,7 @@ Use when: adding new behavior. You own the design, review and proof. Choose loca
 For a local M feature, use this short path instead of the shipping steps below:
 
 1. Read the affected code, callers and existing checks. Name the requested behavior and the data shape that fits the existing design.
-   - In a monorepo (`package.json` workspaces, `pnpm-workspace.yaml`, `uv`/`Cargo` workspace), read `skill://software-architecture/references/monorepos.md` and identify the owning package and direct dependents before editing.
+   - In a monorepo (a root `workspaces` field, `pnpm-workspace.yaml`, a `uv`/`Cargo` workspace, or `go.work`), read `skill://software-architecture/references/monorepos.md` and identify the owning package and direct dependents before editing.
    - On backend routes, DB queries, migrations, or hot loops, read `skill://domain-rules/references/high-scale-server-optimization.md` and `skill://domain-rules/references/data-structures-and-cache-optimization.md`.
    Done when each requirement has an observable check, package scope is named (if monorepo), and no design or trust-boundary uncertainty requires size L.
 2. Initialize the Deepwork ledger with `dmb start` before editing, then implement in the starting working tree. Reuse the existing test and CLI/app paths (in monorepos, run workspace-filtered checks on the owning package and its direct dependents unless a shared config changed). Record non-obvious design probes or pivots with `dmb note`.
