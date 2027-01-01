@@ -41,7 +41,7 @@ priv fn learn_child_env() -> Vec<str> needs { std.sys.Fs,std.sys.Env } {
     let vars: Vec<str> = ["$LEARN_CHILD_ENV=1"]
     for pair in child_env() {
         let key = std.text.ascii_upper_str(pair.split("=")[0])
-        if key == LEARN_CHILD_ENV || ci_in(["OPENAI_API_KEY","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN"],key) { continue }
+        if key == LEARN_CHILD_ENV || child_scrub(key,true) { continue }
         vars.push(pair.clone())
     }
     vars
@@ -117,8 +117,13 @@ priv fn learn_ask_once(ask: LearnAsk) -> LearnReply needs { std.sys.Fs,std.sys.E
     learn_answer_of(harness,std.text.from_utf8_lossy(std.sys.Fs.read(out) ?? []),std.text.from_utf8_lossy(std.sys.Fs.read(answer) ?? []))?
 }
 
-/// Every call is counted, so the daily limit also holds for calls that failed.
-priv fn learn_ask(db: u64, ask: LearnAsk) -> std.json.Value needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
+/// True when learning was on as this work began and the person has turned it off since.
+priv fn learn_stopped(config: LearnConfig) -> bool needs { std.sys.Fs,std.sys.Env } { config.on && !learn_config().on }
+
+/// Every model call passes here, so none starts after learning is turned off or the daily limit is used up. Failed calls count too.
+priv fn learn_ask(db: u64, config: LearnConfig, ask: LearnAsk) -> std.json.Value needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
+    if learn_stopped(config) { fail DbError { message:"learning was turned off" } }
+    if !learn_calls_left(db,config.daily_calls)? { fail DbError { message:"no model calls are left for now" } }
     let at = learn_now()
     match try learn_ask_once(ask) {
         .Ok(reply) => { learn_log_run(db,ask,at,reply.input,reply.output,"")?; reply.value.clone() }
@@ -139,6 +144,45 @@ priv fn learn_resting(db: u64) -> bool needs { Sqlite,std.Unsafe,std.sys.Clock }
 priv fn learn_calls_left(db: u64, limit: u64) -> bool needs { Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
     if learn_resting(db)? { return false }
     learn_count(db,"SELECT count(*) FROM runs WHERE at>=?1",[.Text(learn_ago(24))])? < limit.to_i64()
+}
+
+/// A replay and a repository review both take three calls, so they start only when three are left.
+priv fn learn_three_left(db: u64, config: LearnConfig) -> bool needs { Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
+    config.daily_calls > 2 && learn_calls_left(db,config.daily_calls - 2)?
+}
+
+test "no model call starts once learning is off or the daily limit is used up" {
+    provide { Sqlite,std.Unsafe,std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed,std.sys.Process.Test } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/h")
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,LEARN_SCHEMA)?
+        let ask = LearnAsk { kind:"replay",model:"anthropic/m",effort:"low",system:"",prompt:"",schema:"{}" }
+        let config = LearnConfig { on:true,daily_calls:3 }
+        learn_write("config.json",std.json.encode(config))?
+        assert !learn_stopped(config) && learn_three_left(db,config)?
+        learn_write("config.json",std.json.encode(LearnConfig { daily_calls:3 }))?
+        match try learn_ask(db,config,ask) { .Err(error) => { assert error.message == "learning was turned off" }, .Ok(_) => { assert false } }
+        assert learn_count(db,"SELECT count(*) FROM runs",[])? == 0
+        let typed = LearnConfig { daily_calls:3 }
+        assert !learn_stopped(typed)
+        learn_log_run(db,ask,learn_now(),1,1,"")?
+        assert !learn_three_left(db,typed)?
+        for _ in 0..2 { learn_log_run(db,ask,learn_now(),1,1,"")? }
+        match try learn_ask(db,typed,ask) { .Err(error) => { assert error.message == "no model calls are left for now" }, .Ok(_) => { assert false } }
+        assert learn_count(db,"SELECT count(*) FROM runs",[])? == 3
+    }
+}
+
+test "no key that would bill an account reaches the model tools" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/h")
+        for key in ["OPENAI_API_KEY","CODEX_API_KEY","ANTHROPIC_API_KEY","CLAUDE_CODE_USE_BEDROCK","GEMINI_API_KEY"] { std.sys.Env.Test.set(key,"secret") }
+        std.sys.Env.Test.set("LANG","C")
+        let vars = learn_child_env()
+        assert vars.contains("LANG=C") && vars.contains("$LEARN_CHILD_ENV=1")
+        for pair in vars { assert !pair.ends_with("=secret") }
+    }
 }
 
 test "two failed calls in a row pause the model calls" {

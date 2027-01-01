@@ -148,5 +148,6 @@ For learning from chats (`dmb lessons on|run|status|cases|undo`, `native/blood/l
 - Raise `daily_calls` and run again. `dmb lessons cases` must show struggles, and each quote in `case <number>` must be in the named chat.
 - Pipe a prompt into `dmb hook omp before-agent-start`, `dmb hook claude activate` and `dmb hook codex activate`. A fitting lesson appears once per chat. With learning off, a broken `cards.json` or `DMB_LEARN_CHILD=1`, the answer must match the one without learning, with exit code 0.
 - Compare prompt time with learning on and off, using a new chat each time. There must be no clear difference.
+- Start `dmb lessons run` with learning on, and run `dmb lessons off` while a model call runs. The run must end after that call, and the count of model calls in `status` must not rise again.
 - `dmb lessons undo` must take the newest lesson out of the rule file and leave all other text unchanged.
 - In a copy of `learn.db`, set the `live_at` of a live lesson 20 days back, give its struggle evidence in 3 chats that started since, and run `dmb lessons run` with `"daily_calls":0`. If the struggle is as common as before, the lesson must leave the rule file and `status` must name the reason. A lesson with the reason `allowed by the user` must stay.
