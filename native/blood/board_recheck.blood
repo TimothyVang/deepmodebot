@@ -127,7 +127,7 @@ priv fn board_replay(root: str, item: RecheckRow, row: BoardSpec, mut checks: Ve
 }
 
 priv fn board_recheck(root: str, args: Vec<str>) -> (u8,str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe, std.tasks.Tasks } fails { DbError } {
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe, std.tasks.Tasks } fails { DbError } {
     let slug = board_target(root,args)?
     let opts = board_options(args)?
     let start = std.sys.Clock.now()
@@ -146,12 +146,13 @@ priv fn board_recheck(root: str, args: Vec<str>) -> (u8,str)
     let cache = board_schedule(root,consumers,opts,state.current_tree_sha)?
     let results: Vec<str> = []
     let passed = true
+    let seen: Option<TestIntegrity> = .None
     if !selected.is_empty() || (!opts.include_pending && !opts.stale) {
         for item in selected {
             let row = item.spec.clone()
             row.verified_tree_sha = state.current_tree_sha.clone()
             let checks = std.json.decode<Vec<BoardCheck>>(row.subchecks.encode()) ?? { fail DbError { message:"invalid subchecks" } }
-            let proof = board_replay(root,item,row,mut checks,cache)?
+            let proof = board_hold(root,slug,row,move board_replay(root,item,row,mut checks,cache)?,mut seen)?
             board_store_proof(db,slug,row,checks,proof)?
             if !proof.passed { passed = false }
             results.push(proof.result.clone())
