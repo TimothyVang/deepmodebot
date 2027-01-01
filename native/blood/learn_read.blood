@@ -3,7 +3,8 @@ namespace dmb
 priv const LEARN_CHUNK: u64 = 1048576
 priv const LEARN_HEAD: u64 = 600
 
-priv struct LearnSource { harness: str, path: str }
+/// `checked` is false when nothing says yet that a person typed in this chat.
+priv struct LearnSource { harness: str, path: str, session: str = "", cwd: str = "", checked: bool = true }
 
 priv struct LearnPrompt { at: str, text: str, start: u64 }
 
@@ -78,12 +79,60 @@ priv fn learn_collect(harness: str, dir: str, depth: u64, mut out: Vec<LearnSour
     }
 }
 
-priv fn learn_sources() -> Vec<LearnSource> needs { std.sys.Env,std.sys.Fs } {
-    let out: Vec<LearnSource> = []
+priv fn learn_sources() -> Vec<LearnSource> needs { Sqlite,std.Unsafe,std.sys.Env,std.sys.Fs } {
+    let out = learn_agy_sources() ?? []
     learn_collect("omp",native_join(home_dir(),".omp/agent/sessions"),1,mut out)
     learn_collect("claude",native_join(home_dir(),".claude/projects"),1,mut out)
     learn_collect("codex",native_join(home_dir(),".codex/sessions"),3,mut out)
     out
+}
+
+/// Antigravity keeps each chat's folder in a summary database and the chats a person opened in a history file.
+priv fn learn_agy_sources() -> Vec<LearnSource> needs { Sqlite,std.Unsafe,std.sys.Env,std.sys.Fs } fails { DbError } {
+    let root = native_join(home_dir(),".gemini")
+    let index = native_join(root,"antigravity-cli/conversation_summaries.db")
+    let out: Vec<LearnSource> = []
+    if !(std.sys.Fs.exists(index) ?? false) { return out }
+    let typed = learn_agy_typed(std.sys.Fs.read_text(native_join(root,"antigravity-cli/history.jsonl")) ?? "")
+    let db = open_db(index,true)?
+    defer { let _ = Sqlite.close(db) }
+    for row in learn_rows(db,"SELECT conversation_id,workspace_uris,app_data_dir FROM conversation_summaries",[],3)? {
+        let app = if row[2].is_empty() { "antigravity-cli" } else { row[2].clone() }
+        let path = native_join(root,"$app/brain/${row[0]}/.system_generated/logs/transcript.jsonl")
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        out.push(LearnSource { harness:"antigravity",path,session:row[0].clone(),cwd:learn_agy_folder(row[1]),checked:typed.contains(row[0]) })
+    }
+    out
+}
+
+priv fn learn_agy_typed(history: str) -> Set<str> {
+    let typed = Set.new<str>()
+    for line in history.lines() {
+        let row = std.json.Value.parse(line) ?? { continue }
+        let id = board_display(row,"conversationId")
+        if !id.is_empty() { typed.insert(id) }
+    }
+    typed
+}
+
+priv fn learn_agy_folder(uris: str) -> str {
+    let list = std.json.Value.parse(uris) ?? { return "" }
+    let uri = ""
+    if list is .List { items } {
+        if items.len() > 0 { uri = items[0].as_str() ?? "" }
+    }
+    if !uri.starts_with("file://") { return "" }
+    let bytes = std.bytes.Bytes.new()
+    let rest = uri[7..uri.len()].clone()
+    let parts = rest.split("%")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        let code = if i > 0 && part.len() >= 2 && part.is_char_boundary(2) { std.enc.hex_decode_vec(part[0..2]) ?? [] } else { [] }
+        if code.len() == 1 { bytes.push_byte(code[0]); bytes.push_str(part[2..part.len()]) }
+        else { if i > 0 { bytes.push_byte(37) }; bytes.push_str(part) }
+    }
+    let path = std.text.from_utf8_lossy(bytes.view_of())
+    if path.len() > 2 && path.byte(2) == 58 { path[1..path.len()].clone() } else { path.clone() }
 }
 
 priv fn learn_content(value: std.json.Value) -> str {
@@ -102,6 +151,7 @@ priv fn learn_content(value: std.json.Value) -> str {
 /// Opens the message row of any supported chat log, or None when it is not a message a person or model wrote.
 priv fn learn_message(harness: str, row: std.json.Value) -> Option<(str,str)> {
     let kind = board_display(row,"type")
+    if harness == "antigravity" { return learn_agy_message(row,kind) }
     let message = match harness {
         "codex" => row.get("payload") ?? .Null
         _ => row.get("message") ?? .Null
@@ -115,6 +165,18 @@ priv fn learn_message(harness: str, row: std.json.Value) -> Option<(str,str)> {
     if role != "user" && role != "assistant" { return .None }
     if role == "user" && learn_bot_text(text) { return .None }
     .Some((role,text))
+}
+
+priv fn learn_agy_message(row: std.json.Value, kind: str) -> Option<(str,str)> {
+    let text = board_display(row,"content")
+    if kind == "PLANNER_RESPONSE" { return if text.trim().is_empty() { .None } else { .Some(("assistant",text.trim())) } }
+    if kind != "USER_INPUT" || board_display(row,"source") != "USER_EXPLICIT" { return .None }
+    let open = "<USER_REQUEST>"
+    let from = text.find(open) ?? { return .None }
+    let rest = text[from + open.len()..text.len()]
+    let typed = rest[0..rest.find("</USER_REQUEST>") ?? rest.len()].trim()
+    if typed.is_empty() || learn_bot_text(typed) { return .None }
+    .Some(("user",typed))
 }
 
 priv fn learn_claude_row(row: std.json.Value, role: str) -> bool {
@@ -152,12 +214,13 @@ priv fn learn_has(line: [u8], needle: str) -> bool {
 
 /// Reads only the rows that can matter. Most of a log is tool output and is skipped by its first bytes.
 priv fn learn_line(db: u64, rules: LearnRules, mut scan: LearnScan, line: [u8], at: u64) needs { Sqlite,std.Unsafe } fails { DbError } {
+    let agy = scan.harness == "antigravity"
     let header = scan.session.is_empty() && (learn_has(line,"\"session") || learn_has(line,"\"cwd\""))
-    let user = learn_has(line,"\"role\":\"user\"")
-    let model = !user && learn_has(line,"\"role\":\"assistant\"")
+    let user = learn_has(line,if agy { "\"type\":\"USER_INPUT\"" } else { "\"role\":\"user\"" })
+    let model = !user && learn_has(line,if agy { "\"type\":\"PLANNER_RESPONSE\"" } else { "\"role\":\"assistant\"" })
     if !header && !user && !model { return }
     if model && !header {
-        let spoken = std.bytes.find(line,0,line.len(),"\"text\":\"") < line.len()
+        let spoken = if agy { learn_has(line,"\"content\":\"") } else { std.bytes.find(line,0,line.len(),"\"text\":\"") < line.len() }
         if spoken && scan.open.is_some() { scan.answer = std.text.from_utf8_lossy(line) }
         return
     }
@@ -168,7 +231,7 @@ priv fn learn_line(db: u64, rules: LearnRules, mut scan: LearnScan, line: [u8], 
     if role != "user" { return }
     learn_flush(db,rules,mut scan)?
     let typed = learn_own_words(rules,text)
-    let time = board_display(row,"timestamp")
+    let time = board_display(row,if agy { "created_at" } else { "timestamp" })
     if typed.is_empty() || time.is_empty() { return }
     scan.open = .Some(LearnPrompt { at:time,text:typed,start:at })
 }
@@ -203,7 +266,7 @@ priv fn learn_flush(db: u64, rules: LearnRules, mut scan: LearnScan) needs { Sql
 }
 
 priv fn learn_resume(db: u64, source: LearnSource, size: u64) -> LearnScan needs { Sqlite,std.Unsafe } fails { DbError } {
-    let scan = LearnScan { harness:source.harness.clone(),path:source.path.clone() }
+    let scan = LearnScan { harness:source.harness.clone(),path:source.path.clone(),session:source.session.clone(),cwd:source.cwd.clone(),skip:learn_bot_place(source.cwd) }
     let rows = learn_rows(db,"SELECT offset,session,cwd,skip FROM files WHERE path=?1",[.Text(source.path.clone())],4)?
     if rows.is_empty() { return scan }
     let offset = std.num.parse_u64(rows[0][0]) ?? 0
@@ -253,9 +316,18 @@ priv fn learn_tail_file(db: u64, rules: LearnRules, source: LearnSource) -> u64 
     }
     if scan.skip { saved = size }
     learn_flush(db,rules,mut scan)?
+    if !source.checked && !scan.skip && !learn_agy_keep(db,scan)? { saved = 0; scan.added = 0 }
     execute_bound(db,"INSERT INTO files(path,offset,session,cwd,skip,size) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(path) DO UPDATE SET offset=excluded.offset,session=excluded.session,cwd=excluded.cwd,skip=excluded.skip,size=excluded.size",
         [.Text(scan.path.clone()),.Integer(saved.to_i64()),.Text(scan.session.clone()),.Text(scan.cwd.clone()),.Integer(if scan.skip { 1 } else { 0 }),.Integer(size.to_i64())])?
     scan.added
+}
+
+/// Programs start chats with one prompt and leave. A chat that is not in the person's history counts once it has a second prompt.
+priv fn learn_agy_keep(db: u64, scan: LearnScan) -> bool needs { Sqlite,std.Unsafe } fails { DbError } {
+    let values: Vec<Param> = [.Text(scan.harness.clone()),.Text(scan.session.clone())]
+    if learn_count(db,"SELECT count(*) FROM turns WHERE harness=?1 AND session=?2",values.clone())? > 1 { return true }
+    execute_bound(db,"DELETE FROM turns WHERE harness=?1 AND session=?2 AND state='new'",values)?
+    false
 }
 
 priv fn learn_sync(db: u64) -> u64 needs { Sqlite,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { DbError } {
@@ -316,6 +388,48 @@ test "only the typed words of a command are kept and program prompts are dropped
     assert learn_own_words(rules,"Read \u{60}skill://deepmodebot\u{60} and run it.\nRequest: ").is_empty()
     assert learn_own_words(rules,"You are the security reviewer. Check it").is_empty()
     assert learn_own_words(rules,"why did you stop") == "why did you stop"
+}
+
+priv fn learn_agy_row(kind: str, at: str, text: str) -> str {
+    let source = if kind == "USER_INPUT" { "USER_EXPLICIT" } else { "MODEL" }
+    "{\"step_index\":0,\"source\":\"$source\",\"type\":\"$kind\",\"status\":\"DONE\",\"created_at\":\"2026-12-05T$at:00Z\",\"content\":${std.json.encode(text)}}\n"
+}
+
+test "an Antigravity chat keeps the typed words, the last reply and its folder" {
+    provide { Sqlite,std.Unsafe,std.sys.MemFs,std.sys.Clock.Fixed } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,LEARN_SCHEMA)?
+        let source = LearnSource { harness:"antigravity",path:"/a.jsonl",session:"a1",cwd:learn_agy_folder("[\"file:///c%3A/my%20work/deepmodebot\"]") }
+        let tool = "{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-05T01:02:00Z\",\"tool_calls\":[{\"name\":\"edit\"}]}\n"
+        let first = "${learn_agy_row("USER_INPUT","01:00","<USER_REQUEST>\nfix the hook\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time")}${learn_agy_row("PLANNER_RESPONSE","01:01","fixed it")}$tool"
+        std.sys.write_text("/a.jsonl",first)?
+        assert learn_tail_file(db,learn_rules(),source)? == 1
+        std.sys.write_text("/a.jsonl","$first${learn_agy_row("USER_INPUT","01:03","<USER_REQUEST>\nstill broken\n</USER_REQUEST>")}")?
+        assert learn_tail_file(db,learn_rules(),source)? == 1
+        assert learn_text(db,"SELECT group_concat(prompt||'='||reply,';') FROM (SELECT * FROM turns ORDER BY at)",[])? == "fix the hook=fixed it;still broken="
+        assert learn_text(db,"SELECT session||'|'||cwd||'|'||deep FROM turns LIMIT 1",[])? == "a1|c:/my work/deepmodebot|1"
+    }
+}
+
+test "an Antigravity chat missing from the person's history waits for a second prompt" {
+    provide { Sqlite,std.Unsafe,std.sys.MemFs,std.sys.Clock.Fixed } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,LEARN_SCHEMA)?
+        let typed = learn_agy_typed("{\"conversationId\":\"known\"}\nbroken\n{\"display\":\"x\"}\n")
+        assert typed.contains("known") && typed.len() == 1
+        let one = learn_agy_row("USER_INPUT","01:00","<USER_REQUEST>\naudit this picture\n</USER_REQUEST>")
+        let source = LearnSource { harness:"antigravity",path:"/b.jsonl",session:"b1",checked:false }
+        std.sys.write_text("/b.jsonl",one)?
+        assert learn_tail_file(db,learn_rules(),source)? == 0
+        assert learn_count(db,"SELECT count(*) FROM turns",[])? == 0
+        std.sys.write_text("/b.jsonl","$one${learn_agy_row("USER_INPUT","01:05","<USER_REQUEST>\nnow fix it\n</USER_REQUEST>")}")?
+        assert learn_tail_file(db,learn_rules(),source)? == 2
+        let job = LearnSource { harness:"antigravity",path:"/b.jsonl",session:"b2",cwd:"c:/repo/.worktrees/job" }
+        execute(db,"DELETE FROM files")?
+        assert learn_tail_file(db,learn_rules(),job)? == 0
+    }
 }
 
 test "program prompts and job folders are not taken for the person" {

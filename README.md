@@ -375,7 +375,7 @@ dmb lessons undo                                    # turn the newest lesson off
 dmb lessons off                                     # stop learning
 ```
 
-- Each prompt in omp, Claude Code or Codex leaves a small note and continues at once. A hidden background worker then reads the new part of that chat. The first run reads your whole history.
+- Each prompt in omp, Claude Code or Codex leaves a small note and continues at once. A hidden background worker then reads the new part of that chat. The first run reads your whole history. Antigravity chats are read too, at the next prompt in one of those three apps, but Antigravity itself is not shown lessons.
 - Opus looks for struggles. ChatGPT tries to disprove each lesson. Every quote must appear word for word in your chats, and the failed prompt is answered again with and without the lesson. Both use your subscriptions through omp, Claude Code or Codex, by default at most 60 calls a day (`daily_calls` in `~/.deepmodebot/learn/config.json`).
 - Lessons that pass go into a marked block in `~/.omp/agent/AGENTS.md`, which every omp chat reads, or are shown only with prompts they fit. Claude Code and Codex always get them with fitting prompts. Lessons that could block work, loosen safety, spend money or delete things wait for `dmb lessons allow <number>`.
 - Say "that lesson is wrong" in a chat to turn off the last lesson shown there. A struggle that comes back is marked as returned.
