@@ -241,12 +241,22 @@ priv fn hook_inspection_only(command: str) -> bool {
     true
 }
 
+priv fn hook_own_worktree(dir: str) -> bool needs { std.sys.Fs } {
+    let path = dir.replace("\\","/")
+    let parts = path.split("/.worktrees/")
+    if parts.len() < 2 { return false }
+    let name = parts[parts.len()-1]
+    board_linked_worktree(path[0..path.len()-name.len()-12],".worktrees/$name/")
+}
+
+// A proof in the main checkout does not hash linked worktrees, so its lock must not freeze them.
 priv fn hook_ancestor_fence(start: str, target: Option<str>) -> Option<str> needs { std.sys.Fs } {
     let root = start.clone()
     loop {
         let candidate = target ?? native_join(root,"verification-shell")
         let reason = board_verification_write_fence(root,candidate)
         if reason.is_some() { return reason }
+        if hook_own_worktree(root) { break }
         let parent = std.path.parent_in(std.path.host_flavor(),root) ?? { break }
         if parent == root { break }
         root = parent.clone()
@@ -306,6 +316,27 @@ test "hook verification lock only exempts literal inspection steps" {
     }
     for command in ["","sleep 0","sleep 61","git status || pwd","git diff --output result","pwd;","cat note > file","sed -n 1d file"] {
         assert !hook_inspection_only(command)
+    }
+}
+
+test "a proof in the main checkout locks its own folders but not its linked worktrees" {
+    provide { std.sys.MemFs } {
+        for dir in ["/repo/src","/repo/.scratch/spec-rubric","/repo/.git/worktrees/a","/repo/.worktrees/a/src","/repo/.worktrees/plain/src"] {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        std.sys.write_text("/repo/.git/worktrees/a/commondir","../..")?
+        std.sys.write_text("/repo/.git/worktrees/a/HEAD","ref: refs/heads/a")?
+        std.sys.write_text("/repo/.worktrees/a/.git","gitdir: /repo/.git/worktrees/a\n")?
+        std.sys.write_text("/repo/other.lock","")?
+        std.sys.Fs.symlink("/repo/other.lock","/repo/.scratch/spec-rubric/verification.lock")?
+        assert hook_verification_write_deny_reason("/repo/src/a.ts").is_some()
+        assert hook_verification_write_deny_reason("/repo/.worktrees/plain/src/a.ts").is_some()
+        assert hook_verification_write_deny_reason("/repo/.worktrees/a/src/a.ts").is_none()
+        assert hook_session_shell_deny_reason("/repo/.worktrees/a/src",[],.Some("npm test")).is_none()
+        assert hook_session_shell_deny_reason("/repo/.worktrees/a/src",["/repo"],.Some("npm test")).is_some()
+        std.sys.Fs.make_dir_all("/repo/.worktrees/a/.scratch/spec-rubric")?
+        std.sys.Fs.symlink("/repo/other.lock","/repo/.worktrees/a/.scratch/spec-rubric/verification.lock")?
+        assert hook_verification_write_deny_reason("/repo/.worktrees/a/src/a.ts").is_some()
     }
 }
 

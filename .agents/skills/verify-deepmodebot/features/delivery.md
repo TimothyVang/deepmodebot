@@ -43,6 +43,8 @@ Check `dmb spec` with a `test:` proof and a distinct per-subcheck command. Empty
 
 For omp automatic recovery, bind and prove a command-backed board, then change the tree without breaking its check. Hold the check past the stop response window. A second stop must report verification in progress without starting another command. Release the check; confirm the board becomes fresh and the next stop does no work. Break the check with exit 124: the stop must surface the real failure, and another unchanged stop must block without rerunning it. A different session must not run that board's proof.
 
+For the edit lock, prove a slow spec in a checkout that has a linked worktree under `.worktrees/`. While the proof runs, a write hook must deny edits in that checkout and allow them in the worktree. A proof in the worktree must lock the worktree itself.
+
 Also exercise an outer session checking its own setup board after a child edited the checkout. The outer stop must refresh that board even when its turn flags are unset. The child session must not refresh the outer board.
 
 With spec verification disabled in a disposable fixture, record a passing quality receipt, then make another clean production edit. Before stopping, pre-ship must reject the stale receipt. omp stop must refresh it on the same checkout. Repeat with a blocking wrapper or a corrupted receipt: the stop must still fail and leave the old receipt intact.
