@@ -145,7 +145,7 @@ For `dmb lessons` changes, point `DMB_LESSONS_PATH` at a small JSONL file and ru
 For learning from chats (`dmb lessons on|run|status|cases|undo`, `native/blood/learn_*.blood`), set `DEEPMODEBOT_HOME` to a folder in `.scratch/` and put `"rules"` in its `learn/config.json`, so no real rule file changes. Then:
 
 - `dmb lessons run` with `"daily_calls":0` reads the real history without calling a model. A second run must add nothing. In `learn.db`, `turns` must have `antigravity` rows with the typed words only, and no Antigravity chat with a single prompt that is missing from `~/.gemini/antigravity-cli/history.jsonl`.
-- Raise `daily_calls` and run again. `dmb lessons cases` must show struggles, and each quote in `case <number>` must be in the named chat.
+- Remove `daily_calls`, so there is no limit, and run again. `status` must show the count of calls without a limit. `dmb lessons cases` must show struggles, and each quote in `case <number>` must be in the named chat.
 - Pipe a prompt into `dmb hook omp before-agent-start`, `dmb hook claude activate` and `dmb hook codex activate`. A fitting lesson appears once per chat. With learning off, a broken `cards.json` or `DMB_LEARN_CHILD=1`, the answer must match the one without learning, with exit code 0.
 - Compare prompt time with learning on and off, using a new chat each time. There must be no clear difference.
 - Start `dmb lessons run` with learning on, and run `dmb lessons off` while a model call runs. The run must end after that call, and the count of model calls in `status` must not rise again.

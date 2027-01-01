@@ -323,7 +323,7 @@ priv fn learn_triggers_of(raw: Vec<str>) -> Vec<str> {
 /// One chat may be an accident. A lesson needs two, or the person's own "always".
 priv const LEARN_REPEATED: str = "(l.always=1 OR (SELECT count(DISTINCT t.session) FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE e.case_id=l.case_id AND e.kind='struggle')>1)"
 
-/// The struggles that came up in the most chats go first, because the daily limit may end the work early.
+/// The struggles that came up in the most chats go first, because a usage limit may end the work early.
 priv const LEARN_WORST_FIRST: str = "l.always DESC,(SELECT count(DISTINCT t.session) FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE e.case_id=l.case_id AND e.kind='struggle') DESC,l.id"
 
 priv fn learn_challenge(db: u64, config: LearnConfig) -> bool needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
