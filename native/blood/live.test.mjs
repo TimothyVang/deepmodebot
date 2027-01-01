@@ -3,7 +3,7 @@
 import {installFixture,linkFixtureTool,testFolder} from "./fixture.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from "node:fs";
+import {copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync} from "node:fs";
 import {delimiter, dirname, join, resolve} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {fileURLToPath} from "node:url";
@@ -24,6 +24,18 @@ function executable(name) {
     }
   }
   throw new Error("Executable not found: " + name);
+}
+
+// Windows refuses to rename a folder while a scanner or an exiting process still holds a file in it.
+export function moveFolder(from, to) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return renameSync(from, to);
+    } catch (error) {
+      if (!windows || tries === 25 || !["EPERM","EBUSY","EACCES"].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    }
+  }
 }
 
 const rust = executable(process.argv[3] ?? "dmb");

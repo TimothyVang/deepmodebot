@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {existsSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from "node:fs";
+import {existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 import test from "node:test";
-import {blood,referenceOnly,rust,workspace} from "./live.test.mjs";
+import {blood,referenceOnly,rust,workspace,moveFolder} from "./live.test.mjs";
 
 const hash=data=>createHash("sha256").update(data).digest("hex");
 const image="sha256:"+"abcdef01".repeat(8);
@@ -58,7 +58,7 @@ function compare(label,exercise) {
     }
     const expected=scenario(rust);
     if (!referenceOnly) {
-      renameSync(expected.home,expected.home+"-reference");
+      moveFolder(expected.home,expected.home+"-reference");
       assert.deepEqual(scenario(blood),expected);
     }
   });

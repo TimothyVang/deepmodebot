@@ -2,10 +2,10 @@
 // node native/blood/tournament.test.mjs --reference-only path/to/reference/dmb.exe
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {readFileSync,renameSync,writeFileSync} from "node:fs";
+import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import test from "node:test";
-import {blood,rust,referenceOnly,workspace} from "./live.test.mjs";
+import {blood,rust,referenceOnly,workspace,moveFolder} from "./live.test.mjs";
 
 const lenses=["seam-archaeologist","sota-paper-researcher","premise-attacker","radical-simplifier"];
 const [a,b,c,d]=lenses;
@@ -71,7 +71,7 @@ function compare(label,exercise) {
     }
     const expected=scenario(rust);
     if (referenceOnly) return;
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     assert.deepEqual(scenario(blood),expected);
   });
 }
