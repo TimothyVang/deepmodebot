@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The eval and no-prose guides lacked control arms, repeat trials and contamination checks, so noise or leaked context could be read as an improvement",
+    "domain": "evaluation",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/eval.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/no-prose.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1703,
+    "policy": "maintainer-approved-merge",
+    "predicted": [],
+    "proposal_sha256": "f14257327140a1fa176fe425a497ed9f128c1f7f06106e6777501ea927b8f644",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1703,
+    "what": "Port PR 209 upstream eval and no-prose lessons: preregistered control arms, repeat trials, deterministic grading first, transcript contamination checks, guardrail retention. Checked structurally only; no behavioural eval of the new wording was run"
+  },
+  "name": "The eval and no-prose guides lacked control arms, repeat trials and contamination checks, so noise or leaked context could be read as an improvement",
+  "opened_round": 1,
+  "problem_id": "P-3f24cbd7",
+  "proposal_id": "r1-s1-f142573271",
+  "schema_version": 1
+}
