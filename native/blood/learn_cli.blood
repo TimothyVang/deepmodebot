@@ -41,7 +41,7 @@ priv fn learn_step(db: u64, config: LearnConfig) -> bool needs { Sqlite,std.Unsa
 priv fn learn_tell(db: u64, since: str) needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
     let lines: Vec<str> = []
     for row in learn_rows(db,"SELECT id,text FROM lessons WHERE state='live' AND live_at>=?1 ORDER BY id",[.Text(since.clone())],2)? { lines.push("${row[0]}: ${row[1]}") }
-    let waiting = learn_count(db,"SELECT count(*) FROM lessons WHERE state='asks' AND created>=?1",[.Text(since.clone())])?
+    let waiting = learn_count(db,"SELECT count(*) FROM lessons WHERE state='asks' AND live_at>=?1",[.Text(since.clone())])?
     if lines.is_empty() && waiting == 0 { return }
     if waiting > 0 { lines.push("$waiting waiting for your yes: dmb lessons status") }
     let _ = watch_toast("Deepmode learned ${lines.len()} lesson(s). Undo: dmb lessons undo",std.text.join(lines,"\n"))

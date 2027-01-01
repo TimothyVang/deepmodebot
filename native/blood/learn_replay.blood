@@ -91,7 +91,7 @@ priv fn learn_replay(db: u64, config: LearnConfig) -> bool needs { Sqlite,std.Un
     let verdict = std.json.decode<LearnBlind>(learn_ask(db,ask)?.encode()) ?? { fail DbError { message:"the blind judge answered in the wrong form" } }
     let result = learn_replay_result(verdict,with)
     let state = learn_next_state(result,row[3] == "1",row[4] == "1")
-    execute_bound(db,"UPDATE lessons SET replay=?2,reason=?3,state=?4,live_at=CASE WHEN ?4 IN ('live','hint') THEN ?5 ELSE '' END WHERE id=?1 AND state='checked'",
+    execute_bound(db,"UPDATE lessons SET replay=?2,reason=?3,state=?4,live_at=CASE WHEN ?4 IN ('live','hint','asks') THEN ?5 ELSE '' END WHERE id=?1 AND state='checked'",
         [.Integer(id),.Text(result),.Text(verdict.reason),.Text(state),.Text(learn_now())])?
     true
 }
