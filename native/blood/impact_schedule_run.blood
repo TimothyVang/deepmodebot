@@ -14,9 +14,10 @@ priv fn schedule_free(path:str) -> u64 needs { CiVolumes,std.Unsafe } fails { Us
         let name = std.ffi.CStr.from_str(path) ?? { fail UsageError { message:"invalid schedule directory" } }
         let data = Vec.filled<u64>(32,0)
         if CiVolumes.statvfs(name,mut data) != 0 || data[1] == 0 { fail UsageError { message:"cannot inspect schedule volume" } }
-        // 64-bit statvfs: f_frsize and f_bavail (blocks available to this user).
-        if data[4] > std.u64.MAX/data[1] { fail UsageError { message:"invalid schedule volume size" } }
-        data[4]*data[1]/1048576
+        // f_frsize and f_bavail (blocks available to this user). macOS packs 32-bit block counts.
+        let blocks = if std.os.target() == .MacOs { data[3]%4294967296 } else { data[4] }
+        if blocks > std.u64.MAX/data[1] { fail UsageError { message:"invalid schedule volume size" } }
+        blocks*data[1]/1048576
     }
 }
 

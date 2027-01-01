@@ -26,8 +26,10 @@ test "impact failure recurrence removes private paths and reads only committed W
         defer { let _ = Sqlite.close(db) }
         let first = std.json.Value.parse(r#"{"source":"user_feedback","source_id":"private customer","message":"Crash at C:\\alpha\\app.blood:88 pointer 0xdeadbeef"}"#)?
         let peer = tour_put(first,"message",cockpit_str(r"Crash at D:\beta\app.blood:99 pointer 0x1234"))
-        let a = failure_event("project-a",first)?
-        let b = failure_event("project-b",peer)?
+        let (a,b) = provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("DMB_PACKAGE_ROOT",local_repo_root("")?)
+            (failure_event("project-a",first)?,failure_event("project-b",peer)?)
+        }
         assert a.id != b.id && a.fingerprint == b.fingerprint
         let original = failure_insert(db,a)?
         assert original == failure_insert(db,a)?
