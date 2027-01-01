@@ -212,26 +212,34 @@ priv fn learn_has(line: [u8], needle: str) -> bool {
     std.bytes.find(line,0,end,needle) < end
 }
 
+priv fn learn_speaker(agy: bool, line: [u8]) -> str {
+    if learn_has(line,if agy { "\"type\":\"USER_INPUT\"" } else { "\"role\":\"user\"" }) { return "user" }
+    if learn_has(line,if agy { "\"type\":\"PLANNER_RESPONSE\"" } else { "\"role\":\"assistant\"" }) { "assistant" } else { "" }
+}
+
+priv fn learn_spoken(agy: bool, line: [u8]) -> bool {
+    if agy { learn_has(line,"\"content\":\"") } else { std.bytes.find(line,0,line.len(),"\"text\":\"") < line.len() }
+}
+
+priv fn learn_time(agy: bool, row: std.json.Value) -> str { board_display(row,if agy { "created_at" } else { "timestamp" }) }
+
 /// Reads only the rows that can matter. Most of a log is tool output and is skipped by its first bytes.
 priv fn learn_line(db: u64, rules: LearnRules, mut scan: LearnScan, line: [u8], at: u64) needs { Sqlite,std.Unsafe } fails { DbError } {
     let agy = scan.harness == "antigravity"
     let header = scan.session.is_empty() && (learn_has(line,"\"session") || learn_has(line,"\"cwd\""))
-    let user = learn_has(line,if agy { "\"type\":\"USER_INPUT\"" } else { "\"role\":\"user\"" })
-    let model = !user && learn_has(line,if agy { "\"type\":\"PLANNER_RESPONSE\"" } else { "\"role\":\"assistant\"" })
-    if !header && !user && !model { return }
-    if model && !header {
-        let spoken = if agy { learn_has(line,"\"content\":\"") } else { std.bytes.find(line,0,line.len(),"\"text\":\"") < line.len() }
-        if spoken && scan.open.is_some() { scan.answer = std.text.from_utf8_lossy(line) }
+    let speaker = learn_speaker(agy,line)
+    if !header && speaker != "user" {
+        if speaker == "assistant" && scan.open.is_some() && learn_spoken(agy,line) { scan.answer = std.text.from_utf8_lossy(line) }
         return
     }
     let row = std.json.Value.parse(std.text.from_utf8_lossy(line)) ?? { return }
     if header { learn_header(mut scan,row) }
-    if scan.skip || !user { return }
+    if scan.skip || speaker != "user" { return }
     let .Some((role,text)) = learn_message(scan.harness,row) else { return }
     if role != "user" { return }
     learn_flush(db,rules,mut scan)?
     let typed = learn_own_words(rules,text)
-    let time = board_display(row,if agy { "created_at" } else { "timestamp" })
+    let time = learn_time(agy,row)
     if typed.is_empty() || time.is_empty() { return }
     scan.open = .Some(LearnPrompt { at:time,text:typed,start:at })
 }
@@ -278,6 +286,19 @@ priv fn learn_resume(db: u64, source: LearnSource, size: u64) -> LearnScan needs
     scan
 }
 
+priv fn learn_save(db: u64, rules: LearnRules, source: LearnSource, mut scan: LearnScan, start: u64, size: u64) -> u64 needs { Sqlite,std.Unsafe } fails { DbError } {
+    let saved = match scan.open {
+        .Some(prompt) => prompt.start
+        .None => start
+    }
+    if scan.skip { saved = size }
+    learn_flush(db,rules,mut scan)?
+    if !source.checked && !scan.skip && !learn_agy_keep(db,scan)? { saved = 0; scan.added = 0 }
+    execute_bound(db,"INSERT INTO files(path,offset,session,cwd,skip,size) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(path) DO UPDATE SET offset=excluded.offset,session=excluded.session,cwd=excluded.cwd,skip=excluded.skip,size=excluded.size",
+        [.Text(scan.path.clone()),.Integer(saved.to_i64()),.Text(scan.session.clone()),.Text(scan.cwd.clone()),.Integer(if scan.skip { 1 } else { 0 }),.Integer(size.to_i64())])?
+    scan.added
+}
+
 /// Reads what a chat log gained since last time. The saved place is the last prompt, so its reply is read again once it is complete.
 priv fn learn_tail_file(db: u64, rules: LearnRules, source: LearnSource) -> u64 needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Clock } fails { DbError } {
     let size = (std.sys.Fs.stat(source.path) ?? { return 0 }).len
@@ -310,16 +331,7 @@ priv fn learn_tail_file(db: u64, rules: LearnRules, source: LearnSource) -> u64 
         start += used
         if (place / LEARN_CHUNK) % 32 == 0 { std.sys.Clock.sleep(std.time.millis(5)) }
     }
-    let saved = match scan.open {
-        .Some(prompt) => prompt.start
-        .None => start
-    }
-    if scan.skip { saved = size }
-    learn_flush(db,rules,mut scan)?
-    if !source.checked && !scan.skip && !learn_agy_keep(db,scan)? { saved = 0; scan.added = 0 }
-    execute_bound(db,"INSERT INTO files(path,offset,session,cwd,skip,size) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(path) DO UPDATE SET offset=excluded.offset,session=excluded.session,cwd=excluded.cwd,skip=excluded.skip,size=excluded.size",
-        [.Text(scan.path.clone()),.Integer(saved.to_i64()),.Text(scan.session.clone()),.Text(scan.cwd.clone()),.Integer(if scan.skip { 1 } else { 0 }),.Integer(size.to_i64())])?
-    scan.added
+    learn_save(db,rules,source,mut scan,start,size)?
 }
 
 /// Programs start chats with one prompt and leave. A chat that is not in the person's history counts once it has a second prompt.
