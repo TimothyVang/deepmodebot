@@ -80,9 +80,14 @@ priv fn replay_capture_file(path:str,name:str,dest:Option<str>) -> str needs { s
     let captured = path.clone()
     if dest is .Some(stage) {
         captured = workflow_inside(stage,name)?
-        let _ = std.sys.Fs.copy_file_with(path,captured,std.sys.CopyOptions {}) catch {
+        let info = std.sys.Fs.stat(path) catch {
             std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
         }
+        let data = std.sys.Fs.read(path) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+        }
+        let mode: u16 = if (info.mode & 73u16) != 0u16 { 493 } else { 420 }
+        rv_blob_write(captured,mode,data.view_of())?
     }
     let sha = board_digest(captured)
     if sha.len() != 64 { fail UsageError { message:"cannot read replay input: $captured" } }

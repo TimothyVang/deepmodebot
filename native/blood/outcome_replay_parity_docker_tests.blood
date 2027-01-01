@@ -152,6 +152,9 @@ test "live Docker replay rejects unstaged or noisy inputs and removes timed out 
         freeze_write(root,"task/hidden/answer.mjs","process.stdout.write('x'.repeat(5*1024*1024));")?
         assert (try replay_isolated(root,["candidate","task/hidden",image,"10"])) is .Err(UsageError {message:"isolated output exceeds replay limit"})
         freeze_write(root,"task/hidden/answer.mjs","setInterval(()=>{},1000);")?
+        request.oracle = ".scratch/tmp/replay-hidden/candidate"
+        f2p_mkdir(native_join(root,".scratch/tmp/replay-hidden"))?
+        let _ = replay_stage(root,["task/hidden",request.oracle.clone(),"oracle"])?
         assert mcp_bool(replay_execute(root,request)?,"timed_out")
         let label = replay_digest(cockpit_str(staged))
         let names = replay_docker_output(root,["ps","-a","--filter","label=dmb.replay.project=$label","--format","{{.Names}}"],30)?
