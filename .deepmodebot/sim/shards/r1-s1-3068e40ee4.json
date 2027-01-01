@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Checking for idle passes added a branch to the batch logic; repeated wide session and sort key copies cost time.",
+    "domain": "deepmodebot",
+    "files": [
+      "native/crates/dmb-state/src/landing/review.rs",
+      "native/crates/dmb-state/src/landing.rs",
+      "native/crates/dmb-state/src/work/agent.rs",
+      "native/crates/dmb-state/src/work/cli.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "efficiency",
+    "predicted": [],
+    "proposal_sha256": "3068e40ee4bcae9b83b916ba4a3aea3a29649bc0d242c1abbd85e17fa116a65d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Choose ready jobs separately from batch checks, avoid sorting key copies, and use the same incremental usage meter for workers and reviewers."
+  },
+  "name": "Checking for idle passes added a branch to the batch logic; repeated wide session and sort key copies cost time.",
+  "opened_round": 1,
+  "problem_id": "P-58d13120",
+  "proposal_id": "r1-s1-3068e40ee4",
+  "schema_version": 1
+}

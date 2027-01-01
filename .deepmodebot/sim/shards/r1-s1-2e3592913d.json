@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Each worker rereads its whole session every five seconds and auxiliary requests can go to an expensive default provider.",
+    "domain": "deepmodebot",
+    "files": [
+      "native/crates/dmb-state/src/work/agent.rs",
+      "native/crates/dmb-state/src/work/cli.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 92,
+    "policy": "efficiency",
+    "predicted": [],
+    "proposal_sha256": "2e3592913de8b610d319b3ae135f598a80bd228324e8d5c0e12e06032f7ac2c5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 92,
+    "what": "Count new session records only and keep auxiliary requests with the model provider the user chose."
+  },
+  "name": "Each worker rereads its whole session every five seconds and auxiliary requests can go to an expensive default provider.",
+  "opened_round": 1,
+  "problem_id": "P-19487204",
+  "proposal_id": "r1-s1-2e3592913d",
+  "schema_version": 1
+}

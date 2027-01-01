@@ -2,7 +2,7 @@
 namespace dmb
 
 /// Every step sends the whole conversation again, so what a worker starts with is paid for at each one.
-const WORK_LEAN: str = "--no-title --auto-approve --wait-async --no-skills --no-rules --no-lsp --no-extensions --no-tools --tools"
+const WORK_LEAN: str = "--offline --no-title --auto-approve --wait-async --no-skills --no-rules --no-lsp --no-extensions --no-tools --tools"
 const WORK_PROMPT: str = "You are a careful software engineer who works alone in a Git worktree. Every step sends the whole conversation again: do several things in one step, read only the lines you need and keep the output of commands short."
 const WORK_REVIEW: str = "You review one change before it is merged without any person looking at it. Look for what is really wrong: wrong results, lost data, security holes, races, broken callers, weakened tests, and parts of the job that are missing. Check a suspicion in the code before you report it, several places in one step. Leave out style, taste and what might matter one day. Write one line per finding: path:line, what goes wrong, and when. Write nothing about what is right. End with a line that says only VERDICT: PASS or, if there is a finding, VERDICT: CHANGES"
 /// Makes omp sum up its conversation early.
@@ -69,24 +69,59 @@ priv fn work_used_line(line: str) -> Option<u64> {
     .Some(sum)
 }
 
-/// What the sessions in this folder have used so far.
-priv fn work_used(sessions: str) -> WorkUse needs { std.sys.Fs } {
+/// How far one append-only session log was read, and what the complete lines up to there used.
+@derive(Copy)
+struct WorkTranscript { at: u64, spent: WorkUse }
+
+/// What the sessions of one try have used. It reads only what was added since the last time.
+struct WorkMeter { files: Map<str,WorkTranscript> }
+
+priv fn work_meter() -> WorkMeter { WorkMeter { files:Map.new<str,WorkTranscript>() } }
+
+priv fn work_add(mut sum: WorkUse, more: WorkUse) {
+    sum.tokens += more.tokens
+    sum.steps += more.steps
+}
+
+priv fn work_lines(bytes: view [u8]) -> WorkUse {
+    let sum = WorkUse { tokens:0,steps:0 }
+    for line in std.text.from_utf8_lossy(bytes).split("\n") {
+        if work_used_line(line) is .Some(tokens) { work_add(mut sum,WorkUse { tokens:tokens,steps:1 }) }
+    }
+    sum
+}
+
+priv fn work_transcript(mut seen: WorkTranscript, path: str) -> WorkUse needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.stat(path)?.len
+    if size < seen.at { seen = WorkTranscript { at:0,spent:WorkUse { tokens:0,steps:0 } } }
+    if size == seen.at { return seen.spent }
+    let fd = std.sys.Fs.open(path,.Read)?
+    defer { std.sys.Fs.close(fd) ?? () }
+    let added = std.bytes.Bytes.new()
+    while seen.at+added.len() < size {
+        if std.sys.Fs.read_at(fd,seen.at+added.len(),size-seen.at-added.len(),mut added)? == 0 { break }
+    }
+    // A writer can be halfway through a line, so only complete lines are kept.
+    let whole = added.len()
+    while whole > 0 && added.byte(whole-1) != 10 { whole -= 1 }
+    work_add(mut seen.spent,work_lines(added.view_of()[0..whole]))
+    seen.at += whole
+    let sum = seen.spent
+    work_add(mut sum,work_lines(added.view_of()[whole..added.len()]))
+    sum
+}
+
+priv fn work_used(mut meter: WorkMeter, sessions: str) -> WorkUse needs { std.sys.Fs } {
     let sum = WorkUse { tokens:0,steps:0 }
     let entries = std.sys.Fs.list(sessions) ?? { return sum }
     for entry in entries {
         let path = native_join(sessions,entry.name)
         if entry.kind == .Dir {
-            let inner = work_used(path)
-            sum.tokens += inner.tokens
-            sum.steps += inner.steps
+            work_add(mut sum,work_used(mut meter,path))
         } else if entry.name.ends_with(".jsonl") {
-            let bytes = std.sys.Fs.read(path) ?? { continue }
-            for line in std.text.from_utf8_lossy(bytes).split("\n") {
-                if work_used_line(line) is .Some(tokens) {
-                    sum.steps += 1
-                    sum.tokens += tokens
-                }
-            }
+            let seen = meter.files.get(path) ?? WorkTranscript { at:0,spent:WorkUse { tokens:0,steps:0 } }
+            work_add(mut sum,work_transcript(mut seen,path) ?? seen.spent)
+            meter.files.insert(path.clone(),seen)
         }
     }
     sum
@@ -109,7 +144,37 @@ test "what a try used is added up over all its sessions" {
         std.sys.Fs.write_atomic("/s/a.jsonl","{\"message\":{\"usage\":{\"input\":1,\"cacheRead\":20,\"cacheWrite\":300,\"output\":4000}}}\nnoise \"usage\"\n{\"message\":{}}\n")?
         std.sys.Fs.write_atomic("/s/inner/b.jsonl","{\"message\":{\"usage\":{\"output\":5}}}")?
         std.sys.Fs.write_atomic("/s/c.txt","{\"message\":{\"usage\":{\"output\":5}}}")?
-        let sum = work_used("/s")
-        assert sum.tokens == 4326 && sum.steps == 2 && work_used("/none").steps == 0
+        let sum = work_used(mut work_meter(),"/s")
+        assert sum.tokens == 4326 && sum.steps == 2 && work_used(mut work_meter(),"/none").steps == 0
+    }
+}
+
+test "a line that is still being written counts once over several budget checks" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s/inner")?
+        let path = "/s/inner/a.jsonl"
+        let line = "{\"message\":{\"usage\":{\"input\":2,\"output\":3,\"cacheRead\":5,\"cacheWrite\":7}}}"
+        let meter = work_meter()
+        let seen: Vec<str> = []
+        for text in ["{}\n$line\n${line[0..20]}","{}\n$line\n$line","{}\n$line\n$line\n","{}\n$line\n$line\n",""] {
+            std.sys.Fs.write_atomic(path,text)?
+            let sum = work_used(mut meter,"/s")
+            seen.push("${sum.steps}:${sum.tokens}")
+        }
+        assert seen == ["1:17","2:34","2:34","2:34","0:0"]
+        std.sys.Fs.write_atomic("/s/b.jsonl","$line\n")?
+        assert work_used(mut meter,"/s").tokens == 17
+    }
+}
+
+test "a budget check does not read again what it already counted" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s")?
+        let line = "{\"message\":{\"usage\":{\"output\":5}}}\n"
+        let meter = work_meter()
+        std.sys.Fs.write_atomic("/s/a.jsonl",line)?
+        assert work_used(mut meter,"/s").tokens == 5
+        std.sys.Fs.write_atomic("/s/a.jsonl","${line.replace("5","9")}$line")?
+        assert work_used(mut meter,"/s").tokens == 10
     }
 }

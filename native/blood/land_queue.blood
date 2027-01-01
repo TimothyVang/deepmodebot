@@ -293,10 +293,12 @@ priv fn land_send_back(board: WorkBoard, id: str, why: str, mut report: LandRepo
 priv fn land_pass(board: WorkBoard) -> LandReport
     needs { LandHost,LandJudge,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { DbError } {
     let report = LandReport {}
+    let built: Vec<WorkJob> = []
+    for job in jobs_read(board.db)? { if job.state == JOB_BUILT { built.push(job.clone()) } }
+    if built.is_empty() { return report }
     let trunk = land_fetched_trunk(board.root)?
     let ready: Vec<LandCandidate> = []
-    for job in jobs_read(board.db)? {
-        if job.state != JOB_BUILT { continue }
+    for job in built {
         let branch = "job/${job.id}"
         let head = land_git(board.root,["rev-parse","--verify","refs/heads/$branch"])?
         let pull = LandHost.pull(job,branch,head,trunk.name) catch {

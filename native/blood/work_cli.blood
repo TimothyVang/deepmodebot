@@ -20,7 +20,7 @@ struct WorkRest { agent: u64, since: u64 }
 struct WorkHand { owner: str, pause: u64, wake: u64, rested: Vec<WorkRest>, busy: bool, done: bool }
 
 /// One try of one agent. Its process is at the same place in the list of processes.
-struct WorkTry { hand: u64, agent: u64, job: WorkJob, log: str, sessions: str, started: u64, counted: u64, beaten: u64 }
+struct WorkTry { hand: u64, agent: u64, job: WorkJob, log: str, sessions: str, started: u64, counted: u64, beaten: u64, meter: WorkMeter }
 
 struct WorkPlace { board: WorkBoard, logs: str, too_short: u64 }
 
@@ -92,7 +92,7 @@ priv fn work_over_limit(options: WorkOptions, board: WorkBoard, owner: str, mut 
     if now > attempt.started+options.minutes*60*WORK_SECOND { return work_failed("it took longer than ${options.minutes} minutes",true) }
     if now > attempt.counted+WORK_COUNT_EVERY {
         attempt.counted = now
-        let tokens = work_used(attempt.sessions).tokens
+        let tokens = work_used(mut attempt.meter,attempt.sessions).tokens
         if tokens > options.tokens { return work_failed("it used ${tokens/1000} thousand tokens, and ${options.tokens/1000} are allowed",true) }
     }
     if now > attempt.beaten+WORK_BEAT_EVERY {
@@ -113,9 +113,9 @@ priv fn work_exit_text(status: std.sys.Exit) -> str {
 }
 
 /// What came of an agent that ended by itself.
-priv fn work_ended(place: WorkPlace, name: str, attempt: WorkTry, status: std.sys.Exit) -> Option<WorkFailure>
+priv fn work_ended(place: WorkPlace, name: str, mut attempt: WorkTry, status: std.sys.Exit) -> Option<WorkFailure>
     needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
-    let used = work_used(attempt.sessions)
+    let used = work_used(mut attempt.meter,attempt.sessions)
     if used.steps > 0 { rules_print("${attempt.job.id}: $name used ${used.tokens/1000} thousand tokens in ${used.steps} steps") }
     let good = match status {
         .Code { code } => code == 0
@@ -187,7 +187,7 @@ priv fn work_give(options: WorkOptions, place: WorkPlace, lock: view std.os.Fd, 
         .Ok(child) => {
             let start = std.sys.Clock.now()
             kids.push(move child)
-            tries.push(WorkTry { hand:n,agent:agent,job:job.clone(),log:"$stem.log",sessions:"$stem.sessions",started:start,counted:start,beaten:start })
+            tries.push(WorkTry { hand:n,agent:agent,job:job.clone(),log:"$stem.log",sessions:"$stem.sessions",started:start,counted:start,beaten:start,meter:work_meter() })
             hand.busy = true
         }
         .Err(err) => {
@@ -233,7 +233,7 @@ priv fn work_all(options: WorkOptions, place: WorkPlace, lock: view std.os.Fd)
                 .Err(_) => ()
             }
             let attempt = tries.remove(at) ?? { break }
-            if status is .Some(exit) { ended = work_ended(place,options.agents[attempt.agent].name,attempt,exit) }
+            if status is .Some(exit) { ended = work_ended(place,options.agents[attempt.agent].name,mut attempt,exit) }
             work_next(mut hands[attempt.hand],count,attempt.agent,try work_settle(place.board,owner,attempt.job,ended,options.tries))
         }
         if !work_any_open(hands) { break }
