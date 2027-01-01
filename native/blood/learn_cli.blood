@@ -121,7 +121,7 @@ priv fn learn_status(db: u64, config: LearnConfig) -> str needs { Sqlite,std.Uns
     let sent = std.json.decode<LearnSent>(std.sys.Fs.read_text(learn_file("sent.json")) ?? "{}") ?? LearnSent {}
     if !sent.note.is_empty() { out.push("Deepmode repository: ${sent.note}\n") }
     for row in learn_rows(db,"SELECT state,count(*) FROM cases GROUP BY state ORDER BY state",[],2)? { out.push("Struggles ${row[0]}: ${row[1]}\n") }
-    for (state,title) in [("live","\nIn use in every chat:\n"),("hint","\nShown only with fitting prompts:\n"),("asks","\nWaiting for your yes (dmb lessons allow <number>):\n")] {
+    for (state,title) in [("live","\nIn use in every omp chat, and in Claude Code and Codex when a prompt fits:\n"),("hint","\nShown only with fitting prompts:\n"),("asks","\nWaiting for your yes (dmb lessons allow <number>):\n")] {
         let rows = learn_rows(db,"SELECT id,text,(SELECT count(*) FROM shown WHERE lesson_id=l.id) FROM lessons l WHERE state=?1 ORDER BY id",[.Text(state.clone())],3)?
         if rows.is_empty() { continue }
         out.push(title)
