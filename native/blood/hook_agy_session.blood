@@ -93,8 +93,8 @@ priv fn agy_claim_notice(sid: str,fresh: bool) -> bool needs { std.sys.Env,std.s
 }
 
 priv fn agy_activation(prompt: str) -> (bool,bool) {
-    let active = compile_rule(r"^\s*/(?:deepmodebot:)?(?:deep|deepmodebot|suggest|research|tournament|review-pr|land-pr|pr-thread|contribute|project-brief)\b")
-    let read = compile_rule(r"^\s*/(?:deepmodebot:)?(?:review-pr|pr-thread)\b")
+    let active = compile_rule(r"^\s*/(?:deepmodebot:)?(?:deep|deepmodebot|suggest|research|tournament|review-pr|land-pr|pr-thread|show|contribute|project-brief)\b")
+    let read = compile_rule(r"^\s*/(?:deepmodebot:)?(?:review-pr|pr-thread|show)\b")
     (find_rule(active,prompt,0).is_some(),find_rule(read,prompt,0).is_some())
 }
 
