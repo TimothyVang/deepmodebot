@@ -104,6 +104,7 @@ priv fn trending_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys
             "dmb trending list [--out DIR] [--limit 20] [--json]",
             "dmb trending search|find <terms...> [--out DIR] [--limit 20] [--no-refresh] [--json]",
             "dmb trending expand <repo|terms...> [--prompt TEXT] [--out DIR] [--limit 5] [--offline] [--json]",
+            "dmb trending candidates <terms...> [--limit 20] [--json]",
             "dmb trending update [--out DIR] [--topics t1,t2] [--orgs o1,o2] [--limit 10] [--api-base URL] [--offline]",
             "dmb trending org <orgs...> [--limit 25] [--permissive-only] [--json]"
         ],"\n"))
@@ -112,7 +113,7 @@ priv fn trending_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys
     let rest = args.slice(1,args.len())
     let today = repo_today()
     if sub == "expand" { return trending_expand(rest,today)? }
-    if !ci_in(["list","find","search","update","org"],sub) { return trending_net_cli(args) }
+    if !ci_in(["list","find","search","update","org","candidates"],sub) { return trending_net_cli(args) }
     let opts = trending_options(sub,rest)
     if sub == "update" {
         let status = trending_update(opts,today) catch {
@@ -126,6 +127,7 @@ priv fn trending_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys
             std.sys.Stdio.eprintln("trending $sub: provide at least one search term")
             return 2
         }
+        if sub == "candidates" { return trending_candidates(opts.terms,opts.req.limit,opts.json) }
         trending_results(opts,sub != "list",today)
     }
     0

@@ -29,6 +29,15 @@ Stale-lease recovery: if a build owner crashes or stalls past `expires` (default
 - Antigravity (`agy`): `send_message` to a subagent's conversation ID, or `post_message` (`@<name>` / `@all`) paired with `swarm_wait` on a swarm message board.
 - Codex / other harnesses without direct peer messaging: route handoffs through the coordinator or the shared tracker file under `.scratch/`.
 
+Use built-in coworker messaging for ordinary same-harness work.
+For cross-client interoperability, read `skill://agent-harnesses/references/protocols.md` to pick between MCP, A2A, ACP and AG-UI.
+
+Role names, memory/context separation and separate virtual screens are not credential or OS security boundaries.
+Check the actual account/process owning files, browser cookies, CLI credentials and connector tokens before sharing private work.
+[Grok Bot's computer/app docs](https://docs.x.ai/grok-bot/computer-and-apps) explicitly share one persistent computer across same-account personal Bots; separate coding Cloud Agents are another layer.
+Do not infer per-bot tenant or clinical-data isolation from a teammate analogy or a VM diagram.
+For the cited architecture and development workflow, read `skill://agent-harnesses/references/build-evidence.md`; public workflow code and reported production behavior are different evidence layers.
+
 ## When to message
 
 - You need a fact a coworker owns → ask that owner, not the root.

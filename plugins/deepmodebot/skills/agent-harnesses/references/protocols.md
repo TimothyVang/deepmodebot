@@ -99,6 +99,15 @@ Common shape: `{"mcpServers": {"name": {"command": "npx", "args": [...], "env": 
 - Bound output size; paginate lists; return handles, not dumps [inference].
 - Run `inspector --cli ... tools/list --strict` in CI ([CLI](https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector/cli.md)).
 
+## AG-UI source notes
+
+AG-UI supplies the user-facing event/state seam; MCP supplies tools/context, while A2A delegates between agents.
+These protocols are complementary, not interchangeable.
+The [pinned AG-UI source](https://github.com/ag-ui-protocol/ag-ui/tree/f77065ad109c40e60ecbdec9d8fa6fa09987c41e) defines 31 event types; its README's approximate count is not the schema.
+Use actual typed source and stable message/run/tool identifiers rather than a diagram's simplified event list.
+The repository's experimental A2A adapter and HTTP/SSE MCP middleware are separate upstream components.
+Core/docs/Python and integration examples have different component notices and license scopes; do not infer whole-tree MIT from the root.
+
 ## ACP (Agent Client Protocol)
 
 ### Shape
