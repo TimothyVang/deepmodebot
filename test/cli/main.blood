@@ -23,7 +23,10 @@ priv fn field(doc:std.json.Value,key:str) -> std.json.Value fails {Failure} {
 priv fn execute(cmd:std.sys.Command) -> Result needs {std.sys.Process} fails {Failure} {
     let output = std.sys.Process.run(cmd) catch {
         std.sys.Nonzero {output} => output
-        std.sys.IoError {..} => { fail Failure {message:"could not run ${std.json.encode(cmd.args)}"} }
+        std.sys.IoError {kind,..} => {
+            let why = if kind == .TimedOut { "timed out" } else { "could not start" }
+            fail Failure {message:"$why: ${cmd.program} ${std.json.encode(cmd.args)}"}
+        }
     }
     let .Code {code} = output.status else { fail Failure {message:"command exited without status"} }
     Result {status:code,out:output.stdout.clone(),err:output.stderr.clone()}
