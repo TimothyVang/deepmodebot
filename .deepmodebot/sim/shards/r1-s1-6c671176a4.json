@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The idle queue fetches origin every thirty seconds while jobs are being built even when there is nothing to land.",
+    "domain": "deepmodebot",
+    "files": [
+      "native/crates/dmb-state/src/landing.rs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "efficiency",
+    "predicted": [],
+    "proposal_sha256": "6c671176a42a98b142aa959c8fa98946d65251761de38b660c197115e03384f2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Only fetch the trunk when the board contains a job ready for the queue."
+  },
+  "name": "The idle queue fetches origin every thirty seconds while jobs are being built even when there is nothing to land.",
+  "opened_round": 1,
+  "problem_id": "P-4a4f08bb",
+  "proposal_id": "r1-s1-6c671176a4",
+  "schema_version": 1
+}

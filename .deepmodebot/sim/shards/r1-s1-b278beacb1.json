@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Blood runtime still reread whole session logs, left helper requests on the default provider and fetched origin with no ready job.",
+    "domain": "deepmodebot",
+    "files": [
+      "native/blood/land_queue.blood",
+      "native/blood/land_review.blood",
+      "native/blood/work_agent.blood",
+      "native/blood/work_cli.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1702,
+    "policy": "efficiency",
+    "predicted": [],
+    "proposal_sha256": "b278beacb17e65e49ac56cdf1be60910607565e6e14fd9866fb72bcd59269f6c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1702,
+    "what": "Port the incremental usage meter, the offline worker helpers and the idle landing check to the Blood runtime."
+  },
+  "name": "The Blood runtime still reread whole session logs, left helper requests on the default provider and fetched origin with no ready job.",
+  "opened_round": 1,
+  "problem_id": "P-45fc5d06",
+  "proposal_id": "r1-s1-b278beacb1",
+  "schema_version": 1
+}

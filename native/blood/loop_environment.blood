@@ -1,0 +1,20 @@
+namespace dmb
+
+priv fn loop_environment_note(code: str,output: str) -> str {
+    let rule = compile_rule(r"(?i)EPERM[^\n]*listen|listen EPERM|operation not permitted[^\n]*(?:bind|listen|socket)|loopback bind denied|PermissionError:\s*\[(?:Errno 1|WinError 10013)\]")
+    let reason = if code == "78" { "it exited 78, which reports an environment error" }
+        else if code == "127" { "it exited 127, so a command was not found" }
+        else if find_rule(rule,output,0).is_some() { "the system refused to open a local port" }
+        else { return "" }
+    "The last check failed because of its environment, not necessarily the code: $reason. Repair the setup or use an installed equivalent before editing product code, and never weaken the check.\n"
+}
+
+test "loop environment notes cover setup failures and ignore ordinary test failures" {
+    assert loop_environment_note("78","").contains("exited 78")
+    assert loop_environment_note("127","sh: tool: not found").contains("command was not found")
+    for text in ["Error: listen EPERM: operation not permitted 127.0.0.1","PermissionError: [WinError 10013] denied","ENVIRONMENT ERROR: loopback bind denied"] {
+        assert loop_environment_note("1",text).contains("local port")
+    }
+    assert loop_environment_note("1","FAILED tests/test_app.py::test_total") == ""
+    assert loop_environment_note("timeout","PermissionError: [Errno 13] data.txt") == ""
+}

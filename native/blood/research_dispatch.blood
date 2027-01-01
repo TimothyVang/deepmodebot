@@ -237,6 +237,7 @@ priv fn rh_fetch_page(source:str,ctx:RhContext) -> Vec<std.json.Value>
             let path = "/api/v1/search?query=$q&hitsPerPage=$n"
             rh_parse_hn(rh_get(rh_endpoint(ctx,"https://hn.algolia.com",path))?)
         }
+        "x" => rh_fetch_x(ctx)?
         "stackexchange" => {
             let path = "/2.3/search/advanced?order=desc&sort=relevance&q=$q&site=stackoverflow&pagesize=$n"
             rh_parse_stackexchange(rh_get(rh_page_url(ctx,"https://api.stackexchange.com",path))?)

@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "scratch Git repository checks",
+    "cause_key": "Local-tracker ticket files stayed uncommitted, so ticket worktrees could not see them, and parallel sessions could take the same issue number.",
+    "domain": "deepmodebot",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/phased-build.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/setup.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/spec.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/tickets.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/tracker.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 6,
+    "policy": "correctness",
+    "predicted": [],
+    "proposal_sha256": "3f3852806e656efca8516f0f7ea0aee76cc7e00098bff55e6872760addea30fd",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Commit local-tracker spec and ticket files before worktrees are cut, and reserve issue numbers through Git refs"
+  },
+  "name": "Local-tracker ticket files stayed uncommitted, so ticket worktrees could not see them, and parallel sessions could take the same issue number.",
+  "opened_round": 1,
+  "problem_id": "P-00351d75",
+  "proposal_id": "r1-s1-3f3852806e",
+  "schema_version": 1
+}

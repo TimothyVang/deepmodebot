@@ -130,7 +130,7 @@ priv fn land_answer_or_io(root: str, model: Worker, job: WorkJob, folder: str, t
     let lock = std.sys.Fs.open(native_join(folder,"reviewer.lock"),.ReadWriteCreateNoFollow)?
     defer { std.sys.Fs.close(move lock) ?? () }
     let status = land_read_by(lock,board_shell(place,command),task,answer,errors)?
-    let spent = work_used(sessions)
+    let spent = work_used(mut work_meter(),sessions)
     std.sys.Stdio.eprintln("land: ${model.name} read ${job.id} with ${spent.tokens/1000} thousand tokens in ${spent.steps} steps")
     let good = match status {
         .Code { code } => code == 0
