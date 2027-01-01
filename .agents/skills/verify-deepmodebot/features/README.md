@@ -93,6 +93,7 @@ Verify with `npm run test:blood` and `npm test`.
 ## Fail-to-pass gate (`dmb gate f2p`), hidden holdouts (`dmb loop holdout`) & mutation gate (`dmb gate mutate`)
 
 - **Fail-to-pass:** `dmb gate f2p freeze` / `dmb gate f2p verify --base` (`native/blood/f2p.blood`). Verify in a disposable repo that modified tests fail on BASE and pass on HEAD.
+- **Automatic check in `dmb prove`:** a passing `test:` or `cmd:` proof scores 100 only if the tests changed since the board was created check something, failed before the change, and were not deleted without a replacement (`native/blood/board_integrity.blood`). Version commands such as `go version` are not proof. In a disposable repo, gut the failing test and run `dmb prove`: expect exit 1 and a score below 100. Log `dmb note --decision 'tests exempt: <why>'` for an honest refactor and prove again: expect 100. Covered by `node --test test/proof-integrity.test.mjs`.
 - **Hidden holdout suites:** `dmb loop holdout add --root R --name N --cmd CMD` and `dmb loop holdout run --root R`; suites live outside the checkout and gate `dmb loop run` completion.
 - **Mutation gate:** `dmb gate mutate run --root R --base BASE [--test-cmd CMD]` (default `--min-score 0.6`, `native/blood/mutate.blood`). Run in a disposable repo against a hollow test (must fail with `file:line` survivors) and a strong test (must pass) and confirm no `mutate-*` directory remains.
 

@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "dmb prove accepted a gutted test or a version command as proof, so broken code could score 100",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/README.md",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      "native/blood/board_guard.blood",
+      "native/blood/board_recheck.blood",
+      "native/blood/board_verify.blood",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/spec-rubric.md",
+      "native/blood/board_integrity.blood",
+      "test/proof-integrity.test.mjs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 6,
+    "policy": "P",
+    "predicted": [],
+    "proposal_sha256": "ad976211722a9cb7bd8d448c12cda26a3559f92f3b841a635e6024780e0e4e8a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "dmb prove now rejects hollow, already-passing and deleted tests and version commands, with a logged exemption; docs describe it"
+  },
+  "name": "dmb prove accepted a gutted test or a version command as proof, so broken code could score 100",
+  "opened_round": 1,
+  "problem_id": "P-a2a38c8c",
+  "proposal_id": "r1-s1-ad97621172",
+  "schema_version": 1
+}

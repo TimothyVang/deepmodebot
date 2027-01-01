@@ -1,0 +1,128 @@
+namespace dmb
+
+// A passing command proves nothing when the tests behind it check nothing.
+// This runs once, after a command proof passes, and never while work is under way.
+priv struct TestIntegrity { empty: str = "", unproven: str = "" }
+
+priv const INTEGRITY_EXTS: Vec<str> = [".go",".rs",".py",".js",".mjs",".cjs",".jsx",".ts",".tsx"]
+priv const INTEGRITY_RULES: Vec<str> = ["test-theater-no-assert","test-theater-tautology"]
+priv const INTEGRITY_TIMEOUT: f64 = 300.0
+
+// An honest refactor can touch tests without a new failing one. The reason is
+// logged on the board, for one spec or for all of them.
+priv fn integrity_exempt(root: str, slug: str, id: str) -> bool needs { std.sys.Fs, Sqlite, std.Unsafe } fails { DbError } {
+    let db = board_open(root,slug)?
+    defer { let _ = Sqlite.close(db) }
+    let stmt = prepare_bound(db,"SELECT 1 FROM notes WHERE kind='decision' AND spec_id IN ('',?1) AND lower(body) LIKE 'tests exempt:%' AND length(trim(substr(body,14)))>2",[.Text(id.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    next_row(db,stmt)?
+}
+
+priv fn integrity_created(root: str, slug: str) -> i64 needs { std.sys.Fs, Sqlite, std.Unsafe } fails { DbError } {
+    let db = board_open(root,slug)?
+    defer { let _ = Sqlite.close(db) }
+    let stmt = prepare_bound(db,"SELECT created_at FROM boards WHERE slug=?1",[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { fail DbError { message:"missing board" } }
+    Sqlite.real(stmt,0).to_i64()
+}
+
+// The commit the board started from, moved up to the merge base when the
+// branch has since taken in newer upstream commits.
+priv fn integrity_base(root: str, created: i64) -> str needs { std.sys.Process } {
+    let head = (quota_git(root,["rev-parse","--verify","HEAD"]) ?? "").trim()
+    if head.is_empty() { return "" }
+    let base = (quota_git(root,["rev-list","-1","--min-age=$created","HEAD"]) ?? "").trim()
+    for branch in ["origin/HEAD","origin/main","origin/master","main","master"] {
+        let .Some(id) = slop_merge_base(root,branch) else { continue }
+        if id == head { continue }
+        if base.is_empty() || slop_merge_base_of(root,base,id) == base { base = id.clone() }
+        break
+    }
+    if base.is_empty() { head.clone() } else { base.clone() }
+}
+
+priv fn slop_merge_base_of(root: str, a: str, b: str) -> str needs { std.sys.Process } {
+    (quota_git(root,["merge-base",a.clone(),b.clone()]) ?? "").trim()
+}
+
+priv fn integrity_empty(root: str, base: str) -> str needs { std.sys.Fs, std.sys.Process } fails { UsageError } {
+    let changes = slop_changes(root,false,[],base)?
+    for rel in changes.changed {
+        if f2p_is_scratch(rel) { continue }
+        let .Some(text) = slop_source(root,rel,false,1048576) else { continue }
+        let ext = std.text.ascii_lower_str(std.path.extension(rel) ?? "")
+        let added = slop_added(changes,rel,text)
+        for finding in slop_test_scan(rel,ext,text,added,false,false).findings {
+            if INTEGRITY_RULES.contains(finding.rule) { return "$rel:${finding.line} is a test that checks nothing" }
+        }
+    }
+    ""
+}
+
+// Only a definite result counts against the work. A runner that is missing or
+// a test that cannot load on the old code says nothing about the change.
+priv fn integrity_unproven(root: str, base: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { UsageError } {
+    let tests = Map.new<str,std.bytes.Bytes>()
+    let code = false
+    let removed = ""
+    for path in f2p_changed(root,base)? {
+        if f2p_is_test(path) {
+            if std.sys.Fs.exists(f2p_path_at(root,path)?) ?? false { tests.insert(path.clone(),f2p_read_test(root,path)?) }
+            else { removed = path.clone() }
+        } else if !f2p_is_scratch(path) && INTEGRITY_EXTS.contains(cq_ext(path)) { code = true }
+    }
+    if !code { return "" }
+    let paths = tests.keys()
+    paths.sort()
+    if paths.is_empty() {
+        return if removed.is_empty() { "" } else { "$removed was deleted and no test replaces it" }
+    }
+    let passed = ""
+    for path in paths {
+        let data = tests.get_view(path) ?? { continue }
+        let .Some((runner,argv,expected)) = f2p_command_for(root,path,data,.None)? else { return "" }
+        let commands: Vec<F2pCommand> = [F2pCommand { path:path.clone(),runner,argv,expected }]
+        let ws = f2p_temp(f2p_path_at(root,".scratch/tmp")?,"integrity-")?
+        defer { f2p_cleanup(ws) }
+        let red = f2p_base_phase(root,base,ws,tests,commands,INTEGRITY_TIMEOUT)?
+        if red.error.is_empty() {
+            let green = f2p_phase(root,ws,commands,INTEGRITY_TIMEOUT,false,native_join(ws,"head-cargo-target"))
+            return if green.error.is_empty() { "" } else { "$path still fails: ${green.error}" }
+        }
+        if red.error != "$path passed on BASE" { return "" }
+        passed = path.clone()
+    }
+    "$passed passed before the change too. Test the change, or log: dmb note --decision 'tests exempt: <why>'"
+}
+
+priv fn integrity_skipped(message: str) -> str needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("note: changed tests not checked: $message")
+    ""
+}
+
+priv fn integrity_scan(root: str, slug: str) -> TestIntegrity
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, Sqlite, std.Unsafe } fails { DbError } {
+    let top = (quota_git(root,["rev-parse","--show-toplevel"]) ?? "").trim()
+    if top.is_empty() { return TestIntegrity {} }
+    let real = ws_real(top)
+    let base = integrity_base(real,integrity_created(root,slug)?)
+    if base.is_empty() { return TestIntegrity {} }
+    let empty = integrity_empty(real,base) catch { UsageError { message } => integrity_skipped(message) }
+    if !empty.is_empty() { return TestIntegrity { empty } }
+    let unproven = integrity_unproven(real,base) catch { UsageError { message } => integrity_skipped(message) }
+    TestIntegrity { unproven }
+}
+
+// Turns a passing command proof into a failing one when the changed tests do
+// not support it. `seen` keeps one scan for all rows of a run.
+priv fn board_hold(root: str, slug: str, row: BoardSpec, move proof: BoardProof, mut seen: Option<TestIntegrity>) -> BoardProof
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, Sqlite, std.Unsafe } fails { DbError } {
+    if !proof.passed || (row.proof_kind != "cmd" && row.proof_kind != "test") { return proof }
+    if seen.is_none() { seen = .Some(integrity_scan(root,slug)?) }
+    let .Some(found) = seen else { return proof }
+    if !found.empty.is_empty() { return board_demote(row,"proof command failed (exit 1): ${found.empty}") }
+    if found.unproven.is_empty() || integrity_exempt(root,slug,row.id)? { return proof }
+    board_demote(row,"proof command failed (exit 1): ${found.unproven}")
+}

@@ -258,6 +258,18 @@ priv fn board_trivial_js(code: str, rules: Map<str,Pattern>) -> bool {
     true
 }
 
+priv const TOOLCHAINS: Vec<str> = ["go","node","bun","deno","python","py","python3","ruby","java","rustc","cargo","npm","pnpm","yarn","npx","uv","pip","gcc","clang","make","cmake","git","dotnet","zig","blood"]
+priv const VERSION_WORDS: Vec<str> = ["version","--version","-version","-V","-v","help","--help","-h"]
+
+// Asking a toolchain for its version passes whatever the code does.
+priv fn board_version_query(base: str, core: Vec<str>) -> bool {
+    if core.len() < 2 || !TOOLCHAINS.contains(base) { return false }
+    for word in core.slice(1,core.len()) {
+        if !VERSION_WORDS.contains(word) { return false }
+    }
+    true
+}
+
 priv fn board_trivial_segment(segment: str, depth: u64, rules: Map<str,Pattern>) -> bool {
     if depth > 3 { return false }
     if segment.is_empty() || matches(rules,"trivial_proof",segment) { return true }
@@ -266,6 +278,7 @@ priv fn board_trivial_segment(segment: str, depth: u64, rules: Map<str,Pattern>)
     if start == tokens.len() { return true }
     let core = tokens.slice(start,tokens.len())
     let base = board_cmd_base(core[0])
+    if board_version_query(base,core) { return true }
     match base {
         "true" | ":" | "echo" | "printf" | "rem" | "write-output" => true
         "exit" => core.len() == 1 || core[1] == "0"
@@ -329,6 +342,7 @@ test "board guard rejects trivial proofs through wrappers and interpreters" {
         "node -e \"\"", "node --eval=\"console.log('ok')\"", "node -e=true", "node -pe \"0\"",
         "deno eval --quiet '/* note */ Deno.exit(0)'", "bash -c \"true\"", "sh -lc \"true && :\"",
         "pwsh.exe -Command 'Write-Output ok'", "cmd /c echo ok", "sh -c \"python -c pass\"", "verify '",
+        "go version", "node --version && git --version", "sh -c 'cargo -V'", "go help",
     ] {
         assert (try board_validate_cmd(bad)).is_err()
     }
@@ -346,7 +360,8 @@ test "board guard rejects masked failures and recursive proofs with the matched 
 test "board guard permits substantive commands and preserves trimmed shell text" {
     for good in [" cargo test -p dmb-state ", "FOO=1 cargo test", "env RUST_BACKTRACE=1 cargo test",
         "python3 -m pytest -c pytest.ini", "pytest && echo passed", "node -e 'assert.ok(check())'",
-        "python3 -c 'assert run()'", "sh -c 'cargo test && echo passed'"] {
+        "python3 -c 'assert run()'", "sh -c 'cargo test && echo passed'",
+        "go version && go test ./...", "go test -v", "./app --version"] {
         assert board_validate_cmd(good)? == good.trim()
     }
 }

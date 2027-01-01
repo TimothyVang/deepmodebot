@@ -33,15 +33,16 @@ test('stale-only refresh uses all declared proof inputs and keeps unknown comman
     inputs:
       - "${id}.txt"
     steps:
-      - run: node -v`).join('\n'));
+      - run: node guide.mjs`).join('\n'));
   for (const file of ['left', 'right', 'guide']) write(`${file}.txt`);
+  write('guide.mjs', "import { readFileSync } from 'node:fs';\nreadFileSync('guide.txt');");
   write('verify.mjs', `import { appendFileSync, readFileSync } from 'node:fs';
 appendFileSync('.scratch/runs', 'x');
 if (readFileSync('left.txt','utf8') === 'drift') appendFileSync('right.txt', 'changed');
 if (readFileSync('left.txt','utf8') === 'docs') appendFileSync('guide.txt', 'changed');`);
   const spec = (action, ...args) => JSON.parse(execFileSync(dmbBin(),
     ['spec', action, '--root', '.', '--slug', 'scope', '--json', ...args], { cwd, env, encoding: 'utf8' }));
-  spec('init', '--title', 'Scope', '--spec', 'A|Check both|cmd:node verify.mjs', '--spec', 'B|Other|cmd:node -v');
+  spec('init', '--title', 'Scope', '--spec', 'A|Check both|cmd:node verify.mjs', '--spec', 'B|Other|cmd:node guide.mjs');
   const verified = spec('verify', '--id', 'A').board;
   assert.equal(verified.specs[0].verified_tree_sha, verified.current_tree_sha);
   assert.notEqual(verified.specs[0].current_proof_sha, verified.current_tree_sha);
