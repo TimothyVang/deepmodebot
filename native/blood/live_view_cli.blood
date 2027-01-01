@@ -1,0 +1,221 @@
+namespace dmb
+
+priv struct LvSession { port:u16, token:str }
+
+priv const LV_USAGE: str = "Usage: dmb live-view <command> [--root <folder>]\n  open [--no-browser]                              Start the page for this project and open it\n  plan [--goal <text>] <step>... | <plan.json|->   Show the goal and the plan\n  status <step-id> pending|active|done|blocked [note]\n  step start|finish <name>                         Show a running activity\n  say <text|->                                     Show a message\n  visual mermaid|table|markdown|code|image <file|-> [--title <text>]\n  proof <claim> --evidence <file> [--cmd <command>]\n  ask <question> [--choices \"A|B\"] [--timeout <seconds>]   Wait for an answer from the page\n  done [summary]\n  stop\n"
+
+// The folder ignores itself so that the page token never reaches Git.
+priv fn lv_folder(root:str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let scratch = native_join(root,".scratch")
+    let dir = native_join(scratch,"live-view")
+    std.sys.Fs.make_dir_all(dir)?
+    for path in [scratch.clone(),dir.clone()] {
+        if std.sys.Fs.lstat(path)?.kind != .Dir { fail std.sys.IoError { kind:.Exists,path:path.clone() } }
+    }
+    let ignore = native_join(dir,".gitignore")
+    if !file_exists(ignore) { std.sys.Fs.write_atomic(ignore,"*\n")? }
+    dir
+}
+
+priv fn lv_session(root:str) -> Option<LvSession> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(native_join(root,".scratch/live-view/session.json")) ?? { return .None }
+    let value = std.json.Value.parse(raw) ?? { return .None }
+    let port = relay_demo_integer(value.get("port") ?? .Null) ?? 0
+    let token = board_display(value,"token")
+    if port == 0 || port > 65535 || token.is_empty() { return .None }
+    .Some(LvSession { port:port.to_u16(),token })
+}
+
+priv fn lv_exchange(session:LvSession,method:str,path:str,body:str,seconds:u64) -> (u16,str)
+    needs { std.sys.Net,std.sys.Clock } fails { std.sys.IoError } {
+    let gone = std.sys.IoError { kind:.NotFound,path:"live view" }
+    let sock = std.sys.SocketAddr.parse("127.0.0.1:${session.port}") ?? { fail gone.clone() }
+    let fd = std.sys.Net.connect(sock,.Some(std.os.Timespec { sec:2,nsec:0 }))?
+    defer { std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.set_nonblocking(fd,true)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("$method $path HTTP/1.1\r\nHost: 127.0.0.1:${session.port}\r\nX-Live-View-Token: ${session.token}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body")
+    let end = std.sys.Clock.now()+seconds*1000000000
+    let sent:u64 = 0
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Clock.now() > end { fail std.sys.IoError { kind:.TimedOut,path:"live view" } }
+        let n = try { if sent < out.len() { std.sys.Net.send_from(fd,out,sent)? } else { std.sys.Net.recv_upto(fd,mut buf,65536)? } } catch {
+            std.sys.IoError { kind:.WouldBlock,.. } => { std.sys.Clock.sleep(std.time.millis(5)); continue }
+            std.sys.IoError { kind,path } => { fail std.sys.IoError { kind,path } }
+        }
+        if sent < out.len() { sent += n; continue }
+        if n == 0 { break }
+    }
+    let raw = std.text.from_utf8_lossy(buf.view_of())
+    let parts = std.text.splitn(raw,"\r\n\r\n",2)
+    let first = parts[0].split(" ")
+    if parts.len() != 2 || first.len() < 2 { fail gone.clone() }
+    (std.num.parse_u16(first[1]) ?? 0,parts[1].clone())
+}
+
+priv fn lv_running(root:str) -> Option<LvSession> needs { std.sys.Fs,std.sys.Net,std.sys.Clock } {
+    let .Some(session) = lv_session(root) else { return .None }
+    let (status,_) = lv_exchange(session,"GET","/health","",3) ?? { return .None }
+    if status == 200 { .Some(session) } else { .None }
+}
+
+priv fn lv_open(root:str,browser:bool) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Net,std.sys.Clock,std.sys.Stdio }
+    fails { UsageError,std.sys.IoError } {
+    let found = lv_running(root)
+    if found.is_none() {
+        let exe = studio_executable() catch { DbError { message } => { fail UsageError { message } } }
+        let cmd = std.sys.command(exe)
+        cmd.args = ["live-view","serve","--root",root.clone()]
+        let opts = std.sys.SpawnOptions { stdin:.Null,stdout:.Null,stderr:.Null,own_group:false,reset_sigpipe:true,detached:true }
+        let child = std.sys.spawn_io(cmd,opts)?
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => {}
+            .Err(error) => {
+                let std.sys.IoDetachError { child:failed,error:_ } = move error
+                std.sys.IoChild.abort(move failed)
+                fail UsageError { message:"cannot start the page in the background" }
+            }
+        }
+        for _ in 0..100 {
+            std.sys.Clock.sleep(std.time.millis(100))
+            found = lv_running(root)
+            if found.is_some() { break }
+        }
+    }
+    let .Some(session) = found else { fail UsageError { message:"the page did not start; `dmb live-view serve` shows why" } }
+    let url = "http://127.0.0.1:${session.port}/?t=${session.token}"
+    if browser { http_open_browser(url) }
+    std.sys.Stdio.write_out("$url\n")?
+}
+
+priv fn lv_input(path:str) -> str needs { std.sys.Fs,std.sys.Stdio } fails { UsageError } {
+    if path != "-" { return dev_read(path) catch { DbError { message } => { fail UsageError { message } } } }
+    let bytes = std.sys.Stdio.read_all_bytes(LV_BODY_LIMIT) ?? { fail UsageError { message:"cannot read standard input" } }
+    bytes.to_str() ?? { fail UsageError { message:"$path is not text" } }
+}
+
+priv fn lv_media(path:str) -> str {
+    let name = std.text.ascii_lower_str(path)
+    for (ext,kind) in [(".png","png"),(".jpg","jpeg"),(".jpeg","jpeg"),(".webp","webp"),(".gif","gif"),(".svg","svg+xml")] {
+        if name.ends_with(ext) { return kind.clone() }
+    }
+    ""
+}
+
+priv fn lv_file(path:str,image:bool) -> str needs { std.sys.Fs,std.sys.Stdio } fails { UsageError } {
+    if !image { return "\"body\":${std.json.encode(lv_input(path)?)}" }
+    let kind = lv_media(path)
+    if kind.is_empty() { fail UsageError { message:"the image must be PNG, JPEG, WebP, GIF or SVG" } }
+    let bytes = std.sys.Fs.read(path) ?? { fail UsageError { message:"cannot read $path" } }
+    if bytes.len() > 6291456 { fail UsageError { message:"the image is over 6 MB" } }
+    "\"src\":\"data:image/$kind;base64,${std.enc.base64_str(bytes.view_of(),.Standard)}\""
+}
+
+priv struct LvArgs { words:Vec<str> = [], flags:Map<str,str> = Map.new<str,str>() }
+
+priv fn lv_args(args:Vec<str>) -> LvArgs fails { UsageError } {
+    let out = LvArgs {}
+    let i:u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--no-browser" { out.flags.insert(arg.clone(),"1"); continue }
+        if !arg.starts_with("--") || arg.contains(" ") { out.words.push(arg.clone()); continue }
+        if !ci_in(["--root","--goal","--title","--evidence","--cmd","--choices","--timeout"],arg) { fail UsageError { message:"unknown option $arg" } }
+        out.flags.insert(arg.clone(),args.get(i) ?? { fail UsageError { message:"$arg needs a value" } })
+        i += 1
+    }
+    out
+}
+
+priv fn lv_plan_body(opts:LvArgs) -> str needs { std.sys.Fs,std.sys.Stdio } fails { UsageError } {
+    let goal = lv_optional(opts.flags.get("--goal") ?? "")
+    let first = opts.words.get(0) ?? ""
+    if opts.words.len() != 1 || !(first == "-" || first.ends_with(".json")) {
+        return "{\"goal\":$goal,\"steps\":${std.json.encode(opts.words)}}"
+    }
+    let raw = lv_input(first)?
+    let value = std.json.Value.parse(raw) ?? { fail UsageError { message:"the plan is not JSON" } }
+    if value is .List { .. } { return "{\"goal\":$goal,\"steps\":$raw}" }
+    raw
+}
+
+priv fn lv_body(cmd:str,opts:LvArgs) -> str needs { std.sys.Fs,std.sys.Stdio } fails { UsageError } {
+    let words = opts.words
+    let text = std.text.join(words," ")
+    match cmd {
+        "plan" => lv_plan_body(opts)?
+        "status" => "{\"id\":${std.json.encode(words.get(0) ?? "")},\"status\":${std.json.encode(words.get(1) ?? "")},\"note\":${std.json.encode(if words.len() > 2 { std.text.join(words[2..words.len()].to_vec()," ") } else { "" })}}"
+        "step" => "{\"phase\":${std.json.encode(words.get(0) ?? "")},\"name\":${std.json.encode(if words.len() > 1 { std.text.join(words[1..words.len()].to_vec()," ") } else { "" })}}"
+        "visual" => {
+            if words.len() != 2 { fail UsageError { message:"visual needs a kind and a file" } }
+            "{\"kind\":${std.json.encode(words[0])},\"title\":${lv_optional(opts.flags.get("--title") ?? "")},${lv_file(words[1],words[0] == "image")?}}"
+        }
+        "proof" => {
+            let file = opts.flags.get("--evidence") ?? { fail UsageError { message:"proof needs --evidence <file>" } }
+            let image = !lv_media(file).is_empty()
+            let kind = if image { "image" } else { "code" }
+            "{\"kind\":\"$kind\",\"title\":${std.json.encode(text)},\"claim\":${std.json.encode(text)},\"cmd\":${lv_optional(opts.flags.get("--cmd") ?? "")},${lv_file(file,image)?}}"
+        }
+        "ask" => {
+            let choices:Vec<str> = []
+            for choice in (opts.flags.get("--choices") ?? "").split("|") { if !choice.trim().is_empty() { choices.push(choice.trim()) } }
+            "{\"question\":${std.json.encode(text)},\"choices\":${std.json.encode(choices)},\"timeout\":${lv_seconds(opts)?}}"
+        }
+        _ => "{\"text\":${std.json.encode(if text == "-" { lv_input("-")? } else { text })}}"
+    }
+}
+
+priv fn lv_seconds(opts:LvArgs) -> u64 fails { UsageError } {
+    let seconds = std.num.parse_u64(opts.flags.get("--timeout") ?? "900") ?? 0
+    if seconds == 0 || seconds > 86400 { fail UsageError { message:"--timeout is 1 to 86400 seconds" } }
+    seconds
+}
+
+priv fn lv_command(cmd:str,opts:LvArgs)
+    needs { std.sys.Random,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Net,std.sys.Dns,std.sys.Clock,std.sys.Stdio }
+    fails { UsageError,std.sys.IoError } {
+    let root = ws_real(opts.flags.get("--root") ?? ".")
+    if cmd == "serve" { provide { std.sys.Signals.Live } { lv_serve(root)? }; return }
+    if cmd == "open" { lv_open(root,opts.flags.get_view("--no-browser").is_none())?; return }
+    let session = lv_running(root) ?? {
+        if cmd == "stop" { std.sys.Stdio.write_out("{\"ok\":true}\n")?; return }
+        fail UsageError { message:"no page is running for this project; start it with `dmb live-view open`" }
+    }
+    let wait = if cmd == "ask" { lv_seconds(opts)?+10 } else { 30 }
+    let (status,body) = lv_exchange(session,"POST","/act/$cmd",lv_body(cmd,opts)?,wait)?
+    if status != 200 { fail UsageError { message:board_display(std.json.Value.parse(body) ?? .Null,"error","the page answered $status") } }
+    std.sys.Stdio.write_out("$body\n")?
+}
+
+priv fn live_view_cli(args:Vec<str>) -> u8
+    needs { std.sys.Random,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Net,std.sys.Dns,std.sys.Clock,std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let cmd = args.get(0) ?? ""
+    if ci_in(["--help","-h","help"],cmd) { std.sys.Stdio.write_out(LV_USAGE)?; return 0 }
+    if !ci_in(["serve","open","plan","status","step","say","visual","proof","ask","done","stop"],cmd) {
+        std.sys.Stdio.eprintln(LV_USAGE)
+        return 2
+    }
+    let opts = lv_args(args) catch { UsageError { message } => { std.sys.Stdio.eprintln("live-view: $message"); return 2 } }
+    lv_command(cmd,opts) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("live-view: $message"); return 1 }
+        std.sys.IoError { kind,path } => { std.sys.Stdio.eprintln("live-view: $path: ${gate_map_error(kind)}"); return 1 }
+    }
+    0
+}
+
+test "live view commands keep text, flags and quotes apart" {
+    let opts = lv_args(["ask","Ship it?","--choices","yes| not yet |","--timeout","5"])?
+    assert opts.words == ["Ship it?"]
+    provide { std.sys.MemFs,std.sys.Stdio.Null } {
+        let body = lv_fixture(lv_body("ask",opts)?)
+        assert rules_rows(body,"choices").len() == 2 && board_display(body,"question") == "Ship it?"
+        let status = lv_fixture(lv_body("status",lv_args(["status","s1","done","said \"ok\"","twice"])?)?)
+        assert board_display(status,"note") == "said \"ok\" twice"
+    }
+    assert (try lv_args(["say","--evidnce"])) is .Err(_)
+    assert (try lv_args(["proof","--evidence"])) is .Err(_)
+    assert (try lv_seconds(lv_args(["ask","--timeout","0"])?)) is .Err(_)
+}

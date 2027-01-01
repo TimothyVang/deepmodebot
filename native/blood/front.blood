@@ -55,7 +55,7 @@ priv fn frontdoor(args: Vec<str>) -> Frontdoor {
         "status", "attach", "threads", "cancel", "autostart",
         "env", "autoroute", "self-grill", "grill", "prompt",
         "quota", "trace-audit", "lessons", "red-lessons", "tournament", "loop", "improve-loop",
-        "plan", "e2e", "verify-proof", "proof", "gen-ui", "statechart", "relay",
+        "plan", "e2e", "verify-proof", "proof", "gen-ui", "statechart", "relay", "live-view",
         "pr-agent", "diff-coverage", "pr-thread", "show-thread", "arena-tui",
         "github-app", "scrape", "yt-meta", "yt-enrich", "trending",
         "pr-overlap", "sync-roadmap", "check", "eval-routing", "whitelabel",
