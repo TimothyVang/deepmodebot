@@ -1,6 +1,7 @@
 // node native/blood/hook.test.mjs .scratch/dmb-blood.exe [dmb]
 // Rust prepares the disposable boards. Both binaries inspect the same state.
 import assert from "node:assert/strict";
+import {assertSpawned} from "./fixture.mjs";
 import {spawn,spawnSync} from "node:child_process";
 import {existsSync,mkdirSync,readFileSync,writeFileSync,symlinkSync} from "node:fs";
 import {join} from "node:path";
@@ -162,7 +163,7 @@ function lifecycle(label,exercise,bloodOnly=false) {
       function run(args,event,status=0) {
         const input=typeof event==="string"?event:JSON.stringify(event);
         const proc=spawnSync(binary,["hook",...args],{cwd:repo,env,input,encoding:"utf8",timeout:30000,windowsHide:true});
-        if (proc.error) throw proc.error;
+        assertSpawned(proc);
         const {stdout,stderr}=proc;
         assert.equal(proc.status,status,[binary,...args,input,stdout,stderr].join(" "));
         const output=stdout.trim()?JSON.parse(stdout):null;

@@ -38,6 +38,11 @@ export function installFixture(target) {
   copyFileSync(image, target);
 }
 
+// A command may exit without reading stdin. Its exit status and output are still complete then.
+export function assertSpawned({error, status}) {
+  if (error && !(error.code === "EPIPE" && status !== null)) throw error;
+}
+
 // The isolated PATH needs these host tools only for the life of this suite.
 export function linkFixtureTool(source, target) {
   symlinkSync(source, target);

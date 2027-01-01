@@ -1,6 +1,7 @@
 // node native/blood/gate.test.mjs .scratch/dmb-blood.exe [dmb]
 // --reference-only validates the disposable fixtures against Rust.
 import assert from "node:assert/strict";
+import {assertSpawned} from "./fixture.mjs";
 import {spawnSync} from "node:child_process";
 import {existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
@@ -17,7 +18,7 @@ function compare(name, exercise) {
         const proc = spawnSync(exe,topLevel ? args : ["gate",...args],{
           cwd:context.repo, env:context.env, input, encoding:"utf8", windowsHide:true, timeout:30000,
         });
-        if (proc.error) throw proc.error;
+        assertSpawned(proc);
         const {stdout,stderr} = proc;
         assert.equal(proc.status,status,[exe,...args,stdout,stderr].join(" "));
         results.push({status:proc.status,stdout,stderr});

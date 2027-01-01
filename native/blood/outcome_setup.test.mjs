@@ -1,5 +1,6 @@
 // node native/blood/outcome_setup.test.mjs .scratch/dmb-blood.exe path/to/reference/dmb.exe
 // node native/blood/outcome_setup.test.mjs --reference-only path/to/reference/dmb.exe
+import {assertSpawned} from "./fixture.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync} from "node:fs";
@@ -61,7 +62,7 @@ function compare(label,exercise) {
         const argv=["verify-control",command,"--root",".",...args];
         const proc=spawnSync(binary,argv,{cwd:repo,env,input:JSON.stringify(packet),encoding:"utf8",
           timeout:90000,windowsHide:true,maxBuffer:8*1024*1024});
-        if (proc.error) throw proc.error;
+        assertSpawned(proc);
         const {stdout,stderr}=proc;
         assert.equal(proc.status,status,[binary,...argv,stdout,stderr].join(" "));
         const output=stdout.trim().startsWith("{")?JSON.parse(stdout):stdout;
