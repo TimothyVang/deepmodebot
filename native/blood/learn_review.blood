@@ -154,6 +154,19 @@ priv fn learn_quote_holds(db: u64, item: LearnQuote) -> bool needs { Sqlite,std.
     item.kind != "struggle" && learn_squash(rows[0][1]).contains(quote)
 }
 
+/// Stores the quotes and tells whether they are at least as recent as the last fix or proof already known.
+priv fn learn_add_evidence(db: u64, id: i64, proven: Vec<LearnQuote>) -> bool needs { Sqlite,std.Unsafe } fails { DbError } {
+    let settled = learn_text(db,"SELECT COALESCE(max(t.at),'') FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE e.case_id=?1 AND e.kind<>'struggle'",[.Integer(id)])?
+    let newest = ""
+    for quote in proven {
+        execute_bound(db,"INSERT OR IGNORE INTO evidence(case_id,turn_id,kind,quote) VALUES(?1,?2,?3,?4)",
+            [.Integer(id),.Integer(quote.turn),.Text(quote.kind.clone()),.Text(quote.quote.clone())])?
+        let at = learn_text(db,"SELECT at FROM turns WHERE id=?1",[.Integer(quote.turn)])?
+        if at > newest { newest = at }
+    }
+    newest >= settled
+}
+
 priv fn learn_store_case(db: u64, item: LearnFoundCase) needs { Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
     let proven: Vec<LearnQuote> = []
     let hurt = false
@@ -170,17 +183,10 @@ priv fn learn_store_case(db: u64, item: LearnFoundCase) needs { Sqlite,std.Unsaf
             [.Text(item.title.clone()),.Text(item.struggle.clone()),.Text(item.cause.clone()),.Text(learn_now())])?
         id = scalar(db,"SELECT last_insert_rowid()")?
     }
-    let settled = learn_text(db,"SELECT COALESCE(max(t.at),'') FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE e.case_id=?1 AND e.kind<>'struggle'",[.Integer(id)])?
-    let newest = ""
-    for quote in proven {
-        execute_bound(db,"INSERT OR IGNORE INTO evidence(case_id,turn_id,kind,quote) VALUES(?1,?2,?3,?4)",
-            [.Integer(id),.Integer(quote.turn),.Text(quote.kind.clone()),.Text(quote.quote.clone())])?
-        let at = learn_text(db,"SELECT at FROM turns WHERE id=?1",[.Integer(quote.turn)])?
-        if at > newest { newest = at }
-    }
+    let recent = learn_add_evidence(db,id,proven)?
     if !item.solution.trim().is_empty() {
         execute_bound(db,"UPDATE cases SET solution=?2 WHERE id=?1 AND (solution='' OR ?3)",
-            [.Integer(id),.Text(item.solution.clone()),.Integer(if newest >= settled { 1 } else { 0 })])?
+            [.Integer(id),.Text(item.solution.clone()),.Integer(if recent { 1 } else { 0 })])?
     }
     learn_settle(db,id)?
     learn_store_lesson(db,id,item)?
