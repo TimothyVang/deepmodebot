@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 import {spawn,spawnSync} from "node:child_process";
 import {setTimeout as delay} from "node:timers/promises";
 import {createHash} from "node:crypto";
-import {copyFileSync,existsSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from "node:fs";
+import {copyFileSync,existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync} from "node:fs";
 import {dirname,join,resolve} from "node:path";
 import test from "node:test";
-import {bin,blood,referenceOnly,rust,workspace} from "./live.test.mjs";
+import {bin,blood,referenceOnly,rust,workspace,moveFolder} from "./live.test.mjs";
 
 const windows=process.platform==="win32";
 const suffix=windows?".exe":"";
@@ -223,7 +223,7 @@ function compare(label,exercise) {
     }
     const expected=scenario(programs[0]);
     if (referenceOnly) return;
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     assert.deepEqual(scenario(programs[1]),expected);
   });
 }

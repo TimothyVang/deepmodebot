@@ -4,11 +4,11 @@ import {installFixture} from "./fixture.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from "node:fs";
+import {mkdirSync,readFileSync,readdirSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
-import {blood,rust,referenceOnly,workspace,bin} from "./live.test.mjs";
+import {blood,rust,referenceOnly,workspace,bin,moveFolder} from "./live.test.mjs";
 
 const windows=process.platform==="win32";
 const browser=join(bin,"agent-browser"+(windows?".exe":""));
@@ -87,7 +87,7 @@ function compare(label,exercise) {
     }
     const expected=execute(rust);
     if (referenceOnly) return;
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     assert.deepEqual(execute(blood),expected);
   });
 }

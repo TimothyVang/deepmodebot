@@ -2,10 +2,10 @@
 // node native/blood/proof.test.mjs --reference-only
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {chmodSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
+import {chmodSync,mkdirSync,readFileSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 import test from "node:test";
-import {blood,rust,referenceOnly,workspace} from "./live.test.mjs";
+import {blood,rust,referenceOnly,workspace,moveFolder} from "./live.test.mjs";
 
 const slug="small-sums";
 const goal="1 + 1 + 1 = 3";
@@ -52,7 +52,7 @@ function compare(label,exercise) {
     }
     const expected=scenario(rust);
     if (referenceOnly) return;
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     assert.deepEqual(scenario(blood).records,expected.records);
   });
 }
