@@ -1,0 +1,242 @@
+namespace dmb
+
+priv const LEARN_COMMANDS: Vec<str> = ["on","off","status","cases","case","run","worker","undo","allow"]
+
+priv const LEARN_USAGE: str = "  on [--repo DIR]   Learn from your chats after every prompt. DIR is your Deepmode checkout
+  off               Stop learning. Lessons stay as they are
+  off <number>      Turn one lesson off now
+  undo              Turn the newest lesson off
+  allow <number>    Put a lesson in use that waits for your yes, or that is off
+  status            What was read, found and put in use, and whether struggles came back
+  cases             Every struggle found, with its state
+  case <number>     One struggle with your words and its lessons
+  run               Read and review now, until nothing is left or the daily limit is reached"
+
+priv fn learn_take_notes(db: u64) -> u64 needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env } fails { DbError } {
+    let taken: u64 = 0
+    for entry in learn_folder(learn_file("inbox")) {
+        if !entry.name.ends_with(".json") { continue }
+        let path = learn_file("inbox/${entry.name}")
+        if (try std.json.decode<LearnNote>(std.sys.Fs.read_text(path) ?? "")) is .Ok(note) {
+            for id in note.shown { execute_bound(db,"INSERT INTO shown(lesson_id,session,at) VALUES(?1,?2,?3)",[.Integer(id),.Text(note.session.clone()),.Text(note.at.clone())])? }
+            if note.wrong {
+                let last = learn_count(db,"SELECT COALESCE(max(lesson_id),0) FROM shown WHERE session=?1 AND at=(SELECT max(at) FROM shown WHERE session=?1)",[.Text(note.session.clone())])?
+                if last > 0 { let _ = learn_drop(db,last,"the user said it is wrong")? }
+            }
+        }
+        std.sys.Fs.remove(path) ?? ()
+        taken += 1
+    }
+    taken
+}
+
+/// One step of work. Reading comes first, so a lesson is judged only after the newest chats had their say.
+priv fn learn_step(db: u64, config: LearnConfig) -> bool needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
+    if learn_find(db,config)? { return true }
+    if learn_word(db,config)? { return true }
+    if learn_reword(db,config)? { return true }
+    if learn_challenge(db,config)? { return true }
+    learn_replay(db,config)?
+}
+
+priv fn learn_tell(db: u64, since: str) needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    let lines: Vec<str> = []
+    for row in learn_rows(db,"SELECT id,text FROM lessons WHERE state='live' AND live_at>=?1 ORDER BY id",[.Text(since.clone())],2)? { lines.push("${row[0]}: ${row[1]}") }
+    let waiting = learn_count(db,"SELECT count(*) FROM lessons WHERE state='asks' AND live_at>=?1",[.Text(since.clone())])?
+    if lines.is_empty() && waiting == 0 { return }
+    if waiting > 0 { lines.push("$waiting waiting for your yes: dmb lessons status") }
+    let _ = watch_toast("Deepmode learned ${lines.len()} lesson(s). Undo: dmb lessons undo",std.text.join(lines,"\n"))
+}
+
+priv fn learn_lock() -> Option<std.os.Fd> needs { std.sys.Fs,std.sys.Env } {
+    std.sys.Fs.make_dir_all(learn_dir()) ?? { return .None }
+    let fd = std.sys.Fs.open(learn_file("worker.lock"),.ReadWriteCreateNoFollow) ?? { return .None }
+    match try std.sys.Fs.lock(fd,.ExclusiveNonBlocking) {
+        .Ok(_) => .Some(move fd)
+        .Err(_) => { std.sys.Fs.close(move fd) ?? (); .None }
+    }
+}
+
+priv struct LearnSpent { steps: u64, more: bool }
+
+/// The background worker stops before its next step once learning is off. A run the user typed goes on.
+priv fn learn_may_work(asked: bool) -> bool needs { std.sys.Fs,std.sys.Env } { asked || learn_config().on }
+
+/// Works until nothing is left or the daily limit is near. One replay takes three calls, so a step starts only when three are left.
+priv fn learn_spend(db: u64, config: LearnConfig, loud: bool) -> LearnSpent needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
+    let steps: u64 = 0
+    while learn_may_work(loud) && config.daily_calls > 2 && learn_calls_left(db,config.daily_calls - 2)? {
+        if !learn_step(db,config)? { return LearnSpent { steps,more:false } }
+        steps += 1
+        let _ = learn_apply(db)?
+        if loud { std.sys.Stdio.eprintln(learn_line_status(db)?) }
+    }
+    LearnSpent { steps,more:true }
+}
+
+priv fn learn_deliver(db: u64, config: LearnConfig, loud: bool) needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
+    let sent = learn_publish(db,config)?
+    if sent.starts_with("http") { let _ = watch_toast("Deepmode offered its lessons to the repository",sent) }
+    let landed = learn_land(db,config) catch { DbError { message } => "not merged: $message" }
+    if landed.starts_with("merged") { let _ = watch_toast("Deepmode added its lessons to the repository",landed) }
+    if loud && !landed.is_empty() { std.sys.Stdio.eprintln(landed) }
+}
+
+priv fn learn_work(loud: bool) needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
+    let db = learn_open()?
+    defer { let _ = Sqlite.close(db) }
+    let since = learn_now()
+    let steps: u64 = 0
+    loop {
+        let config = learn_config()
+        let notes = learn_take_notes(db)?
+        let added = learn_sync(db)?
+        if loud && added > 0 { std.sys.Stdio.eprintln("read $added new prompts") }
+        let spent = learn_spend(db,config,loud)?
+        steps += spent.steps
+        let on = learn_config().on
+        if on {
+            let retired = learn_retire(db)?
+            if !retired.is_empty() { let _ = watch_toast("Deepmode turned off ${retired.len()} lesson(s) that did not help. See: dmb lessons status",std.text.join(retired,"\n")) }
+            if !spent.more { learn_deliver(db,config,loud)? }
+        }
+        if notes == 0 || !on { break }
+        std.sys.Clock.sleep(std.time.millis(20000))
+    }
+    if steps > 0 { learn_tell(db,since)? }
+}
+
+priv fn learn_line_status(db: u64) -> str needs { Sqlite,std.Unsafe } fails { DbError } {
+    let left = learn_count(db,"SELECT count(*) FROM turns WHERE state='new' AND session IN (SELECT session FROM turns WHERE deep=1)",[])?
+    let cases = learn_count(db,"SELECT count(*) FROM cases",[])?
+    let live = learn_count(db,"SELECT count(*) FROM lessons WHERE state='live'",[])?
+    "$left prompts left to review, $cases struggles, $live lessons in use"
+}
+
+priv fn learn_status(db: u64, config: LearnConfig) -> str needs { Sqlite,std.Unsafe,std.sys.Clock,std.sys.Fs,std.sys.Env } fails { DbError } {
+    let out = "Learning is ${if config.on { "on" } else { "off" }}. ${learn_line_status(db)?}.\n"
+    out.push("Model calls in the last day: ${learn_count(db,"SELECT count(*) FROM runs WHERE at>?1",[.Text(learn_ago(24))])?} of ${config.daily_calls}.\n")
+    let fault = learn_text(db,"SELECT model||': '||note FROM runs WHERE ok=0 AND id=(SELECT max(id) FROM runs)",[])?
+    if !fault.is_empty() { out.push("Last call failed. $fault\n") }
+    let sent = std.json.decode<LearnSent>(std.sys.Fs.read_text(learn_file("sent.json")) ?? "{}") ?? LearnSent {}
+    if !sent.note.is_empty() { out.push("Deepmode repository: ${sent.note}\n") }
+    for row in learn_rows(db,"SELECT state,count(*) FROM cases GROUP BY state ORDER BY state",[],2)? { out.push("Struggles ${row[0]}: ${row[1]}\n") }
+    for (state,title) in [("live","\nIn use in every omp chat, and in Claude Code and Codex when a prompt fits:\n"),("hint","\nShown only with fitting prompts:\n"),("asks","\nWaiting for your yes (dmb lessons allow <number>):\n")] {
+        let rows = learn_rows(db,"SELECT id,text,(SELECT count(*) FROM shown WHERE lesson_id=l.id) FROM lessons l WHERE state=?1 ORDER BY id",[.Text(state.clone())],3)?
+        if rows.is_empty() { continue }
+        out.push(title)
+        for row in rows {
+            out.push("${row[0]}. ${row[1]}\n")
+            if state == "asks" { continue }
+            let use = learn_use(db,std.num.parse_i64(row[0]) ?? 0)?
+            out.push("   before: in ${use.before} of ${use.before_all} chats; since: in ${use.since} of ${use.since_all}; shown ${row[2]} times\n")
+            if use.since > 0 { out.push("   Came back after it was written down. It needs a ${if use.since == 1 { "test" } else { "code change" }}, not more words.\n") }
+        }
+    }
+    let retired = learn_rows(db,"SELECT id,text,reason FROM lessons WHERE state='off' AND reason LIKE '$LEARN_RETIRED%' ORDER BY id",[],3)?
+    if !retired.is_empty() { out.push("\nTurned off by Deepmode (dmb lessons allow <number> brings one back for good):\n") }
+    for row in retired { out.push("${row[0]}. ${row[1]}\n   ${row[2]}\n") }
+    out
+}
+
+priv fn learn_cases(db: u64) -> str needs { Sqlite,std.Unsafe } fails { DbError } {
+    let out = ""
+    for row in learn_rows(db,"SELECT c.id,c.state,c.title,count(DISTINCT t.session),substr(min(t.at),1,10),substr(max(t.at),1,10) FROM cases c JOIN evidence e ON e.case_id=c.id AND e.kind='struggle'
+        JOIN turns t ON t.id=e.turn_id GROUP BY c.id ORDER BY count(DISTINCT t.session) DESC,c.id",[],6)? { out.push("${row[0]}. [${row[1]}] ${row[2]}: ${row[3]} chats, ${row[4]} to ${row[5]}\n") }
+    out
+}
+
+priv fn learn_case(db: u64, id: i64) -> str needs { Sqlite,std.Unsafe } fails { DbError } {
+    let rows = learn_rows(db,"SELECT title,state,struggle,cause,solution FROM cases WHERE id=?1",[.Integer(id)],5)?
+    if rows.is_empty() { fail DbError { message:"there is no struggle $id; see dmb lessons cases" } }
+    let out = "${rows[0][0]} [${rows[0][1]}]\n${rows[0][2]}\nCause: ${rows[0][3]}\nSolution: ${if rows[0][4].is_empty() { "none found" } else { rows[0][4].clone() }}\n\n"
+    for row in learn_rows(db,"SELECT substr(t.at,1,16),e.kind,e.quote,substr(t.session,1,8) FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE e.case_id=?1 ORDER BY t.at",[.Integer(id)],4)? { out.push("${row[0]} ${row[3]} ${row[1]}: \"${row[2]}\"\n") }
+    for row in learn_rows(db,"SELECT id,state,text,replay,reason FROM lessons WHERE case_id=?1 ORDER BY id",[.Integer(id)],5)? { out.push("\nLesson ${row[0]} [${row[1]}${if row[3].is_empty() { "" } else { ", replay ${row[3]}" }}]: ${row[2]}\n  ${row[4]}\n") }
+    out
+}
+
+priv fn learn_turn_on(args: Vec<str>) -> str needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    let config = learn_config()
+    for i in 0..args.len() { if args[i] == "--repo" { config.repo = ws_absolute(args.get(i+1) ?? { fail DbError { message:"--repo needs a folder" } }) } }
+    config.on = true
+    learn_write("config.json",std.json.encode(config))?
+    let db = learn_open()?
+    defer { let _ = Sqlite.close(db) }
+    let _ = learn_apply(db)?
+    if !learn_working() { learn_start_worker() }
+    "Learning is on. It reads your chats in the background after every prompt.\n"
+}
+
+priv fn learn_number(args: Vec<str>) -> i64 fails { DbError } {
+    std.num.parse_i64(args.get(1) ?? "") ?? { fail DbError { message:"give the number of the lesson; see dmb lessons status" } }
+}
+
+priv fn learn_command(args: Vec<str>) -> str needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
+    let command = args[0]
+    if command == "on" { return learn_turn_on(args)? }
+    if command == "off" && args.len() == 1 {
+        let config = learn_config()
+        config.on = false
+        learn_write("config.json",std.json.encode(config))?
+        return "Learning is off. Lessons stay as they are.\n"
+    }
+    if command == "worker" || command == "run" {
+        let .Some(lock) = learn_lock() else { return if command == "run" { "A background run is already working.\n" } else { "" } }
+        defer { std.sys.Fs.close(move lock) ?? () }
+        learn_work(command == "run")?
+        if command == "worker" { return "" }
+        command = "status"
+    }
+    let db = learn_open()?
+    defer { let _ = Sqlite.close(db) }
+    match command {
+        "status" => learn_status(db,learn_config())?
+        "cases" => learn_cases(db)?
+        "case" => learn_case(db,learn_number(args)?)?
+        "allow" => if learn_allow(db,learn_number(args)?)? { "Lesson ${args[1]} is in use.\n" } else { fail DbError { message:"lesson ${args[1]} is not waiting or off" } }
+        "undo" => {
+            let id = learn_count(db,"SELECT id FROM lessons WHERE state='live' ORDER BY live_at DESC,id DESC LIMIT 1",[])?
+            if id == 0 || !learn_drop(db,id,"undone by the user")? { fail DbError { message:"no lesson is in use" } }
+            "Lesson $id is off.\n"
+        }
+        _ => if learn_drop(db,learn_number(args)?,"turned off by the user")? { "Lesson ${args[1]} is off.\n" } else { fail DbError { message:"lesson ${args[1]} is not in use" } }
+    }
+}
+
+priv fn learn_cli(args: Vec<str>) -> u8 needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let text = learn_command(args) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("lessons: $message"); return 1 }
+    }
+    std.sys.Stdio.write_out(text)?
+    0
+}
+
+test "turning learning off stops the background worker but not a typed run" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/h")
+        learn_write("config.json",std.json.encode(LearnConfig { on:true }))?
+        assert learn_may_work(false)
+        learn_write("config.json",std.json.encode(LearnConfig { on:false }))?
+        assert !learn_may_work(false) && learn_may_work(true)
+    }
+}
+
+test "a prompt that calls a lesson wrong turns off the one shown last" {
+    provide { Sqlite,std.Unsafe,std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("HOME","/home")
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/h")
+        std.sys.Fs.make_dir_all(learn_file("inbox"))?
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,LEARN_SCHEMA)?
+        execute(db,"INSERT INTO cases VALUES(1,'t','s','c','open','','x'); INSERT INTO lessons(id,case_id,text,triggers,scope,state,created,live_at) VALUES(1,1,'One.','[]','everywhere','hint','x','x'),(2,1,'Two.','[]','everywhere','hint','x','x'); INSERT INTO shown VALUES(2,'s','2026-01-01'),(1,'s','2026-01-02')")?
+        std.sys.write_text(learn_file("inbox/s-1.json"),std.json.encode(LearnNote { session:"s",at:"2026-01-03",shown:[],wrong:true }))?
+        assert learn_take_notes(db)? == 1
+        assert learn_text(db,"SELECT group_concat(state) FROM (SELECT state FROM lessons ORDER BY id)",[])? == "off,hint"
+        assert learn_folder(learn_file("inbox")).is_empty()
+        assert learn_case(db,1)?.contains("the user said it is wrong")
+        assert learn_status(db,LearnConfig {})?.contains("Learning is off")
+        execute(db,"UPDATE lessons SET reason='$LEARN_RETIRED: in 1 of 2 chats before' WHERE id=1")?
+        assert learn_status(db,LearnConfig {})?.contains("brings one back for good):\n1. One.\n   did not help: in 1 of 2 chats before\n")
+    }
+}

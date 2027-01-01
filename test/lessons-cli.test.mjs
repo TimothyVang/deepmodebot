@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, join, parse, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { dmbBin, testEnv } from "./dmb-bin.mjs";
@@ -29,6 +29,36 @@ test("dmb lessons counts and searches the store it is pointed at", () => {
   const missing = run(["stats"], { DMB_LESSONS_PATH: join(tmp, "missing.jsonl") });
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /DMB_LESSONS_PATH/);
+});
+
+test("a fitting lesson reaches each tool once, and broken or disabled learning changes nothing", () => {
+  const home = join(tmp, "home");
+  const learn = join(home, "learn");
+  mkdirSync(learn, { recursive: true });
+  const cwd = parse(tmp).root;
+  const env = { HOME: home, USERPROFILE: home, DEEPMODEBOT_HOME: home, OMP_GUARD_DATA_DIR: join(tmp, "guard"), CODEX_HOME: join(tmp, "codex"), DMB_LEARN_CHILD: "" };
+  const card = { id: 7, text: "Do all of it.", triggers: ["finish"], scope: "everywhere", written: false };
+  const set = (on, cards) => {
+    writeFileSync(join(learn, "config.json"), JSON.stringify({ on, daily_calls: 0, rules: join(home, "AGENTS.md") }));
+    writeFileSync(join(learn, "cards.json"), cards);
+  };
+  const hook = (tool, sid) => {
+    const plain = { session_id: sid, cwd, prompt: "please finish it", hook_event_name: "UserPromptSubmit" };
+    const input = tool === "omp" ? { event: { prompt: plain.prompt }, ctx: { sessionId: sid, cwd } } : plain;
+    const args = tool === "omp" ? ["hook", "omp", "before-agent-start"] : ["hook", tool, "activate", join(tmp, "marks")];
+    const out = spawnSync(dmbBin(), args, { encoding: "utf8", input: JSON.stringify(input), env: { ...testEnv(), ...env } });
+    assert.equal(out.status, 0, out.stderr);
+    return out.stdout;
+  };
+  for (const tool of ["omp", "claude", "codex"]) {
+    set(true, JSON.stringify({ lessons: [card] }));
+    assert.match(hook(tool, `${tool}-on`), /\[7\] Do all of it\./);
+    assert.doesNotMatch(hook(tool, `${tool}-on`), /\[7\]/);
+    set(true, "{broken");
+    assert.doesNotMatch(hook(tool, `${tool}-broken`), /\[7\]/);
+    set(false, JSON.stringify({ lessons: [card] }));
+    assert.doesNotMatch(hook(tool, `${tool}-off`), /\[7\]/);
+  }
 });
 
 test("dmb lessons rpc-probe registers its tool with omp and returns the session state", () => {

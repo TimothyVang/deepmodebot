@@ -95,17 +95,25 @@ priv fn lessons_report(args: Vec<str>) -> str needs { std.sys.Fs,std.sys.Env,std
     std.json.encode(LessonHits { count:hits.len(),lessons:hits })
 }
 
-priv fn lessons_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+priv fn lessons_cli(args: Vec<str>) -> u8 needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
     let command = args.get(0) ?? "stats"
-    let usage = "Usage: dmb lessons <stats|search <query> [--domain D]|rpc-probe>"
-    if ci_in(["help","--help","-h"],command) {
-        std.sys.Stdio.write_out("$usage\n")?
+    if args.contains("--help") || ci_in(["help","-h"],command) {
+        std.sys.Stdio.write_out("${lessons_usage()}\n")?
         return 0
     }
+    if LEARN_COMMANDS.contains(command) { return learn_cli(args)? }
     if !ci_in(["stats","search","rpc-probe"],command) {
-        std.sys.Stdio.eprintln(usage)
+        std.sys.Stdio.eprintln(lessons_usage())
         return 2
     }
+    lessons_print(args)?
+}
+
+priv fn lessons_usage() -> str {
+    "Usage: dmb lessons <stats|search <query> [--domain D]|rpc-probe>\n\nLessons from your own chats:\n$LEARN_USAGE"
+}
+
+priv fn lessons_print(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
     let report = lessons_report(args) catch {
         UsageError { message } => {
             std.sys.Stdio.eprintln(message)

@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "The notice looked at the creation time, so a lesson drafted earlier and checked later started waiting without any notice",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_cli.blood",
+      "native/blood/learn_replay.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "d563bd340ee898e17a606045e7ac77fd6a741f6093f4a6cb50c9be50c2a99a8b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Tell the user about a lesson that needs a yes when it starts waiting, not by the day it was first drafted. The edit was already unit tested before this entry."
+  },
+  "name": "The notice looked at the creation time, so a lesson drafted earlier and checked later started waiting without any notice",
+  "opened_round": 1,
+  "problem_id": "P-14d820cb",
+  "proposal_id": "prompt-lessons-notice-1",
+  "schema_version": 1
+}

@@ -1,0 +1,175 @@
+namespace dmb
+
+priv const LEARN_ASK_SECONDS: u64 = 600
+
+priv struct LearnAsk {
+    kind: str,
+    model: str,
+    effort: str,
+    system: str,
+    prompt: str,
+    schema: str,
+}
+
+priv struct LearnReply { value: std.json.Value, input: i64, output: i64 }
+
+/// The models only read what they are given: no tools, no saved session, no project rules.
+priv fn learn_args(harness: str, ask: LearnAsk, schema: str, answer: str) -> Vec<str> {
+    let name = ask.model.split("/")
+    let short = name[name.len() - 1].clone()
+    let system = ask.system.replace("\n"," ")
+    match harness {
+        "omp" => ["-p","--mode","json","--no-session","--no-tools","--no-extensions","--no-skills","--no-rules","--no-context-files","--no-title",
+            "--system-prompt=$system","--thinking=${ask.effort}","--output-schema=$schema","--model=${ask.model}"]
+        "claude" => ["-p","--model",short,"--tools","","--no-session-persistence","--setting-sources","","--strict-mcp-config",
+            "--system-prompt",system,"--effort",ask.effort.clone(),"--output-format","json","--json-schema",ask.schema.clone()]
+        _ => ["exec","--json","--ephemeral","--ignore-user-config","--ignore-rules","--skip-git-repo-check","--sandbox","read-only",
+            "--output-schema",schema.clone(),"-o",answer.clone(),"-m",short,"-c","model_reasoning_effort=\"${ask.effort}\"","-"]
+    }
+}
+
+priv fn learn_harness(model: str) -> (str,str) needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let direct = if model.starts_with("anthropic/") { "claude" } else { "codex" }
+    for id in ["omp",direct.clone()] {
+        let path = harness_path(id)
+        if !path.is_empty() { return (id.clone(),path) }
+    }
+    fail DbError { message:"neither omp nor $direct is installed" }
+}
+
+priv fn learn_child_env() -> Vec<str> needs { std.sys.Fs,std.sys.Env } {
+    let vars: Vec<str> = ["$LEARN_CHILD_ENV=1"]
+    for pair in child_env() {
+        let key = std.text.ascii_upper_str(pair.split("=")[0])
+        if key == LEARN_CHILD_ENV || ci_in(["OPENAI_API_KEY","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN"],key) { continue }
+        vars.push(pair.clone())
+    }
+    vars
+}
+
+priv fn learn_wait(cmd: std.sys.Command, prompt: str, out: str, err: str) -> std.sys.Exit needs { std.sys.Process,std.sys.Clock } fails { DbError,std.sys.IoError } {
+    let opts = std.sys.SpawnOptions { stdin:.Pipe,stdout:.File { path:out.clone() },stderr:.File { path:err.clone() },own_group:true,reset_sigpipe:true,detached:false }
+    let child = std.sys.spawn_io(cmd,opts)?
+    defer { std.sys.IoChild.abort(move child) }
+    std.sys.IoChild.write_all(mut child,std.bytes.of_str(prompt)) ?? ()
+    std.sys.IoChild.close_stdin(mut child)
+    let started = std.sys.Clock.now()
+    loop {
+        if std.sys.IoChild.try_wait(mut child)? is .Some(status) { return status }
+        if std.sys.Clock.now() > started + LEARN_ASK_SECONDS * 1000000000 { fail DbError { message:"the model took too long" } }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+priv fn learn_omp_message(message: std.json.Value, mut reply: LearnReply) {
+    let usage = message.get("usage") ?? .Null
+    for key in ["input","cacheWrite","cacheRead"] { reply.input += (usage.get(key) ?? .Null).as_i64() ?? 0 }
+    reply.output += (usage.get("output") ?? .Null).as_i64() ?? 0
+    if board_display(message,"toolName") != "yield" { return }
+    let data = (message.get("details") ?? .Null).get("data") ?? .Null
+    if data.is_object() { reply.value = data }
+}
+
+priv fn learn_answer_of(harness: str, raw: str, answer: str) -> LearnReply fails { DbError } {
+    let reply = LearnReply { value:.Null,input:0,output:0 }
+    if harness == "codex" {
+        reply.value = std.json.Value.parse(answer) ?? .Null
+    }
+    for line in raw.lines() {
+        if harness == "omp" && !line.contains("\"message_end\"") { continue }
+        let row = std.json.Value.parse(line) ?? { continue }
+        let usage = row.get("usage") ?? .Null
+        if harness == "omp" {
+            learn_omp_message(row.get("message") ?? .Null,mut reply)
+            continue
+        }
+        for key in ["input_tokens","cache_creation_input_tokens","cache_read_input_tokens"] { reply.input += (usage.get(key) ?? .Null).as_i64() ?? 0 }
+        reply.output += (usage.get("output_tokens") ?? .Null).as_i64() ?? 0
+        if harness == "claude" && row.get_view("structured_output") is .Some(value) { reply.value = value.to_owned() }
+    }
+    if !reply.value.is_object() { fail DbError { message:"the model gave no usable answer" } }
+    reply
+}
+
+priv fn learn_ask_once(ask: LearnAsk) -> LearnReply needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
+    let (harness,exe) = learn_harness(ask.model)?
+    let schema = learn_file("ask.schema.json")
+    let out = learn_file("ask.out")
+    let err = learn_file("ask.err")
+    let answer = learn_file("ask.answer")
+    std.sys.Fs.remove(answer) ?? ()
+    learn_write("ask.schema.json",ask.schema)?
+    let cmd = omp_command(exe,learn_args(harness,ask,schema,answer)) catch { UsageError { message } => { fail DbError { message } } }
+    cmd.cwd = learn_dir()
+    cmd.env = .Some(learn_child_env())
+    let text = if harness == "codex" { "${ask.system}\n\n${ask.prompt}" } else { ask.prompt.clone() }
+    let status = learn_wait(cmd,text,out,err) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:"$harness: ${gate_map_error(kind)}" } }
+        DbError { message } => { fail DbError { message:"$harness: $message" } }
+    }
+    defer { for path in [out,err,answer] { std.sys.Fs.remove(path) ?? () } }
+    let good = match status { .Code { code } => code == 0, _ => false }
+    if !good {
+        let said = std.text.from_utf8_lossy(std.sys.Fs.read(err) ?? [])
+        if said.trim().is_empty() { said = std.text.from_utf8_lossy(std.sys.Fs.read(out) ?? []) }
+        fail DbError { message:"$harness ${work_exit_text(status)}: ${learn_tail(said.trim(),300)}" }
+    }
+    learn_answer_of(harness,std.text.from_utf8_lossy(std.sys.Fs.read(out) ?? []),std.text.from_utf8_lossy(std.sys.Fs.read(answer) ?? []))?
+}
+
+/// Every call is counted, so the daily limit also holds for calls that failed.
+priv fn learn_ask(db: u64, ask: LearnAsk) -> std.json.Value needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
+    let at = learn_now()
+    match try learn_ask_once(ask) {
+        .Ok(reply) => { learn_log_run(db,ask,at,reply.input,reply.output,"")?; reply.value.clone() }
+        .Err(error) => { learn_log_run(db,ask,at,0,0,error.message)?; fail error }
+    }
+}
+
+priv fn learn_log_run(db: u64, ask: LearnAsk, at: str, input: i64, output: i64, note: str) needs { Sqlite,std.Unsafe } fails { DbError } {
+    execute_bound(db,"INSERT INTO runs(kind,model,at,ok,input,output,note) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        [.Text(ask.kind.clone()),.Text(ask.model.clone()),.Text(at.clone()),.Integer(if note.is_empty() { 1 } else { 0 }),.Integer(input),.Integer(output),.Text(note.clone())])?
+}
+
+/// Two failures in a row mean a usage limit or a broken tool, so the next try waits an hour.
+priv fn learn_resting(db: u64) -> bool needs { Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
+    learn_count(db,"SELECT count(*) FROM (SELECT ok,at FROM runs ORDER BY id DESC LIMIT 2) WHERE ok=0 AND at>=?1",[.Text(learn_ago(1))])? == 2
+}
+
+priv fn learn_calls_left(db: u64, limit: u64) -> bool needs { Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
+    if learn_resting(db)? { return false }
+    learn_count(db,"SELECT count(*) FROM runs WHERE at>=?1",[.Text(learn_ago(24))])? < limit.to_i64()
+}
+
+test "two failed calls in a row pause the model calls" {
+    provide { Sqlite,std.Unsafe,std.sys.Clock.Fixed } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,LEARN_SCHEMA)?
+        let ask = LearnAsk { kind:"find",model:"m",effort:"low",system:"",prompt:"",schema:"" }
+        learn_log_run(db,ask,learn_now(),0,0,"limit reached")?
+        assert learn_calls_left(db,9)?
+        learn_log_run(db,ask,learn_now(),0,0,"limit reached")?
+        assert !learn_calls_left(db,9)?
+        learn_log_run(db,ask,learn_now(),1,1,"")?
+        assert learn_calls_left(db,9)? && !learn_calls_left(db,3)?
+    }
+}
+
+test "arguments hold no line breaks, which omp refuses" {
+    let ask = LearnAsk { kind:"find",model:"anthropic/claude-opus-5-6",effort:"medium",system:"One.\nTwo.",prompt:"",schema:"{}" }
+    for harness in ["omp","claude","codex"] {
+        for arg in learn_args(harness,ask,"schema.json","answer.json") { assert !arg.contains("\n") }
+    }
+    assert learn_args("omp",ask,"s","a").contains("--system-prompt=One. Two.")
+}
+
+test "answers are found in the output of each command line tool" {
+    let omp = r#"{"type":"message_end","message":{"role":"assistant","usage":{"input":4,"cacheWrite":10,"output":6}}}"#
+    let done = r#"{"type":"message_end","message":{"role":"toolResult","toolName":"yield","details":{"data":{"ok":true}}}}"#
+    let reply = learn_answer_of("omp","$omp\n$done\n","")?
+    assert reply.input == 14 && reply.output == 6 && reply.value.encode() == "{\"ok\":true}"
+    assert learn_answer_of("claude",r#"{"structured_output":{"ok":1},"usage":{"input_tokens":3}}"#,"")?.input == 3
+    assert learn_answer_of("codex","",r#"{"ok":1}"#)?.value.is_object()
+    assert (try learn_answer_of("omp",omp,"")).is_err()
+}

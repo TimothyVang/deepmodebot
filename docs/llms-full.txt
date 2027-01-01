@@ -372,6 +372,25 @@ The examples use the bare `/deep`. With a plugin install, type `/deepmodebot:dee
 - `dmb gate ci run --cached` reuses dependency identities where reliable filesystem change metadata is available. `--full` still checks content and runs all jobs. For trusted linked worktrees, set `DMB_CI_BUILD_WORKER` to an absolute sccache executable and run `dmb gate ci run --root <first> --build-worktree <second> --full`. The worker shuts down after the run; artifacts remain scoped to that repository and toolchain.
 - Use the checkout for [impact experiments](evals/impact/README.md) and [review evaluation](evals/review/README.md). These require an explicit operator decision before running models or trusted consumer programs.
 
+### Learn from your own chats
+
+Deepmode can read your past chats, find where the AI failed you and what fixed it, and use that in later chats. It is off until you turn it on:
+
+```bash
+dmb lessons on --repo <your deepmodebot checkout>   # leave --repo out to keep lessons on this computer only
+dmb lessons status                                  # what was read, found and put in use, and what came back
+dmb lessons cases                                   # every struggle found; `case <number>` shows your own words
+dmb lessons undo                                    # turn the newest lesson off; `off <number>` picks one
+dmb lessons off                                     # stop learning
+```
+
+- Each prompt in omp, Claude Code or Codex leaves a small note and continues at once. A hidden background worker then reads the new part of that chat. The first run reads your whole history.
+- Opus looks for struggles. ChatGPT tries to disprove each lesson. Every quote must appear word for word in your chats, and the failed prompt is answered again with and without the lesson. Both use your subscriptions through omp, Claude Code or Codex, by default at most 60 calls a day (`daily_calls` in `~/.deepmodebot/learn/config.json`).
+- Lessons that pass go into a marked block in `~/.omp/agent/AGENTS.md`, which every omp chat reads, or are shown only with prompts they fit. Claude Code and Codex always get them with fitting prompts. Lessons that could block work, loosen safety, spend money or delete things wait for `dmb lessons allow <number>`.
+- Say "that lesson is wrong" in a chat to turn off the last lesson shown there. A struggle that comes back is marked as returned.
+- A lesson that does not help turns itself off: after 14 days, if its struggle came back in at least 3 new chats and is as common as before. `dmb lessons allow <number>` brings it back for good.
+- With `--repo`, lessons about Deepmode itself reach the repository through a pull request. Your chats and quotes stay in `~/.deepmodebot/learn/`.
+
 ### Approve the rules agents write
 
 Agents add rules to `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/`, skills and project memory as they work. Turn on owner approval once per repo, from your own terminal:
