@@ -170,12 +170,17 @@ priv fn learn_store_case(db: u64, item: LearnFoundCase) needs { Sqlite,std.Unsaf
             [.Text(item.title.clone()),.Text(item.struggle.clone()),.Text(item.cause.clone()),.Text(learn_now())])?
         id = scalar(db,"SELECT last_insert_rowid()")?
     }
+    let settled = learn_text(db,"SELECT COALESCE(max(t.at),'') FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE e.case_id=?1 AND e.kind<>'struggle'",[.Integer(id)])?
+    let newest = ""
     for quote in proven {
         execute_bound(db,"INSERT OR IGNORE INTO evidence(case_id,turn_id,kind,quote) VALUES(?1,?2,?3,?4)",
             [.Integer(id),.Integer(quote.turn),.Text(quote.kind.clone()),.Text(quote.quote.clone())])?
+        let at = learn_text(db,"SELECT at FROM turns WHERE id=?1",[.Integer(quote.turn)])?
+        if at > newest { newest = at }
     }
     if !item.solution.trim().is_empty() {
-        execute_bound(db,"UPDATE cases SET solution=?2 WHERE id=?1",[.Integer(id),.Text(item.solution.clone())])?
+        execute_bound(db,"UPDATE cases SET solution=?2 WHERE id=?1 AND (solution='' OR ?3)",
+            [.Integer(id),.Text(item.solution.clone()),.Integer(if newest >= settled { 1 } else { 0 })])?
     }
     learn_settle(db,id)?
     learn_store_lesson(db,id,item)?
@@ -416,6 +421,27 @@ test "invented quotes are dropped and the state follows the order of events" {
         assert learn_text(db,"SELECT c.state||l.live_at||l.reason FROM cases c JOIN lessons l",[])? == "reopened2026-01-03T12allowed by the user"
         let use = learn_use(db,1)?
         assert use.before == 1 && use.before_all == 1 && use.since == 1 && use.since_all == 1
+    }
+}
+
+test "an older chat read later does not replace a newer solution" {
+    provide { Sqlite,std.Unsafe,std.sys.Clock.Fixed } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,LEARN_SCHEMA)?
+        execute(db,"INSERT INTO turns VALUES(1,'a','omp','s','/r','2026-12-01','why do you keep stopping','sorry','b',1,'new'),(2,'b','omp','s','/r','2026-12-02','the stop check fixed it','ok','b2',1,'new'),(3,'c','antigravity','t','/r','2026-11-01','asking twice fixed it','ok','b3',1,'new'),(4,'d','omp','u','/r','2026-12-09','the task list fixed it','ok','b4',1,'new')")?
+        let item = LearnFoundCase { id:0,title:"Stops early",struggle:"s",cause:"c",solution:"stop check",lesson:"",triggers:[],scope:"everywhere",always:false,risky:false,
+            evidence:[LearnQuote { turn:1,kind:"struggle",quote:"you keep stopping" },LearnQuote { turn:2,kind:"fix",quote:"the stop check fixed it" }] }
+        learn_store_case(db,item)?
+        item.id = 1
+        item.solution = "ask twice"
+        item.evidence = [LearnQuote { turn:3,kind:"fix",quote:"asking twice fixed it" }]
+        learn_store_case(db,item)?
+        assert learn_text(db,"SELECT solution||(SELECT count(*) FROM evidence) FROM cases",[])? == "stop check3"
+        item.solution = "task list"
+        item.evidence = [LearnQuote { turn:4,kind:"fix",quote:"the task list fixed it" }]
+        learn_store_case(db,item)?
+        assert learn_text(db,"SELECT solution FROM cases",[])? == "task list"
     }
 }
 
