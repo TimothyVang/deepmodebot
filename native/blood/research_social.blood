@@ -1,0 +1,63 @@
+namespace dmb
+
+priv fn rh_x_links(query:str) -> Vec<(str,str)> {
+    let links:Vec<(str,str)> = []
+    for word in std.text.split_whitespace(query) {
+        let url = std.text.splitn(std.text.splitn(word,"?",2)[0],"#",2)[0].clone()
+        for prefix in ["https://","http://","www.","mobile."] {
+            if url.starts_with(prefix) { url = url[prefix.len()..url.len()].clone() }
+        }
+        let parts = std.text.splitn(url,"/",5)
+        if parts.len() < 4 || !ci_in(["x.com","twitter.com"],std.text.ascii_lower_str(parts[0])) { continue }
+        if parts[1].is_empty() || parts[2] != "status" || parts[3].is_empty() || !rg_digits(parts[3]) { continue }
+        links.push((parts[1].clone(),parts[3].clone()))
+    }
+    links
+}
+
+priv fn rh_parse_x(v:std.json.Value,user:str,id:str) -> std.json.Value fails { UsageError } {
+    let post = v.get("tweet") ?? .Null
+    if board_display(post,"id") != id { fail UsageError { message:"X lookup did not return post $id" } }
+    let author = rh_clean(post.get("author") ?? .Null,"screen_name")
+    let same = user == "i" || std.text.ascii_lower_str(author) == std.text.ascii_lower_str(user)
+    let text = rh_clean(post,"text")
+    let secs = (post.get("created_timestamp") ?? .Null).as_i64() ?? 0
+    let date = if secs > 0 && secs < 9223372036 { first_chars(std.time.format_rfc3339(std.time.Timestamp { ns:secs*1000000000 }),10) } else { "" }
+    let likes = cq_ack_number(post,"likes")
+    let replies = cq_ack_number(post,"replies")
+    let note = if same { "" } else { " author differs from the link (@$user)" }
+    rh_hit(RhHit {
+        source:"x", id:"x:$id", title:first_chars(text,120), authors:["@$author"], venue:"X",
+        year:rh_year_from_str(date), published:date, url:"https://x.com/$author/status/$id", peer_reviewed:.Some(false),
+        evidence_hint:if same { "docs-only" } else { "unverified" }, summary:text, extra:"likes=$likes replies=$replies$note"
+    })
+}
+
+priv fn rh_fetch_x(ctx:RhContext) -> Vec<std.json.Value>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let links = rh_x_links(ctx.query)
+    if links.is_empty() { fail UsageError { message:"source `x` checks posts by link; pass https://x.com/<user>/status/<id>" } }
+    let hits:Vec<std.json.Value> = []
+    for (user,id) in links {
+        if hits.len() == ctx.limit { break }
+        let path = "/${rh_path_segment(user)?}/status/$id"
+        hits.push(rh_parse_x(rh_get(rh_endpoint(ctx,"https://api.fxtwitter.com",path))?,user,id)?)
+    }
+    hits
+}
+
+test "X links keep only real post addresses" {
+    let links = rh_x_links("see https://x.com/sample_user/status/21?s=20 http://www.twitter.com/A_b/status/7/photo/1 https://x.com/sample_user https://x.com.evil.test/a/status/9 https://x.com/a/status/9z")
+    assert links == [("sample_user","21"),("A_b","7")]
+}
+
+test "X posts are confirmed by id and author" {
+    let raw = std.json.Value.parse(r#"{"code":200,"tweet":{"id":"21","text":"First\nline","created_timestamp":1793300102,"likes":5,"replies":2,"author":{"screen_name":"Sample_User"}}}"#)?
+    let hit = rh_parse_x(raw,"sample_user","21")?
+    assert board_display(hit,"published") == "2026-10-29" && board_display(hit,"summary") == "First line"
+    assert board_display(hit,"evidence_hint") == "docs-only" && board_display(hit,"extra") == "likes=5 replies=2"
+    let other = rh_parse_x(raw,"someone","21")?
+    assert board_display(other,"evidence_hint") == "unverified" && board_display(other,"extra").contains("author differs")
+    assert (try rh_parse_x(raw,"sample_user","22")) is .Err(_)
+    assert (try rh_parse_x(std.json.Value.parse(r#"{"code":404,"tweet":null}"#)?,"sample_user","21")) is .Err(_)
+}

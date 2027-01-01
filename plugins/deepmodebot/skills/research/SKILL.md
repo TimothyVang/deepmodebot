@@ -1,6 +1,6 @@
 ---
 name: research
-description: "Adversarial multi-source, university study, and SOTA repo gap research (/research): 161-source catalog, 34 live Blood adapters (OpenAlex/ROR/PubMed/Crossref/OpenReview/ClinicalTrials/arXiv/NVD/IETF/GitHub), question bank, lexical receipt support, contradiction ledger, citation audit, and SOTA-vs-repo Differential Gap Matrix."
+description: "Adversarial multi-source, university study, and SOTA repo gap research (/research): 162-source catalog, 35 live Blood adapters (OpenAlex/ROR/PubMed/Crossref/OpenReview/ClinicalTrials/arXiv/NVD/IETF/GitHub), question bank, lexical receipt support, contradiction ledger, citation audit, and SOTA-vs-repo Differential Gap Matrix."
 ---
 
 # /research
