@@ -42,6 +42,13 @@ priv fn replay_stage(root: str,args: Vec<str>) -> std.json.Value needs { std.sys
     replay_map(replay_stage_snapshot(source,stage,discard,expected)?)
 }
 
+// The replay container reads these mounts as uid 65534, so 0700 directories would be unreadable on Linux.
+priv fn replay_mount_dir(path: str) needs { std.sys.Fs } fails { UsageError } {
+    std.sys.Fs.create_dir_mode(path,493) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+    }
+}
+
 priv fn replay_stage_snapshot(source: str,stage: str,discard: bool,expected: Option<str>) -> Map<str,str>
     needs { std.sys.Fs } fails { UsageError } {
     if !ws_is_dir(source) || (inside(stage,source) ?? true) || (inside(source,stage) ?? true) {
@@ -51,7 +58,7 @@ priv fn replay_stage_snapshot(source: str,stage: str,discard: bool,expected: Opt
     if expected is .Some(digest) && digest != replay_files_digest(inventory) {
         fail UsageError { message:"replay source bytes differ from the binding" }
     }
-    freeze_new_dir(stage)?
+    replay_mount_dir(stage)?
     let staged = replay_copy_snapshot(source,.Some(stage.clone()),discard)?
     if staged.len() != inventory.len() { fail UsageError { message:"replay staging changed file bytes" } }
     for key in inventory.keys() {
@@ -96,7 +103,7 @@ priv fn replay_copy_snapshot(source: str,dest: Option<str>,discard: bool) -> Map
             let name = if prefix.is_empty() { entry.name.clone() } else { "$prefix/${entry.name}" }
             let path = workflow_inside(source,name)?
             if dir {
-                if dest is .Some(stage) { freeze_new_dir(workflow_inside(stage,name)?)? }
+                if dest is .Some(stage) { replay_mount_dir(workflow_inside(stage,name)?)? }
                 pending.push(name)
                 continue
             }
@@ -153,7 +160,7 @@ priv fn replay_restore_specs(project: str,specs: Map<str,str>) needs { std.sys.F
         std.sys.Fs.make_dir_all(parent) catch {
             std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
         }
-        board_replace(path,workflow_local_text(specs.get(names[i]) ?? "")) catch {
+        board_replace(path,workflow_local_text(specs.get(names[i]) ?? ""),420) catch {
             std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
         }
     }

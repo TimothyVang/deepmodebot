@@ -8,10 +8,11 @@ priv fn snapshot_query(path:str,sql:str) -> std.json.Value needs {FixtureDb,std.
     provide { std.mem.Arena } {
         let name = std.ffi.CStr.from_str(path) ?? { fail Failure {message:"invalid SQLite path"} }
         let query = std.ffi.CStr.from_str(sql) ?? { fail Failure {message:"invalid snapshot query"} }
-        let rc = FixtureDb.open(name,mut db,1,0)
+        let rc = FixtureDb.open(name,mut db,2,0)
         defer { let _ = FixtureDb.close(db[0]) }
         require(rc == 0,"cannot open snapshot $path")?
-        require(FixtureDb.prepare(db[0],query,-1,mut stmt,0) == 0 && stmt[0] != 0,"cannot prepare $sql")?
+        let prepared = FixtureDb.prepare(db[0],query,-1,mut stmt,0)
+        require(prepared == 0 && stmt[0] != 0,"cannot prepare ($prepared) $sql")?
         defer { let _ = FixtureDb.finalize(stmt[0]) }
         require(FixtureDb.step(stmt[0]) == 100,"no snapshot result: $sql")?
         let address = FixtureDb.text(stmt[0],0)
