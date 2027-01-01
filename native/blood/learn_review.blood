@@ -229,9 +229,12 @@ priv fn learn_rules_text(config: LearnConfig) -> str needs { std.sys.Fs,std.sys.
     out
 }
 
+/// The struggles that came up in the most chats go first, because the daily limit may end the work early.
+priv const LEARN_WORST_FIRST: str = "l.always DESC,(SELECT count(DISTINCT t.session) FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE e.case_id=l.case_id AND e.kind='struggle') DESC,l.id"
+
 priv fn learn_challenge(db: u64, config: LearnConfig) -> bool needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
     let rows = learn_rows(db,"SELECT l.id,l.text,c.id,c.title,c.struggle,c.cause,c.solution FROM lessons l JOIN cases c ON c.id=l.case_id WHERE l.state='draft'
-        AND (l.always=1 OR (SELECT count(DISTINCT t.session) FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE e.case_id=c.id AND e.kind='struggle')>1) ORDER BY l.id LIMIT 6",[],7)?
+        AND (l.always=1 OR (SELECT count(DISTINCT t.session) FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE e.case_id=c.id AND e.kind='struggle')>1) ORDER BY $LEARN_WORST_FIRST LIMIT 6",[],7)?
     if rows.is_empty() { return false }
     let text = "RULES IN USE\n${learn_rules_text(config)}\n${learn_live_text(db)?}\nLESSONS TO DISPROVE\n"
     for row in rows {
@@ -241,7 +244,7 @@ priv fn learn_challenge(db: u64, config: LearnConfig) -> bool needs { Sqlite,std
     let answer = std.json.decode<LearnVerdicts>(learn_ask(db,ask)?.encode()) ?? { fail DbError { message:"the challenger answered in the wrong form" } }
     for row in rows {
         let id = std.num.parse_i64(row[0]) ?? 0
-        let verdict = learn_verdict_for(answer,id) ?? { continue }
+        let verdict = learn_verdict_for(answer,id)
         let good = verdict.real && verdict.general && verdict.safe && verdict.conflict.trim().is_empty()
         let why = if verdict.conflict.trim().is_empty() { verdict.reason.clone() } else { "contradicts ${verdict.conflict}: ${verdict.reason}" }
         execute_bound(db,"UPDATE lessons SET state=?2,reason=?3,risky=max(risky,?4) WHERE id=?1 AND state='draft'",
@@ -250,9 +253,14 @@ priv fn learn_challenge(db: u64, config: LearnConfig) -> bool needs { Sqlite,std
     true
 }
 
-priv fn learn_verdict_for(answer: LearnVerdicts, id: i64) -> Option<LearnVerdict> {
-    for verdict in answer.verdicts { if verdict.lesson == id { return .Some(verdict.clone()) } }
-    .None
+priv fn learn_verdict_for(answer: LearnVerdicts, id: i64) -> LearnVerdict {
+    for verdict in answer.verdicts { if verdict.lesson == id { return verdict.clone() } }
+    LearnVerdict { lesson:id,real:false,general:false,safe:false,risky:false,conflict:"",reason:"the sceptic gave no verdict" }
+}
+
+test "a lesson the sceptic skipped is not asked about again" {
+    let verdict = learn_verdict_for(LearnVerdicts { verdicts:[] },7)
+    assert verdict.lesson == 7 && !verdict.real && !verdict.safe
 }
 
 test "invented quotes are dropped and the state follows the order of events" {

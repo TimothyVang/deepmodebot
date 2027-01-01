@@ -58,8 +58,23 @@ priv fn learn_next_state(result: str, always: bool, risky: bool) -> str {
     "hint"
 }
 
+test "the struggle seen in the most chats is tested first" {
+    provide { Sqlite,std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,LEARN_SCHEMA)?
+        execute(db,"INSERT INTO turns VALUES(1,'a','omp','s','/r','1','p','r','b',1,'read'),(2,'b','omp','t','/r','2','p','r','b2',1,'read');
+            INSERT INTO cases VALUES(1,'once','','','open','',''),(2,'twice','','','open','','');
+            INSERT INTO evidence VALUES(1,1,'struggle','p'),(2,1,'struggle','p'),(2,2,'struggle','p');
+            INSERT INTO lessons(id,case_id,text,triggers,scope,state,created) VALUES(1,1,'x','[]','everywhere','checked',''),(2,2,'y','[]','everywhere','checked','')")?
+        assert learn_text(db,"SELECT group_concat(id) FROM (SELECT l.id FROM lessons l ORDER BY $LEARN_WORST_FIRST)",[])? == "2,1"
+        execute(db,"UPDATE lessons SET always=1 WHERE id=1")?
+        assert learn_text(db,"SELECT group_concat(id) FROM (SELECT l.id FROM lessons l ORDER BY $LEARN_WORST_FIRST)",[])? == "1,2"
+    }
+}
+
 priv fn learn_replay(db: u64, config: LearnConfig) -> bool needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
-    let rows = learn_rows(db,"SELECT l.id,l.text,l.case_id,l.always,l.risky,c.struggle FROM lessons l JOIN cases c ON c.id=l.case_id WHERE l.state='checked' ORDER BY l.id LIMIT 1",[],6)?
+    let rows = learn_rows(db,"SELECT l.id,l.text,l.case_id,l.always,l.risky,c.struggle FROM lessons l JOIN cases c ON c.id=l.case_id WHERE l.state='checked' ORDER BY $LEARN_WORST_FIRST LIMIT 1",[],6)?
     if rows.is_empty() { return false }
     let row = rows[0].clone()
     let id = std.num.parse_i64(row[0]) ?? 0
