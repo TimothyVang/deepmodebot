@@ -20,6 +20,12 @@ priv fn investigation_mode(action: str) -> str {
 
 priv fn claude_hook(action: str,dir: str,event: std.json.Value) -> Option<str>
     needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    let output = claude_hook_checked(action,dir,event)
+    if action == "activate" { learn_claude(move output,event) } else { output }
+}
+
+priv fn claude_hook_checked(action: str,dir: str,event: std.json.Value) -> Option<str>
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
     let mode = investigation_mode(action)
     let sid = hook_sanitize_id(board_display(event,"session_id"))
     let mark = claude_mark_path(dir,sid)
@@ -46,6 +52,12 @@ priv fn codex_hook(given: str,dir: str,event: std.json.Value) -> std.json.Value
     needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
     if !event.is_object() { return codex_allow() }
     let action = if given == "auto" { codex_auto_mode(event) } else { given }
+    let output = codex_hook_checked(action,dir,event)
+    if action == "activate" { learn_context(move output,"codex",event) } else { output }
+}
+
+priv fn codex_hook_checked(action: str,dir: str,event: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
     let mode = investigation_mode(action)
     if mode.is_empty() { return codex_event(action,dir,event) }
     if mode == "stop" {
@@ -100,6 +112,12 @@ priv fn agy_hook(event: std.json.Value,enforce: bool) -> std.json.Value
 priv fn omp_hook(kind: str,payload: std.json.Value) -> std.json.Value
     needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
     let action = kind.replace("_","-")
+    if action == "before-agent-start" { return learn_omp(omp_hook_checked(kind,action,payload),hook_omp_event(payload)) }
+    omp_hook_checked(kind,action,payload)
+}
+
+priv fn omp_hook_checked(kind: str,action: str,payload: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
     let mode = investigation_mode(action)
     if mode.is_empty() { return hook_handle_omp_event(kind,payload) }
     let e = hook_omp_event(payload)

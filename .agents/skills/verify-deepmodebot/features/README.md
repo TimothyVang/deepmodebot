@@ -140,3 +140,11 @@ Run `dmb relay --self-test`. The live loopback exchange must reject an unauthent
 
 For `dmb gate sec` changes, scan a disposable project containing a shell command built with an f-string. The strict scan must exit 1 and name the finding; `--advisory` must exit 0 and still show it. Scan a clean project too.
 For `dmb lessons` changes, point `DMB_LESSONS_PATH` at a small JSONL file and run `stats` and `search TERM --domain NAME`. A missing file must exit 1 and name `DMB_LESSONS_PATH`. Run `rpc-probe` and confirm it registers one tool, prints the session state and leaves no `omp` process behind.
+
+For learning from chats (`dmb lessons on|run|status|cases|undo`, `native/blood/learn_*.blood`), set `DEEPMODEBOT_HOME` to a folder in `.scratch/` and put `"rules"` in its `learn/config.json`, so no real rule file changes. Then:
+
+- `dmb lessons run` with `"daily_calls":0` reads the real history without calling a model. A second run must add nothing.
+- Raise `daily_calls` and run again. `dmb lessons cases` must show struggles, and each quote in `case <number>` must be in the named chat.
+- Pipe a prompt into `dmb hook omp before-agent-start`, `dmb hook claude activate` and `dmb hook codex activate`. A fitting lesson appears once per chat. With learning off, a broken `cards.json` or `DMB_LEARN_CHILD=1`, the answer must match the one without learning, with exit code 0.
+- Compare prompt time with learning on and off, using a new chat each time. There must be no clear difference.
+- `dmb lessons undo` must take the newest lesson out of the rule file and leave all other text unchanged.

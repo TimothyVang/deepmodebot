@@ -1,0 +1,336 @@
+namespace dmb
+
+priv const LEARN_CHUNK: u64 = 1048576
+priv const LEARN_HEAD: u64 = 600
+
+priv struct LearnSource { harness: str, path: str }
+
+priv struct LearnPrompt { at: str, text: str, start: u64 }
+
+priv struct LearnScan {
+    harness: str,
+    path: str,
+    session: str = "",
+    cwd: str = "",
+    skip: bool = false,
+    open: Option<LearnPrompt> = .None,
+    answer: str = "",
+    offset: u64 = 0,
+    added: u64 = 0,
+}
+
+priv struct LearnRules { rules: Map<str,Pattern> }
+
+priv fn learn_rules() -> LearnRules {
+    let rules = Map.new<str,Pattern>()
+    rules.insert("token",compile_rule(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})"))
+    rules.insert("named",compile_rule(r#"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token)\b["']?\s*[:=]\s*["']?[^\s"',]{6,}"#))
+    rules.insert("deep",compile_rule(r"(?i)deep\s?-?m(?:od|do|or|o)e|deepmd|deepmodebot|(?:^|\s)[/$]deep\b|\bdmb\b"))
+    rules.insert("program",compile_rule(r"^(?:You are (?:the|verifier|a|an|now|one) |You have \d+ orchestration|PM DIRECTIVE|First recover the objective|Read `?skill://deepmodebot/worker\.md|Base directory for this skill)|Text inside <untrusted-|Auto-Prompt Loop|Goal Wave:|ROUTE CHECK ONLY|not a verifier grant"))
+    LearnRules { rules }
+}
+
+/// The words the person typed. A slash command pastes its instructions in front of them, and programs write whole prompts.
+priv fn learn_own_words(rules: LearnRules, text: str) -> str {
+    if rules.rules.get_view("program") is .Some(rule) { if find_rule(rule,text,0).is_some() { return "" } }
+    if !text.starts_with("Read \u{60}skill://deep") { return text.clone() }
+    let mark = "\nRequest:"
+    let at = text.find(mark) ?? { return "" }
+    let typed = text[at + mark.len()..text.len()].trim()
+    if typed.is_empty() { "" } else { "/deep $typed" }
+}
+
+priv fn learn_redact(rules: LearnRules, text: str) -> str {
+    replace_matches(rules.rules,"named",replace_matches(rules.rules,"token",text,"[secret]"),"[secret]")
+}
+
+priv fn learn_is_deep(rules: LearnRules, cwd: str, text: str) -> bool {
+    if std.text.ascii_lower_str(cwd).contains("deepmodebot") { return true }
+    let .Some(rule) = rules.rules.get_view("deep") else { return false }
+    find_rule(rule,text,0).is_some()
+}
+
+/// Sessions that programs start in scratch folders and job worktrees hold no typed prompts.
+priv fn learn_bot_place(cwd: str) -> bool {
+    let place = cwd.replace("\\","/")
+    place.contains("/.scratch/") || place.ends_with("/.scratch") || place.contains("/.worktrees/") || place.contains("/.deepmodebot/learn")
+}
+
+priv fn learn_bot_text(text: str) -> bool {
+    for start in ["<","[Orca:","# AGENTS.md instructions","Name this chat","This session is being continued","Caveat:","[Request interrupted"] {
+        if text.starts_with(start) { return true }
+    }
+    false
+}
+
+priv fn learn_folder(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    std.sys.Fs.list(path) ?? []
+}
+
+priv fn learn_collect(harness: str, dir: str, depth: u64, mut out: Vec<LearnSource>) needs { std.sys.Fs } {
+    for entry in learn_folder(dir) {
+        let path = native_join(dir,entry.name)
+        if entry.kind == .Dir {
+            if depth > 0 { learn_collect(harness,path,depth - 1,mut out) }
+        } else if depth == 0 && entry.name.ends_with(".jsonl") {
+            out.push(LearnSource { harness:harness.clone(),path })
+        }
+    }
+}
+
+priv fn learn_sources() -> Vec<LearnSource> needs { std.sys.Env,std.sys.Fs } {
+    let out: Vec<LearnSource> = []
+    learn_collect("omp",native_join(home_dir(),".omp/agent/sessions"),1,mut out)
+    learn_collect("claude",native_join(home_dir(),".claude/projects"),1,mut out)
+    learn_collect("codex",native_join(home_dir(),".codex/sessions"),3,mut out)
+    out
+}
+
+priv fn learn_content(value: std.json.Value) -> str {
+    if value.as_str() is .Some(text) { return text.clone() }
+    let parts: Vec<str> = []
+    if value is .List { items } {
+        for i in 0..items.len() {
+            let item = items[i]
+            let kind = board_display(item,"type")
+            if ci_in(["text","input_text","output_text"],kind) { parts.push(board_display(item,"text")) }
+        }
+    }
+    std.text.join(parts,"\n").trim()
+}
+
+/// Opens the message row of any supported chat log, or None when it is not a message a person or model wrote.
+priv fn learn_message(harness: str, row: std.json.Value) -> Option<(str,str)> {
+    let kind = board_display(row,"type")
+    let message = match harness {
+        "codex" => row.get("payload") ?? .Null
+        _ => row.get("message") ?? .Null
+    }
+    let role = board_display(message,"role")
+    let text = learn_content(message.get("content") ?? .Null)
+    if text.is_empty() { return .None }
+    if harness == "omp" && (kind != "message" || board_display(message,"attribution") == "agent") { return .None }
+    if harness == "claude" && !learn_claude_row(row,role) { return .None }
+    if harness == "codex" && !learn_codex_row(kind,message,role) { return .None }
+    if role != "user" && role != "assistant" { return .None }
+    if role == "user" && learn_bot_text(text) { return .None }
+    .Some((role,text))
+}
+
+priv fn learn_claude_row(row: std.json.Value, role: str) -> bool {
+    for key in ["isSidechain","isMeta"] { if (row.get(key) ?? .Null).as_bool() ?? false { return false } }
+    if role != "user" { return true }
+    let origin = row.get("turnOrigin") ?? .Null
+    if origin is .Null { return board_display(row,"promptSource") != "sdk" }
+    origin.encode().contains("human")
+}
+
+priv fn learn_codex_row(kind: str, message: std.json.Value, role: str) -> bool {
+    if kind != "response_item" || board_display(message,"type") != "message" { return false }
+    if role != "user" { return true }
+    let meta = message.get("internal_chat_message_metadata_passthrough") ?? .Null
+    for item in visual_strings(meta,"content_item_kinds") { if item != "user.text" { return false } }
+    true
+}
+
+priv fn learn_header(mut scan: LearnScan, row: std.json.Value) {
+    let source = if scan.harness == "codex" { row.get("payload") ?? .Null } else { row.clone() }
+    let id = board_display(source,if scan.harness == "claude" { "sessionId" } else { "id" })
+    if scan.session.is_empty() { scan.session = id }
+    if scan.cwd.is_empty() { scan.cwd = board_display(source,"cwd") }
+    if scan.harness == "codex" {
+        let origin = source.get("source") ?? .Null
+        if origin.is_object() || board_display(source,"thread_source").contains("guardian") { scan.skip = true }
+    }
+    if learn_bot_place(scan.cwd) { scan.skip = true }
+}
+
+priv fn learn_has(line: [u8], needle: str) -> bool {
+    let end = if line.len() < LEARN_HEAD { line.len() } else { LEARN_HEAD }
+    std.bytes.find(line,0,end,needle) < end
+}
+
+/// Reads only the rows that can matter. Most of a log is tool output and is skipped by its first bytes.
+priv fn learn_line(db: u64, rules: LearnRules, mut scan: LearnScan, line: [u8], at: u64) needs { Sqlite,std.Unsafe } fails { DbError } {
+    let header = scan.session.is_empty() && (learn_has(line,"\"session") || learn_has(line,"\"cwd\""))
+    let user = learn_has(line,"\"role\":\"user\"")
+    let model = !user && learn_has(line,"\"role\":\"assistant\"")
+    if !header && !user && !model { return }
+    if model && !header {
+        let spoken = std.bytes.find(line,0,line.len(),"\"text\":\"") < line.len()
+        if spoken && scan.open.is_some() { scan.answer = std.text.from_utf8_lossy(line) }
+        return
+    }
+    let row = std.json.Value.parse(std.text.from_utf8_lossy(line)) ?? { return }
+    if header { learn_header(mut scan,row) }
+    if scan.skip || !user { return }
+    let .Some((role,text)) = learn_message(scan.harness,row) else { return }
+    if role != "user" { return }
+    learn_flush(db,rules,mut scan)?
+    let typed = learn_own_words(rules,text)
+    let time = board_display(row,"timestamp")
+    if typed.is_empty() || time.is_empty() { return }
+    scan.open = .Some(LearnPrompt { at:time,text:typed,start:at })
+}
+
+priv fn learn_answer(scan: LearnScan) -> str {
+    if scan.answer.is_empty() { return "" }
+    let row = std.json.Value.parse(scan.answer) ?? { return "" }
+    let .Some((_,text)) = learn_message(scan.harness,row) else { return "" }
+    text
+}
+
+/// Stores the open prompt with the last reply so far. Forked chats copy rows with their times, so the key finds them again.
+priv fn learn_flush(db: u64, rules: LearnRules, mut scan: LearnScan) needs { Sqlite,std.Unsafe } fails { DbError } {
+    let .Some(prompt) = std.mem.replace(mut scan.open,.None) else { return }
+    let reply = learn_redact(rules,learn_tail(learn_answer(scan),3000))
+    let text = learn_redact(rules,learn_clip(prompt.text,6000))
+    let body = std.enc.hex_32(std.crypto.sha256(learn_squash(text)))
+    let key = std.enc.hex_32(std.crypto.sha256("${prompt.at}|$body"))
+    scan.answer = ""
+    if learn_count(db,"SELECT count(*) FROM turns WHERE key=?1",[.Text(key.clone())])? > 0 {
+        if !reply.is_empty() { execute_bound(db,"UPDATE turns SET reply=?2 WHERE key=?1",[.Text(key),.Text(reply)])? }
+        return
+    }
+    let again = learn_count(db,"SELECT count(*) FROM turns WHERE body=?1 AND cwd=?2 AND state!='resent' AND at<=?3 AND julianday(?3)-julianday(at)<1",
+        [.Text(body.clone()),.Text(scan.cwd.clone()),.Text(prompt.at.clone())])? > 0
+    let state = if again && text.len() >= 12 { "resent" } else { "new" }
+    let deep: i64 = if learn_is_deep(rules,scan.cwd,text) { 1 } else { 0 }
+    execute_bound(db,"INSERT INTO turns(key,harness,session,cwd,at,prompt,reply,body,deep,state) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        [.Text(key),.Text(scan.harness.clone()),.Text(scan.session.clone()),.Text(scan.cwd.clone()),.Text(prompt.at.clone()),
+         .Text(text),.Text(reply),.Text(body),.Integer(deep),.Text(state)])?
+    scan.added += 1
+}
+
+priv fn learn_resume(db: u64, source: LearnSource, size: u64) -> LearnScan needs { Sqlite,std.Unsafe } fails { DbError } {
+    let scan = LearnScan { harness:source.harness.clone(),path:source.path.clone() }
+    let rows = learn_rows(db,"SELECT offset,session,cwd,skip FROM files WHERE path=?1",[.Text(source.path.clone())],4)?
+    if rows.is_empty() { return scan }
+    let offset = std.num.parse_u64(rows[0][0]) ?? 0
+    if offset > size { return scan }
+    scan.offset = offset
+    scan.session = rows[0][1].clone()
+    scan.cwd = rows[0][2].clone()
+    scan.skip = rows[0][3] == "1"
+    scan
+}
+
+/// Reads what a chat log gained since last time. The saved place is the last prompt, so its reply is read again once it is complete.
+priv fn learn_tail_file(db: u64, rules: LearnRules, source: LearnSource) -> u64 needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Clock } fails { DbError } {
+    let fd = std.sys.Fs.open(source.path,.Read) ?? { return 0 }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let size = std.sys.Fs.size(fd) ?? { return 0 }
+    if learn_count(db,"SELECT count(*) FROM files WHERE path=?1 AND size=?2",[.Text(source.path.clone()),.Integer(size.to_i64())])? > 0 { return 0 }
+    let scan = learn_resume(db,source,size)?
+    if scan.skip || scan.offset >= size { return 0 }
+    let place = scan.offset
+    let start = place
+    let pending = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    while place < size && !scan.skip {
+        chunk.clear()
+        let n = std.sys.Fs.read_at(fd,place,LEARN_CHUNK,mut chunk) ?? { break }
+        if n == 0 { break }
+        let scanned = pending.len()
+        pending.push_bytes(chunk.view_of())
+        place += n
+        let used: u64 = 0
+        loop {
+            let from = if used > scanned { used } else { scanned }
+            let end = std.bytes.find_byte(pending.view_of(),from,pending.len(),10)
+            if end >= pending.len() { break }
+            learn_line(db,rules,mut scan,pending.view_of()[used..end],start + used)?
+            used = end + 1
+            scanned = used
+        }
+        pending.consume(used)
+        start += used
+        if (place / LEARN_CHUNK) % 32 == 0 { std.sys.Clock.sleep(std.time.millis(5)) }
+    }
+    let saved = match scan.open {
+        .Some(prompt) => prompt.start
+        .None => start
+    }
+    if scan.skip { saved = size }
+    learn_flush(db,rules,mut scan)?
+    execute_bound(db,"INSERT INTO files(path,offset,session,cwd,skip,size) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(path) DO UPDATE SET offset=excluded.offset,session=excluded.session,cwd=excluded.cwd,skip=excluded.skip,size=excluded.size",
+        [.Text(scan.path.clone()),.Integer(saved.to_i64()),.Text(scan.session.clone()),.Text(scan.cwd.clone()),.Integer(if scan.skip { 1 } else { 0 }),.Integer(size.to_i64())])?
+    scan.added
+}
+
+priv fn learn_sync(db: u64) -> u64 needs { Sqlite,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { DbError } {
+    let rules = learn_rules()
+    let added: u64 = 0
+    for source in learn_sources() {
+        execute(db,"BEGIN IMMEDIATE")?
+        match try learn_tail_file(db,rules,source) {
+            .Ok(count) => { execute(db,"COMMIT")?; added += count }
+            .Err(error) => { execute(db,"ROLLBACK")?; fail error }
+        }
+    }
+    added
+}
+
+priv fn learn_fixture_row(role: str, at: str, text: str, who: str = "user") -> str {
+    "{\"type\":\"message\",\"timestamp\":\"$at\",\"message\":{\"role\":\"$role\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"attribution\":\"$who\"}}\n"
+}
+
+priv const LEARN_FIXTURE_HEAD: str = "{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/home/deepmodebot\"}\n"
+
+test "history is read once, grows by its new rows and completes the last reply" {
+    provide { Sqlite,std.Unsafe,std.sys.MemFs,std.sys.Clock.Fixed } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,LEARN_SCHEMA)?
+        let source = LearnSource { harness:"omp",path:"/a.jsonl" }
+        let first = "$LEARN_FIXTURE_HEAD${learn_fixture_row("user","2027-01-01T00:00:00.000Z","why did it stop")}"
+        std.sys.write_text("/a.jsonl","$first{\"type\":\"mess")?
+        assert learn_tail_file(db,learn_rules(),source)? == 1
+        assert learn_text(db,"SELECT reply FROM turns",[])?.is_empty()
+        let more = "$first${learn_fixture_row("assistant","2027-01-01T00:01:00.000Z","half")}${learn_fixture_row("assistant","2027-01-01T00:02:00.000Z","fixed it")}${learn_fixture_row("user","2027-01-01T00:03:00.000Z","internal note","agent")}${learn_fixture_row("user","2027-01-01T00:04:00.000Z","that worked")}"
+        std.sys.write_text("/a.jsonl",more)?
+        assert learn_tail_file(db,learn_rules(),source)? == 1
+        assert learn_tail_file(db,learn_rules(),source)? == 0
+        assert learn_text(db,"SELECT group_concat(prompt||'='||reply,';') FROM (SELECT * FROM turns ORDER BY at)",[])? == "why did it stop=fixed it;that worked="
+        assert learn_text(db,"SELECT session||deep FROM turns LIMIT 1",[])? == "s11"
+    }
+}
+
+test "a resent prompt is kept apart and a forked copy is not stored twice" {
+    provide { Sqlite,std.Unsafe,std.sys.MemFs,std.sys.Clock.Fixed } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,LEARN_SCHEMA)?
+        let one = learn_fixture_row("user","2027-01-01T00:00:00.000Z","please finish the work")
+        let two = learn_fixture_row("user","2027-01-01T01:00:00.000Z","please  finish the WORK")
+        std.sys.write_text("/a.jsonl","$LEARN_FIXTURE_HEAD$one$two")?
+        std.sys.write_text("/fork.jsonl","$LEARN_FIXTURE_HEAD$one")?
+        for path in ["/a.jsonl","/fork.jsonl"] { let _ = learn_tail_file(db,learn_rules(),LearnSource { harness:"omp",path:path.clone() })? }
+        assert learn_text(db,"SELECT group_concat(state) FROM turns",[])? == "new,resent"
+    }
+}
+
+test "only the typed words of a command are kept and program prompts are dropped" {
+    let rules = learn_rules()
+    assert learn_own_words(rules,"Read \u{60}skill://deepmodebot\u{60} and run it.\n- step\nRequest: fix the hook") == "/deep fix the hook"
+    assert learn_own_words(rules,"Read \u{60}skill://deepmodebot\u{60} and run it.\nRequest: ").is_empty()
+    assert learn_own_words(rules,"You are the security reviewer. Check it").is_empty()
+    assert learn_own_words(rules,"why did you stop") == "why did you stop"
+}
+
+test "program prompts and job folders are not taken for the person" {
+    let sdk = std.json.Value.parse(r#"{"type":"user","turnOrigin":"sdk","message":{"role":"user","content":"Summarize"}}"#)?
+    let human = std.json.Value.parse(r#"{"type":"user","turnOrigin":"human","message":{"role":"user","content":"fix it"}}"#)?
+    let tool = std.json.Value.parse(r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}"#)?
+    assert learn_message("claude",sdk).is_none() && learn_message("claude",tool).is_none()
+    assert learn_message("claude",human).is_some()
+    let injected = std.json.Value.parse(r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"rules"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["agents_md.instructions"]}}}"#)?
+    assert learn_message("codex",injected).is_none()
+    assert learn_bot_place("C:\\repo\\.worktrees\\job") && !learn_bot_place("C:\\repo")
+}
+
+test "stored prompts lose their secrets and Deepmode is recognised through typos" {
+    let rules = learn_rules()
+    assert learn_redact(rules,"use ghp_abcdefghijklmnopqrstuvwxyz and password: hunter22") == "use [secret] and [secret]"
+    assert learn_is_deep(rules,"/x","my issue with deepmdoe") && learn_is_deep(rules,"/x","/deep go") && !learn_is_deep(rules,"/x","a deeper look")
+}
