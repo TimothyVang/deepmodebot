@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "A lesson that does not help stayed in use forever, and each return of its struggle restarted the measurement",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_apply.blood",
+      "native/blood/learn_cli.blood",
+      "native/blood/learn_review.blood",
+      "native/blood/learn_store.blood",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 23,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "4315facea42277dc86dfd8be7b57a334d7c458f196ad052a0abb17c2233bf23e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 23,
+    "what": "Turn off a lesson when its struggle stays as common in chats started after it went live, even while the daily call limit is used up, and stop resetting its start date on every return. Unit tests and a proof on a copied database ran before this entry was saved."
+  },
+  "name": "A lesson that does not help stayed in use forever, and each return of its struggle restarted the measurement",
+  "opened_round": 1,
+  "problem_id": "P-c0a2ae46",
+  "proposal_id": "prompt-lessons-retire-1",
+  "schema_version": 1
+}

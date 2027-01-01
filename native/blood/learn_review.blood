@@ -196,9 +196,6 @@ priv fn learn_settle(db: u64, id: i64) needs { Sqlite,std.Unsafe,std.sys.Clock }
         FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE case_id=?1",[.Integer(id)],4)?
     let state = learn_state_of(rows[0][0],rows[0][1],rows[0][2],rows[0][3])
     execute_bound(db,"UPDATE cases SET state=?2,updated=?3 WHERE id=?1",[.Integer(id),.Text(state),.Text(learn_now())])?
-    // A struggle after the rule went live shows that the written rule is too weak.
-    execute_bound(db,"UPDATE lessons SET strength=CASE strength WHEN 'rule' THEN 'test' ELSE 'code' END,live_at=?3,reason='came back after it went live'
-        WHERE case_id=?1 AND state='live' AND live_at<?2",[.Integer(id),.Text(rows[0][0].clone()),.Text(learn_now())])?
 }
 
 priv fn learn_store_lesson(db: u64, id: i64, item: LearnFoundCase) needs { Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
@@ -413,10 +410,12 @@ test "invented quotes are dropped and the state follows the order of events" {
         learn_store_case(db,item)?
         assert learn_text(db,"SELECT state FROM cases",[])? == "solved"
         assert learn_count(db,"SELECT count(*) FROM lessons",[])? == 1
-        execute(db,"UPDATE lessons SET state='live',live_at='2026-01-03T12'")?
+        execute(db,"UPDATE lessons SET state='live',live_at='2026-01-03T12',reason='allowed by the user'; UPDATE turns SET state='read'")?
         item.evidence = [LearnQuote { turn:4,kind:"struggle",quote:"it stops again" }]
         learn_store_case(db,item)?
-        assert learn_text(db,"SELECT c.state||l.strength FROM cases c JOIN lessons l",[])? == "reopenedtest"
+        assert learn_text(db,"SELECT c.state||l.live_at||l.reason FROM cases c JOIN lessons l",[])? == "reopened2026-01-03T12allowed by the user"
+        let use = learn_use(db,1)?
+        assert use.before == 1 && use.before_all == 1 && use.since == 1 && use.since_all == 1
     }
 }
 

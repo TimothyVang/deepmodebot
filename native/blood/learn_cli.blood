@@ -95,7 +95,11 @@ priv fn learn_work(loud: bool) needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,
         let spent = learn_spend(db,config,loud)?
         steps += spent.steps
         let on = learn_config().on
-        if on && !spent.more { learn_deliver(db,config,loud)? }
+        if on {
+            let retired = learn_retire(db)?
+            if !retired.is_empty() { let _ = watch_toast("Deepmode turned off ${retired.len()} lesson(s) that did not help. See: dmb lessons status",std.text.join(retired,"\n")) }
+            if !spent.more { learn_deliver(db,config,loud)? }
+        }
         if notes == 0 || !on { break }
         std.sys.Clock.sleep(std.time.millis(20000))
     }
@@ -109,12 +113,6 @@ priv fn learn_line_status(db: u64) -> str needs { Sqlite,std.Unsafe } fails { Db
     "$left prompts left to review, $cases struggles, $live lessons in use"
 }
 
-priv fn learn_returns(db: u64, id: str, live_at: str) -> str needs { Sqlite,std.Unsafe,std.sys.Clock } fails { DbError } {
-    let rows = learn_rows(db,"SELECT COALESCE(sum(t.at<?2),0),COALESCE(sum(t.at>=?2),0),printf('%.1f',max(julianday(?2)-julianday(min(t.at)),1)/7),printf('%.1f',max(julianday(?3)-julianday(?2),0)/7)
-        FROM evidence e JOIN turns t ON t.id=e.turn_id JOIN lessons l ON l.case_id=e.case_id WHERE l.id=?1 AND e.kind='struggle'",[.Text(id.clone()),.Text(live_at.clone()),.Text(learn_now())],4)?
-    "before: ${rows[0][0]} times in ${rows[0][2]} weeks; since: ${rows[0][1]} times in ${rows[0][3]} weeks"
-}
-
 priv fn learn_status(db: u64, config: LearnConfig) -> str needs { Sqlite,std.Unsafe,std.sys.Clock,std.sys.Fs,std.sys.Env } fails { DbError } {
     let out = "Learning is ${if config.on { "on" } else { "off" }}. ${learn_line_status(db)?}.\n"
     out.push("Model calls in the last day: ${learn_count(db,"SELECT count(*) FROM runs WHERE at>?1",[.Text(learn_ago(24))])?} of ${config.daily_calls}.\n")
@@ -124,16 +122,20 @@ priv fn learn_status(db: u64, config: LearnConfig) -> str needs { Sqlite,std.Uns
     if !sent.note.is_empty() { out.push("Deepmode repository: ${sent.note}\n") }
     for row in learn_rows(db,"SELECT state,count(*) FROM cases GROUP BY state ORDER BY state",[],2)? { out.push("Struggles ${row[0]}: ${row[1]}\n") }
     for (state,title) in [("live","\nIn use in every chat:\n"),("hint","\nShown only with fitting prompts:\n"),("asks","\nWaiting for your yes (dmb lessons allow <number>):\n")] {
-        let rows = learn_rows(db,"SELECT id,text,live_at,strength,(SELECT count(*) FROM shown WHERE lesson_id=l.id) FROM lessons l WHERE state=?1 ORDER BY id",[.Text(state.clone())],5)?
+        let rows = learn_rows(db,"SELECT id,text,(SELECT count(*) FROM shown WHERE lesson_id=l.id) FROM lessons l WHERE state=?1 ORDER BY id",[.Text(state.clone())],3)?
         if rows.is_empty() { continue }
         out.push(title)
         for row in rows {
             out.push("${row[0]}. ${row[1]}\n")
             if state == "asks" { continue }
-            out.push("   ${learn_returns(db,row[0],row[2])?}; shown ${row[4]} times\n")
-            if row[3] != "rule" { out.push("   Came back after it was written down. It needs a ${if row[3] == "test" { "test" } else { "code change" }}, not more words.\n") }
+            let use = learn_use(db,std.num.parse_i64(row[0]) ?? 0)?
+            out.push("   before: in ${use.before} of ${use.before_all} chats; since: in ${use.since} of ${use.since_all}; shown ${row[2]} times\n")
+            if use.since > 0 { out.push("   Came back after it was written down. It needs a ${if use.since == 1 { "test" } else { "code change" }}, not more words.\n") }
         }
     }
+    let retired = learn_rows(db,"SELECT id,text,reason FROM lessons WHERE state='off' AND reason LIKE '$LEARN_RETIRED%' ORDER BY id",[],3)?
+    if !retired.is_empty() { out.push("\nTurned off by Deepmode (dmb lessons allow <number> brings one back for good):\n") }
+    for row in retired { out.push("${row[0]}. ${row[1]}\n   ${row[2]}\n") }
     out
 }
 
@@ -234,5 +236,7 @@ test "a prompt that calls a lesson wrong turns off the one shown last" {
         assert learn_folder(learn_file("inbox")).is_empty()
         assert learn_case(db,1)?.contains("the user said it is wrong")
         assert learn_status(db,LearnConfig {})?.contains("Learning is off")
+        execute(db,"UPDATE lessons SET reason='$LEARN_RETIRED: in 1 of 2 chats before' WHERE id=1")?
+        assert learn_status(db,LearnConfig {})?.contains("brings one back for good):\n1. One.\n   did not help: in 1 of 2 chats before\n")
     }
 }
