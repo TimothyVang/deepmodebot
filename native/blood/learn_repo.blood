@@ -1,6 +1,7 @@
 namespace dmb
 
 priv const LEARN_BRANCH: str = "deepmode/lessons"
+priv const LEARN_SOURCE: str = "native/blood/learn_repo.blood"
 
 @derive(std.Json)
 priv struct LearnSent { lines: Vec<str> = [], at: str = "", note: str = "", open: str = "", voted: str = "" }
@@ -93,11 +94,12 @@ priv fn learn_publish_now(config: LearnConfig, lines: Vec<str>) -> str needs { s
     let dmb = studio_executable()?
     let dir = native_join(config.repo,".worktrees/lessons")
     let _ = learn_git("fetch",config.repo,["fetch","--quiet","origin","main"])?
+    let _ = learn_git("waiting until the learner is in main",config.repo,["cat-file","-e","origin/main:$LEARN_SOURCE"])?
     if std.sys.Fs.exists(dir) ?? false { let _ = learn_git("clear the old folder",config.repo,["worktree","remove","--force",dir.clone()])? }
     let _ = learn_git("make a folder",config.repo,["worktree","add","--quiet","-B",LEARN_BRANCH,dir.clone(),"origin/main"])?
     defer { let _ = install_command("git",["-C",config.repo.clone(),"worktree","remove","--force",dir.clone()]) }
     learn_record(dmb,dir,lines,config)?
-    let _ = learn_git("stage",dir,["add","AGENTS.md",".deepmodebot/sim.json"])?
+    let _ = learn_git("stage",dir,["add","AGENTS.md",".deepmodebot"])?
     let _ = learn_git("commit",dir,["commit","--quiet","-m","Add lessons learned from earlier chats"])?
     let _ = learn_git("push",dir,["push","--quiet","--force-with-lease","origin","HEAD:refs/heads/$LEARN_BRANCH"])?
     learn_pull_request(dir,lines)?

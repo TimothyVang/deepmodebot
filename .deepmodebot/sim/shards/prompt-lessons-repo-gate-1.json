@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "The repository step could open a pull request against a main branch that does not hold the learner yet, and it left out the SIM shard files the gate needs.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_repo.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "c0fc60528a041cc947e46f91192ffe61ada7166da2c154d8c25f522087fcc5b6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Send lessons to the repository only once the learner itself is in main, and commit the SIM shard files with them. The edit was compiled and unit tested before this entry."
+  },
+  "name": "The repository step could open a pull request against a main branch that does not hold the learner yet, and it left out the SIM shard files the gate needs.",
+  "opened_round": 1,
+  "problem_id": "P-457228a7",
+  "proposal_id": "prompt-lessons-repo-gate-1",
+  "schema_version": 1
+}
