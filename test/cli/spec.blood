@@ -49,7 +49,8 @@ priv fn spec_json(c:SpecCase,args:Vec<str>,status:u8) -> std.json.Value needs {s
     let expected = board_run(c.local,c.pair.reference,argv,status)?
     let actual = board_run(c.local,c.pair.candidate,argv,status)?
     let doc = parse(expected.out)?
-    require(actual.err == expected.err && equivalent(parse(actual.out)?,doc),"spec mismatch: ${std.json.encode(argv)}")?
+    let difference = json_difference(board_json(actual.out)?,doc)
+    require(actual.err == expected.err && difference.is_empty(),"spec mismatch: ${std.json.encode(argv)} $difference")?
     doc
 }
 

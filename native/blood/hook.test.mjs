@@ -137,8 +137,8 @@ for(const [label,verifier] of verifiers) test("spec hook-check observes a live "
 
 // Each event starts a new process. Retain every state transition as well as
 // stdout and stderr so later calls can't hide a missing or partial write.
-function lifecycle(label,exercise) {
-  test("hook lifecycle "+label,()=>{
+function lifecycle(label,exercise,bloodOnly=false) {
+  test("hook lifecycle "+label,{skip:bloodOnly&&referenceOnly},()=>{
     function scenario(binary) {
       const {repo,env}=workspace("lifecycle-"+label);
       const home=env.HOME;
@@ -174,9 +174,13 @@ function lifecycle(label,exercise) {
       assert.equal(readFileSync(privateFile,"utf8"),"Synthetic private check\n");
       return {home,records};
     }
+    if(bloodOnly) { scenario(blood); return; }
     const expected=scenario(rust);
     if(referenceOnly) return;
     renameSync(expected.home,expected.home+"-reference");
+    // The pinned reference predates the result hooks listed in the usage text.
+    for(const record of expected.records) record.stderr=record.stderr
+      .replace("|tool-call|session-stop>","|tool-call|tool-result|session-stop>").replace("| enforce | stop]","| enforce | post | stop]");
     assert.deepEqual(scenario(blood),expected);
   });
 }
@@ -291,9 +295,10 @@ lifecycle("stop",({repo,id,data,run,env,state})=>{
     assert.notEqual(out?.continue,false);
     assert.notEqual(out?.pause,true);
   }
-});
+},true);
 
-test("an owned unfinished goal keeps every harness going, however often it repeats",()=>{
+// The pinned reference halts repeated stops. Blood keeps an unfinished goal going.
+test("an owned unfinished goal keeps every harness going, however often it repeats",{skip:referenceOnly},()=>{
   const {repo,options,init,setup}=fixture("goal-loop");
   init();
   const data=join(options.env.HOME,"data");
@@ -304,7 +309,7 @@ test("an owned unfinished goal keeps every harness going, however often it repea
     [["omp","session-stop"],{ctx:{sessionId:"fixture-session",cwd:repo,agent:{kind:"main"}},event:{}},"block"],
   ];
   const ask=([args,input])=>{
-    const result=spawnSync(verifiers[0][1],["hook",...args],{
+    const result=spawnSync(blood,["hook",...args],{
       ...options,input:JSON.stringify(input),encoding:"utf8",
     });
     assert.equal(result.status,0,result.stderr);

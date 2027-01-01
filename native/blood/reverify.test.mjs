@@ -5,7 +5,7 @@ import {spawnSync} from "node:child_process";
 import {existsSync,readFileSync,symlinkSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import test from "node:test";
-import {bin,blood,referenceOnly,rows,rust,workspace} from "./live.test.mjs";
+import {bin,blood,parseShared,referenceOnly,rows,rust,workspace} from "./live.test.mjs";
 
 if(process.platform!=="win32") symlinkSync("/bin/sh",join(bin,"sh"));
 const stale = "--stale-only", pending = "--include-pending";
@@ -40,7 +40,7 @@ function compare(name,proofs,exercise) {
           assert.deepEqual(specs,prior);
           return result.stderr;
         }
-        const report = JSON.parse(result.stdout);
+        const report = parseShared(result.stdout);
         result.stdout = report;
         assert.equal(report.ok,expected===0);
         assert.equal(report.execution.stale_only,args.includes(stale));

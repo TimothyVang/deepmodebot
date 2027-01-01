@@ -224,7 +224,7 @@ priv fn loop_plan_suite(pair:Pair,base:str) needs {std.sys.Fs,std.sys.Process,st
             else if label == "manifest" { plan_manifest(mut c,pair.reference)? }
             else if label == "inventory" { plan_inventory(mut c)? }
             else { plan_review(mut c,label == "validation")? }
-            if candidate { compare_records(label,expected,c.records)? }
+            if candidate { compare_loop_records(label,expected,c.records)? }
             else {
                 expected = c.records.clone()
                 std.sys.Fs.rename(join(base,label),join(base,"$label-reference"))?

@@ -66,6 +66,27 @@ priv fn snapshot_equal(a:std.json.Value,b:std.json.Value,separate:bool,key:str =
     a == b
 }
 
+// The reference CLI predates current_proof_sha. Check its shape, then compare every shared field.
+priv fn shared_board(doc:std.json.Value) -> std.json.Value fails {Failure} {
+    if doc is .List {items} {
+        let rows:Vec<str> = []
+        for i in 0..items.len() { rows.push(shared_board(items[i])?.encode()) }
+        return parse("[${std.text.join(rows,",")}]")?
+    }
+    let .Object {keys,values} = doc else { return doc.clone() }
+    let fields:Vec<str> = []
+    for i in 0..keys.len() {
+        if keys[i] == "current_proof_sha" {
+            require(digest_text(values[i].as_str() ?? ""),"invalid proof fingerprint: ${values[i].encode()}")?
+            continue
+        }
+        fields.push("${std.json.encode(keys[i])}:${shared_board(values[i])?.encode()}")
+    }
+    parse("{${std.text.join(fields,",")}}")?
+}
+
+priv fn board_json(raw:str) -> std.json.Value fails {Failure} { shared_board(parse(raw)?)? }
+
 priv struct History { local:GitFixture, exe:str, reference:str, records:Vec<std.json.Value> }
 
 priv fn compare_history(label:str,actual:History,expected:History,separate:bool) fails {Failure} {
@@ -92,15 +113,25 @@ priv fn recorded(mut h:History,args:Vec<str>,status:u8 = 0,env:Vec<str> = []) ->
     let r = journal_cmd(h.local,h.exe,args,status,env)?
     h.records.push(parse(std.json.encode(r.err))?)
     let json = status == 0 && (args.get(args.len()-1) ?? "") == "--json"
-    h.records.push(if json { parse(r.out)? } else { parse(std.json.encode(r.out))? })
+    h.records.push(if json { board_json(r.out)? } else { parse(std.json.encode(r.out))? })
     r
 }
 
 priv fn readback(h:History,board:std.json.Value) -> str needs {std.sys.Process} fails {Failure} {
     let slug = field(board,"slug")?.as_str() ?? { fail Failure {message:"missing board slug"} }
     let persisted = board_run(h.local,h.reference,["spec","status","--slug",slug.clone(),"--json"])?
-    require(equivalent(board,parse(persisted.out)?),"persisted board differs for $slug")?
+    let difference = json_difference(shared_board(board)?,board_json(persisted.out)?)
+    require(difference.is_empty(),"persisted board differs for $slug: $difference")?
     slug
+}
+
+test "board comparison drops only a valid proof fingerprint" {
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let kept = parse("{\"specs\":[{\"id\":\"S1\",\"stale\":false}]}")?
+    assert equivalent(board_json("{\"specs\":[{\"id\":\"S1\",\"current_proof_sha\":\"$sha\",\"stale\":false}]}")?,kept)
+    assert !equivalent(board_json("{\"specs\":[{\"id\":\"S1\",\"extra\":1,\"stale\":false}]}")?,kept)
+    assert (try board_json("{\"specs\":[{\"current_proof_sha\":\"\"}]}")) is .Err(_)
+    assert json_difference(kept,parse("{\"specs\":[{\"id\":\"S2\",\"stale\":false}]}")?).starts_with("$$.specs[0].id")
 }
 
 test "snapshot comparison validates time and tree fields without ignoring other differences" {

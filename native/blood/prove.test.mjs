@@ -4,7 +4,7 @@ import {spawnSync} from "node:child_process";
 import {copyFileSync,existsSync,readFileSync,renameSync,symlinkSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import test from "node:test";
-import {bin,blood,referenceOnly,rows,rust,workspace} from "./live.test.mjs";
+import {bin,blood,parseShared,referenceOnly,rows,rust,workspace} from "./live.test.mjs";
 
 if(process.platform!=="win32") symlinkSync("/bin/sh",join(bin,"sh"));
 const baseline = "def score(n):\n    return n\n";
@@ -60,7 +60,7 @@ function compare(label,exercise) {
         const after = existsSync(receipt)?readFileSync(receipt,"utf8"):null;
         if(sub==="checkpoint") assert.equal(after,before);
         if(plain) { records.push(output); return output; }
-        const data = JSON.parse(output);
+        const data = parseShared(output);
         assert.equal(data.ok,status===0);
         const cq = data.code_quality;
         assert.equal(cq.receipt_error,null);
@@ -72,12 +72,12 @@ function compare(label,exercise) {
         if(sub==="prove") {
           assert.equal(data.spec_exit,status);
           if(data.spec_error?.startsWith("{")) {
-            assert.deepEqual(JSON.parse(data.spec_error),data.spec);
-            data.spec_error = JSON.parse(data.spec_error);
+            assert.deepEqual(parseShared(data.spec_error),data.spec);
+            data.spec_error = parseShared(data.spec_error);
           }
         }
         if(existsSync(db)) {
-          const board = JSON.parse(setup("status","--json"));
+          const board = parseShared(setup("status","--json"));
           assert.equal(board.lock_ok,true);
           assert.deepEqual(board.tampered_ids,[]);
           if(sub==="checkpoint" || data.spec?.board) assert.deepEqual(sub==="checkpoint"?data.board:data.spec.board,board);

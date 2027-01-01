@@ -75,6 +75,49 @@ priv fn loop_status(mut report:LoopReport,local:GitFixture,exe:str,file:str,stat
     loop_run(mut report,local,exe,argv,status)?
 }
 
+priv fn sorted_json(value:std.json.Value) -> str {
+    let parts:Vec<str> = []
+    if value is .Object {keys,values:_} {
+        let names:Vec<str> = []
+        for i in 0..keys.len() { names.push(keys[i].clone()) }
+        names.sort()
+        for name in names { parts.push("${std.json.encode(name)}:${sorted_json(value.get(name) ?? .Null)}") }
+        return "{${std.text.join(parts,",")}}"
+    }
+    if value is .List {items} {
+        for i in 0..items.len() { parts.push(sorted_json(items[i])) }
+        return "[${std.text.join(parts,",")}]"
+    }
+    value.encode()
+}
+
+// Blood reuses a summary only for the goal and manifest that produced it.
+priv fn loop_bound_summary(local:GitFixture,fields:str) needs {std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let goal = std.sys.Fs.read_text(join(local.repo,LOOP_FILE)) ?? { fail Failure {message:"missing goal"} }
+    let end = goal.find("\n---\n") ?? { fail Failure {message:"missing goal frontmatter"} }
+    let front = std.enc.hex_32(std.crypto.sha256(goal[4..end]))
+    let data = parse(std.sys.Fs.read_text(join(local.repo,LOOP_MANIFEST)) ?? { fail Failure {message:"missing manifest"} })?
+    let scope = std.enc.hex_32(std.crypto.sha256(sorted_json(data)))
+    loop_json(local,"$LOOP_LOG/latest-summary.json","{$fields,\"frontmatter_sha256\":\"$front\",\"manifest_sha256\":\"$scope\"}")?
+}
+
+priv fn loop_unbound(local:GitFixture,exe:str) needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let report = LoopReport {}
+    loop_goal(local,["manifest: $LOOP_MANIFEST"])?
+    loop_json(local,LOOP_MANIFEST,LOOP_SLICES)?
+    std.sys.Fs.remove(join(local.repo,"$LOOP_LOG/run-state.json"))?
+    loop_json(local,"$LOOP_LOG/latest-summary.json",r#"{"exit_code":0,"stage":"passed","scope":{"active_sprint":1}}"#)?
+    let status = loop_status(mut report,local,exe,LOOP_FILE)?
+    require(field(field(status,"guidance")?,"state")?.as_str() == .Some("not_started"),"unbound summary reused for current goal")?
+    loop_goal(local,["manifest: $LOOP_MANIFEST","active_sprint: 2"])?
+    let cases:Vec<(str,str)> = [("false","incomplete"),("true","complete")]
+    for (verified,state) in cases {
+        loop_bound_summary(local,"\"exit_code\":0,\"stage\":\"passed\",\"active_sprint\":2,\"scope\":{\"active_sprint\":2,\"passed\":2,\"scope_complete\":$verified}")?
+        let result = loop_status(mut report,local,exe,LOOP_FILE)?
+        require(field(field(result,"guidance")?,"state")?.as_str() == .Some(state.clone()),"scope_complete=$verified should report $state")?
+    }
+}
+
 priv fn loop_check_status(mut report:LoopReport,local:GitFixture,exe:str)
     needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
     let file = loop_goal(local,[])?
@@ -86,18 +129,24 @@ priv fn loop_check_status(mut report:LoopReport,local:GitFixture,exe:str)
     require(field(field(delivery,"delivery")?,"repo")?.as_str() == .Some("acme/notes"),"wrong delivery repo")?
     loop_goal(local,["manifest: $LOOP_MANIFEST"])?
     loop_json(local,LOOP_MANIFEST,LOOP_SLICES)?
-    loop_json(local,"$LOOP_LOG/latest-summary.json",r#"{"exit_code":0,"stage":"passed","scope":{"active_sprint":1}}"#)?
+    loop_bound_summary(local,r#""exit_code":0,"stage":"passed","scope":{"active_sprint":1}"#)?
     let guidance = loop_status(mut report,local,exe,LOOP_FILE)?
-    require(field(field(guidance,"guidance")?,"state")?.as_str() == .Some("not_started"),"unbound summary reused for current goal")?
+    require(field(field(guidance,"guidance")?,"state")?.as_str() == .Some("sprint_complete_deferred_remaining"),"wrong deferred state")?
     let _ = loop_status(mut report,local,exe,LOOP_FILE,0,["--sprint","2"])?
+    loop_goal(local,[])?
+    loop_json(local,"$LOOP_LOG/latest-summary.json",r#"{"exit_code":0,"stage":"passed"}"#)?
+    let complete = loop_status(mut report,local,exe,LOOP_FILE)?
+    require(field(field(complete,"guidance")?,"state")?.as_str() == .Some("complete"),"wrong completed state")?
+    let _ = loop_run(mut report,local,exe,["status",file.clone()])?
     loop_goal(local,["manifest: $LOOP_MANIFEST","active_sprint: 2"])?
-    let states:Vec<(u8,str)> = [(0,"passed"),(4,"check"),(2,"check"),(6,"check"),(1,"delivery")]
+    let states:Vec<(u8,str)> = [(4,"check"),(2,"check"),(6,"check"),(1,"delivery")]
     for (exit_code,stage) in states {
-        loop_json(local,"$LOOP_LOG/latest-summary.json","{\"exit_code\":$exit_code,\"stage\":\"$stage\",\"active_sprint\":2}")?
+        loop_bound_summary(local,"\"exit_code\":$exit_code,\"stage\":\"$stage\",\"active_sprint\":2")?
         let _ = loop_status(mut report,local,exe,LOOP_FILE)?
         let _ = loop_run(mut report,local,exe,["status",file.clone()])?
     }
     loop_json(local,LOOP_MANIFEST,r#"{"product":"Notes","slices":[{"id":"title","title":"Title","check":"git grep -q Local -- README.md","sprint":1},{"id":"body","title":"Body","check":"git grep -q Missing -- README.md","sprint":2}],"sme_gate":"required"}"#)?
+    loop_bound_summary(local,r#""exit_code":1,"stage":"delivery","active_sprint":2"#)?
     let paused = loop_status(mut report,local,exe,LOOP_FILE)?
     require(field(field(paused,"guidance")?,"state")?.as_str() == .Some("paused_sme_gate"),"wrong SME state")?
     loop_goal(local,[])?
@@ -152,15 +201,7 @@ priv fn loop_feedback(mut report:LoopReport,local:GitFixture,exe:str)
     require((field(invalid,"output")?.as_str() ?? "").contains("Test proof"),"missing test-proof rejection")?
     loop_goal(local,["check: $LOOP_PASS","fast_check: $LOOP_PASS","manifest: $LOOP_MANIFEST","active_sprint: 1"])?
     loop_json(local,LOOP_MANIFEST,LOOP_SLICES)?
-    let deferred = loop_check(mut report,local,exe,LOOP_FILE,"sprint_checkpoint",6)?
-    require(field(field(deferred,"manifest")?,"deferred_slices")? == parse(r#"["body"]"#)?,"wrong deferred slices")?
     let _ = loop_check(mut report,local,exe,LOOP_FILE,"manifest",1,["--sprint","2"])?
-    let blocked = r#"{"product":"Library","slices":[{"id":"search","title":"Search","check":"git grep -q Local -- README.md"}],"inventory":[{"id":"book","status":"blocked","evidence":"sample only","unblock":"provide full text"}]}"#
-    loop_goal(local,["check: $LOOP_PASS","manifest: $LOOP_MANIFEST","requirements: book"])?
-    loop_json(local,LOOP_MANIFEST,blocked)?
-    let incomplete = loop_check(mut report,local,exe,LOOP_FILE,"inventory_gate",6)?
-    quality_bool(field(incomplete,"manifest")?,"scope_complete",false)?
-    require(field(field(incomplete,"manifest")?,"blocked_inventory")? == parse(r#"["book"]"#)?,"missing blocked item")?
     loop_goal(local,["check: $LOOP_PASS","fast_check: $LOOP_PASS","manifest: $LOOP_MANIFEST","active_sprint: 1"])?
     loop_json(local,LOOP_MANIFEST,LOOP_SLICES.replace("Missing","Local"))?
     let full = loop_check(mut report,local,exe,LOOP_FILE,"passed",0,["--sprint","2"])?
@@ -169,6 +210,21 @@ priv fn loop_feedback(mut report:LoopReport,local:GitFixture,exe:str)
     let _ = loop_check(mut report,local,exe,LOOP_FILE,"sme_gate",6)?
     loop_json(local,LOOP_MANIFEST,r#"{"product":"Notes","slices":[{"id":"title","title":"Title","check":"false","sprint":1}]}"#)?
     let _ = loop_check(mut report,local,exe,LOOP_FILE,"invalid_feedback",4)?
+}
+
+// The pinned reference passes a goal with deferred or blocked work, so only Blood runs these cases.
+priv fn loop_incomplete(local:GitFixture,exe:str) needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let report = LoopReport {}
+    loop_goal(local,["check: $LOOP_PASS","fast_check: $LOOP_PASS","manifest: $LOOP_MANIFEST","active_sprint: 1"])?
+    loop_json(local,LOOP_MANIFEST,LOOP_SLICES)?
+    let deferred = loop_check(mut report,local,exe,LOOP_FILE,"sprint_checkpoint",6)?
+    require(field(field(deferred,"manifest")?,"deferred_slices")? == parse(r#"["body"]"#)?,"wrong deferred slices")?
+    let blocked = r#"{"product":"Library","slices":[{"id":"search","title":"Search","check":"git grep -q Local -- README.md"}],"inventory":[{"id":"book","status":"blocked","evidence":"sample only","unblock":"provide full text"}]}"#
+    loop_goal(local,["check: $LOOP_PASS","manifest: $LOOP_MANIFEST","requirements: book"])?
+    loop_json(local,LOOP_MANIFEST,blocked)?
+    let incomplete = loop_check(mut report,local,exe,LOOP_FILE,"inventory_gate",6)?
+    quality_bool(field(incomplete,"manifest")?,"scope_complete",false)?
+    require(field(field(incomplete,"manifest")?,"blocked_inventory")? == parse(r#"["book"]"#)?,"missing blocked item")?
 }
 
 priv fn loop_protected(mut report:LoopReport,local:GitFixture,exe:str,worker:str)
@@ -291,7 +347,9 @@ priv fn loop_check_suite(pair:Pair,base:str,program:str)
         std.sys.Fs.rename(home,"$home-reference")?
         let candidate_local = board_fixture(base,label)?
         let candidate = loop_check_scenario(mut candidate_local,pair,true,worker,label)?
-        compare_records(label,reference.records,candidate.records)?
+        compare_loop_records(label,reference.records,candidate.records)?
+        if label == "feedback" { loop_incomplete(candidate_local,pair.candidate)? }
+        if label == "status" { loop_unbound(candidate_local,pair.candidate)? }
         std.sys.Stdio.write_out("ok: loop checks $label\n")?
     }
 }

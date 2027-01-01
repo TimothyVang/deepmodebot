@@ -84,6 +84,11 @@ function compare(label,exercise) {
     const expected = scenario(rust);
     if(referenceOnly) return;
     renameSync(expected.home,expected.home+"-reference");
+    // The pinned reference predates this option.
+    const added = "  --allow-workflow-change  Approve .deepmodebot/ci.yml for direct local dmb gate slop\n                          steps in this run only; not for --full or --build-worktree\n";
+    for(const record of expected.records) for(const key of ["output","stderr"]) {
+      if(typeof record[key]==="string") record[key] = record[key].replace("  --parallelism N ",added+"  --parallelism N ");
+    }
     assert.deepEqual(scenario(blood).records,expected.records);
   });
 }

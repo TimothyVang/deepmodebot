@@ -329,7 +329,16 @@ function rejectedTurn(exe,label,quota) {
 }
 
 // The MCP comparison reuses this fixture without registering live CLI tests.
-export {rust, blood, referenceOnly, workspace, fake, image, bin, rows};
+// Blood reports each proof's input fingerprint. The pinned reference predates that field.
+function parseShared(text) {
+  return JSON.parse(text,(key,value)=>{
+    if(key!=="current_proof_sha") return value;
+    assert.match(value,/^[a-f0-9]{64}$/);
+    return undefined;
+  });
+}
+
+export {rust, blood, referenceOnly, workspace, fake, image, bin, rows, parseShared};
 
 if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) registerLiveTests();
 
