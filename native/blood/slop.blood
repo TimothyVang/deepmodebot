@@ -41,6 +41,7 @@ priv struct GateScan {
     files: Vec<str> = [],
     no_linters: bool = false,
     allow_config: bool = false,
+    allow_workflow_change: bool = false,
     allow_untested: bool = false,
     json: bool = false,
     prompt: bool = false,
@@ -90,6 +91,7 @@ priv fn gate_scan_args(args: Vec<str>, guard: bool) -> GateScan fails { UsageErr
             }
             "--staged" => opts.staged = true
             "--allow-config-change" => opts.allow_config = true
+            "--allow-workflow-change" => opts.allow_workflow_change = true
             "--allow-untested" => opts.allow_untested = true
             "--all-files" => opts.all_files = true
             "--json" => opts.json = true
@@ -147,7 +149,8 @@ priv fn slop_file_perf(rel: str, ext: str, text: str, mut result: SlopTestResult
 priv fn slop_file(changes: SlopChanges, change: MovedFile, opts: GateScan, count: bool, exempt: Vec<str>, glossary: Option<Glossary>) -> SlopTestResult needs { std.sys.Fs, std.sys.Process } {
     let rel = change.rel
     let result = SlopTestResult {}
-    if !opts.allow_config && (SLOP_CONFIGS.contains(rel) || rel.starts_with(".deepmodebot/guardrails/")) {
+    let approved = opts.allow_config || (opts.allow_workflow_change && rel == ".deepmodebot/ci.yml")
+    if !approved && (SLOP_CONFIGS.contains(rel) || rel.starts_with(".deepmodebot/guardrails/")) {
         result.findings.push(SlopFinding { severity: "P1", rule: "config-tamper", file: rel.clone(), line: 1,
             message: "Guardrail config `${rel}` modified without opt-in.",
             fix: "Fix code instead of loosening guardrails, or pass --allow-config-change." })
@@ -181,6 +184,12 @@ priv fn slop_has_tests(files: Vec<str>) -> bool {
     false
 }
 
+priv fn slop_scratch_file(root: str, rel: str) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(text) = slop_source(root,rel,false,16777216) else { return [] }
+    let (added,_) = reward_new_file(text)
+    reward_scan(rel,added,[],text,false)
+}
+
 priv fn slop_files(changes: SlopChanges, opts: GateScan) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let count = !opts.allow_untested && opts.files.is_empty() && !slop_has_tests(changes.changed)
     let exempt = slop_allowed_suppressions(changes.root,changes.staged)
@@ -208,11 +217,7 @@ priv fn slop_files(changes: SlopChanges, opts: GateScan) -> Vec<SlopFinding> nee
     if !changes.staged && opts.files.is_empty() {
         let (scripts,warnings) = reward_scratch(changes.root,false)
         slop_collect(mut rows,warnings)
-        for rel in scripts {
-            let .Some(text) = slop_source(changes.root,rel,false,16777216) else { continue }
-            let (added,_) = reward_new_file(text)
-            slop_collect(mut rows,reward_scan(rel,added,[],text,false))
-        }
+        for found in std.tasks.par_map(scripts,|rel| slop_scratch_file(changes.root,rel)) { slop_collect(mut rows,found) }
     }
     slop_collect(mut rows,reward_contracts(changes.root))
     slop_collect(mut rows,structure_required(changes.root,changes.staged,changes.changed))

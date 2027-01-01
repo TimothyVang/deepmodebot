@@ -74,6 +74,7 @@ priv fn ci_installed(rel: str) -> bool {
 }
 
 priv fn ci_shared_config(rel: str) -> bool {
+    if rel == SIM_REL || rel.starts_with("$SIM_SHARDS/") { return false }
     let parts = rel.split("/")
     let name = parts.pop() ?? ""
     ci_installed(rel) || rel.starts_with(".deepmodebot/") || name.starts_with(".") ||
@@ -142,12 +143,17 @@ priv fn ci_source_digest(root: str) -> Option<str> needs { CiVolumes,std.Unsafe,
     .Some(std.enc.hex_32(std.crypto.sha256(scan.data.view_of())))
 }
 
-priv fn ci_cache_update(mut cache: Map<str,str>, results: Vec<CiResult>, after: Map<str,str>) {
-    for result in results {
-        let _ = cache.remove(result.id) ?? ""
-        if result.status != "passed" && result.status != "cached" { continue }
-        if result.hash is .Some(hash) {
-            if (after.get(result.id) ?? { continue }) == hash { cache.insert(result.id.clone(),hash.clone()) }
+priv fn ci_cache_update(mut cache: Map<str,str>, mut results: Vec<CiResult>, after: Map<str,str>) {
+    for i in 0..results.len() {
+        let id = results[i].id.clone()
+        let _ = cache.remove(id) ?? ""
+        if results[i].status != "passed" && results[i].status != "cached" { continue }
+        let .Some(hash) = results[i].hash.clone() else { continue }
+        if (after.get(id) ?? "") == hash {
+            cache.insert(id,hash)
+        } else {
+            results[i].status = "failed"
+            results[i].tail = "CI inputs changed during verification; rerun --cached to retry affected jobs"
         }
     }
 }
@@ -171,6 +177,46 @@ priv fn ci_tool_identity(path:str,mut cache:CiTools) -> Option<str> needs { CiVo
     .Some(value)
 }
 
+priv const CI_TEST_SDK: str = ".scratch/blood-test-sdk-10.0.19041.5/c"
+
+priv fn ci_test_sdk(root: str, mut tools: Map<str,str>, mut cache: CiTools) -> bool
+    needs { CiVolumes,std.Unsafe,std.sys.Fs } {
+    let sdk = native_join(root,CI_TEST_SDK)
+    if !(std.sys.Fs.exists(sdk) ?? { return false }) { return true }
+    if !cache.identities.contains(sdk) {
+        let digest = ci_source_digest(sdk) ?? { return false }
+        cache.identities.insert(sdk.clone(),digest)
+    }
+    tools.insert(sdk.clone(),cache.identities.get(sdk) ?? { return false })
+    true
+}
+
+priv fn ci_blood_tools(root: str, mut tools: Map<str,str>, mut cache: CiTools) -> bool
+    needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    for (name,local) in [("blood.exe",".scratch/bin/blood.exe"),("clang.exe",".scratch/llvm20/bin/clang.exe")] {
+        let path = ci_tool_path(root,name,mut cache) ?? native_join(root,local)
+        let value = ci_tool_identity(path,mut cache) ?? { return false }
+        tools.insert(path,value)
+    }
+    !(std.sys.Env.var("LIB") ?? "").is_empty() || ci_test_sdk(root,mut tools,mut cache)
+}
+
+priv fn ci_command_tool(root: str, token: str, mut tools: Map<str,str>, mut cache: CiTools) -> bool
+    needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if std.os.target() == .Windows && token == "blood" && ci_is_file(native_join(root,"blood.cmd")) {
+        return ci_blood_tools(root,mut tools,mut cache)
+    }
+    let path = ci_tool_path(root,token,mut cache) ?? { return false }
+    let value = ci_tool_identity(path,mut cache) ?? { return false }
+    tools.insert(path,value)
+    true
+}
+
+priv fn ci_tool_key(root: str, path: str) -> str needs { std.sys.Fs } {
+    let rel = fence_relative(root,path) ?? { return path.clone() }
+    if std.os.target() == .Windows { rel.replace("/","\\") } else { rel.clone() }
+}
+
 priv fn ci_step_tools(root: str, run: str, mut tools: Map<str,str>,mut cache:CiTools) -> bool needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
     for marker in ["$$","`","%",".scratch",".git"] { if run.contains(marker) { return false } }
     for part in run.replace(";","\n").replace("&","\n").replace("|","\n").split("\n") {
@@ -178,17 +224,12 @@ priv fn ci_step_tools(root: str, run: str, mut tools: Map<str,str>,mut cache:CiT
         let token = md_trim(first,"'\"()")
         if ci_in(["curl","wget","git","ssh","scp","date","time"],token) { return false }
         if ci_in(["echo","true","false","test",":","cd","exit","set","if","then","else","fi"],token) { continue }
-        let path = ci_tool_path(root,token,mut cache) ?? { return false }
-        let value = ci_tool_identity(path,mut cache) ?? { return false }
-        tools.insert(path,value)
+        if !ci_command_tool(root,token,mut tools,mut cache) { return false }
     }
     for word in std.text.split_whitespace(run) {
         let path = ci_tool_path(root,md_trim(word,"'\"();"),mut cache) ?? { continue }
-        let key = if fence_relative(root,path) is .Some(rel) {
-            if std.os.target() == .Windows { rel.replace("/","\\") } else { rel.clone() }
-        } else { path.clone() }
         let value = ci_tool_identity(path,mut cache) ?? { return false }
-        tools.insert(key,value)
+        tools.insert(ci_tool_key(root,path),value)
     }
     true
 }
@@ -209,6 +250,17 @@ priv fn ci_tool_signature(root: str, job: CiJob,mut cache:CiTools) -> Option<str
     .Some("{${std.text.join(items,", ")}}")
 }
 
+priv const CI_SESSION_ENV: Vec<str> = ["_","PWD","OLDPWD","SHLVL","WT_SESSION","TERM_SESSION_ID","WINDOWID","KITTY_PID","KITTY_WINDOW_ID",
+    "PI_SESSION_FILE","PI_SESSION_ID","PI_TERMINAL_OWNER_PID","PI_TOOL_CALL_ID","PI_TOUCH_HOOK","PI_TOUCH_ID","PI_TOUCH_SOCK","PI_TOUCH_SYNC",
+    "OMP_BASH_SESSION","TERN_IDENTITY","TERN_PANE","TERN_PANE_SOCKET","TERN_WINDOW_KEY","TERN_WINDOW_SOCKET",
+    "CLAUDE_CODE_SESSION_ID","CLAUDE_CODE_SSE_PORT","CODEX_THREAD_ID","ORCA_PANE_KEY","ORCA_TAB_ID","ORCA_TERMINAL_HANDLE"]
+
+// Jobs never receive these, so a verdict cannot depend on them.
+priv fn ci_session_env(key: str) -> bool {
+    for name in CI_SESSION_ENV { if child_key(name) == child_key(key) { return true } }
+    false
+}
+
 priv struct CiSnapshot { digest: str, portable: str, files: Map<str,str>, paths: Vec<str> }
 
 priv fn ci_matches(patterns: Vec<str>, path: str) -> bool {
@@ -217,7 +269,7 @@ priv fn ci_matches(patterns: Vec<str>, path: str) -> bool {
 }
 
 priv fn ci_snapshot(root: str, wf: CiWorkflow) -> Option<CiSnapshot> needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
-    let payload = rules_bytes("ci-selective-v5")
+    let payload = rules_bytes("ci-selective-v6")
     ci_frame(mut payload,if std.os.target() == .Windows { "windows" } else if std.os.target() == .Linux { "linux" } else { "macos" })
     ci_frame(mut payload,if std.os.host_cpu() == .Aarch64 { "aarch64" } else { "x86_64" })
     let env = Map.new<str,str>()
@@ -225,6 +277,7 @@ priv fn ci_snapshot(root: str, wf: CiWorkflow) -> Option<CiSnapshot> needs { CiV
         let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { return .None }
         let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { return .None }
         if env.contains(key) { return .None }
+        if ci_session_env(key) { continue }
         env.insert(key,value)
     }
     let names = env.keys()
@@ -245,7 +298,6 @@ priv fn ci_snapshot(root: str, wf: CiWorkflow) -> Option<CiSnapshot> needs { CiV
     if !ci_scan_inputs(root,"",mut scan) { return .None }
     ci_dep_save(root,scan.cache)
     let portable = rules_bytes(std.enc.hex_32(std.crypto.sha256(payload.view_of())))
-    ci_frame(mut payload,root)
     let paths = scan.files.keys()
     paths.sort()
     for rel in paths {
@@ -271,15 +323,9 @@ priv fn ci_valid_inputs(patterns: Vec<str>, paths: Vec<str>) -> bool {
     true
 }
 
-priv fn ci_job_data(snapshot: CiSnapshot, shared: Option<CiShared>, id: str, tools: str, job: CiJob, soft: bool) -> std.bytes.Bytes {
+priv fn ci_job_data(snapshot: CiSnapshot, id: str, tools: str, job: CiJob, soft: bool) -> std.bytes.Bytes {
     let data = rules_bytes(snapshot.digest)
-    if shared is .Some(session) {
-        if session.jobs.contains(id) {
-            data = rules_bytes(snapshot.portable)
-            ci_frame(mut data,session.tree)
-        }
-    }
-    ci_frame(mut data,id)
+    if soft || !ci_shared_portable(job) { ci_frame(mut data,id) }
     ci_frame(mut data,tools)
     ci_frame(mut data,"${ci_job_debug(job)};soft=${soft}")
     for rel in snapshot.paths {
@@ -291,27 +337,45 @@ priv fn ci_job_data(snapshot: CiSnapshot, shared: Option<CiShared>, id: str, too
     data
 }
 
-priv fn ci_hashes(root: str, wf: CiWorkflow, waves: Vec<Vec<str>>, shared: Option<CiShared>) -> Map<str,str>
+priv struct CiHashes {
+    local: Map<str,str>,
+    portable: Map<str,str>,
+}
+
+priv fn ci_portable_key(shared: Option<CiShared>, id: str, digest: str, portable: str, mut keys: Map<str,str>) {
+    if shared is .Some(session) {
+        if session.jobs.contains(id) {
+            keys.insert(id.clone(),std.enc.hex_32(std.crypto.sha256("portable:$digest:$portable:${session.tree}")))
+        }
+    }
+}
+
+priv fn ci_hashes(root: str, wf: CiWorkflow, waves: Vec<Vec<str>>, shared: Option<CiShared>) -> CiHashes
     needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let keys = CiHashes { local:Map.new<str,str>(), portable:Map.new<str,str>() }
+    let base = real_path(root) ?? { return keys }
+    let snapshot = ci_snapshot(base,wf) ?? { return keys }
     let hashes = Map.new<str,str>()
-    let base = real_path(root) ?? { return hashes }
-    let snapshot = ci_snapshot(base,wf) ?? { return hashes }
     let cache = CiTools { paths:Map.new<str,Option<str>>(),identities:Map.new<str,str>() }
     for wave in waves {
         for id in wave {
             let job = wf.jobs.get(id) ?? { continue }
             if !ci_valid_inputs(job.inputs,snapshot.paths) { continue }
             let tools = ci_tool_signature(base,job,mut cache) ?? { continue }
-            let data = ci_job_data(snapshot,shared,id,tools,job,wf.allow_soft_fail)
+            let data = ci_job_data(snapshot,id,tools,job,wf.allow_soft_fail)
             let ready = for dep in job.needs {
                 let .Some(hash) = hashes.get_view(dep) else { break false }
                 ci_frame(mut data,dep)
                 ci_frame(mut data,hash)
             } else { true }
-            if ready { hashes.insert(id.clone(),std.enc.hex_32(std.crypto.sha256(data.view_of()))) }
+            if !ready { continue }
+            let digest = std.enc.hex_32(std.crypto.sha256(data.view_of()))
+            hashes.insert(id.clone(),digest.clone())
+            keys.local.insert(id.clone(),std.enc.hex_32(std.crypto.sha256("local:$digest:$base")))
+            ci_portable_key(shared,id,digest,snapshot.portable,mut keys.portable)
         }
     }
-    hashes
+    keys
 }
 
 priv fn ci_in(values: Vec<str>, candidate: str) -> bool { values.contains(candidate) }
@@ -323,6 +387,26 @@ test "CI steps look for dmb beside the program that runs the gate" {
     } else {
         assert ci_folders_with("/new/dmb","/old:/x") == "/new:/old:/x"
         assert ci_folders_with("/new/dmb-gate","/old") == "/old"
+    }
+}
+
+test "Windows Blood tool identity follows test SDK installation and library replacement" {
+    provide { CiVolumes,std.Unsafe,std.sys.MemFs } {
+        let sdk = native_join("/repo",CI_TEST_SDK)
+        let identities: Vec<str> = []
+        for content in ["","first","other"] {
+            if !content.is_empty() {
+                std.sys.Fs.make_dir_all("$sdk/um/x64")?
+                std.sys.write_text("$sdk/um/x64/winsqlite3.lib",content)?
+            }
+            let tools = Map.new<str,str>()
+            let cache = CiTools { paths:Map.new<str,Option<str>>(),identities:Map.new<str,str>() }
+            assert ci_test_sdk("/repo",mut tools,mut cache)
+            identities.push(tools.get(sdk) ?? "")
+        }
+        assert identities[0].is_empty()
+        assert identities[1].len() == 64 && identities[2].len() == 64
+        assert identities[1] != identities[2]
     }
 }
 
@@ -368,11 +452,13 @@ test "CI cache invalidates failed and drifting jobs" {
         cache.insert(id.clone(),"old")
         after.insert(id.clone(),"new")
     }
-    ci_cache_update(mut cache,[
+    let results: Vec<CiResult> = [
         CiResult { id:"stable",status:"cached",hash:.Some("new") },
         CiResult { id:"failed",status:"failed",hash:.Some("new") },
         CiResult { id:"changed",status:"passed",hash:.Some("old") },
-    ],after)
+    ]
+    ci_cache_update(mut cache,mut results,after)
+    assert results[2].status == "failed" && results[2].tail.contains("inputs changed")
     assert cache.len() == 2 && cache.get("stable")? == "new" && cache.get("untouched")? == "old"
 }
 
@@ -384,4 +470,6 @@ test "CI cache requires every declared input and explicit generated paths" {
     assert !ci_skip_input("target","target",true,.Some(["target/**"]))
     assert ci_shared_config("native/blood/package.blood")
     assert ci_shared_config("src/package.json") && ci_shared_config("nested/node_modules/x")
+    assert ci_shared_config(".deepmodebot/policy.xml") && !ci_shared_config(".deepmodebot/sim.json")
+    assert !ci_shared_config(".deepmodebot/sim/shards/r1.json") && ci_shared_config(".deepmodebot/sim/other.json")
 }

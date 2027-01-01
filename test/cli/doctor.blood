@@ -46,6 +46,13 @@ priv fn doctor(pair:Pair,label:str,args:Vec<str>,blood:bool,empty:bool)
     let file = std.text.ascii_lower_str(std.path.file_name_in(std.path.host_flavor(),pair.candidate) ?? "")
     let named_cli = file == "dmb${std.os.EXE_SUFFIX}" || file == "deepmodebot${std.os.EXE_SUFFIX}"
     let compiler:Option<str> = if empty { .None } else { discover("blood") }
+    if compiler.is_none() && std.os.target() == .Windows {
+        let local = join(report.root,".scratch/bin/blood.exe")
+        if (try std.sys.Fs.stat(join(report.root,"blood.cmd"))) is .Ok(launcher) && launcher.kind == .File &&
+            (try std.sys.Fs.stat(local)) is .Ok(binary) && binary.kind == .File {
+            compiler = .Some(local)
+        }
+    }
     let tools = Map.new<str,Option<str>>()
     tools.insert("blood",compiler)
     for key in ["cargo","dmb","gh","git","node","omp"] {
@@ -64,7 +71,8 @@ priv fn doctor(pair:Pair,label:str,args:Vec<str>,blood:bool,empty:bool)
     }
     report.ready = report.missing_required.is_empty()
     if empty {
-        let missing:Vec<str> = if named_cli { ["git","node","blood"] } else { ["dmb","git","node","blood"] }
+        let missing:Vec<str> = if named_cli { ["git","node"] } else { ["dmb","git","node"] }
+        if (report.tools.get("blood") ?? .None).is_none() { missing.push("blood") }
         require(report.missing_required == missing && !report.ready,"unexpected missing-tool order")?
     }
     expected.status = if report.ready { 0 } else { 1 }

@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Running eight Git integration workers alongside local CI causes variable process startup delays on Windows; Git queue cases fail intermittently at 30 seconds.",
+    "domain": "quality",
+    "files": [
+      "blood.cmd"
+    ],
+    "fixed": [
+      "default-tests"
+    ],
+    "missed": [
+      "ci-tests"
+    ],
+    "passed": 1,
+    "policy": "behavior",
+    "predicted": [
+      "default-tests",
+      "ci-tests"
+    ],
+    "proposal_sha256": "f6fd71bb5cb0a008f062cce0ec13267fad1a020d0249d623396daf5b147c99c1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Default the project Windows test launcher to four Blood workers only when BLOOD_JOBS is unset. Preserve all caller settings, per-test time limits, tests and assertions."
+  },
+  "name": "Running eight Git integration workers alongside local CI causes variable process startup delays on Windows; Git queue cases fail intermittently at 30 seconds.",
+  "opened_round": 1,
+  "problem_id": "P-1336e942",
+  "proposal_id": "r1-s1-f6fd71bb5c",
+  "schema_version": 1
+}

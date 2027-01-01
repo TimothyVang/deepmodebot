@@ -3,31 +3,46 @@ on: [local-edit, pre-pr, pre-merge]
 
 jobs:
   blood-runtime:
-    timeout-minutes: 8
+    proof-command: blood test
     inputs:
       - "workspace.blood"
+      - "blood.cmd"
+      - "native/blood/blood.cmd"
+      - "native/blood/*.blood"
+      - "native/data/**"
+      - "evals/**"
+      - "package.json"
+    steps:
+      - name: Check, lint and test the Blood runtime
+        run: cd native/blood && blood check && blood lint && blood test
+
+  blood-cli:
+    proof-command: blood test
+    inputs:
+      - "workspace.blood"
+      - "blood.cmd"
+      - "test/cli/blood.cmd"
       - "test/cli/*.blood"
       - "test/fixtures/*.blood"
       - "native/blood/*.blood"
       - "native/data/**"
       - "evals/**"
-      - "**/*.rs"
-      - "**/Cargo.toml"
-      - "**/Cargo.lock"
-      - "**/*.py"
-      - "**/pyproject.toml"
-      - "**/requirements*.txt"
-      - "package.json"
     steps:
-      - name: Check, lint and test the Blood runtime
-        run: cd native/blood && blood check && blood lint && blood test
       - name: Check, lint and test the CLI comparisons
-        run: cd test/cli && blood check && blood lint && blood test
+        run: cd test/cli && blood check && blood lint && blood test .
+
+  blood-fixtures:
+    proof-command: blood test
+    inputs:
+      - "workspace.blood"
+      - "blood.cmd"
+      - "test/fixtures/blood.cmd"
+      - "test/fixtures/*.blood"
+    steps:
       - name: Check, lint and test the offline Blood tools
         run: cd test/fixtures && blood check && blood lint && blood test main.blood gh.blood
 
   skill-integrity:
-    timeout-minutes: 3
     inputs:
       - "README.md"
       - "brand/brand.json"
@@ -44,6 +59,7 @@ jobs:
       - "plugins/deepmodebot/commands/*.md"
       - "plugins/deepmodebot/skills/deepmodebot/worker.md"
       - ".omp/RULES.md"
+      - ".deepmodebot/sim.json"
       - "AGENTS.md"
       - "CLAUDE.md"
     steps:
@@ -53,11 +69,12 @@ jobs:
         run: dmb gate agents check .
 
   cli-smoke:
-    needs: [blood-runtime]
-    timeout-minutes: 3
     inputs:
       - "bin/**"
-      - "test/*.test.mjs"
+      - "test/*.mjs"
+      - "workspace.blood"
+      - "blood.cmd"
+      - "plugins/**"
       - "native/blood/*.blood"
       - "native/data/**"
       - "package.json"
@@ -72,16 +89,15 @@ jobs:
         run: npm test
 
   sim-gate:
-    timeout-minutes: 2
     inputs:
       - ".deepmodebot/sim.json"
+      - ".deepmodebot/sim/shards/**"
       - ".deepmodebot/policy.xml"
       - ".deepmodebot/ci.yml"
       - "bin/**"
       - "AGENTS.md"
       - "CLAUDE.md"
       - ".omp/**"
-      - ".claude/**"
       - ".agents/**"
       - "native/blood/*.blood"
       - "native/data/**"
@@ -90,12 +106,10 @@ jobs:
       - name: Verify Self-Improvement Memory (arXiv:2611.18856)
         run: dmb gate sim check --root .
   anti-slop:
-    timeout-minutes: 2
     steps:
       - name: Diff-only anti-slop, secret, guardrails, reward and runtime policy gate
         run: dmb gate slop --root .
   ui-gate:
-    timeout-minutes: 2
     inputs:
       - "plugins/deepmodebot/skills/frontend-ui/assets/themes/*.css"
     steps:
@@ -103,8 +117,7 @@ jobs:
         run: dmb gate ui plugins/deepmodebot/skills/frontend-ui/assets/themes --json
 
   gate-summary:
-    needs: [blood-runtime, skill-integrity, cli-smoke, sim-gate, anti-slop, ui-gate]
-    timeout-minutes: 1
+    needs: [blood-runtime, blood-cli, blood-fixtures, skill-integrity, cli-smoke, sim-gate, anti-slop, ui-gate]
     steps:
       - name: Confirm zero Python runtime scripts remain in plugins/ or scripts/
         run: dmb gate slop --root . --no-linters

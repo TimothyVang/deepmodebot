@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Windows launcher changes do not currently invalidate blood-runtime cached job results.",
+    "domain": "quality",
+    "files": [
+      ".deepmodebot/ci.yml"
+    ],
+    "fixed": [
+      "ci-inputs"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "behavior",
+    "predicted": [
+      "ci-inputs"
+    ],
+    "proposal_sha256": "6e6acc04d534fddd3b4361f569c47eec6462822b1c96add0e0bd2f943169534a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Fingerprint the root launcher and three workspace launchers as blood-runtime job inputs."
+  },
+  "name": "Windows launcher changes do not currently invalidate blood-runtime cached job results.",
+  "opened_round": 1,
+  "problem_id": "P-5044fecc",
+  "proposal_id": "r1-s1-6e6acc04d5",
+  "schema_version": 1
+}

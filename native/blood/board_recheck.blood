@@ -156,7 +156,7 @@ priv fn board_recheck(root: str, args: Vec<str>) -> (u8,str)
             if !proof.passed { passed = false }
             results.push(proof.result.clone())
         }
-        if board_tree(root) != state.current_tree_sha { fail DbError { message:"tree changed during reverify-all; cached evidence discarded" } }
+        board_check_tree(root,state.current_tree_sha,consumers)?
         execute_bound(db,"UPDATE boards SET updated_at=?1 WHERE slug=?2",[.Real(board_now()),.Text(slug.clone())])?
         state = board_sync(root,slug)?
     }

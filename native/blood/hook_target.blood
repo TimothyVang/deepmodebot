@@ -182,13 +182,13 @@ priv fn hook_target_stop_with_deadline(mut gates: HookTargetGates,fallback: str,
         if deferred.is_some() { retained.insert(root.clone(),deferred) }
         let reason = goal ?? { continue }
         if hook_target_busy(root) {
-            return .Some("Verification is still running in $root. Work independently or wait with sleep 30, then check again. Do not start a second verifier.")
+            return .Some("Verification is still running in $root. Check the board again before finishing. Do not start a second verifier.")
         }
         open.push("Target $root: $reason")
     }
     gates.deferred_recovery = retained
     if open.is_empty() { return .None }
-    .Some("${std.text.join(open,"\n")}\nKeep working on this goal. Refresh its proofs with `dmb spec reverify-all --root <target>`. If only the user can unblock it, run `dmb checkpoint --root <target> --slug <slug> --pause --reason \"<what is needed>\"` and finish your turn.")
+    .Some("${std.text.join(open,"\n")}\nKeep working on this goal. If only the user can unblock it, run `dmb checkpoint --root <target> --slug <slug> --pause --reason \"<what is needed>\"` and finish your turn.")
 }
 
 priv fn hook_target_stop(mut gates: HookTargetGates,fallback: str,sid: str) -> Option<str>
@@ -198,7 +198,7 @@ priv fn hook_target_stop(mut gates: HookTargetGates,fallback: str,sid: str) -> O
 
 priv fn hook_target_stop_recovering(mut gates: HookTargetGates,fallback: str,sid: str) -> Option<str>
     needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
-    hook_target_stop_with_deadline(mut gates,fallback,sid,.Some(std.sys.Clock.now()+20000000000))
+    hook_target_stop_with_deadline(mut gates,fallback,sid,.Some(std.sys.Clock.now()+2000000000))
 }
 
 test "target push selection only recognizes pinned feature worktrees" {

@@ -58,8 +58,8 @@ priv fn loop_harness_output(stdout: str, stderr: str) -> str {
     "${stdout.trim_end()}\n${stderr.trim_end()}"
 }
 
-priv fn loop_run_harness(root: str, argv: Vec<str>, minutes: f64, prompt: str) -> (Option<i32>,str)
-needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } fails { DbError } {
+priv fn loop_run_harness(root: str, argv: Vec<str>, minutes: f64, prompt: str,lock:view std.os.Fd,supervise:bool) -> (Option<i32>,str)
+needs { LeaseHost,std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } fails { DbError } {
     if argv.is_empty() { fail DbError { message:"empty command" } }
     let exe = route_executable(argv[0]) ?? { fail DbError { message:"failed to spawn ${argv[0]}: executable not found" } }
     let cmd = omp_command(exe,argv.slice(1,argv.len())) catch {
@@ -68,8 +68,15 @@ needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } fails { DbError }
     cmd.cwd = root.clone()
     cmd.env = .Some(loop_harness_environment())
     let options = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true }
-    let child = std.sys.spawn_io(cmd,options) catch {
-        std.sys.IoError { kind, .. } => { fail DbError { message:"failed to spawn ${argv[0]}: ${gate_map_error(kind)}" } }
+    let held = if supervise {
+        leased_spawn(lock,cmd,options) catch {
+            std.sys.IoError { kind, .. } => { fail DbError { message:"failed to spawn ${argv[0]}: ${gate_map_error(kind)}" } }
+        }
+    } else {
+        let child = std.sys.spawn_io(cmd,options) catch {
+            std.sys.IoError { kind, .. } => { fail DbError { message:"failed to spawn ${argv[0]}: ${gate_map_error(kind)}" } }
+        }
+        LeasedChild { child:move child,cancel:-1 }
     }
     let now = std.sys.Clock.now()
     let seconds = if minutes*60.0 > 1.0 { minutes*60.0 } else { 1.0 }
@@ -78,13 +85,13 @@ needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } fails { DbError }
     let stdout = std.bytes.Bytes.new()
     let stderr = std.bytes.Bytes.new()
     let code: Option<i32> = .None
-    let io = try route_pump(mut child,prompt,deadline,mut stdout,mut stderr,true)
+    let io = try route_pump(mut held.child,prompt,deadline,mut stdout,mut stderr,true)
     if io is .Err(err) {
-        std.sys.IoChild.abort(move child)
+        leased_abort(move held)
         if err.kind != .TimedOut { fail DbError { message:"harness I/O failed: ${gate_map_error(err.kind)}" } }
     } else {
         // close_exit drains to EOF again, which would undo the bounded drain.
-        let status = std.sys.IoChild.wait(move child) catch {
+        let status = leased_wait(move held) catch {
             std.sys.IoError { kind,.. } => { fail DbError { message:"harness wait failed: ${gate_map_error(kind)}" } }
         }
         code = match status { .Code { code:n } => .Some(n.to_i32()), _ => .Some(1) }

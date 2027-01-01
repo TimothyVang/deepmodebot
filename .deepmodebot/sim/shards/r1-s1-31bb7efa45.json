@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "CI does not forward explicit consent to review a changed workflow separately from unrelated protected config",
+    "domain": "ci",
+    "files": [
+      "native/blood/ci.blood",
+      "native/blood/ci_cli.blood",
+      "native/blood/ci_options.blood",
+      "native/blood/slop.blood"
+    ],
+    "fixed": [
+      "explicit-approval",
+      "no-carryover"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "explicit-approval",
+      "no-carryover"
+    ],
+    "proposal_sha256": "31bb7efa4592bfca529a378461f96d5cdbc2a5a346142ed8a08901cc083346ff",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Support a workflow-only approval on direct slop steps for one local run; keep default, full receipts, other config and cache isolated"
+  },
+  "name": "CI does not forward explicit consent to review a changed workflow separately from unrelated protected config",
+  "opened_round": 1,
+  "problem_id": "P-e47d4a95",
+  "proposal_id": "r1-s1-31bb7efa45",
+  "schema_version": 1
+}

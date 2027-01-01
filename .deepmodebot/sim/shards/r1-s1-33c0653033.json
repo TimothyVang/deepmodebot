@@ -1,0 +1,47 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "goals",
+    "cause_key": "Goal guidance authorizes early sprint stops; the packaged full text and decision guide also need explicit proof",
+    "domain": "delivery",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/systems-library.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/aosa.zip",
+      "plugins/deepmodebot/skills/deepmodebot/references/full-scope.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/end-to-end.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/spec.md",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      "native/blood/loop_prompt.blood",
+      "native/blood/loop_summary.blood",
+      "native/blood/loop_validation.blood",
+      "native/blood/loop_status.blood",
+      "native/blood/loop_execute.blood",
+      "native/blood/loop_delivery.blood"
+    ],
+    "fixed": [
+      "packaged-content",
+      "full-scope"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "full-goal",
+    "predicted": [
+      "packaged-content",
+      "full-scope"
+    ],
+    "proposal_sha256": "33c06530332f49503a1fbeffb4c0dce4f3a7efa7e3d59922579aaaa54ad19820",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Reconcile the scope playbooks and verify both relocated systems resources in the package, not just their routing files"
+  },
+  "name": "Goal guidance authorizes early sprint stops; the packaged full text and decision guide also need explicit proof",
+  "opened_round": 1,
+  "problem_id": "P-39d69694",
+  "proposal_id": "r1-s1-33c0653033",
+  "schema_version": 1
+}

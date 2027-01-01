@@ -33,6 +33,8 @@ dmb research search --sources openalex,pubmed,clinicaltrials,openreview,nvd,hn -
 
 Blood searches request 125 records per source by default. Use `--limit N` for a different depth. For deep research, screen more than 100 distinct relevant results when available; deduplicate across sources, broaden queries if coverage is thin, and report any shortfall. Record the actual count screened, not the requested count. Keep raw results in the project and pass only the evidence needed for each claim to the model.
 
+`dmb research search` ranks eligible results across providers. In JSON, compare `matched_terms` with `query_terms` (up to 32 distinct non-stopwords). At equal coverage, exact titles come first, then providers take turns so repositories matching in their descriptions can compete with papers. Within each round, title matches and high ranks on multiple lists break ties. `provider_count` counts indexes carrying one work, **not** independent confirmations. Retracted records sort last. Use `dmb net research` for provider order.
+
 ## 2. University & Peer-Reviewed Study Protocol
 
 Never rely solely on arXiv preprints or vendor blogs when university or peer-reviewed studies exist:

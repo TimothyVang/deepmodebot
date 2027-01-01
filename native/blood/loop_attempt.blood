@@ -40,8 +40,34 @@ priv fn loop_rate_delay(backoff: f64, suggested: Option<f64>) -> f64 {
     if seconds > backoff { seconds } else { backoff }
 }
 
-priv fn loop_attempt(mut run: LoopRun) -> Option<i32>
-needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,Sqlite,std.Unsafe,std.tasks.Tasks } fails { LoopStop } {
+priv fn loop_admit_worker(mut run:LoopRun,dir:str)
+needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { LoopStop } {
+    if !run.ctx.opts.supervise { loop_state_save(mut run.state,dir,"harness"); return }
+    if loop_cancelled(run) { fail LoopStop { code:6,reason:"cancelled" } }
+    if run.cap.is_some() && run.state.unpriced_worker { fail LoopStop { code:2,reason:"unknown_cost" } }
+    if loop_over_budget(run,run.state.iteration) { fail LoopStop { code:2,reason:"cost_cap" } }
+    run.state.unpriced_worker = run.cap.is_some()
+    loop_checkpoint_required(mut run.state,dir,"harness")?
+}
+
+priv fn loop_account_worker(mut run:LoopRun,log:str,dir:str)
+needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { LoopStop } {
+    if run.ctx.opts.supervise { loop_worker_usage(mut run,log) }
+    if loop_extract_cost_usd_from_log(log) is .Some(cost) {
+        run.state.spent_usd += cost
+        run.invocation_cost.reported += cost
+        run.invocation_cost.priced += 1
+        run.state.unpriced_worker = false
+    } else {
+        run.invocation_cost.unpriced += 1
+    }
+    if run.ctx.opts.supervise {
+        loop_checkpoint_required(mut run.state,dir,"checking")?
+    } else { loop_state_save(mut run.state,dir,"checking") }
+}
+
+priv fn loop_attempt(mut run: LoopRun,lock:view std.os.Fd) -> Option<i32>
+needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,Sqlite,std.Unsafe,std.tasks.Tasks } fails { LoopStop } {
     let fields = run.ctx.goal.fields.clone()
     let minutes = std.num.parse_f64(fields.get("iteration_minutes") ?? "") ?? 60.0
     let max_retries = std.num.parse_u64(fields.get("rate_limit_retries") ?? "") ?? 2
@@ -49,7 +75,7 @@ needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,Sqlit
     let retries: u64 = 0
     let dir = run.ctx.log_dir.clone()
     loop {
-        loop_state_save(mut run.state,dir,"harness")
+        loop_admit_worker(mut run,dir)?
         let body = loop_attempt_inputs(run,false)?
         let current = loop_cost_fields(fields,run.cap,run.state.spent_usd)
         let extra = loop_harness_args(run.state,fields)
@@ -61,20 +87,13 @@ needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,Sqlit
         }
         let prompt = loop_prompt(run,body,false)
         let start = std.sys.Clock.now()
-        let (exit,log) = loop_run_harness(run.ctx.root,cmd,minutes,prompt) catch {
+        let (exit,log) = loop_run_harness(run.ctx.root,cmd,minutes,prompt,lock,run.ctx.opts.supervise) catch {
             DbError { message } => {
                 std.sys.Stdio.eprintln("iteration ${run.state.iteration}: failed to launch harness: $message")
                 fail LoopStop { code:5,reason:"harness_failure" }
             }
         }
-        if loop_extract_cost_usd_from_log(log) is .Some(cost) {
-            run.state.spent_usd += cost
-            run.invocation_cost.reported += cost
-            run.invocation_cost.priced += 1
-        } else {
-            run.invocation_cost.unpriced += 1
-        }
-        loop_state_save(mut run.state,dir,"checking")
+        loop_account_worker(mut run,log,dir)?
         loop_log_attempt(run,exit,log,(std.sys.Clock.now()-start).to_f64()/1000000000.0)
         let _ = loop_attempt_inputs(run,true)?
         if exit.is_none() || exit == .Some(0) { return exit }

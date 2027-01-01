@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Add reading to ranked search without reparsing results or bypassing guard",
+    "domain": "research",
+    "files": [
+      "native/blood/research_engine.blood"
+    ],
+    "fixed": [
+      "source-reading"
+    ],
+    "missed": [],
+    "passed": 38,
+    "policy": "blood",
+    "predicted": [
+      "source-reading"
+    ],
+    "proposal_sha256": "d1a0900df8b7486e9991c6c127e1754ac44e5d9d1fb94497e7f991ebee907f47",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 38,
+    "what": "Expose --read as an opt-in ranked search mode and pass through existing guarded report in-process"
+  },
+  "name": "Add reading to ranked search without reparsing results or bypassing guard",
+  "opened_round": 1,
+  "problem_id": "P-73db838e",
+  "proposal_id": "r1-s1-d1a0900df8",
+  "schema_version": 1
+}

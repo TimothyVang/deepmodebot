@@ -21,10 +21,23 @@ A separate local repair pilot can run the approved draft through `dmb loop run` 
 It must show the original failing consumer behavior becoming correct; a model-written pass receipt is not sufficient.
 Retain rejected attempts, missing votes and minority findings. Planning consensus and parser compatibility do not prove the user's application was fixed.
 
+## Supervised goals
+
+Run `node --test test/persistent-loop.test.mjs` against the built Blood CLI. In an isolated project, use `dmb loop supervise goal.md --background` with original requirements, a manifest and a distinct joined check. Verify early success is retried, a second launch is refused, killing the supervisor resumes the same run, and `dmb loop cancel goal.md` prevents another launch. Inspect `dmb loop replay goal.md` and the final summary. A missing requirement or modified evaluator must not produce success. Run `blood test -k evolve` in `native/blood` for promotion and rollback.
+
+Verify a `blocked` item linked with `resolve_by_slice` clears only when the named check passes, reopens on regression and never clears a separate approval. Inspect `loop replay` for a tracked file and line, failed tactics and an independent probe after a stall. Set `stall_after: 1` and confirm no extra worker runs. With no `DMB_PUBLIC_RESEARCH_QUERY`, expect `local_only`.
+
+For opt-in public research, run `dmb research search --auto-route --query "software engineering agent issue resolution" --limit 48 --no-cache --json`. Check `guard_enabled`, term coverage and `provider_count` on the ranked hits. With `DMB_PUBLIC_RESEARCH_QUERY` set to the same public query, inspect the failed trial in `loop replay` and the next worker input. Expect up to twelve distinct guarded HTTPS leads, including results beyond five when available. Reject retractions and zero-overlap hits for queries with searchable terms. No public query means no external search.
+
+Add `--read` to inspect `reading.evidence`. Check document type, excerpt, parent and depth (0–2), at most eight document attempts, and refusal of `--no-guard`. Verify `blood test -k research` covers cycles, quarantine and conflicting conditions. Compare the next worker input with replay: the same reading, focused requirements and previous outcomes should be present. A passed slice alone yields `slice_verified`, never `goal_verified`.
+
 ## Feedback before automation
+
+Start with `requirements: title, body` in protected goal frontmatter. With all checks passing, omit `body`, classify it as a duplicate or exclude it: `loop check`, `run` and `status` must reject the contract. Reject missing, empty or duplicate IDs. Restore both as included with valid slices; check the joined output. Verify `loop plan` preserves the operator's list even when a candidate proposes fewer IDs.
 
 Run `npm run test:blood`. On a disposable Git project, use `dmb loop check <goal.md> --json` with a failing assertion, corrected input, empty `test:` selection and a mutating check. Only the corrected case may pass.
 In `dmb loop status <goal.md> --json`, a failed preflight must record zero agent iterations and verification timing, and `guidance` (`state`, `next_action`, `resume_command`) plus `delivery` must reflect unstarted, SME-gated, sprint-deferred, checkpoint-paused, and PR delivery states.
+Verify a manifest with passing slices but blocked or pending inventory: `check` and `run` must exit 6 with `inventory_gate` and name the items. Fail one independent slice and verify its failure still drives work. Reject included items without a slice. With sprints 1 and 4, `--sprint 1` must checkpoint (6), never report goal success, and direct `status` to sprint 4. Run unrestricted: a failed joined check must fail; only a full pass may exit 0. Change the manifest or goal contract and confirm the old pass no longer authorizes completion.
 On disposable Git repos, verify `dmb prove` evaluates `0/100` open `cmd`/`test` specs on first run while skipping already-fresh specs, and `dmb start` without `--session` rebinds a completed sole session board while refusing to orphan an incomplete one. Use `dmb verify-control run --id <fresh-id> impact -- preflight --id <planned-id>` to check both original and reference controls without dispatching a model.
 
 ## PR delivery goals

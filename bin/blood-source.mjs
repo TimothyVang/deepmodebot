@@ -11,9 +11,20 @@ export function binaryOverride() {
   return path;
 }
 
-function probe(command, flag) {
-  const result = spawnSync(command, [flag], { encoding: "utf8", windowsHide: true, timeout: 5000 });
+function probe(command, flag, env = process.env) {
+  const result = spawnSync(command, [flag], { env, encoding: "utf8", windowsHide: true, timeout: 5000 });
   return result.status === 0 ? result.stdout.trim() : "";
+}
+
+function compilerEnvironment(root) {
+  const env = { ...process.env };
+  delete env.DMB_INVOKED_AS;
+  if (process.platform === "win32") {
+    const key = Object.keys(env).find(name => name.toUpperCase() === "PATH") ?? "PATH";
+    const local = join(root, ".scratch");
+    env[key] = [env[key], join(local, "bin"), join(local, "llvm20", "bin")].filter(Boolean).join(";");
+  }
+  return env;
 }
 
 export function sourceBinary(root) {
@@ -25,7 +36,7 @@ export function sourceBinary(root) {
   const target = join(base, "release");
   const windows = process.platform === "win32";
   const primary = join(target, windows ? "dmb.exe" : "dmb");
-  const alternate = windows ? join(target, "dmb-next.exe") : null;
+  const next = join(target, "next");
   // Runtime data is loaded from the package. Only Blood sources are compiled.
   let modified = statSync(source).mtimeMs;
   for (const entry of readdirSync(source, { withFileTypes: true })) {
@@ -33,17 +44,17 @@ export function sourceBinary(root) {
       modified = Math.max(modified, statSync(join(source, entry.name)).mtimeMs);
     }
   }
-  const candidates = windows ? [primary, alternate] : [primary];
+  const candidates = windows ? [primary, join(next, "dmb.exe")] : [primary];
   for (const path of candidates) {
+    if (path !== primary && !lstatSync(next, { throwIfNoEntry: false })?.isDirectory()) continue;
     const cached = lstatSync(path, { throwIfNoEntry: false });
     if (cached?.isFile() && cached.mtimeMs >= modified && probe(path, "--runtime") === "deepmodebot-runtime:blood") return path;
   }
 
-  if (probe("blood", "--version").split(/\s+/, 2).join(" ") !== `blood ${BLOOD_VERSION}`) {
+  const env = compilerEnvironment(root);
+  if (probe("blood", "--version", env).split(/\s+/, 2).join(" ") !== `blood ${BLOOD_VERSION}`) {
     throw new Error(`Blood ${BLOOD_VERSION} is required on PATH to build from source, or set DMB_BIN`);
   }
-  const env = { ...process.env };
-  delete env.DMB_INVOKED_AS;
   const build = spawnSync("blood", ["run", "dmb.main", "--", "prebuilt", "cache", base], {
     cwd: source, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], windowsHide: true,
   });

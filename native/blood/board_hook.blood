@@ -99,6 +99,10 @@ priv fn board_hook_finish(root: str, slug: Option<str>, session: str, stop: bool
     let state = board_evaluate(root,name,stop) ?? {
         return BoardHookResult { block: true, reason: "$prefix: unable to evaluate board `$name`" }
     }
+    board_hook_verdict(state,stop,prefix)?
+}
+
+priv fn board_hook_verdict(state: BoardState,stop: bool,prefix: str) -> BoardHookResult fails { DbError } {
     let progress = "${state.verified_fresh}/${state.total} @100%"
     let result = BoardHookResult {
         verified_fresh: .Some(state.verified_fresh), total: .Some(state.total), slug: .Some(state.slug.clone()),

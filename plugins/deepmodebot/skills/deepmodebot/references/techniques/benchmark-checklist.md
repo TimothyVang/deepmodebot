@@ -10,6 +10,7 @@ Watch side effects as well as throughput: unexpected writes, storage growth, err
 Done when the workload and limits are recorded before execution, observed effects stay within them, and cleanup has evidence; proposed load is not measured capacity.
 
 1. **Why not double?** Name the limiter from a profile in an unreported run (`top`/`pidstat`, `node --cpu-prof`, `py-spy`, `perf`, I/O wait, `strace -c`), mapped to source. Watch the load generator. If a change didn't move the number, the limiter explains why.
+   Separate time doing work from time queued or blocked. Use `references/systems-library.md` to choose a competing explanation and a measurement that would rule it out. Check utilization, saturation and errors at the constrained resource, not just host averages.
    Done when the limiter is named with a profile artifact and a source location.
 2. **Was it tuned?** Both sides as production runs them: release builds, prod flags/env, batching, pools, cache warmth, same versions and data. A setting-shaped limiter (commit per row, debug build, missing index) = untuned: tune and remeasure, or pick no winner. Narrowing the claim to "as shipped" doesn't fix this for adoption choices.
    Done when both sides' settings are listed and match production.

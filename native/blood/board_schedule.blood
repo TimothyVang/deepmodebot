@@ -57,18 +57,26 @@ priv fn board_run_batch(root: str, commands: Vec<str>, timeout: u64) -> Vec<(i32
     std.tasks.par_map(prepared,|cmd| board_execute_shell(cmd,timeout))
 }
 
-priv fn board_check_tree(root: str, tree: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { DbError } {
-    if board_tree(root) != tree { fail DbError { message: "tree changed during proof execution; evidence discarded" } }
+priv fn board_inputs_match(snapshot: BoardSnapshot, tree: str, rows: Vec<BoardSpec>) -> bool {
+    if rows.is_empty() { return snapshot.tree == tree }
+    for row in rows { if board_stamp(snapshot,row) != row.current_proof_sha { return false } }
+    true
 }
 
-priv fn board_schedule(root: str, rows: Vec<BoardSpec>, options: BoardOptions, tree: str, deadline: Option<u64> = .None) -> BoardCache
+priv fn board_check_tree(root: str, tree: str, rows: Vec<BoardSpec>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { DbError } {
+    if !board_inputs_match(board_snapshot(root),tree,rows) {
+        fail DbError { message:"tree changed during proof execution; evidence discarded" }
+    }
+}
+
+priv fn board_schedule(root: str, rows: Vec<BoardSpec>, options: BoardOptions, tree: str) -> BoardCache
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.tasks.Tasks } fails { DbError } {
     let plan = board_plan(rows,options.declarations)?
     let cache = BoardCache { requested: plan.requested }
     let captured: u64 = 0
     let done = Set.new<u64>()
     while done.len() < plan.tasks.len() {
-        board_check_tree(root,tree)?
+        board_check_tree(root,tree,rows)?
         let ready = board_batch(plan,done,options.jobs)
         if ready.is_empty() { fail DbError { message: "proof dependency scheduler made no progress" } }
         let batch: Vec<u64> = []
@@ -83,15 +91,8 @@ priv fn board_schedule(root: str, rows: Vec<BoardSpec>, options: BoardOptions, t
                 cache.results.insert(command.clone(),(125,"proof prerequisite failed; command not executed"))
             }
         }
-        let timeout = options.timeout
-        if deadline is .Some(end) {
-            let now = std.sys.Clock.now()
-            if end <= now || end-now < 1000000000 { fail DbError { message:"automatic stale proof refresh exceeded its time limit" } }
-            timeout = std.num.min<u64>(timeout,(end-now)/1000000000)
-        }
-        let results = board_run_batch(root,commands,timeout)
-        if deadline is .Some(end) && std.sys.Clock.now() >= end { fail DbError { message:"automatic stale proof refresh exceeded its time limit" } }
-        board_check_tree(root,tree)?
+        let results = board_run_batch(root,commands,options.timeout)
+        board_check_tree(root,tree,rows)?
         for i in 0..batch.len() {
             let (code,output) = results[i]
             captured += output.len()

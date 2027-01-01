@@ -19,6 +19,14 @@ priv struct LoopRun {
     verification_seconds: f64 = 0.0,
     rounds: u64 = 0,
     invocation_cost: LoopCost = LoopCost {},
+    learning: LoopLearning = LoopLearning {},
+    validation: LoopLearning = LoopLearning {},
+    strategy: u64 = 0,
+    focus: str = "",
+    research: LoopInvestigation = LoopInvestigation {},
+    recovered: bool = false,
+    tokens: Option<u64> = .None,
+    peak_rss: Option<u64> = .None,
 }
 
 // A resumed run can carry a previous budget balance. Only count prices
@@ -50,6 +58,25 @@ priv fn loop_cost_fields(fields: Map<str,str>,cap: Option<f64>,spent: f64) -> Ma
     result
 }
 
+priv fn loop_iteration_limit(opts:LoopCliOpts,configured:u64) -> u64 {
+    let limit = opts.max_iterations_opt ?? configured
+    if opts.supervise && configured > 0 && (limit == 0 || configured < limit) { return configured }
+    limit
+}
+
+priv fn loop_launch_args(action:str,args:Vec<str>,restart:bool) -> Vec<str> {
+    let words:Vec<str> = []
+    if restart { words.push("loop") }
+    words.push(action.clone())
+    let ticket = false
+    for a in args {
+        if ticket { ticket = false; continue }
+        if a == "--watch-ticket" { ticket = true; continue }
+        if a != "--background" && (!restart || a != "--fresh") { words.push(a.clone()) }
+    }
+    words
+}
+
 priv fn loop_prepare_run(ctx: LoopContext,action: str,args: Vec<str>) -> LoopRun
     needs { std.sys.Fs,std.sys.Env } fails { DbError } {
     let fields = ctx.goal.fields
@@ -63,11 +90,10 @@ priv fn loop_prepare_run(ctx: LoopContext,action: str,args: Vec<str>) -> LoopRun
         let cli = loop_parse_positive_cost_usd(cost,"--max-cost")?
         cap = .Some(if cli < (cap ?? cli) { cli } else { cap ?? cli })
     }
-    let limit = opts.max_iterations_opt ?? (std.num.parse_u64(fields.get("max_iterations") ?? "") ?? 0)
+    let configured = std.num.parse_u64(fields.get("max_iterations") ?? "") ?? 0
+    let limit = loop_iteration_limit(opts,configured)
     let identity = GoalIdentity { frontmatter_sha256:ctx.goal.frontmatter_sha256.clone(),harness,active_sprint:ctx.active_sprint,is_improve:improve }
-    let words: Vec<str> = [action.clone()]
-    for a in args { words.push(a.clone()) }
-    let replay = loop_replayable_args(words,opts.target,ctx.goal_label)
+    let replay = loop_replayable_args(loop_launch_args(action,args,false),opts.target,ctx.goal_label)
     let state = GoalProgress { identity,args:replay,limit }
     let own = Set.new<str>()
     own.insert(ctx.goal_rel.clone())
@@ -101,6 +127,7 @@ priv fn loop_initialize(mut run: LoopRun) -> std.os.Fd
     if ctx.protect_configs { run.config_guard = loop_guardrail_state(ctx.root,run.own) }
     let fresh = loop_new_state(run.state.identity,run.state.args,run.state.limit,run.guard,run.config_guard)
     let (fd,state) = loop_begin(dir,fresh,ctx.opts.fresh)?
+    run.recovered = state.run_id != fresh.run_id
     run.state = state
     fd
 }
@@ -111,7 +138,7 @@ priv fn loop_prompt(run: LoopRun,body: str,dry: bool) -> str
     let imp = run.imp
     let block = if run.state.identity.is_improve {
         loop_build_stage_directive(imp.idx,imp.cycle,run.cycles,imp.audit_text,imp.changed)
-    } else { "" }
+    } else if ctx.opts.supervise { loop_strategy_prompt(run) } else { "" }
     let code = if dry { "not run (dry run)" } else {
         match run.gate.exit_code { .Some(c) => "$c", .None => "timeout" }
     }
@@ -124,8 +151,19 @@ priv fn loop_prompt(run: LoopRun,body: str,dry: bool) -> str
     })
 }
 
+priv fn loop_preview_run(mut run:LoopRun,argv:Vec<str>)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    if run.state.identity.is_improve {
+        let root = run.ctx.root
+        let (_,audit) = loop_collect_project_audit(root,loop_audit_repo(root),run.skip)
+        run.imp.audit_text = audit
+    }
+    std.sys.Stdio.write_out("${loop_shlex_join(argv)}\n")?
+    std.sys.Stdio.write_out("prompt on stdin:\n${loop_prompt(run,run.ctx.goal.body,true)}\n")?
+}
+
 priv fn loop_run_goal(ctx: LoopContext,action: str,args: Vec<str>) -> u8
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,LoopPid } fails { std.sys.IoError } {
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,LoopPid } fails { std.sys.IoError } {
     let run = match try loop_prepare_run(ctx,action,args) {
         .Ok(value) => value
         .Err(e) => { std.sys.Stdio.eprintln(e.message); return 1 }
@@ -135,21 +173,37 @@ priv fn loop_run_goal(ctx: LoopContext,action: str,args: Vec<str>) -> u8
         .Ok(cmd) => cmd
         .Err(e) => { std.sys.Stdio.eprintln(e.message); return 1 }
     }
-    if ctx.opts.dry_run {
-        if run.state.identity.is_improve {
-            let (_,audit) = loop_collect_project_audit(ctx.root,loop_audit_repo(ctx.root),run.skip)
-            run.imp.audit_text = audit
+    if ctx.opts.supervise && !ctx.opts.background {
+        run.validation = match try loop_validation_snapshot(ctx) {
+            .Ok(data) => data
+            .Err(e) => { std.sys.Stdio.eprintln(e.message); return 4 }
         }
-        std.sys.Stdio.write_out("${loop_shlex_join(argv)}\n")?
-        std.sys.Stdio.write_out("prompt on stdin:\n${loop_prompt(run,ctx.goal.body,true)}\n")?
+    }
+    if ctx.opts.dry_run {
+        loop_preview_run(mut run,argv)?
         return 0
     }
+    if ctx.opts.background { return loop_detach(ctx,args)? }
     let fd = match try loop_initialize(mut run) {
         .Ok(lock) => lock
         .Err(e) => { std.sys.Stdio.eprintln("loop $action: ${e.message}"); return e.code }
     }
     defer { std.sys.Fs.close(fd) ?? () }
-    loop_execute(mut run)?
+    if ctx.opts.supervise && !loop_bind_supervision(mut run) { return 4 }
+    loop_execute(mut run,fd)?
+}
+
+priv fn loop_bind_supervision(mut run:LoopRun) -> bool needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } {
+    let ctx = run.ctx
+    run.learning = match try loop_learning_load(ctx) {
+        .Ok(value) => value
+        .Err(e) => { std.sys.Stdio.eprintln(e.message); return false }
+    }
+    if run.learning.contract != run.state.guard_digest { run.learning = LoopLearning { contract:run.state.guard_digest.clone() } }
+    if ctx.opts.ticket is .Some(id) {
+        board_atomic(ctx.log_dir,"watch-$id","${run.state.pid}") ?? { return false }
+    }
+    true
 }
 
 test "loop command cost respects the remaining budget and rounds to four decimals" {

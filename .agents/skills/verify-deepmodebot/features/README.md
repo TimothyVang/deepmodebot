@@ -2,6 +2,10 @@
 
 Run `dmb verify-control doctor` from the root first. Use disposable projects, explicit models and fresh run IDs. Runtime evidence must include the command, input/revision identity, output and resulting artifacts. Report blocked paths instead of substituting a mock or a structural check.
 
+On Windows, with Blood in `.scratch/bin` and LLVM in `.scratch/llvm20/bin` but neither on `PATH`, expect `tools.blood` to identify the local executable. Run `cmd /d /c "blood check"` from the workspace root and each member. An installed compiler takes precedence; a launcher without a compiler must not satisfy the doctor.
+
+Run `node --test test/rust-cli.test.mjs` on Windows. With the primary executable locked during publication, verify that the launcher reuses `release/next/dmb.exe` and a nested `dmb version` succeeds despite a failing installed `dmb` first on `PATH`.
+
 - [Local delivery](delivery.md): real coding-agent completion and checked-out behavior.
 - [Review quality and safe context](review.md): sealed review input boundaries, findings and clean controls.
 - [Workflow coverage](workflows.md): pinned inventories and executed agent journeys.
@@ -95,6 +99,7 @@ Verify with `npm run test:blood` and `npm test`.
 ## Executed-test-count gate, `empty-test-file` slop rule & blind verifier bundle
 
 - **Job timeout (`dmb gate ci`):** set `timeout-minutes: 1` on a multi-step job. Verify the entire job shares one minute, a timeout fails even with `continue-on-error`, and dependent jobs do not run. Omit the field for an untimed job.
+- **Workflow approval:** in a disposable repo with a direct `dmb gate slop --root .` step, edit `.deepmodebot/ci.yml`. Run `dmb gate ci run --cached --allow-workflow-change`, then repeat without the flag. Expect a pass followed by `config-tamper`. Change `.deepmodebot/policy.xml` as well: even the approved run must fail. Approval is unavailable with `--full` or `--build-worktree`.
 - **Executed-test-count (`dmb gate ci`):** passing test steps executing zero tests fail unless `allow_zero_tests: true` in `.deepmodebot/ci.yml` (`native/blood/ci_reports.blood`).
 - **`empty-test-file` (`dmb gate slop`):** changed test files with zero test cases are flagged as P1 (`native/blood/slop_structure.blood`).
 - **Blind verifier bundle (`dmb self-grill bundle --mode blind`):** gives verifiers only the frozen spec, `BASE..HEAD` diff, and check commands with zero author claims or DONE verdict; refuses leaked author signals.

@@ -45,10 +45,14 @@ priv fn loop_state_guidance(state: GoalProgress,status_command: str,running: boo
 priv fn loop_new_state(identity: GoalIdentity,args: Vec<str>,limit: u64,guard: Map<str,str>,config_guard: Map<str,str>) -> GoalProgress needs { std.sys.Clock,LoopPid,std.Unsafe } {
     let pid = if std.os.target() == .Windows { LoopPid.win() } else { LoopPid.posix().to_u32() }
     let stamp = cq_iso().replace("-","").replace(":","").replace("Z","")
+    GoalProgress { identity:identity.clone(),args:args.clone(),limit,run_id:"$stamp-$pid",pid,
+        guard_digest:loop_contract_digest(guard,config_guard) }
+}
+
+priv fn loop_contract_digest(guard:Map<str,str>,config_guard:Map<str,str>) -> str {
     let digests: Vec<Map<str,str>> = [guard.clone(),config_guard.clone()]
     let input = ordered_json(std.json.Value.parse(std.json.encode(digests)) ?? .Null)
-    GoalProgress { identity:identity.clone(),args:args.clone(),limit,run_id:"$stamp-$pid",pid,
-        guard_digest:std.enc.hex_32(std.crypto.sha256(input)) }
+    std.enc.hex_32(std.crypto.sha256(input))
 }
 
 priv fn loop_lock(log_dir: str) -> std.os.Fd needs { std.sys.Fs,std.sys.Clock } fails { LoopBeginError } {
@@ -89,11 +93,29 @@ priv fn loop_state_clear(dir: str) needs { std.sys.Fs } {
     std.sys.Fs.remove(native_join(dir,"run-state.json")) ?? ()
 }
 
+priv fn loop_interrupted_state(dir:str,supervised:bool) -> Option<GoalProgress>
+    needs { std.sys.Fs } fails { LoopBeginError } {
+    let state = loop_state_load(dir)
+    if state.is_none() && supervised && file_exists(native_join(dir,"run-state.json")) {
+        fail LoopBeginError { code:4,message:"unreadable interrupted state; inspect it before using --fresh" }
+    }
+    state
+}
+
+priv fn loop_resume_identity(prior:GoalProgress,next:GoalProgress,supervised:bool) -> bool fails { LoopBeginError } {
+    let changed = std.json.encode(prior.identity) != std.json.encode(next.identity)
+    if (supervised || (prior.args.get(0) ?? "") == "supervise") && (prior.args != next.args || changed) {
+        fail LoopBeginError { code:4,message:"supervised goal or launch parameters changed; use loop resume or explicitly start --fresh" }
+    }
+    !changed
+}
+
 priv fn loop_resume_or(new_state: GoalProgress,dir: str,fresh: bool) -> GoalProgress
     needs { std.sys.Fs,std.sys.Stdio } fails { LoopBeginError } {
     if fresh { return new_state.clone() }
-    let prior = loop_state_load(dir) ?? { return new_state.clone() }
-    if std.json.encode(prior.identity) != std.json.encode(new_state.identity) { return new_state.clone() }
+    let supervised = (new_state.args.get(0) ?? "") == "supervise"
+    let prior = loop_interrupted_state(dir,supervised)? ?? { return new_state.clone() }
+    if !loop_resume_identity(prior,new_state,supervised)? { return new_state.clone() }
     if prior.guard_digest != new_state.guard_digest {
         fail LoopBeginError { code:4,message:"protected files or guardrail configs changed while this loop was interrupted; restore them, or rerun with --fresh to accept them and start over" }
     }
@@ -110,7 +132,11 @@ priv fn loop_begin(log_dir: str,new_state: GoalProgress,fresh: bool) -> (std.os.
     let fd = loop_lock(log_dir)?
     errdefer { std.sys.Fs.close(fd) ?? () }
     let state = loop_resume_or(new_state,log_dir,fresh)?
-    loop_state_save(mut state,log_dir,"checking")
+    if (state.args.get(0) ?? "") == "supervise" {
+        loop_checkpoint_required(mut state,log_dir,"checking") ?? {
+            fail LoopBeginError { code:4,message:"cannot persist supervised run state" }
+        }
+    } else { loop_state_save(mut state,log_dir,"checking") }
     (fd,state)
 }
 
@@ -195,7 +221,7 @@ priv fn loop_interrupted(root: str) -> Vec<(str,GoalProgress)> needs { std.sys.F
 }
 
 priv fn loop_resume_interrupted(path: str) -> u8
-    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,LoopPid,std.Unsafe } fails { std.sys.IoError } {
+    needs { LeaseHost,std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,LoopPid,std.Unsafe } fails { std.sys.IoError } {
     let root = loop_project_root(path) ?? ws_absolute(path)
     let runs = loop_interrupted(root)
     if runs.is_empty() { std.sys.Stdio.write_out("no interrupted loops in $root\n")? }
@@ -203,7 +229,7 @@ priv fn loop_resume_interrupted(path: str) -> u8
     for (_,state) in runs {
         std.sys.Stdio.write_out("dmb loop ${loop_shlex_join(state.args)}\n")?
         let action = state.args.get(0) ?? ""
-        let exit: u8 = if action == "run" || action == "improve" { loop_cli(state.args)? }
+        let exit: u8 = if action == "run" || action == "improve" || action == "supervise" { loop_cli(state.args)? }
             else { std.sys.Stdio.eprintln("invalid interrupted loop action"); 2 }
         if result == 0 { result = exit }
     }

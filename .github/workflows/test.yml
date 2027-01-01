@@ -53,6 +53,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
+      - name: Verify Windows native test caching
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call blood.cmd setup-test-sdk || exit /b 1
+          node --test test/blood-link-cache.test.mjs
       - name: Check, test and build Blood
         run: |
           mkdir -p .scratch/blood-release
@@ -61,7 +67,7 @@ jobs:
             cd native/blood
             blood check
             blood lint
-            blood test
+            if [ "$RUNNER_OS" = Windows ]; then cmd.exe //d //c "blood.cmd test"; else blood test; fi
             blood build -o "$binary"
           )
           test "$("$binary" --runtime | tr -d '\r')" = deepmodebot-runtime:blood
@@ -134,7 +140,9 @@ jobs:
           "$binary" check --root .
       - name: Check the Blood CLI comparison suite
         working-directory: test/cli
-        run: blood check && blood lint && blood test
+        run: |
+          blood check && blood lint || exit 1
+          if [ "$RUNNER_OS" = Windows ]; then cmd.exe //d //c "blood.cmd test ."; else blood test .; fi
       - name: Build and test the offline Blood tools
         working-directory: test/fixtures
         run: |

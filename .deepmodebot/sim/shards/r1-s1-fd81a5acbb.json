@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The npm source builder probes blood and launches the compiler via spawnSync, which does not execute the checkout cmd file. CI has a local compiler but no global one.",
+    "domain": "quality",
+    "files": [
+      "bin/blood-source.mjs"
+    ],
+    "fixed": [
+      "cold-npm"
+    ],
+    "missed": [
+      "smoke"
+    ],
+    "passed": 1,
+    "policy": "behavior",
+    "predicted": [
+      "cold-npm",
+      "smoke"
+    ],
+    "proposal_sha256": "fd81a5acbbf13dd558923641f62c89a3ff9296255218067d341e05de18aef7ea",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Append checkout Blood and Clang directories to the Windows child PATH for both probe and build. Retain precedence, version guard, cache checks and runtime validation."
+  },
+  "name": "The npm source builder probes blood and launches the compiler via spawnSync, which does not execute the checkout cmd file. CI has a local compiler but no global one.",
+  "opened_round": 1,
+  "problem_id": "P-8deb3b28",
+  "proposal_id": "r1-s1-fd81a5acbb",
+  "schema_version": 1
+}

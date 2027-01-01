@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The remaining timeout is a single case combining four queue passes. Half test host result reuse; half verify bypass for batches and a moving trunk.",
+    "domain": "quality",
+    "files": [
+      "native/blood/land_queue_tests.blood"
+    ],
+    "fixed": [
+      "host-reuse",
+      "host-bypass",
+      "ci-runtime"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "behavior",
+    "predicted": [
+      "host-reuse",
+      "host-bypass",
+      "ci-runtime"
+    ],
+    "proposal_sha256": "78684294d9b8259836ec12d6d80a47fa4030fa52d97b2641b58d3843c3a22b1f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Isolate the two policies in real Git repositories. Assert exact trunk state on each pass and the same per-pass checks and rest deltas for every job."
+  },
+  "name": "The remaining timeout is a single case combining four queue passes. Half test host result reuse; half verify bypass for batches and a moving trunk.",
+  "opened_round": 1,
+  "problem_id": "P-c7a97b1d",
+  "proposal_id": "r1-s1-78684294d9",
+  "schema_version": 1
+}

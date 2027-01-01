@@ -12,10 +12,9 @@ priv fn hook_stop_rows(board: BoardState,sid: str) -> Vec<BoardSpec> {
     rows
 }
 
-priv fn hook_refresh_proofs(root: str,sid: str,deadline: u64) -> Option<bool>
+priv fn hook_refresh_proofs(root: str,sid: str,slug: str) -> Option<bool>
     needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } fails { DbError } {
-    if sid.is_empty() || board_session(sid) != sid || std.sys.Clock.now() >= deadline { return .None }
-    let slug = board_resolve(root,.None,.Some(sid.clone())) ?? { return .None }
+    if !hook_has_session_board(root,sid) || hook_spec_rubric_mode(root) is .Off { return .None }
     let lock = board_lock(root,0)?
     defer { std.sys.Fs.close(lock) ?? () }
     if board_resolve(root,.None,.Some(sid.clone())) != .Some(slug.clone()) { return .None }
@@ -23,7 +22,7 @@ priv fn hook_refresh_proofs(root: str,sid: str,deadline: u64) -> Option<bool>
     let rows = hook_stop_rows(state,sid)
     if rows.is_empty() { return .None }
     let opts = BoardOptions { include_pending:false,stale:true }
-    let cache = board_schedule(root,rows,opts,state.current_tree_sha,.Some(deadline))?
+    let cache = board_schedule(root,rows,opts,state.current_tree_sha)?
     let db = board_open(root,slug)?
     defer { let _ = Sqlite.close(db) }
     let passed = true
@@ -36,30 +35,70 @@ priv fn hook_refresh_proofs(root: str,sid: str,deadline: u64) -> Option<bool>
         board_store_proof(db,slug,row,checks,proof)?
         if !proof.passed { passed = false }
     }
-    board_check_tree(root,state.current_tree_sha)?
+    board_check_tree(root,state.current_tree_sha,rows)?
     execute_bound(db,"UPDATE boards SET updated_at=?1 WHERE slug=?2",[.Real(board_now()),.Text(slug.clone())])?
     let current = board_sync(root,slug)?
     .Some(passed && current.passed)
 }
 
+priv fn hook_refresh_worker(root: str,sid: str,slug: str) -> u8
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
+    let passed = hook_refresh_proofs(root,sid,slug) ?? { return 1 }
+    if passed == .Some(true) && cq_enabled(root) {
+        let diff = cq_diff(root,.None,false,[],false)
+        let _ = cq_record(root,diff,"diff",false) ?? .None
+    }
+    0
+}
+
+priv enum HookRefresh { Finished, Running, Unavailable }
+
+priv fn hook_start_refresh(root: str,sid: str,slug: str,end: u64) -> HookRefresh
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } {
+    let exe = studio_executable() ?? { return .Unavailable }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["hook","refresh-proofs",root.clone(),sid.clone(),slug.clone()]
+    let options = std.sys.SpawnOptions { stdin:.Null,stdout:.Null,stderr:.Null,own_group:false,reset_sigpipe:true,detached:true }
+    let child = std.sys.spawn_io(cmd,options) ?? { return .Unavailable }
+    let now = std.sys.Clock.now()
+    if now < end && (std.sys.IoChild.wait_within(mut child,end-now) ?? .None).is_some() {
+        if (try std.sys.IoChild.close_exit(move child)) is .Ok(.Code { code:0 }) { return .Finished }
+        return .Unavailable
+    }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => .Running
+        .Err(error) => {
+            let std.sys.IoDetachError { child:failed,error:_ } = move error
+            std.sys.IoChild.abort(move failed)
+            .Unavailable
+        }
+    }
+}
+
 priv fn hook_stop_spec(root: str,sid: str,deadline: Option<u64>,mut deferred: Option<str>) -> BoardHookResult
     needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
-    let result = hook_spec_hook_check(root,"stop",sid,false,false)
+    let slug = board_resolve(root,.None,.Some(sid.clone())) ?? { return BoardHookResult {} }
+    let state = board_evaluate(root,slug,true) ?? { return hook_spec_hook_check(root,"stop",sid,false,false) }
+    let result = board_hook_verdict(state,true,"deepmodebot spec-rubric stop gate") ?? { return hook_spec_hook_check(root,"stop",sid,false,false) }
     let end = deadline ?? { return result }
-    if !result.block || result.slug.is_none() { deferred = .None; return result }
-    let key = std.enc.hex_32(std.crypto.sha256("${board_tree(root)}\n${result.reason}"))
+    if !result.block || hook_stop_rows(state,sid).is_empty() { deferred = .None; return result }
+    hook_refresh_stale(root,sid,slug,end,state.current_tree_sha,result,mut deferred)
+}
+
+priv fn hook_refresh_stale(root: str,sid: str,slug: str,end: u64,tree: str,verdict: BoardHookResult,mut deferred: Option<str>) -> BoardHookResult
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
+    let result = verdict.clone()
+    if hook_target_busy(root) { return result }
+    let key = std.enc.hex_32(std.crypto.sha256("$tree\n${result.reason}"))
     if deferred != .Some(key.clone()) {
         deferred = .None
-        match try hook_refresh_proofs(root,sid,end) {
-            .Ok(.None) => return result
-            .Ok(.Some(passed)) => {
-                if passed && cq_enabled(root) {
-                    let diff = cq_diff(root,.None,false,[],false)
-                    let _ = cq_record(root,diff,"diff",false) ?? .None
-                }
-                return hook_spec_hook_check(root,"stop",sid,false,false)
+        match hook_start_refresh(root,sid,slug,end) {
+            .Finished => return hook_spec_hook_check(root,"stop",sid,false,false)
+            .Running => {
+                result.reason = "Verification is still running in $root. Check the board again before finishing. Do not start a second verifier."
+                return result
             }
-            .Err(_) => {
+            .Unavailable => {
                 if board_verification_write_fence(root,root).is_none() { deferred = .Some(key) }
             }
         }

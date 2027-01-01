@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Concurrent Git integration tests on Windows still hit the runner deadline during other builds. One worker measured 20.129s and 17.988s for both failures.",
+    "domain": "quality",
+    "files": [
+      "blood.cmd",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "default",
+      "override",
+      "workspace"
+    ],
+    "missed": [
+      "ci-runtime"
+    ],
+    "passed": 3,
+    "policy": "behavior",
+    "predicted": [
+      "default",
+      "override",
+      "workspace",
+      "ci-runtime"
+    ],
+    "proposal_sha256": "b30825a389daf4ff455e0cca2d9373cdbed72ead592e5f70d4a58846f58fa271",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Default the Windows checkout to one test worker, keep explicit overrides for machines with capacity and parallel tasks within each test."
+  },
+  "name": "Concurrent Git integration tests on Windows still hit the runner deadline during other builds. One worker measured 20.129s and 17.988s for both failures.",
+  "opened_round": 1,
+  "problem_id": "P-036364df",
+  "proposal_id": "r1-s1-b30825a389",
+  "schema_version": 1
+}

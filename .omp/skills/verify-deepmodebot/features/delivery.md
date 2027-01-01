@@ -4,6 +4,8 @@ A developer requests a feature in a local project and receives working changes i
 
 ## Sub-features
 
+- In `.deepmodebot/ci.yml`, put `proof-command: blood test` on each independent job supplying workspace test inputs. Verify a plain `cmd:blood test` spec, edit a file owned only by another job and confirm `spec reverify-all --stale-only` executes zero commands. Changing any declared input, workflow or unowned file must stale it. Undeclared commands, subchecks and artifact approvals remain whole-tree.
+
 - Local medium edits avoid remote publishing while retaining behavior verification and diff review.
 - Independent ready branches publish without waiting for sibling PRs. Each merge still requires green checks and two evidence-backed votes out of three at its own head.
 - Active goals handle reversible decisions without human prompts after kickoff; blocked slices do not stop independent work.
@@ -39,7 +41,7 @@ Run `cd native/blood && DMB_REPLAY_DOCKER=1 blood test -k outcome --timeout 120`
 
 Check `dmb spec` with a `test:` proof and a distinct per-subcheck command. Empty test selection, missing evidence or changing checkouts must invalidate success. Repeat a blocked stop without changing inputs: the adapter should pause with an incomplete notice, not authorize a push. A changed failure must request fresh recovery.
 
-For omp automatic recovery, bind and prove a command-backed board, then change the tree without breaking its check. The next stop should refresh the proof without a new prompt. Break the check and repeat: the stop must surface the failure, and another unchanged stop must pause without rerunning it. A different session must not run that board's proof.
+For omp automatic recovery, bind and prove a command-backed board, then change the tree without breaking its check. Hold the check past the stop response window. A second stop must report verification in progress without starting another command. Release the check; confirm the board becomes fresh and the next stop does no work. Break the check with exit 124: the stop must surface the real failure, and another unchanged stop must block without rerunning it. A different session must not run that board's proof.
 
 Also exercise an outer session checking its own setup board after a child edited the checkout. The outer stop must refresh that board even when its turn flags are unset. The child session must not refresh the outer board.
 
@@ -70,6 +72,8 @@ At stop, a stale proof that still passes must refresh without a prompt. A broken
 Set `DMB_PLAYWRIGHT_DRIVER` to an absolute path containing the Playwright Node binary and `package/cli.js`. Use `tclsh` with Tk 8.6 for the desktop checks.
 
 Then run `cd native/blood && DMB_IMPACT_DOCKER=1 blood test -k impact --timeout 120` with Chrome/Edge, Tk and Docker available. Drive the live loopback dashboard on a partial control run at desktop and phone sizes: counts include unstarted work, observed costs are distinct from totals and controls cannot dispatch. Verify a private plan-only campaign refuses dispatch, a second lease rejects overlap, and a seeded browser and desktop replay reproduces the recorded invariant. Use only disposable local targets for regression intake, executable checks, deployment and rollback. Never count synthetic pairs as performance evidence.
+
+Run `node --test test/verification-reuse.test.mjs` for scoped retries, parallel jobs, duplicate tests, and mid-run edits. Use `dmb gate ci run --cached --jobs blood-runtime` for the native suite, `blood-cli` for CLI comparisons, or `blood-fixtures` for offline tools. Follow with `dmb gate ci run --cached` rather than repeating the same commands manually. Only identical direct test jobs share execution. If inputs change mid-run, retry with `--cached`; unaffected successes survive. A cached run never grants a full merge receipt.
 
 Run `npm run test:blood` for native regression checks. Exercise `dmb gate ci run --cached` twice in a disposable DAG, then edit a parent input. Check that independent jobs remain cached but the child reruns. The merge hook requires a workflow and an unchanged successful `--full` run. Removing its pre-merge event or deleting the workflow cannot authorize publication. Invalid gate options must exit 2 without mutation. In Studio, start Arena without a server verifier and check that the prompt remains available and the error appears. With a trusted independent verifier configured via `DMB_ARENA_ACCEPTANCE_JSON`, only a verified winner at the unchanged base may merge.
 

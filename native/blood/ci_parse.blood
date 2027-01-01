@@ -102,6 +102,10 @@ priv fn ci_field(mut step: CiStep, field: str, indent: u64, lines: Vec<str>, mut
 }
 
 priv fn ci_section(mut job: CiJob, line: str) -> str {
+    if line.starts_with("proof-command:") {
+        job.proof_command = ci_unquote(ci_no_comment(line[14..line.len()]))
+        return ""
+    }
     if line.starts_with("needs:") {
         let text = ci_no_comment(line[6..line.len()]).trim()
         if text.starts_with("[") && text.ends_with("]") {

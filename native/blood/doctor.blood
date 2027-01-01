@@ -75,6 +75,14 @@ priv fn doctor_required(root:str) -> Vec<str> needs { std.sys.Fs } {
     tools
 }
 
+priv fn doctor_project_tool(root: str, name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let found = doctor_tool(name)
+    if found.is_some() || name != "blood" || std.os.target() != .Windows { return found }
+    let compiler = native_join(root,".scratch/bin/blood.exe")
+    if file_exists(native_join(root,"blood.cmd")) && file_exists(compiler) { return .Some(compiler) }
+    .None
+}
+
 priv fn doctor_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let root = args.get(1) ?? ""
     if !args.is_empty() && (args.len() != 2 || args[0] != "--root" || root.is_empty() || root.starts_with("-")) {
@@ -85,7 +93,7 @@ priv fn doctor_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sy
     let missing: Vec<str> = []
     let project = local_repo_root(root)?
     for name in ["blood", "cargo", "dmb", "gh", "git", "node", "omp"] {
-        let path = doctor_tool(name)
+        let path = doctor_project_tool(project,name)
         tools.insert(name.clone(), move path)
     }
     for required in doctor_required(project) {

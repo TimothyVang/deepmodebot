@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Bisection re-merges every accepted job on every right branch, then retries the whole batch. New jobs also rescan earlier finished work in fixture setup.",
+    "domain": "quality",
+    "files": [
+      "native/blood/land_queue.blood",
+      "native/blood/land_queue_tests.blood"
+    ],
+    "fixed": [
+      "bisection",
+      "chain",
+      "workspace"
+    ],
+    "missed": [
+      "ci-runtime"
+    ],
+    "passed": 3,
+    "policy": "behavior",
+    "predicted": [
+      "bisection",
+      "chain",
+      "workspace",
+      "ci-runtime"
+    ],
+    "proposal_sha256": "5c998dd7bec60bbeb062013f435e6c820a8399b74e1660c55a93e0f0826ccb02",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Keep the exact checked commit with the tree, reset right branches to that accepted prefix, rerun the identical commit for retry. Prepare independent jobs before editing them. Reuse a published host branch on subsequent pulls only when its exact head is unchanged."
+  },
+  "name": "Bisection re-merges every accepted job on every right branch, then retries the whole batch. New jobs also rescan earlier finished work in fixture setup.",
+  "opened_round": 1,
+  "problem_id": "P-3d7d7b66",
+  "proposal_id": "r1-s1-5c998dd7be",
+  "schema_version": 1
+}

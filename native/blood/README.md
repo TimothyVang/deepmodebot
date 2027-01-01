@@ -118,6 +118,24 @@ and Clang on PATH. Windows needs MSVC and Windows SDK libraries, including
 `winsqlite3`. Linux and macOS link SQLite with FTS5. On Linux, install the
 SQLite development package.
 
+On Windows, a plain `blood test` in the root or `native/blood` runs two groups through the
+checkout's `blood.cmd`: first every ordinary test on half the processors (at
+most 12), then the `merge-queue` Git tests on up to four workers. Both groups
+always run, and either one failing fails the command. Any other selection runs
+one test at a time. Set `BLOOD_JOBS` to run everything as one group with that
+many workers. When PATH selects the Git for Windows `cmd` launcher,
+tests use the same installation's `mingw64\bin\git.exe` directly if available.
+Test deadlines are unchanged.
+
+For cached x64 Windows test verdicts, run `.\blood.cmd setup-test-sdk` once
+per checkout. This downloads the [Microsoft 10.0.19041.5 x64 SDK](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP.x64/10.0.19041.5),
+checks its SHA-256 and extracts the import and runtime libraries under
+`.scratch`. Blood 0.0.24 cannot fingerprint some newer SDK archives.
+Run `.\blood.cmd test` from a regular terminal with Visual Studio C++ Build
+Tools installed. An explicit `LIB` takes precedence. Without setup, tests
+still run with the installed SDK and may not reuse verdicts. The setup
+does not change `blood build`, global paths or installed SDKs.
+
 The root `workspace.blood` selects the package in `native/blood`. Run the CLI
 directly from the checkout without npm, Node, Rust or Python.
 
@@ -146,8 +164,9 @@ without requiring a compiler and calls the same command on a cache miss.
 The default executable path is
 `native/target/blood/release/dmb` (`dmb.exe` on Windows). If Windows locks
 `dmb.exe` during a source change, the launcher builds and reuses
-`dmb-next.exe` in the same directory. Use the launcher to select a current
-build when another session is running. Set
+`release/next/dmb.exe`. Keeping the filename lets nested CI steps run the
+same build rather than an installed copy. Use the launcher to select a
+current build when another session is running. Set
 `DMB_BLOOD_TARGET_DIR` to change the directory above `release/`.
 `DMB_BIN` explicitly selects an existing executable and bypasses automatic
 selection.

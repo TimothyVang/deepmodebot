@@ -27,13 +27,14 @@ priv fn board_run_proof(root: str, row: BoardSpec, timeout: u64, evidence: str, 
     let now = board_now()
     let _ = board_validate_cmd(row.proof_cmd)?
     let (rc,output) = board_evidence(root,row.proof_kind,row.proof_cmd,timeout,cache)
-    if rc == 0 && !cache.cached && board_tree(root) != row.verified_tree_sha {
+    if rc == 0 && !cache.cached && board_stamp(board_snapshot(root),row) != row.current_proof_sha {
         return board_demote(row,"proof command failed (exit 1): tree changed during proof execution")
     }
     let tail = proof_tail(output)
     if rc != 0 { return board_demote(row,"proof command failed (exit $rc): $tail") }
     let digest = std.enc.hex_32(std.crypto.sha256(output))
-    let receipt = "{\"cmd\":${std.json.encode(row.proof_cmd)},\"exit_code\":0,\"kind\":${std.json.encode(row.proof_kind)},\"output_sha256\":\"$digest\",\"output_tail\":${std.json.encode(tail)},\"subchecks\":$evidence,\"verified_at\":$now}"
+    let scope = if row.current_proof_sha == row.verified_tree_sha { "" } else { "\"proof_input_sha\":${std.json.encode(row.current_proof_sha)}," }
+    let receipt = "{\"cmd\":${std.json.encode(row.proof_cmd)},\"exit_code\":0,\"kind\":${std.json.encode(row.proof_kind)},\"output_sha256\":\"$digest\",\"output_tail\":${std.json.encode(tail)},${scope}\"subchecks\":$evidence,\"verified_at\":$now}"
     let result = "{\"exit_code\":0,\"id\":${std.json.encode(row.id)},\"output_tail\":${std.json.encode(tail)},\"passed\":true,\"score\":100}"
     BoardProof { passed:true,score:100,detail:digest[0..16].clone(),receipt,result,now }
 }

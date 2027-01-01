@@ -228,6 +228,7 @@ priv fn loop_stop_reason(stage: str) -> Option<(str,u8)> {
     match stage {
         "invalid_feedback" | "tampered_holdout" => .Some((stage.clone(),4)),
         "sme_gate" => .Some(("sme_gate_required",6)),
+        "inventory_gate" | "sprint_checkpoint" => .Some((stage.clone(),6)),
         _ => .None,
     }
 }

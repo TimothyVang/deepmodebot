@@ -81,6 +81,11 @@ priv fn hook_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Pr
             if sub.is_empty() { 1 } else { 0 }
         }
         "git" | "git-guard" => hook_git_cli(args.slice(at+1,args.len()))?
+        "refresh-proofs" => {
+            if args.len() != at+4 { return 1 }
+            let root = quota_root(args[at+1]) ?? { return 1 }
+            hook_refresh_worker(root,args[at+2],args[at+3])
+        }
         "agy" | "antigravity" | "claude" | "claude-code" | "codex" | "omp" => {
             let rest = args.slice(at+1,args.len())
             let raw = (std.sys.Stdio.read_all_bytes(std.u64.MAX)?).to_str() ?? ""

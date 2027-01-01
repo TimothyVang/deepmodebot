@@ -8,6 +8,9 @@ priv struct LoopCliOpts {
     max_cost_opt: Option<str> = .None,
     sprint_opt: Option<i64> = .None,
     dry_run: bool = false,
+    supervise: bool = false,
+    background: bool = false,
+    ticket: Option<u64> = .None,
     as_json: bool = false,
     strict: bool = false,
     ratchet_flag: bool = false,
@@ -46,13 +49,18 @@ priv fn loop_cli_value(mut o:LoopCliOpts,flag:str,raw:str) fails { DbError } {
 }
 
 priv fn loop_parse_cli_opts(action: str,args: Vec<str>) -> LoopCliOpts fails { DbError } {
-    let o = LoopCliOpts {}
+    let o = LoopCliOpts { supervise:action == "supervise" || action == "watch" }
     let i: u64 = 0
     while i < args.len() {
         let flag = args[i]
         i += 1
         match flag {
             "--dry-run" => o.dry_run = true
+            "--background" => o.background = true
+            "--watch-ticket" => {
+                o.ticket = .Some(std.num.parse_u64(args.get(i) ?? "") ?? { fail DbError { message:"invalid watchdog ticket" } })
+                i += 1
+            }
             "--fresh" => o.fresh = true
             "--json" => o.as_json = true
             "--strict" => o.strict = true
@@ -71,20 +79,30 @@ priv fn loop_parse_cli_opts(action: str,args: Vec<str>) -> LoopCliOpts fails { D
             }
         }
     }
+    loop_validate_cli_opts(action,o)?
+    o
+}
+
+priv fn loop_validate_cli_opts(action:str,o:LoopCliOpts) fails { DbError } {
+    if o.background && (action != "supervise" || o.dry_run || o.ticket.is_some()) {
+        fail DbError { message:"--background requires loop supervise without --dry-run" }
+    }
+    if action == "watch" && o.ticket.is_none() { fail DbError { message:"missing watchdog ticket" } }
+    if o.ticket.is_some() && !o.supervise { fail DbError { message:"unexpected watchdog ticket" } }
     if (o.init_ratchet || o.reset_ratchet) && action != "audit" {
         fail DbError { message:"loop $action: --init-ratchet/--reset-ratchet are only supported on `audit`" }
     }
     if o.ratchet_flag && action != "improve" {
         fail DbError { message:"loop $action: --ratchet/--net-negative are only supported on `improve`" }
     }
-    o
 }
 
 priv fn loop_cli(args: Vec<str>) -> u8
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,LoopPid,std.Unsafe,Sqlite } fails { std.sys.IoError } {
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,LoopPid,std.Unsafe,Sqlite } fails { std.sys.IoError } {
     let action = args.get(0) ?? "help"
     if action == "-h" || action == "--help" || action == "help" {
         std.sys.Stdio.write_out("dmb loop — autonomous goal-driven verification & improvement loop\nSubcommands:\n  audit [path] [--json] [--strict] [--init-ratchet] [--reset-ratchet] [--write-goal <goal.md>]\n  manifest <init|add|update|check|<manifest.json>> [flags]\n  status <goal.md> [--sprint N] [--json]\n  check <goal.md> [--sprint N] [--json]\n  run <goal.md> [--harness auto|claude|codex|agy|omp] [--max-iterations N] [--sprint N] [--fresh] [--dry-run]\n      continues the goal's interrupted run, if any; --fresh starts over\n  resume [path]   continue every interrupted run in this project\n  improve [path_or_goal] [--cycles N] [--harness auto|claude|codex|agy|omp] [--ratchet] [--net-negative] [--max-cost USD] [--dry-run]\n  holdout add --root R --name N --cmd CMD [--cwd REL] [--timeout S] [--suite-dir DIR]\n  holdout run --root R [--json]\n  plan [--contract FILE] [--candidate FILE] [--reviews FILE] [--output FILE] [--json]\nDelivery goal fields: delivery_repo, delivery_head, delivery_base, delivery_workflow (all four or none).\n")?
+        std.sys.Stdio.write_out("  supervise <goal.md> [--background] [--harness NAME] [--max-iterations N] [--max-cost USD] [--dry-run] [--fresh]\n      requires full requirements, manifest and distinct joined check; background restarts interrupted supervision\n  cancel <goal.md>   request a supervised stop at the next worker boundary\n  replay <goal.md>   inspect goal-local strategy evidence and decisions\n")?
         return 0
     }
     let rest = args.slice(1,args.len())
@@ -93,7 +111,7 @@ priv fn loop_cli(args: Vec<str>) -> u8
         "manifest" => loop_manifest_cli(rest)?
         "plan" => loop_plan_cli(rest)?
         "holdout" => loop_holdout_cli(rest)?
-        "run" | "improve" | "status" | "check" => loop_goal_cli(action,rest)?
+        "run" | "improve" | "status" | "check" | "supervise" | "watch" | "cancel" | "replay" => loop_goal_cli(action,rest)?
         "resume" => loop_resume_interrupted(rest.get(0) ?? ".")?
         _ => { std.sys.Stdio.eprintln("loop: unknown action ${sim_debug(action)}"); let _ = loop_cli(["help"])?; 2 }
     }

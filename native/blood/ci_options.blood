@@ -1,6 +1,6 @@
 namespace dmb
 
-priv const CI_HELP: str = "Usage: dmb gate ci [run|validate|plan] [OPTIONS]\n\n  --root PATH          Repository containing .deepmodebot/ci.yml\n  --jobs ID[,ID...]     Select jobs and their transitive prerequisites\n  --cached             Reuse successful input snapshots, sharing identical test runs\n                       across registered worktrees at the same commit\n  --full               Run every job without reading or writing the cache; a passing\n                       full run for the same file contents is reused instead\n  --rerun              With --full, run again even when a matching receipt exists\n  --parallelism N      Maximum concurrent jobs (also capped by available CPUs)\n  --memory-mb N        Maximum aggregate job memory budget in MiB\n  --job-memory-mb N    Reserved memory per job, default 512 MiB\n  --json               Emit a JSON result\n  -h, --help           Print this help\n\nDispatch is dependency-ready, CPU/memory bounded and throughput-adaptive.\nCache snapshots include undeclared repository files, workflow, environment and\nresolved executable bytes. Missing inputs, unreadable files, symlinks or unknown\ncommands disable reuse. --full cannot be combined with --cached or --jobs.\nA successful unchanged --full writes .scratch/dmb-ci-full.json. Merge requires a workflow and a fresh full receipt.\nLocal node_modules and virtualenv contents are verification inputs.\nCargo steps get one compiler per 12 GB of free memory. For a faster first build,\nset CARGO_BUILD_JOBS=<n>, or build.jobs in the repository's .cargo/config.toml.\n\nBuild worker (opt-in): DMB_CI_BUILD_WORKER=<absolute sccache executable>.\n  --build-worktree PATH  Run one additional registered Git worktree using the\n                        same scoped compiler server; requires identical toolchain.\nCompiler artifacts are shared only through the Git common directory. Cargo\ntargets are isolated per worktree. The server stops when CI exits (120s idle\nfallback); no global configuration is changed. With --json, each worktree\nemits a separate JSON line. Full CI still executes every job.\n"
+priv const CI_HELP: str = "Usage: dmb gate ci [run|validate|plan] [OPTIONS]\n\n  --root PATH          Repository containing .deepmodebot/ci.yml\n  --jobs ID[,ID...]     Select jobs and their transitive prerequisites\n  --cached             Reuse successful input snapshots, sharing identical test runs\n                       across registered worktrees at the same commit\n  --full               Run every job without reading or writing the cache; a passing\n                       full run for the same file contents is reused instead\n  --rerun              With --full, run again even when a matching receipt exists\n  --allow-workflow-change  Approve .deepmodebot/ci.yml for direct local dmb gate slop\n                          steps in this run only; not for --full or --build-worktree\n  --parallelism N      Maximum concurrent jobs (also capped by available CPUs)\n  --memory-mb N        Maximum aggregate job memory budget in MiB\n  --job-memory-mb N    Reserved memory per job, default 512 MiB\n  --json               Emit a JSON result\n  -h, --help           Print this help\n\nDispatch is dependency-ready, CPU/memory bounded and throughput-adaptive.\nCache snapshots include undeclared repository files, workflow, environment and\nresolved executable bytes. Missing inputs, unreadable files, symlinks or unknown\ncommands disable reuse. --full cannot be combined with --cached or --jobs.\nA successful unchanged --full writes .scratch/dmb-ci-full.json. Merge requires a workflow and a fresh full receipt.\nLocal node_modules and virtualenv contents are verification inputs.\nCargo steps get one compiler per 12 GB of free memory. For a faster first build,\nset CARGO_BUILD_JOBS=<n>, or build.jobs in the repository's .cargo/config.toml.\n\nBuild worker (opt-in): DMB_CI_BUILD_WORKER=<absolute sccache executable>.\n  --build-worktree PATH  Run one additional registered Git worktree using the\n                        same scoped compiler server; requires identical toolchain.\nCompiler artifacts are shared only through the Git common directory. Cargo\ntargets are isolated per worktree. The server stops when CI exits (120s idle\nfallback); no global configuration is changed. With --json, each worktree\nemits a separate JSON line. Full CI still executes every job.\n"
 
 priv fn ci_required(arg: str, args: Vec<str>, i: u64) -> str fails { UsageError } {
     if i >= args.len() || args[i].is_empty() || args[i].starts_with("-") {
@@ -16,10 +16,17 @@ priv fn ci_positive(arg: str, raw: str) -> u64 fails { UsageError } {
     n
 }
 
-priv fn ci_option_check(opts: CiOptions) fails { UsageError } {
+priv fn ci_run_scope(opts: CiOptions) fails { UsageError } {
+    if opts.allow_workflow_change && (opts.action != "run" || opts.full || opts.build_worktree.is_some()) {
+        fail UsageError { message: "--allow-workflow-change requires a local run without --full or --build-worktree" }
+    }
     if opts.build_worktree.is_some() && opts.action != "run" {
         fail UsageError { message: "--build-worktree applies only to run" }
     }
+}
+
+priv fn ci_option_check(opts: CiOptions) fails { UsageError } {
+    ci_run_scope(opts)?
     if opts.rerun && !opts.full { fail UsageError { message: "--rerun applies only with --full" } }
     if opts.full && (opts.cached || opts.jobs.len() != 0) {
         fail UsageError { message: "--full cannot be combined with --cached or --jobs" }
@@ -60,6 +67,7 @@ priv fn ci_options(args: Vec<str>) -> Option<CiOptions> fails { UsageError } {
         match arg {
             "run" | "validate" | "plan" => opts.action = arg.clone()
             "--cached" => opts.cached = true
+            "--allow-workflow-change" => opts.allow_workflow_change = true
             "--full" => opts.full = true
             "--rerun" => opts.rerun = true
             "--json" => opts.json = true
@@ -91,6 +99,7 @@ test "CI options reject empty ids invalid limits repeated options and incompatib
         ["--memory-mb","18446744073709551616"],["--root","--cached"],["--full","--cached"],["--full","--jobs","a"],
         ["--rerun"],["plan","--cached"],["validate","--build-worktree","two"],["--build-worktree","a","--build-worktree","b"],
         ["--cached","--cached"],["--missing"],
+        ["plan","--allow-workflow-change"],["--full","--allow-workflow-change"],["--build-worktree","other","--allow-workflow-change"],
     ]
     for args in invalid { assert (try ci_options(args)) is .Err(_) }
 }

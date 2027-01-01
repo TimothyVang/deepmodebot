@@ -88,7 +88,7 @@ priv fn loop_check_status(mut report:LoopReport,local:GitFixture,exe:str)
     loop_json(local,LOOP_MANIFEST,LOOP_SLICES)?
     loop_json(local,"$LOOP_LOG/latest-summary.json",r#"{"exit_code":0,"stage":"passed","scope":{"active_sprint":1}}"#)?
     let guidance = loop_status(mut report,local,exe,LOOP_FILE)?
-    require(field(field(guidance,"guidance")?,"state")?.as_str() == .Some("sprint_complete_deferred_remaining"),"wrong deferred state")?
+    require(field(field(guidance,"guidance")?,"state")?.as_str() == .Some("not_started"),"unbound summary reused for current goal")?
     let _ = loop_status(mut report,local,exe,LOOP_FILE,0,["--sprint","2"])?
     loop_goal(local,["manifest: $LOOP_MANIFEST","active_sprint: 2"])?
     let states:Vec<(u8,str)> = [(0,"passed"),(4,"check"),(2,"check"),(6,"check"),(1,"delivery")]
@@ -152,9 +152,19 @@ priv fn loop_feedback(mut report:LoopReport,local:GitFixture,exe:str)
     require((field(invalid,"output")?.as_str() ?? "").contains("Test proof"),"missing test-proof rejection")?
     loop_goal(local,["check: $LOOP_PASS","fast_check: $LOOP_PASS","manifest: $LOOP_MANIFEST","active_sprint: 1"])?
     loop_json(local,LOOP_MANIFEST,LOOP_SLICES)?
-    let deferred = loop_check(mut report,local,exe,LOOP_FILE,"passed")?
+    let deferred = loop_check(mut report,local,exe,LOOP_FILE,"sprint_checkpoint",6)?
     require(field(field(deferred,"manifest")?,"deferred_slices")? == parse(r#"["body"]"#)?,"wrong deferred slices")?
     let _ = loop_check(mut report,local,exe,LOOP_FILE,"manifest",1,["--sprint","2"])?
+    let blocked = r#"{"product":"Library","slices":[{"id":"search","title":"Search","check":"git grep -q Local -- README.md"}],"inventory":[{"id":"book","status":"blocked","evidence":"sample only","unblock":"provide full text"}]}"#
+    loop_goal(local,["check: $LOOP_PASS","manifest: $LOOP_MANIFEST","requirements: book"])?
+    loop_json(local,LOOP_MANIFEST,blocked)?
+    let incomplete = loop_check(mut report,local,exe,LOOP_FILE,"inventory_gate",6)?
+    quality_bool(field(incomplete,"manifest")?,"scope_complete",false)?
+    require(field(field(incomplete,"manifest")?,"blocked_inventory")? == parse(r#"["book"]"#)?,"missing blocked item")?
+    loop_goal(local,["check: $LOOP_PASS","fast_check: $LOOP_PASS","manifest: $LOOP_MANIFEST","active_sprint: 1"])?
+    loop_json(local,LOOP_MANIFEST,LOOP_SLICES.replace("Missing","Local"))?
+    let full = loop_check(mut report,local,exe,LOOP_FILE,"passed",0,["--sprint","2"])?
+    quality_bool(field(full,"manifest")?,"scope_complete",true)?
     loop_json(local,LOOP_MANIFEST,r#"{"product":"Notes","slices":[{"id":"title","title":"Title","check":"git grep -q Local -- README.md","sprint":1},{"id":"body","title":"Body","check":"git grep -q Missing -- README.md","sprint":2}],"sme_gate":"required"}"#)?
     let _ = loop_check(mut report,local,exe,LOOP_FILE,"sme_gate",6)?
     loop_json(local,LOOP_MANIFEST,r#"{"product":"Notes","slices":[{"id":"title","title":"Title","check":"false","sprint":1}]}"#)?

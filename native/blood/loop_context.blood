@@ -18,6 +18,13 @@ priv struct LoopContext {
     protect_configs: bool,
 }
 
+priv fn loop_sprint_from(opts:LoopCliOpts,fields:Map<str,str>) -> (Option<i64>,Option<str>) {
+    if opts.sprint_opt.is_some() { return (opts.sprint_opt,.Some("cli")) }
+    let fm:Option<i64> = try std.num.parse_i64(fields.get("active_sprint") ?? "")
+    if fm.is_some() { return (fm,.Some("frontmatter")) }
+    (.None,.None)
+}
+
 priv fn loop_context(path: str, opts: LoopCliOpts) -> LoopContext
     needs { std.sys.Fs,std.sys.Process } fails { DbError } {
     let goal = loop_parse_goal(path)?
@@ -37,17 +44,15 @@ priv fn loop_context(path: str, opts: LoopCliOpts) -> LoopContext
     } else if opts.sprint_opt is .Some(_) {
         fail DbError { message:"--sprint requires a manifest in the goal frontmatter" }
     }
-    let fm: Option<i64> = try std.num.parse_i64(fields.get("active_sprint") ?? "")
-    let sprint = opts.sprint_opt
-    let source: Option<str> = .None
-    if sprint is .Some(_) {
-        source = .Some("cli")
-    } else if fm is .Some(n) {
-        sprint = .Some(n)
-        source = .Some("frontmatter")
-    }
+    let requirements: Option<str> = try fields.get("requirements")
+    loop_check_requirements(requirements,manifest_data,path)?
+    let (sprint,source) = loop_sprint_from(opts,fields)
     let protect = loop_protected_paths(fields,root,path)?
     let rel = loop_rel_inside_root(ws_absolute(path),root) ?? path.replace("\\","/")
+    if opts.supervise {
+        loop_supervised_contract(goal,manifest_data,sprint,opts)?
+        if !protect.contains(rel) { protect.push(rel.clone()) }
+    }
     let name = std.path.file_name(rel) ?? "goal"
     let dot = name.rfind(".") ?? name.len()
     let slug = if dot == 0 { name.clone() } else { name[0..dot].clone() }
@@ -68,7 +73,7 @@ priv fn loop_skip(ctx: LoopContext) -> Set<str> {
 }
 
 priv fn loop_goal_cli(action: str, args: Vec<str>) -> u8
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,LoopPid } fails { std.sys.IoError } {
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,LoopPid } fails { std.sys.IoError } {
     let opts = match try loop_parse_cli_opts(action,args) {
         .Ok(o) => o
         .Err(e) => { std.sys.Stdio.eprintln(e.message); return 2 }
@@ -83,7 +88,15 @@ priv fn loop_goal_cli(action: str, args: Vec<str>) -> u8
         .Ok(c) => c
         .Err(e) => { std.sys.Stdio.eprintln(e.message); return 1 }
     }
-    if action == "run" || action == "improve" { return loop_run_goal(ctx,action,args)? }
+    loop_dispatch_goal(ctx,action,args)?
+}
+
+priv fn loop_dispatch_goal(ctx:LoopContext,action:str,args:Vec<str>) -> u8
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,LoopPid } fails { std.sys.IoError } {
+    if action == "cancel" { return loop_cancel(ctx)? }
+    if action == "replay" { return loop_replay_report(ctx)? }
+    if action == "watch" { return loop_watch(ctx,args)? }
+    if action == "run" || action == "improve" || ctx.opts.supervise { return loop_run_goal(ctx,action,args)? }
     if action == "status" {
         std.sys.Stdio.write_out(loop_status(ctx))?
         return 0

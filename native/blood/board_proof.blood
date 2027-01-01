@@ -101,7 +101,14 @@ priv fn board_proof_status(root: str, slug: str, row: BoardSpec, receipt: str, h
         let meta = std.sys.Fs.stat(path) ?? { return "stale" }
         if meta.kind != .File || board_digest(path) != digest { return "stale" }
     }
-    if row.verified_tree_sha == tree { "fresh" } else { "stale" }
+    if board_proof_current(row,receipt,tree) { "fresh" } else { "stale" }
+}
+
+priv fn board_proof_current(row: BoardSpec, receipt: str, tree: str) -> bool {
+    if row.verified_tree_sha == tree { return true }
+    if row.current_proof_sha == tree || row.current_proof_sha.is_empty() { return false }
+    let doc = std.json.Value.parse(receipt) ?? { return false }
+    board_display(doc,"proof_input_sha") == row.current_proof_sha
 }
 
 test "board proof verifies artifact receipts against the original tree and current file" {

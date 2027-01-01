@@ -8,6 +8,7 @@ priv struct CiStep {
 }
 
 priv struct CiJob {
+    proof_command: str = "",
     needs: Vec<str> = [],
     inputs: Vec<str> = [],
     steps: Vec<CiStep> = [],
@@ -25,6 +26,7 @@ priv struct CiOptions {
     root: str = ".",
     action: str = "run",
     cached: bool = false,
+    allow_workflow_change: bool = false,
     full: bool = false,
     rerun: bool = false,
     json: bool = false,

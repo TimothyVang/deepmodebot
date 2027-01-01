@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {generateKeyPairSync,verify} from "node:crypto";
-import {copyFileSync,existsSync,linkSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,
+import {copyFileSync,existsSync,linkSync,mkdirSync,readFileSync,realpathSync,
   rmSync,statSync,writeFileSync} from "node:fs";
 import {delimiter,join,resolve} from "node:path";
 import test from "node:test";
@@ -32,7 +32,7 @@ if (process.argv[2]==="--verify") process.exit(validSignature()?0:1);
 const windows=process.platform==="win32";
 const suffix=windows?".exe":"";
 const scratch=fileURLToPath(new URL("../../.scratch/",import.meta.url));
-const {installFixture,linkFixtureTool}=await import("./fixture.mjs");
+const {installFixture,linkFixtureTool,testFolder}=await import("./fixture.mjs");
 const candidate=resolve(process.argv[2]);
 
 function setup(home) {
@@ -77,8 +77,7 @@ function setup(home) {
 }
 
 test("GitHub App signs requests and reuses only fresh cached installation tokens",()=>{
-  mkdirSync(scratch,{recursive:true});
-  const home=realpathSync(mkdtempSync(join(scratch,"gh-auth-")));
+  const home=realpathSync(testFolder(scratch,"gh-auth-"));
   const run=setup(home);
   const pem=join(home,"ephemeral.pem");
   const cache=join(home,"token-cache.json");

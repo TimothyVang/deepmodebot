@@ -76,6 +76,9 @@ priv fn loop_manifest_gate(ctx: LoopContext,data: std.json.Value,minutes: f64) -
     } else if mcp_bool(summary,"sme_gate_blocked") {
         gate.stage = "sme_gate"
         gate.exit_code = .Some(6)
+    } else if !mcp_bool(summary,"ready") && board_render_score(summary,"total") > 0 && board_render_score(summary,"passed") == board_render_score(summary,"total") {
+        gate.stage = "inventory_gate"
+        gate.exit_code = .Some(6)
     }
     gate
 }
@@ -109,6 +112,12 @@ priv fn loop_evaluate_gates(ctx: LoopContext,skip: Set<str>,slop: Map<str,u64>,r
             failed.manifest_summary = summary
             return failed
         }
+    }
+    if summary is .Some(scope) && !mcp_bool(scope,"scope_complete") {
+        gate.stage = "sprint_checkpoint"
+        gate.exit_code = .Some(6)
+        gate.output.push("\nGoal incomplete; deferred slices: ${std.text.join(visual_strings(scope,"deferred_slices"),", ")}\n")
+        return gate
     }
     gate.stage = "passed"
     loop_verify_delivery(gate,ctx.root,fields)

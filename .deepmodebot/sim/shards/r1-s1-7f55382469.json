@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Doctor parity must account for portable compiler present in checkout and missing in unrelated roots",
+    "domain": "toolchain",
+    "files": [
+      "test/cli/doctor.blood",
+      ".agents/skills/verify-deepmodebot/features/README.md",
+      ".omp/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "portable-parity"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "portable-parity"
+    ],
+    "proposal_sha256": "7f55382469f307e23d98e05f94ea9e8886ce7fad0eec069341c987a4f2e1a10d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Test discovery against actual tool availability including empty PATH, keep ordered missing checks and record clean shell command"
+  },
+  "name": "Doctor parity must account for portable compiler present in checkout and missing in unrelated roots",
+  "opened_round": 1,
+  "problem_id": "P-891fef47",
+  "proposal_id": "r1-s1-7f55382469",
+  "schema_version": 1
+}

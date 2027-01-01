@@ -1,10 +1,13 @@
 namespace dmb
 
-priv fn loop_existing_success(manifest: Option<std.json.Value>, sprint: Option<i64>) -> str {
-    let deferred = visual_strings(manifest ?? .Null,"deferred_slices")
-    if deferred.is_empty() { return "check already passes; nothing to do" }
-    let label = if sprint is .Some(number) { "Some($number)" } else { "None" }
-    "sprint $label check already passes; nothing to do (total scope incomplete; deferred: ${std.text.join(deferred,", ")})"
+priv fn loop_manifest_digest(data: std.json.Value) -> str {
+    std.enc.hex_32(std.crypto.sha256(ordered_json(data)))
+}
+
+priv fn loop_next_sprint_command(goal: str, sprint: Option<i64>, improve: bool, scope: std.json.Value) -> str {
+    let prev = sprint ?? 1
+    let next = (scope.get("next_sprint") ?? .Null).as_i64() ?? std.num.min<i64>(prev,9223372036854775806)+1
+    loop_run_command(goal,.Some(next),improve)
 }
 
 priv fn loop_run_command(goal: str, sprint: Option<i64>, improve: bool) -> str {
@@ -44,7 +47,7 @@ priv fn loop_classify_status(code: i64, stage: str, deferred: bool, trail: str, 
     if code == 4 {
         return loop_guidance("integrity_violation","Protected file or goal frontmatter changed; restore protected paths and recheck `$cmd`.",cmd)
     }
-    if code == 0 && deferred {
+    if (code == 0 || stage == "sprint_checkpoint") && deferred {
         return loop_guidance("sprint_complete_deferred_remaining","Active sprint passed; review deferred slices and advance with `$cmd`.",cmd)
     }
     if code == 0 { return loop_guidance("complete","Goal predicate met; re-verify anytime with `$cmd`.",cmd) }
@@ -60,9 +63,21 @@ priv fn loop_classify_status(code: i64, stage: str, deferred: bool, trail: str, 
     loop_guidance("incomplete","Inspect `$trail` and last check output, then rerun `$cmd`.",cmd)
 }
 
+priv fn loop_scope_guidance(scope: std.json.Value, stage: str, code: i64, run: str, deferred: bool) -> Option<std.json.Value> {
+    if stage != "inventory_gate" && code != 0 { return .None }
+    if stage == "inventory_gate" || !rules_rows(scope,"blocked_inventory").is_empty() || !rules_rows(scope,"pending_inventory").is_empty() {
+        return .Some(loop_guidance("incomplete_inventory","Resolve blocked and pending inventory, link each requirement to a checked slice, then run `$run`.",run))
+    }
+    if scope.is_object() && !deferred && !mcp_bool(scope,"scope_complete") {
+        return .Some(loop_guidance("incomplete","Scope has not been verified; run `$run`.",run))
+    }
+    .None
+}
+
 priv fn loop_build_status_guidance(goal: str, trail: str, summary: Option<std.json.Value>, scope: std.json.Value,
     improve: bool, delivery: bool, sprint: Option<i64>) -> std.json.Value {
-    let run = loop_run_command(goal,sprint,improve)
+    let supervised = mcp_bool(summary ?? .Null,"supervised")
+    let run = if supervised { board_display(summary ?? .Null,"resume_command") } else { loop_run_command(goal,sprint,improve) }
     if mcp_bool(scope,"sme_gate_blocked") {
         return loop_guidance("paused_sme_gate","Clear sme_gate via sme-review, then run `$run`.",run)
     }
@@ -75,14 +90,19 @@ priv fn loop_build_status_guidance(goal: str, trail: str, summary: Option<std.js
     let stage = loop_summary_stage(sum)
     let current = if scope.is_object() { scope.clone() } else { sum.get("scope") ?? .Null }
     let deferred = !rules_rows(current,"deferred_slices").is_empty()
-    let command = if code == 0 && deferred {
-        let prev = active ?? 1
-        let next: i64 = if prev == 9223372036854775807 { -9223372036854775807-1 } else { prev+1 }
-        loop_run_command(goal,.Some(next),improve)
+    if loop_scope_guidance(current,stage,code,run,deferred) is .Some(guidance) { return guidance }
+    let command = loop_status_command(goal,active,improve,current,code,stage,deferred,supervised,run)
+    loop_classify_status(code,stage,deferred,trail,command)
+}
+
+priv fn loop_status_command(goal:str,active:Option<i64>,improve:bool,current:std.json.Value,code:i64,
+    stage:str,deferred:bool,supervised:bool,run:str) -> str {
+    let command = if (code == 0 || stage == "sprint_checkpoint") && deferred {
+        loop_next_sprint_command(goal,active,improve,current)
     } else if code == 4 || code == 0 || stage == "delivery" {
         "dmb loop check $goal --json"
-    } else { loop_run_command(goal,active,improve) }
-    loop_classify_status(code,stage,deferred,trail,command)
+    } else if supervised { run.clone() } else { loop_run_command(goal,active,improve) }
+    command
 }
 
 priv fn loop_status_text(payload: std.json.Value) -> str {
@@ -108,16 +128,29 @@ priv fn loop_latest_summary(log_dir: str) -> Option<std.json.Value> needs { std.
     .Some(std.json.Value.parse(raw) ?? { return .None })
 }
 
-priv fn loop_status(ctx: LoopContext) -> str needs { std.sys.Fs } {
-    let summary = loop_latest_summary(ctx.log_dir)
-    let recorded = loop_recorded_sprint(summary ?? .Null)
+priv fn loop_matches_goal(ctx: LoopContext, last: std.json.Value) -> bool {
+    if ctx.manifest_data is .Some(data) {
+        return board_display(last,"frontmatter_sha256") == ctx.goal.frontmatter_sha256 && board_display(last,"manifest_sha256") == loop_manifest_digest(data)
+    }
+    !(last.get("scope") ?? .Null).is_object() && !last.get_view("manifest_sha256").is_some()
+}
+
+priv fn loop_status_scope(ctx: LoopContext, summary: Option<std.json.Value>) -> std.json.Value {
+    let data = ctx.manifest_data ?? { return .Null }
+    let last = summary ?? .Null
+    let recorded = loop_recorded_sprint(last)
     let sprint = if ctx.active_sprint.is_some() { ctx.active_sprint } else { recorded }
     let source = ctx.sprint_source.clone()
     if source.is_none() && recorded.is_some() { source = .Some("latest_summary") }
-    let scope: std.json.Value = .Null
-    if ctx.manifest_data is .Some(data) {
-        scope = loop_build_scope_summary(ctx.manifest_rel,data,sprint,.None,source)
-    }
+    let prior: Option<std.json.Value> = .None
+    if summary.is_some() && recorded == sprint { prior = .Some(last.get("scope") ?? .Null) }
+    loop_build_scope_summary(ctx.manifest_rel,data,sprint,prior,source)
+}
+
+priv fn loop_status(ctx: LoopContext) -> str needs { std.sys.Fs } {
+    let history = loop_latest_summary(ctx.log_dir)
+    let summary: Option<std.json.Value> = if loop_matches_goal(ctx,history ?? .Null) { history } else { .None }
+    let scope = loop_status_scope(ctx,summary)
     let checkpoint: std.json.Value = .Null
     if loop_load_improve_checkpoint(ctx.log_dir) is .Some(state) { checkpoint = loop_checkpoint_summary(state) }
     let delivery = loop_delivery_status(ctx.goal.fields)
@@ -130,7 +163,7 @@ priv fn loop_status(ctx: LoopContext) -> str needs { std.sys.Fs } {
     }
     let resume = board_display(guidance,"resume_command")
     let payload = cockpit_object([("goal",cockpit_str(ctx.goal.fields.get("goal") ?? "")),("goal_file",cockpit_str(ctx.goal_rel)),
-        ("latest_summary",summary ?? .Null),("run_state",run),("scope",scope),("delivery",delivery),
+        ("latest_summary",history ?? .Null),("run_state",run),("scope",scope),("delivery",delivery),
         ("improve_checkpoint",checkpoint),("guidance",guidance),("resume_command",cockpit_str(resume)),("trail",cockpit_str(ctx.trail_rel))])
     if ctx.opts.as_json { "${pretty_json(sim_json(payload))}\n" } else { loop_status_text(payload) }
 }
@@ -146,7 +179,7 @@ test "loop status distinguishes blocked, unstarted, completed and stale sprint s
     let blocked = std.json.Value.parse(r#"{"sme_gate_blocked":true}"#)?
     let paused = loop_build_status_guidance("goal.md","trail",.None,blocked,false,true,.Some(1))
     assert board_display(paused,"state") == "paused_sme_gate"
-    let current = std.json.Value.parse(r#"{"deferred_slices":[]}"#)?
+    let current = std.json.Value.parse(r#"{"deferred_slices":[],"scope_complete":true}"#)?
     let complete = loop_build_status_guidance("goal.md","trail",.Some(summary),current,false,false,.Some(2))
     assert board_display(complete,"state") == "complete"
     assert board_display(complete,"resume_command") == "dmb loop check goal.md --json"

@@ -1,7 +1,7 @@
 namespace dmb
 
 /// A local stand-in for GitHub. Its state is a set of small files in `base`, so that both layers and the test can see it.
-priv struct LandWorld { base: str, main: str, origin: str, clone: str, board: WorkBoard }
+priv struct LandWorld { base: str, main: str, origin: str, host: str, board: WorkBoard }
 
 priv fn land_t_run(dir: str, args: Vec<str>) -> str needs { std.sys.Process } fails { DbError } {
     let all: Vec<str> = ["-c","user.name=t","-c","user.email=t@example.com"]
@@ -24,23 +24,21 @@ priv fn land_t_count(world: LandWorld, name: str) needs { std.sys.Fs } fails { D
     land_t_put(world.base,name,"${land_t_get(world.base,name)}.")?
 }
 
-priv fn land_t_push(world: LandWorld, message: str) -> str needs { std.sys.Process } fails { DbError } {
-    let _ = land_t_run(world.clone,["add","-A"])?
-    let _ = land_t_run(world.clone,["commit","-qm",message.clone()])?
-    let _ = land_t_run(world.clone,["push","-q","origin","HEAD:main"])?
-    land_t_run(world.clone,["rev-parse","HEAD"])?
+priv fn land_t_publish(world: LandWorld, message: str) needs { std.sys.Process } fails { DbError } {
+    let _ = land_t_run(world.host,["commit","-qm",message.clone()])?
+    let _ = land_t_run(world.host,["update-ref","refs/heads/main","HEAD","HEAD~1"])?
 }
 
 priv fn land_t_latest(world: LandWorld) needs { std.sys.Process } fails { DbError } {
-    let _ = land_t_run(world.clone,["fetch","-q","origin"])?
-    let _ = land_t_run(world.clone,["checkout","-q","--detach","origin/main"])?
+    let _ = land_t_run(world.host,["reset","-q","--hard","refs/heads/main"])?
 }
 
 /// Someone else pushes a file to the trunk.
 priv fn land_t_other(world: LandWorld, file: str, text: str) needs { std.sys.Fs,std.sys.Process } fails { DbError } {
     land_t_latest(world)?
-    land_t_put(world.clone,file,text)?
-    let _ = land_t_push(world,"someone else's change")?
+    land_t_put(world.host,file,text)?
+    let _ = land_t_run(world.host,["add","--",file.clone()])?
+    land_t_publish(world,"someone else's change")?
 }
 
 priv fn land_t_verdict(said: str) -> LandVerdict {
@@ -54,7 +52,11 @@ priv fn land_t_verdict(said: str) -> LandVerdict {
 priv layer LandPretendHost(world: view LandWorld): LandHost needs { std.sys.Fs,std.sys.Process } {
     fn pull(job: WorkJob, branch: str, head: str, trunk: str) -> LandPull fails { DbError } {
         land_t_put(world.base,"target",trunk)?
-        let _ = land_t_run(job.worktree,["push","-q","origin","$head:refs/heads/$branch"])?
+        let published = "published-${job.id}"
+        if land_t_get(world.base,published) != head || (jobs_line(world.origin,["rev-parse","--verify","refs/heads/$branch"]) ?? "") != head {
+            let _ = land_t_run(job.worktree,["push","-q","origin","$head:refs/heads/$branch"])?
+            land_t_put(world.base,published,head)?
+        }
         LandPull { number:1,head:"$head",verdict:land_t_verdict(land_t_get(world.base,"verdict-${job.id}")) }
     }
     fn merge(pull: LandPull, trunk: str) -> str fails { DbError } {
@@ -63,12 +65,12 @@ priv layer LandPretendHost(world: view LandWorld): LandHost needs { std.sys.Fs,s
         if other != "" {
             land_t_drop(world,"meanwhile")
             land_t_other(world,other,"someone else")?
-        }
-        land_t_latest(world)?
+        } else { land_t_latest(world)? }
         let how = if land_t_get(world.base,"merge_commits") == "" { "--squash" } else { "--no-ff" }
-        let _ = land_t_run(world.clone,["merge","-q",how,"--no-commit",pull.head.clone()])?
+        let _ = land_t_run(world.host,["merge","-q",how,"--no-commit",pull.head.clone()])?
         land_t_count(world,"merges")?
-        land_t_push(world,"landed")?
+        land_t_publish(world,"landed")?
+        land_t_run(world.host,["rev-parse","HEAD"])?
     }
     fn comment(pull: LandPull, text: str) fails { DbError } {
         land_t_put(world.base,"comments","${land_t_get(world.base,"comments")}$text\n")?
@@ -107,20 +109,20 @@ priv fn land_t_world() -> LandWorld
     let base = native_join(local_repo_root("")?,".scratch/tmp/land-${install_nonce()?}")
     let main = native_join(base,"main")
     let origin = native_join(base,"origin.git")
-    let clone = native_join(base,"clone")
+    let host = native_join(base,"host")
     std.sys.Fs.make_dir_all(main)?
     let _ = land_t_run(main,["init","-q","-b","main"])?
+    let _ = land_t_run(main,["config","maintenance.auto","false"])?
     land_t_put(main,"seed.txt","seed")?
     land_t_put(main,".gitignore",".scratch/\n.worktrees/\n")?
     land_t_put(main,".gitattributes","* -text\n")?
     land_t_put(main,"lines.txt","1\n2\n3\n")?
     land_t_commit(main)?
-    let _ = land_t_run(main,["clone","-q","--bare",".",origin.clone()])?
-    let _ = land_t_run(main,["remote","add","origin",origin.clone()])?
-    let _ = land_t_run(main,["fetch","-q","origin"])?
-    let _ = land_t_run(main,["clone","-q",origin.clone(),clone.clone()])?
+    let _ = land_t_run(main,["clone","-q","--bare","-c","maintenance.auto=false","-c","receive.autogc=false",".",origin.clone()])?
+    let _ = land_t_run(main,["remote","add","-f","origin",origin.clone()])?
+    let _ = land_t_run(origin,["worktree","add","-q","--detach",host.clone(),"refs/heads/main"])?
     let board = jobs_open(main)?
-    LandWorld { base,main,origin,clone,board }
+    LandWorld { base,main,origin,host,board }
 }
 
 priv fn land_t_end(world: LandWorld) needs { Sqlite,std.sys.Fs } {
@@ -139,13 +141,18 @@ priv fn land_t_claim(world: LandWorld, owner: str, now: i64) -> str
     job.id.clone()
 }
 
-/// Claims a new job, on top of the work of `parent` when there is one.
-priv fn land_t_start(world: LandWorld, id: str, parent: str)
+priv fn land_t_start(world: LandWorld, ids: Vec<str>)
     needs { Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { DbError } {
-    let _ = jobs_change(world.board.db,.Add { job:job_new(id.clone(),id.clone(),10,[],[id.clone()]) })?
-    let got = land_t_claim(world,id,1000)?
-    if got != id { fail DbError { message:"claimed $got instead of $id" } }
-    if parent != "" { let _ = land_t_run(land_t_job(world,id)?.worktree,["merge","-q","job/$parent"])? }
+    for id in ids {
+        let _ = jobs_change(world.board.db,.Add { job:job_new(id.clone(),id.clone(),10,[],[id.clone()]) })?
+        let got = land_t_claim(world,id,1000)?
+        if got != id { fail DbError { message:"claimed $got instead of $id" } }
+    }
+}
+
+priv fn land_t_stack(world: LandWorld, id: str, parent: str)
+    needs { Sqlite,std.Unsafe,std.sys.Process } fails { DbError } {
+    let _ = land_t_run(land_t_job(world,id)?.worktree,["merge","--ff-only","-q","job/$parent"])?
 }
 
 priv fn land_t_finish(world: LandWorld, id: str, file: str, text: str)
@@ -163,7 +170,7 @@ priv fn land_t_built(world: LandWorld, id: str) needs { Sqlite,std.Unsafe } fail
 /// A job whose work is one file with this text, committed and marked as built.
 priv fn land_t_work(world: LandWorld, id: str, file: str, text: str)
     needs { Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { DbError } {
-    land_t_start(world,id,"")?
+    land_t_start(world,[id.clone()])?
     land_t_finish(world,id,file,text)?
 }
 
@@ -189,22 +196,27 @@ priv fn land_t_pass(world: LandWorld) -> str
 
 /// The files on the trunk that the jobs and other people added.
 priv fn land_t_trunk(world: LandWorld) -> str needs { std.sys.Process } fails { DbError } {
-    let _ = land_t_run(world.main,["fetch","-q","origin"])?
     let names: Vec<str> = []
-    for name in land_t_run(world.main,["ls-tree","--name-only","origin/main"])?.lines() {
+    for name in land_t_run(world.origin,["ls-tree","--name-only","refs/heads/main"])?.lines() {
         if !name.starts_with(".") && name != "seed.txt" && name != "lines.txt" { names.push(name.clone()) }
     }
     std.text.join(names,",")
 }
 
+priv fn land_t_stack_base(world: LandWorld, ids: Vec<str>)
+    needs { Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { DbError } {
+    land_t_start(world,ids)?
+    let a = land_t_job(world,"a")?.worktree
+    land_t_put(a,"lines.txt","1\none\n3\n")?
+    land_t_commit(a)?
+    land_t_finish(world,"a","lines.txt","1\ntwo\n3\n")?
+    land_t_stack(world,"b","a")?
+}
+
 /// A job `a` that changed the same line twice and landed, and a job `b` on top of it that changes it a third time.
 priv fn land_t_stacked(world: LandWorld)
     needs { Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
-    land_t_work(world,"a","lines.txt","1\none\n3\n")?
-    let a = land_t_job(world,"a")?.worktree
-    land_t_put(a,"lines.txt","1\ntwo\n3\n")?
-    land_t_commit(a)?
-    land_t_start(world,"b","a")?
+    land_t_stack_base(world,["a","b"])?
     land_t_finish(world,"b","lines.txt","1\nthree\n3\n")?
     land_t_put(world.base,"verdict-b","checks run")?
     let first = land_t_pass(world)?
@@ -212,10 +224,11 @@ priv fn land_t_stacked(world: LandWorld)
 }
 
 priv fn land_t_has_trunk(world: LandWorld, id: str) -> bool needs { Sqlite,std.Unsafe,std.sys.Process } fails { DbError } {
-    let _ = land_t_run(world.main,["fetch","-q","origin"])?
-    land_ok(land_t_job(world,id)?.worktree,["merge-base","--is-ancestor","origin/main","HEAD"])
+    let trunk = land_t_run(world.origin,["rev-parse","refs/heads/main"])?
+    land_ok(land_t_job(world,id)?.worktree,["merge-base","--is-ancestor",trunk,"HEAD"])
 }
 
+@tag("merge-queue")
 test "good jobs land together after one check" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -230,6 +243,7 @@ test "good jobs land together after one check" {
     }
 }
 
+@tag("merge-queue")
 test "only what the reviewer accepts lands" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -244,11 +258,14 @@ test "only what the reviewer accepts lands" {
     }
 }
 
+@tag("merge-queue")
 test "a bad job goes back and the others land" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
         defer { land_t_end(world) }
-        for id in ["a","b","c","d"] { land_t_work(world,id,if id == "c" { "bad-c" } else { id },"work")? }
+        let ids: Vec<str> = ["a","b","c","d"]
+        land_t_start(world,ids)?
+        for id in ids { land_t_finish(world,id,if id == "c" { "bad-c" } else { id },"work")? }
         assert land_t_pass(world)? == "landed:a,b,d back:c waiting: undone:"
         assert land_t_trunk(world)? == "a,b,d"
         let back = land_t_job(world,"c")?
@@ -257,6 +274,7 @@ test "a bad job goes back and the others land" {
     }
 }
 
+@tag("merge-queue")
 test "a job that was sent back lands once it is fixed" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -272,17 +290,21 @@ test "a job that was sent back lands once it is fixed" {
     }
 }
 
+@tag("merge-queue")
 test "jobs that only fail together do not land together" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
         defer { land_t_end(world) }
-        for id in ["x","y"] { land_t_work(world,id,id,"work")? }
+        let ids: Vec<str> = ["x","y"]
+        land_t_start(world,ids)?
+        for id in ids { land_t_finish(world,id,id,"work")? }
         assert land_t_pass(world)? == "landed:x back:y waiting: undone:"
         assert land_t_job(world,"y")?.note.contains("do not work together")
         assert land_t_trunk(world)? == "x"
     }
 }
 
+@tag("merge-queue")
 test "a job on the same lines goes back with the file" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -295,6 +317,7 @@ test "a job on the same lines goes back with the file" {
     }
 }
 
+@tag("merge-queue")
 test "nobody is blamed for a broken trunk" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -310,6 +333,7 @@ test "nobody is blamed for a broken trunk" {
     }
 }
 
+@tag("merge-queue")
 test "a squash merge that breaks the trunk is undone without touching other work" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -325,6 +349,7 @@ test "a squash merge that breaks the trunk is undone without touching other work
     }
 }
 
+@tag("merge-queue")
 test "a merge commit that breaks the trunk is undone without touching other work" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -340,6 +365,7 @@ test "a merge commit that breaks the trunk is undone without touching other work
     }
 }
 
+@tag("merge-queue")
 test "a merge the board never heard of counts as landed unless it was undone" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -356,6 +382,7 @@ test "a merge the board never heard of counts as landed unless it was undone" {
     }
 }
 
+@tag("merge-queue")
 test "a job the host cannot merge gets the trunk merged in or goes back with the files" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -373,6 +400,7 @@ test "a job the host cannot merge gets the trunk merged in or goes back with the
     }
 }
 
+@tag("merge-queue")
 test "a harmless change by someone else is checked and kept" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -385,6 +413,7 @@ test "a harmless change by someone else is checked and kept" {
     }
 }
 
+@tag("merge-queue")
 test "a single current job also has to pass the checks of the queue" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -395,6 +424,7 @@ test "a single current job also has to pass the checks of the queue" {
     }
 }
 
+@tag("merge-queue")
 test "what the host already tested is not tested again" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -403,22 +433,34 @@ test "what the host already tested is not tested again" {
         land_t_work(world,"alone","alone","work")?
         assert land_t_pass(world)? == "landed:alone back: waiting: undone:"
         assert land_t_get(world.base,"checks") == "" && land_t_get(world.base,"rests") == "."
+        assert land_t_trunk(world)? == "alone"
         land_t_put(world.base,"rest","fails")?
         land_t_work(world,"unsure","unsure","work")?
         assert land_t_pass(world)? == "landed:unsure back: waiting: undone:"
         assert land_t_get(world.base,"checks") == "." && land_t_get(world.base,"rests") == ".."
-        land_t_put(world.base,"rest","passes")?
-        for id in ["a","b"] { land_t_work(world,id,id,"work")? }
-        assert land_t_pass(world)? == "landed:a,b back: waiting: undone:"
-        assert land_t_get(world.base,"checks") == ".." && land_t_get(world.base,"rests") == ".."
-        land_t_work(world,"late","late","work")?
-        land_t_other(world,"z","someone else")?
-        assert land_t_pass(world)? == "landed:late back: waiting: undone:"
-        assert land_t_get(world.base,"checks") == "..." && land_t_get(world.base,"rests") == ".."
-        assert land_t_trunk(world)? == "a,alone,b,late,unsure,z"
+        assert land_t_trunk(world)? == "alone,unsure"
     }
 }
 
+@tag("merge-queue")
+test "batches and a moving trunk require local checks even when the host passes" {
+    provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
+        let world = land_t_world()?
+        defer { land_t_end(world) }
+        land_t_put(world.base,"rest","passes")?
+        for id in ["a","b"] { land_t_work(world,id,id,"work")? }
+        assert land_t_pass(world)? == "landed:a,b back: waiting: undone:"
+        assert land_t_get(world.base,"checks") == "." && land_t_get(world.base,"rests") == ""
+        assert land_t_trunk(world)? == "a,b"
+        land_t_work(world,"late","late","work")?
+        land_t_other(world,"z","someone else")?
+        assert land_t_pass(world)? == "landed:late back: waiting: undone:"
+        assert land_t_get(world.base,"checks") == ".." && land_t_get(world.base,"rests") == ""
+        assert land_t_trunk(world)? == "a,b,late,z"
+    }
+}
+
+@tag("merge-queue")
 test "a new default branch becomes the trunk" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -434,6 +476,7 @@ test "a new default branch becomes the trunk" {
     }
 }
 
+@tag("merge-queue")
 test "an undo that stops halfway never counts as landed" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -451,6 +494,7 @@ test "an undo that stops halfway never counts as landed" {
     }
 }
 
+@tag("merge-queue")
 test "waiting and refused pull requests hold back nobody else" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -465,6 +509,7 @@ test "waiting and refused pull requests hold back nobody else" {
     }
 }
 
+@tag("merge-queue")
 test "a job built on a landed job merges the trunk without false conflicts" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -479,6 +524,7 @@ test "a job built on a landed job merges the trunk without false conflicts" {
     }
 }
 
+@tag("merge-queue")
 test "a real conflict on top of a landed job leaves the worktree alone" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
@@ -496,17 +542,14 @@ test "a real conflict on top of a landed job leaves the worktree alone" {
     }
 }
 
+@tag("merge-queue")
 test "a chain of two landed jobs is merged around" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?
         defer { land_t_end(world) }
-        land_t_work(world,"a","lines.txt","1\none\n3\n")?
-        let a = land_t_job(world,"a")?.worktree
-        land_t_put(a,"lines.txt","1\ntwo\n3\n")?
-        land_t_commit(a)?
-        land_t_start(world,"b","a")?
+        land_t_stack_base(world,["a","b","c"])?
         land_t_finish(world,"b","b","work")?
-        land_t_start(world,"c","b")?
+        land_t_stack(world,"c","b")?
         land_t_finish(world,"c","lines.txt","1\nthree\n3\n")?
         for id in ["b","c"] { land_t_put(world.base,"verdict-$id","checks run")? }
         assert land_t_pass(world)?.starts_with("landed:a back: ")
@@ -520,6 +563,7 @@ test "a chain of two landed jobs is merged around" {
     }
 }
 
+@tag("merge-queue")
 test "only one merge queue runs for a repository" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?

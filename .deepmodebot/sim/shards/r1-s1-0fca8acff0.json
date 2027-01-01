@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Preflight downloads every remote branch solely to compare HEAD. Fixture claim rescans previously finished work in each later claim.",
+    "domain": "quality",
+    "files": [
+      "native/blood/land_queue.blood",
+      "native/blood/land_queue_tests.blood"
+    ],
+    "fixed": [
+      "chain",
+      "pair",
+      "workspace",
+      "ci-runtime"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "behavior",
+    "predicted": [
+      "chain",
+      "pair",
+      "workspace",
+      "ci-runtime"
+    ],
+    "proposal_sha256": "0fca8acff01f60596002d1a4a3cced9fb74788a591267b7734c7c4c40cc7463e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Compare live symbolic HEAD and commit via ls-remote, falling back to full refresh if not identical. Claim the jobs before creating their commits. Preserve three separate queue passes, verify ancestry against actual bare trunk."
+  },
+  "name": "Preflight downloads every remote branch solely to compare HEAD. Fixture claim rescans previously finished work in each later claim.",
+  "opened_round": 1,
+  "problem_id": "P-5a3fe7f7",
+  "proposal_id": "r1-s1-0fca8acff0",
+  "schema_version": 1
+}

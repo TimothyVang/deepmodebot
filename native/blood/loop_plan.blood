@@ -225,19 +225,33 @@ priv fn plan_consensus(reviews: Vec<std.json.Value>) -> std.json.Value fails { D
         ("evidence_requests",tour_rows(requests)),("minority_report",tour_rows(minority))])
 }
 
-priv fn plan_compile(candidate: std.json.Value, contract: std.json.Value, consensus: std.json.Value) -> str fails { DbError } {
-    plan_contract(contract)?
-    plan_candidate(candidate,contract)?
-    let constraints = board_display(contract,"constraints")
-    plan_scalar("constraints",constraints)?
+priv fn plan_goal_header(candidate: std.json.Value, contract: std.json.Value) -> Vec<str> fails { DbError } {
     let lines: Vec<str> = ["---","goal: ${board_display(candidate,"goal").trim()}","check: ${board_display(candidate,"check").trim()}"]
     for key in ["fast_check","manifest"] {
         let value = board_display(candidate,key).trim()
         if !value.is_empty() { lines.push("$key: $value") }
     }
+    if contract.get_view("requirements").is_some() {
+        let raw = loop_trim(contract,"requirements")
+        plan_scalar("requirements",raw)?
+        let _ = loop_requirement_ids(raw,"contract")?
+        if loop_trim(candidate,"manifest").is_empty() {
+            fail DbError { message:"contract.requirements requires a candidate manifest" }
+        }
+        lines.push("requirements: $raw")
+    }
     lines.push("protect: ${board_display(candidate,"protect").trim()}")
     lines.push("protect_configs: true")
     lines.push("forbid_slop: true")
+    lines
+}
+
+priv fn plan_compile(candidate: std.json.Value, contract: std.json.Value, consensus: std.json.Value) -> str fails { DbError } {
+    plan_contract(contract)?
+    plan_candidate(candidate,contract)?
+    let constraints = board_display(contract,"constraints")
+    plan_scalar("constraints",constraints)?
+    let lines = plan_goal_header(candidate,contract)?
     let budget = contract.get("budget") ?? .Null
     let count = plan_count(candidate,"max_iterations")
     let limit = if count > 0 { count } else { plan_count(budget,"max_iterations") }
@@ -380,6 +394,15 @@ test "loop plan rejects invalid budgets, frontmatter injection and quantitative 
         let invalid = std.json.Value.parse(raw.replace(before,after))?
         assert (try plan_candidate(invalid,contract)) is .Err(_)
     }
+}
+
+test "loop plan preserves operator requirements even if the candidate omits an item" {
+    let contract = std.json.Value.parse(r#"{"goal":"deliver","constraints":"keep APIs","requirements":"title, body"}"#)?
+    let raw = r#"{"goal":"deliver","check":"cargo test","protect":"tests","requirements":"title","criteria":[{"text":"build passes","anti_gaming":"no skips"}]}"#
+    assert (try plan_compile(std.json.Value.parse(raw)?,contract,.Null)) is .Err(_)
+    let candidate = std.json.Value.parse(raw.replace("\"goal\"","\"manifest\":\"scope.json\",\"goal\""))?
+    let goal = loop_parse_goal_text(plan_compile(candidate,contract,.Null)?,"goal")?
+    assert goal.fields.get("requirements")? == "title, body"
 }
 
 test "loop plan verifies milestone dependencies and a quantitative baseline" {

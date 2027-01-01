@@ -9,7 +9,7 @@ priv struct BoardCheck {
 priv struct BoardSpec {
     id: str, title: str, proof_kind: str, proof_cmd: str, score: i64, status: str,
     effective_score: i64 = 0, stale: bool = false, tampered: bool = false,
-    gap_to_100: str, next_action: str, verified_tree_sha: str, rounds: i64,
+    gap_to_100: str, next_action: str, verified_tree_sha: str, current_proof_sha: str = "", rounds: i64,
     block_evidence: str, block_unblock: str, subchecks: std.json.Value,
 }
 
@@ -89,9 +89,9 @@ priv fn board_score(mut state: BoardState, mut row: BoardSpec, status: str, allo
 priv fn board_evaluate(root: str, slug: str, allow_blocked: bool) -> BoardState needs { std.sys.Process, std.sys.Env, std.sys.Fs, Sqlite, std.Unsafe } fails { DbError } {
     let db = board_open(root,slug)?
     defer { let _ = Sqlite.close(db) }
-    let tree = board_tree(root)
+    let snapshot = board_snapshot(root)
     execute(db,"BEGIN")?
-    let state = board_header(db,slug,tree)?
+    let state = board_header(db,slug,snapshot.tree)?
     let locks: Vec<Vec<str>> = []
     let sum: i64 = 0
     let sql = "SELECT id,title,proof_kind,proof_cmd,subchecks_json,score,status,gap_to_100,next_action,proof_receipt,receipt_sha256,verified_tree_sha,rounds,block_evidence,block_unblock FROM specs ORDER BY id"
@@ -109,7 +109,8 @@ priv fn board_evaluate(root: str, slug: str, allow_blocked: bool) -> BoardState 
             next_action: column_text(stmt,8), verified_tree_sha: column_text(stmt,11), rounds: Sqlite.number(stmt,12),
             block_evidence: column_text(stmt,13), block_unblock: column_text(stmt,14) }
         locks.push([id.clone(),row.proof_kind.clone(),board_locked_proof(row.proof_cmd,checks)])
-        let status = board_proof_status(root,slug,row,column_text(stmt,9),column_text(stmt,10),tree)
+        row.current_proof_sha = board_stamp(snapshot,row)
+        let status = board_proof_status(root,slug,row,column_text(stmt,9),column_text(stmt,10),snapshot.tree)
         board_score(mut state,mut row,status,allow_blocked)
         sum += row.effective_score
         state.specs.push(move row)

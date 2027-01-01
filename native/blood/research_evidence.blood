@@ -1,0 +1,87 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct RhExcerpt {
+    url:str, kind:str, parent:str, depth:u64,
+    context:str = "", benefit:str = "", limitation:str = "",
+}
+
+@derive(std.Json)
+priv struct RhReading {
+    evidence:Vec<RhExcerpt> = [], attempted:u64 = 0, unavailable:u64 = 0,
+    quarantined:u64 = 0, unrelated:u64 = 0, judgment:str = "insufficient",
+}
+
+priv fn rh_passage_kind(words:Vec<str>) -> u64 {
+    if words.len() >= 2 && words[0] == "do" && words[1] == "not" { return 0 }
+    for word in ["cannot","fails","failure","failures","slower","regression","limitations","incompatible","overhead","worse","unsupported","risk","risks"] {
+        if words.contains(word) { return 2 }
+    }
+    for word in ["faster","improve","improves","improved","reduces","reduced","outperforms","speedup","supports","supported"] {
+        if !words.contains(word) { continue }
+        if words.contains("not") || words.contains("never") || words.contains("no") { return 2 }
+        return 1
+    }
+    0
+}
+
+priv fn rh_passages(doc:RhDocument,text:str,terms:Vec<str>) -> Option<RhExcerpt> {
+    let best:Vec<str> = ["","",""]
+    let scores:Vec<u64> = [0,0,0]
+    let prose = text.replace(". ",".\n")
+    if prose.contains("://") {
+        let rules = Map.new<str,Pattern>()
+        rules.insert("url",compile_rule(r#"(?i)https?://[^\s\)<>]+"#))
+        prose = replace_matches(rules,"url",prose," ")
+    }
+    for sentence in prose.split("\n") {
+        let offset:u64 = 0
+        while offset < sentence.len() {
+            let end = sentence.floor_char_boundary(std.num.min<u64>(offset+360,sentence.len()))
+            let part = sentence[offset..end].trim()
+            offset = end
+            let words = rh_words(part)
+            let score:u64 = 0
+            for term in terms { if words.contains(term) { score += 1 } }
+            if score < std.num.min<u64>(2,terms.len()) || words.len() < 4 { continue }
+            let kind = rh_passage_kind(words)
+            if score <= scores[kind] { continue }
+            scores[kind] = score
+            best[kind] = sim_ws(part)
+        }
+    }
+    if scores == [0,0,0] { return .None }
+    .Some(RhExcerpt { url:doc.url.clone(),kind:doc.kind.clone(),parent:doc.parent.clone(),depth:doc.depth,
+        context:best[0].clone(),benefit:best[1].clone(),limitation:best[2].clone() })
+}
+
+priv fn rh_judgment(evidence:Vec<RhExcerpt>) -> str {
+    let benefit = false
+    let caveat = false
+    for row in evidence {
+        if !row.benefit.is_empty() { benefit = true }
+        if !row.limitation.is_empty() { caveat = true }
+    }
+    if caveat && benefit { return "test_both_conditions" }
+    if caveat { return "probe_limitation" }
+    if benefit { return "replicate_claim" }
+    if evidence.is_empty() { "insufficient" } else { "context_only" }
+}
+
+test "research keeps late limitations distinct from gains and does not infer proof from votes" {
+    let doc = rh_document("https://arxiv.org/abs/2301.12345v2") ?? { assert false; return }
+    let terms = rh_query_terms(rh_words("queue throughput"))
+    let raw = "Batching improves queue throughput. Other text. An unrelated solution fails. Batching does not improve queue throughput for small inputs."
+    let row = rh_passages(doc,raw,terms) ?? { assert false; return }
+    assert row.limitation.contains("does not improve") && row.benefit == "Batching improves queue throughput."
+    assert rh_judgment([row]) == "test_both_conditions"
+    assert rh_passages(doc,"This benchmark fails on another platform",terms).is_none()
+    assert rh_judgment([]) == "insufficient"
+}
+
+test "research ignores outcome words in URLs, generic instructions and unrelated partial matches" {
+    let doc = rh_document("https://github.com/team/tools") ?? { assert false; return }
+    let raw = "Coding agent results are available at https://example.org/coding-agent-faster. Do not copy coding agent settings. A different agent is faster."
+    let row = rh_passages(doc,raw,["coding","agent"]) ?? { assert false; return }
+    assert !row.context.contains("https") && rh_judgment([row]) == "context_only"
+}

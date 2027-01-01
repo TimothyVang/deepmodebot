@@ -10,8 +10,11 @@ priv struct LoopScope {
     later: Vec<str>,
     counts: Map<str,u64>,
     pending: Vec<str>,
+    blocked: Vec<str>,
+    resolved: Vec<str> = [],
     blockers: Vec<str>,
     inventory: bool,
+    gaps: Vec<str> = [],
 }
 
 priv fn loop_manifest_sprint(item: std.json.Value) -> i64 {
@@ -30,18 +33,18 @@ priv fn loop_partition_manifest_slices(data: std.json.Value, sprint: Option<i64>
     (active,deferred)
 }
 
-priv fn loop_summarize_inventory(data: std.json.Value) -> (Map<str,u64>,Vec<str>) {
+priv fn loop_summarize_inventory(data: std.json.Value) -> (Map<str,u64>,Vec<str>,Vec<str>) {
     let counts = Map.new<str,u64>()
     let pending: Vec<str> = []
+    let blocked: Vec<str> = []
     for key in LOOP_INVENTORY_STATUSES { counts.insert(key.clone(),0) }
     for item in rules_rows(data,"inventory") {
         let status = board_display(item,"status")
         if (try counts.get(status)) is .Ok(n) { counts.insert(status.clone(),n+1) }
-        if status == "pending" {
-            if (item.get("id") ?? .Null).as_str() is .Some(id) { pending.push(id.trim()) }
-        }
+        if status == "pending" { pending.push(loop_trim(item,"id")) }
+        if status == "blocked" { blocked.push(loop_trim(item,"id")) }
     }
-    (counts,pending)
+    (counts,pending,blocked)
 }
 
 priv fn loop_active_sme_blockers(data: std.json.Value, active: Vec<std.json.Value>) -> Vec<str> {
@@ -57,10 +60,79 @@ priv fn loop_manifest_scope(data: std.json.Value, sprint: Option<i64>) -> LoopSc
     let (active,deferred) = loop_partition_manifest_slices(data,sprint)
     let later: Vec<str> = []
     for item in deferred { later.push(loop_trim(item,"id")) }
-    let (counts,pending) = loop_summarize_inventory(data)
+    let (counts,pending,blocked) = loop_summarize_inventory(data)
     let blockers = loop_active_sme_blockers(data,active)
-    LoopScope { product:board_display(data,"product"),sprint,active,deferred,later,counts,pending,blockers,
+    LoopScope { product:board_display(data,"product"),sprint,active,deferred,later,counts,pending,blocked,blockers,
         inventory:(try data.get("inventory")) is .Ok(_) }
+}
+
+priv fn loop_resolve_inventory(mut scope:LoopScope,data:std.json.Value,results:Vec<std.json.Value>) {
+    if scope.blocked.is_empty() { return }
+    let passed = Set.new<str>()
+    for row in results {
+        if mcp_bool(row,"passed") { let _ = passed.insert(loop_trim(row,"id")) }
+    }
+    let outstanding:Vec<str> = []
+    for item in rules_rows(data,"inventory") {
+        if board_display(item,"status") != "blocked" { continue }
+        let link = loop_trim(item,"resolve_by_slice")
+        if !link.is_empty() && passed.contains(link) { scope.resolved.push(loop_trim(item,"id")) }
+        else { outstanding.push(loop_trim(item,"id")) }
+    }
+    scope.blocked = outstanding
+    scope.counts.insert("blocked",scope.blocked.len())
+    scope.counts.insert("included",(scope.counts.get("included") ?? 0)+scope.resolved.len())
+}
+
+priv fn loop_artifact_present(raw: str, root: str) -> bool needs { std.sys.Fs } {
+    let path = native_join(root,raw)
+    if raw.is_empty() || loop_rel_inside_root(path,root).is_none() { return false }
+    let info = std.sys.Fs.stat(path) ?? { return false }
+    if info.kind == .Dir { return !(std.sys.Fs.list(path) ?? []).is_empty() }
+    info.len > 0
+}
+
+priv fn loop_sweep_dry(sweep: std.json.Value) -> bool {
+    (sweep.get("new_sources") ?? .Null).as_u64() == .Some(0) && (sweep.get("new_items") ?? .Null).as_u64() == .Some(0)
+}
+
+// Reasons a collect-everything manifest is not finished; empty without a `coverage` object.
+priv fn loop_coverage_gaps(data: std.json.Value, root: str) -> Vec<str> needs { std.sys.Fs } {
+    let gaps: Vec<str> = []
+    let coverage = data.get("coverage") ?? .Null
+    if coverage is .Null { return gaps }
+    for source in rules_rows(coverage,"sources") {
+        if loop_trim(source,"status") == "pending" { gaps.push("source ${loop_trim(source,"id")} is still pending") }
+    }
+    let sweeps = rules_rows(coverage,"sweeps")
+    let n = sweeps.len()
+    let saturated = n >= 2 && loop_sweep_dry(sweeps[n-1]) && loop_sweep_dry(sweeps[n-2]) &&
+        std.text.ascii_lower_str(loop_trim(sweeps[n-1],"query")) != std.text.ascii_lower_str(loop_trim(sweeps[n-2],"query"))
+    if !saturated {
+        gaps.push("the last two sweeps must use different queries and both find 0 new sources and 0 new items")
+    }
+    if loop_trim(coverage,"artifacts") == "required" {
+        for item in rules_rows(data,"inventory") {
+            if loop_trim(item,"status") == "included" && !loop_artifact_present(loop_trim(item,"artifact"),root) {
+                gaps.push("item ${loop_trim(item,"id")} has no downloaded 'artifact' under the root")
+            }
+        }
+    }
+    gaps
+}
+
+priv fn loop_manifest_gate_lines(mut lines: Vec<str>, scope: LoopScope) {
+    if !scope.pending.is_empty() {
+        lines.push("[inventory gate failed] ${scope.pending.len()} unclassified pending inventory item(s): ${std.text.join(scope.pending,", ")}")
+    }
+    if !scope.resolved.is_empty() { lines.push("Verified previously blocked items: ${std.text.join(scope.resolved,", ")}") }
+    if !scope.blocked.is_empty() {
+        lines.push("[inventory gate failed] blocked inventory: ${std.text.join(scope.blocked,", ")}; resolve each recorded unblock step and verify its slice")
+    }
+    if !scope.gaps.is_empty() {
+        lines.push("[coverage gate failed] ${scope.gaps.len()} gap(s):")
+        for gap in scope.gaps { lines.push("  - $gap") }
+    }
 }
 
 priv fn loop_manifest_scope_lines(mut lines: Vec<str>, scope: LoopScope) {
@@ -77,9 +149,7 @@ priv fn loop_manifest_scope_lines(mut lines: Vec<str>, scope: LoopScope) {
         for key in LOOP_INVENTORY_STATUSES { parts.push("$key=${scope.counts.get(key) ?? 0}") }
         lines.push("Inventory: ${std.text.join(parts,", ")}")
     }
-    if !scope.pending.is_empty() {
-        lines.push("[inventory gate failed] ${scope.pending.len()} unclassified pending inventory item(s): ${std.text.join(scope.pending,", ")}")
-    }
+    loop_manifest_gate_lines(mut lines,scope)
 }
 
 priv fn loop_manifest_fields(scope: LoopScope) -> Map<str,std.json.Value> {
@@ -87,8 +157,15 @@ priv fn loop_manifest_fields(scope: LoopScope) -> Map<str,std.json.Value> {
     fields.insert("active_sprint",std.json.Value.parse(std.json.encode(scope.sprint)) ?? .Null)
     fields.insert("total_slices",cockpit_num(scope.active.len()+scope.later.len()))
     fields.insert("deferred_slices",model_list(scope.later))
+    if !scope.deferred.is_empty() {
+        let next = loop_manifest_sprint(scope.deferred[0])
+        for item in scope.deferred { next = std.num.min<i64>(next,loop_manifest_sprint(item)) }
+        fields.insert("next_sprint",std.json.Value.parse("$next") ?? .Null)
+    }
     fields.insert("inventory_counts",std.json.Value.parse(std.json.encode(scope.counts)) ?? .Null)
     fields.insert("pending_inventory",model_list(scope.pending))
+    fields.insert("blocked_inventory",model_list(scope.blocked))
+    fields.insert("resolved_inventory",model_list(scope.resolved))
     fields.insert("sme_gate_blocked",.Bool { value:!scope.blockers.is_empty() })
     fields.insert("sme_gate_blockers",model_list(scope.blockers))
     fields
@@ -96,17 +173,23 @@ priv fn loop_manifest_fields(scope: LoopScope) -> Map<str,std.json.Value> {
 
 priv fn loop_build_scope_summary(rel: str, data: std.json.Value, sprint: Option<i64>, summary: Option<std.json.Value>, source: Option<str>) -> std.json.Value {
     let scope = loop_manifest_scope(data,sprint)
-    let fields = loop_manifest_fields(scope)
     let result = summary ?? .Null
+    loop_resolve_inventory(mut scope,data,rules_rows(result,"slices"))
+    let fields = loop_manifest_fields(scope)
     fields.insert("manifest",cockpit_str(rel))
-    fields.insert("passed_slices",cockpit_num((result.get("passed") ?? .Null).as_u64() ?? 0))
+    fields.insert("passed_slices",cockpit_num((result.get("passed") ?? result.get("passed_slices") ?? .Null).as_u64() ?? 0))
     fields.insert("active_slices",cockpit_num(scope.active.len()))
     fields.insert("scope_complete",.Bool { value:mcp_bool(result,"scope_complete") })
     if source is .Some(value) { fields.insert("active_sprint_source",cockpit_str(value)) }
     rules_obj(fields)
 }
 
-priv fn loop_manifest_summary(scope: LoopScope, passed: u64, ready: bool, results: Vec<std.json.Value>) -> std.json.Value {
+priv fn loop_active_scope_ready(scope: LoopScope, passed: u64) -> bool {
+    passed > 0 && passed == scope.active.len() && scope.pending.is_empty() && scope.blocked.is_empty() && scope.blockers.is_empty() && scope.gaps.is_empty()
+}
+
+priv fn loop_manifest_summary(scope: LoopScope, passed: u64, results: Vec<std.json.Value>) -> std.json.Value {
+    let ready = loop_active_scope_ready(scope,passed)
     let fields = loop_manifest_fields(scope)
     let sum: f64 = 0.0
     for row in results { sum += (row.get("score") ?? .Null).as_f64() ?? 0.0 }
@@ -117,6 +200,7 @@ priv fn loop_manifest_summary(scope: LoopScope, passed: u64, ready: bool, result
     fields.insert("ready",.Bool { value:ready })
     fields.insert("scope_complete",.Bool { value:ready && scope.later.is_empty() })
     fields.insert("avg_spec_score",std.json.Value.parse(ws_one(avg)) ?? .Null)
+    fields.insert("coverage_gaps",model_list(scope.gaps))
     fields.insert("slices",tour_rows(results))
     rules_obj(fields)
 }
@@ -178,16 +262,17 @@ priv fn loop_manifest_report(scope: LoopScope, header: str, results: Vec<std.jso
 priv fn loop_evaluate_manifest(data: std.json.Value, root: str, protect: Vec<str>, minutes: f64, sprint: Option<i64>)
     -> (Option<i32>,str,std.json.Value) needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
     let scope = loop_manifest_scope(data,sprint)
+    scope.gaps = loop_coverage_gaps(data,root)
     let results: Vec<std.json.Value> = []
     if !scope.blockers.is_empty() {
         let header = "[manifest blocked by sme_gate] Product: ${scope.product}\n  $LOOP_SME_GATE_MESSAGE (blocked by: ${std.text.join(scope.blockers,", ")})"
-        return (.Some(1),loop_manifest_report(scope,header,results,false),loop_manifest_summary(scope,0,false,results))
+        return (.Some(1),loop_manifest_report(scope,header,results,false),loop_manifest_summary(scope,0,results))
     }
     if sprint is .Some(sp) {
         if scope.active.is_empty() {
             let n = scope.later.len()
             let header = "[manifest failed] no slices match active_sprint <= $sp ($n deferred of $n total) for Product: ${scope.product}"
-            return (.Some(1),loop_manifest_report(scope,header,results,false),loop_manifest_summary(scope,0,false,results))
+            return (.Some(1),loop_manifest_report(scope,header,results,false),loop_manifest_summary(scope,0,results))
         }
     }
     let passed: u64 = 0
@@ -198,7 +283,7 @@ priv fn loop_evaluate_manifest(data: std.json.Value, root: str, protect: Vec<str
         let cmd = loop_trim(item,"check")
         let (code,output) = loop_feedback_check(cmd,root,protect,minutes) catch {
             DbError { message } => {
-                let summary = loop_manifest_summary(scope,passed,false,results)
+                let summary = loop_manifest_summary(scope,passed,results)
                 return (.Some(4),"Slice $id: $message",tour_put(summary,"invalid_feedback",.Bool { value:true }))
             }
         }
@@ -207,7 +292,7 @@ priv fn loop_evaluate_manifest(data: std.json.Value, root: str, protect: Vec<str
             let header = "[manifest timeout on $id] Product: ${scope.product}"
             let report = loop_manifest_report(scope,header,results,true)
             if !output.trim().is_empty() { report.push("\nTimed-out slice ($id) output:\n$output\n") }
-            return (.None,report,loop_manifest_summary(scope,passed,false,results))
+            return (.None,report,loop_manifest_summary(scope,passed,results))
         }
         if exit_code == 0 { passed += 1 }
         else if first.is_none() {
@@ -215,11 +300,12 @@ priv fn loop_evaluate_manifest(data: std.json.Value, root: str, protect: Vec<str
             detail = "\nFirst failing slice ($id - ${loop_trim(item,"title")}):\n${output.trim_end()}\n"
         }
     }
+    loop_resolve_inventory(mut scope,data,results)
     let report = loop_manifest_report(scope,loop_manifest_header(scope,passed),results,false)
     report.push(detail)
-    let ready = first.is_none() && scope.pending.is_empty()
-    let code: i32 = first ?? if ready { 0 } else { 1 }
-    (.Some(code),report,loop_manifest_summary(scope,passed,ready,results))
+    let summary = loop_manifest_summary(scope,passed,results)
+    let code: i32 = first ?? if mcp_bool(summary,"ready") { 0 } else { 1 }
+    (.Some(code),report,summary)
 }
 
 test "loop manifest scopes distinguish a green sprint from full completion and count pending inventory" {
@@ -231,11 +317,27 @@ test "loop manifest scopes distinguish a green sprint from full completion and c
     assert lines.contains("[DEFERRED sprint 2] b: Two")
     assert lines.contains("Inventory: included=1, duplicate=0, non_target=0, blocked=0, pending=1")
     assert lines.contains("[inventory gate failed] 1 unclassified pending inventory item(s): x")
-    let result = loop_manifest_summary(scope,1,true,[])
-    assert mcp_bool(result,"ready") && !mcp_bool(result,"scope_complete")
+    let result = loop_manifest_summary(scope,1,[])
+    assert !mcp_bool(result,"ready") && !mcp_bool(result,"scope_complete")
     let summary = loop_build_scope_summary("manifest.json",data,.Some(1),.Some(result),.Some("cli"))
     assert board_render_score(summary,"passed_slices") == 1 && board_render_score(summary,"total_slices") == 2
     assert board_display(summary,"active_sprint_source") == "cli"
+}
+
+test "loop completion requires every requested item even when all active checks pass" {
+    let raw = r#"{"slices":[{"id":"search"},{"id":"full","sprint":4}],"inventory":[{"id":"book","status":"blocked","evidence":"sample only","unblock":"provide full text"}]}"#
+    let blocked = loop_manifest_scope(std.json.Value.parse(raw)?,.None)
+    let partial = loop_manifest_summary(blocked,2,[])
+    assert !mcp_bool(partial,"ready") && !mcp_bool(partial,"scope_complete")
+    assert visual_strings(partial,"blocked_inventory") == ["book"]
+    let data = std.json.Value.parse(raw.replace("\"status\":\"blocked\"","\"status\":\"included\",\"slice\":\"full\""))?
+    let sprint = loop_manifest_summary(loop_manifest_scope(data,.Some(1)),1,[])
+    assert mcp_bool(sprint,"ready") && !mcp_bool(sprint,"scope_complete")
+    let guidance = loop_build_status_guidance("goal.md","trail",.Some(std.json.Value.parse(r#"{"exit_code":6,"stage":"sprint_checkpoint","active_sprint":1}"#)?),sprint,false,false,.Some(1))
+    assert board_display(guidance,"resume_command") == "dmb loop run goal.md --sprint 4"
+    let all = loop_manifest_scope(data,.None)
+    assert !mcp_bool(loop_manifest_summary(all,1,[]),"scope_complete")
+    assert mcp_bool(loop_manifest_summary(all,2,[]),"scope_complete")
 }
 
 test "loop manifest SME and deferred-only checks stop before dispatch" {
@@ -250,6 +352,43 @@ test "loop manifest SME and deferred-only checks stop before dispatch" {
         let (status,message,result) = loop_evaluate_manifest(invalid,"/repo",[],1.0,.None)
         assert status == .Some(4) && message.starts_with("Slice a: No acceptance check configured.")
         assert mcp_bool(result,"invalid_feedback") && !mcp_bool(result,"ready")
+    }
+}
+
+test "loop coverage gaps need finished sources, two different dry sweeps and downloaded artifacts" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Process.Test,std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/project/clones/full")?
+        std.sys.Fs.make_dir_all("/project/clones/empty")?
+        std.sys.Fs.make_dir_all("/outside")?
+        let root = std.sys.Fs.resolve("/project")?
+        std.sys.write_text(native_join(root,"clones/full/README.md"),"code")?
+        std.sys.write_text(native_join(root,"clones/blank"),"")?
+        std.sys.write_text("/outside/file","code")?
+        let raw = r#"{"product":"P","slices":[{"id":"s","title":"Ship","check":"run"}],"inventory":[{"id":"i","status":"included","artifact":"clones/full"},{"id":"skip","status":"blocked"}],"coverage":{"sources":[{"id":"a","status":"exhausted","evidence":"page 9"}],"sweeps":[{"query":"one","new_sources":4,"new_items":9},{"query":"two","new_sources":0,"new_items":0},{"query":"three","new_sources":0,"new_items":0}],"artifacts":"required"}}"#
+        assert loop_coverage_gaps(std.json.Value.parse(raw)?,root).is_empty()
+        let sweeps = "the last two sweeps must use different queries and both find 0 new sources and 0 new items"
+        let artifact = "item i has no downloaded 'artifact' under the root"
+        for (before,after,gap) in [
+            ("\"exhausted\"","\"pending\"","source a is still pending"),
+            ("\"three\",\"new_sources\":0,\"new_items\":0","\"three\",\"new_sources\":0,\"new_items\":2",sweeps.clone()),
+            ("\"three\"","\"TWO\"",sweeps.clone()),
+            ("\"sweeps\":[","\"sweeps\":[],\"old\":[",sweeps),
+            ("clones/full","clones/missing",artifact.clone()),
+            ("clones/full","clones/empty",artifact.clone()),
+            ("clones/full","clones/blank",artifact.clone()),
+            ("clones/full","../outside/file",artifact.clone()),
+            ("\"clones/full\"","null",artifact),
+        ] {
+            let gaps = loop_coverage_gaps(std.json.Value.parse(raw.replace(before,after))?,root)
+            assert gaps.len() == 1 && gaps[0] == gap
+        }
+        let links = raw.replace("clones/full","clones/missing").replace("\"required\"","\"none\"")
+        assert loop_coverage_gaps(std.json.Value.parse(links)?,root).is_empty()
+        assert loop_coverage_gaps(std.json.Value.parse(r#"{"inventory":[{"id":"i","status":"included"}]}"#)?,root).is_empty()
+        let blocked = raw.replace("\"title\":\"Ship\"","\"title\":\"Ship\",\"sme_gate\":\"required\"").replace("\"exhausted\"","\"pending\"")
+        let (code,text,summary) = loop_evaluate_manifest(std.json.Value.parse(blocked)?,root,[],1.0,.None)
+        assert code == .Some(1) && text.contains("[coverage gate failed] 1 gap(s):\n  - source a is still pending")
+        assert rules_rows(summary,"coverage_gaps").len() == 1
     }
 }
 

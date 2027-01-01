@@ -39,17 +39,24 @@ priv fn ci_tool_tokens(wf: CiWorkflow) -> Vec<str> {
 
 priv fn ci_trim_quote(b: u8) -> bool { b == 39 || b == 34 || b == 40 || b == 41 }
 
+priv fn ci_receipt_tool(root: str, token: str, mut tools: Map<str,str>, mut cache: CiTools)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,CiVolumes,std.Unsafe } fails { UsageError } {
+    if std.os.target() == .Windows && token == "blood" && ci_is_file(native_join(root,"blood.cmd")) {
+        if !ci_blood_tools(root,mut tools,mut cache) { fail UsageError { message:"cannot fingerprint Blood toolchain" } }
+    }
+    let path = ci_resolve_tool(root,token) ?? { return }
+    if tools.contains(path) { return }
+    let hash = ci_file_identity(path) ?? { fail UsageError { message:"cannot fingerprint CI tool $path" } }
+    tools.insert(path,hash)
+}
+
 priv fn ci_receipt_tools(root: str, wf: CiWorkflow) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process,CiVolumes,std.Unsafe } fails { UsageError } {
     let tools = Map.new<str,str>()
     let exe = studio_executable() ?? { fail UsageError { message:"cannot fingerprint CI executable" } }
     let identity = ci_file_identity(exe) ?? { fail UsageError { message:"cannot fingerprint CI executable" } }
     tools.insert(exe,identity)
-    for token in ci_tool_tokens(wf) {
-        let .Some(path) = ci_resolve_tool(root,token) else { continue }
-        if tools.contains(path) { continue }
-        let hash = ci_file_identity(path) ?? { fail UsageError { message:"cannot fingerprint CI tool $path" } }
-        tools.insert(path,hash)
-    }
+    let cache = CiTools { paths:Map.new<str,Option<str>>(),identities:Map.new<str,str>() }
+    for token in ci_tool_tokens(wf) { ci_receipt_tool(root,token,mut tools,mut cache)? }
     let paths = tools.keys()
     paths.sort()
     let values: Vec<str> = []

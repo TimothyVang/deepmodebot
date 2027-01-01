@@ -78,7 +78,52 @@ priv fn board_modes(root: str, index: str, status: str) -> Map<str,str> needs { 
     modes
 }
 
-priv fn board_git_hash(root: str, modes: Map<str,str>, mut hash: std.crypto.Sha256) needs { std.sys.Fs } {
+priv struct BoardScope {
+    command: str, patterns: Vec<str>, hash: std.crypto.Sha256,
+}
+
+priv struct BoardHashes {
+    full: std.crypto.Sha256, owned: Vec<str> = [], scopes: Vec<BoardScope> = [],
+}
+
+priv struct BoardSnapshot {
+    tree: str, proofs: Map<str,str>,
+}
+
+priv fn board_scopes(root: str, header: str, mut hashes: BoardHashes) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(native_join(root,".deepmodebot/ci.yml")) ?? { return }
+    if !text.contains("proof-command:") { return }
+    let wf = ci_parse(text)
+    ci_validate(wf) ?? { return }
+    let commands = Map.new<str,Vec<str>>()
+    for id in wf.jobs.keys_view() {
+        let job = wf.jobs.get_view(id) ?? { return }
+        hashes.owned.append_cloned(job.inputs)
+        if job.proof_command.is_empty() { continue }
+        if job.inputs.is_empty() || !job.needs.is_empty() { return }
+        let inputs = commands.get(job.proof_command) ?? []
+        inputs.append_cloned(job.inputs)
+        commands.insert(job.proof_command.clone(),inputs)
+    }
+    for command in commands.keys_view() {
+        let hash = std.crypto.Sha256.new()
+        hash.update("proof-inputs-v1:$header:${std.enc.hex_32(std.crypto.sha256(text))}:${std.json.encode(command)}\n")
+        hashes.scopes.push(BoardScope { command:command.clone(),patterns:commands.get(command) ?? [],hash })
+    }
+}
+
+priv fn board_hash_entry(mut hashes: BoardHashes, path: str, blob: str) {
+    hashes.full.update("F:$path:$blob\n")
+    if hashes.scopes.is_empty() { return }
+    let shared = ci_shared_config(path) || !ci_matches(hashes.owned,path)
+    for i in 0..hashes.scopes.len() {
+        if shared || ci_matches(hashes.scopes[i].patterns,path) {
+            hashes.scopes[i].hash.update("F:${std.json.encode(path)}:$blob\n")
+        }
+    }
+}
+
+priv fn board_git_hash(root: str, modes: Map<str,str>, mut hashes: BoardHashes) needs { std.sys.Fs } {
     let paths = modes.keys()
     paths.sort()
     for path in paths {
@@ -95,11 +140,11 @@ priv fn board_git_hash(root: str, modes: Map<str,str>, mut hash: std.crypto.Sha2
             } else if (info.mode & 73u16) != 0u16 { "100755" } else { "100644" }
             "$mode ${board_digest(full)}"
         }
-        hash.update("F:$path:$blob\n")
+        board_hash_entry(mut hashes,path,blob)
     }
 }
 
-priv fn board_walk_hash(root: str, mut hash: std.crypto.Sha256) needs { std.sys.Fs } {
+priv fn board_walk_hash(root: str, mut hashes: BoardHashes) needs { std.sys.Fs } {
     let skip: Vec<str> = [".git",".scratch",".worktrees","__pycache__","node_modules",".venv","venv","target","dist","build",".next",".nuxt","vendor","out"]
     let stack: Vec<str> = [""]
     let files: Vec<str> = []
@@ -120,24 +165,41 @@ priv fn board_walk_hash(root: str, mut hash: std.crypto.Sha256) needs { std.sys.
     for key in files {
         let rel = key.replace("\u{0}","/")
         let name = rel.replace("\\","/")
-        hash.update("F:$name:${board_digest(native_join(root,rel))}\n")
+        board_hash_entry(mut hashes,name,board_digest(native_join(root,rel)))
     }
 }
 
-priv fn board_tree(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    let hash = std.crypto.Sha256.new()
-    let resolved = real_path(root) ?? root.clone()
-    hash.update("ROOT:${std.json.encode(resolved)}\n")
+priv fn board_snapshot(root: str, scoped: bool = true) -> BoardSnapshot needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let hashes = BoardHashes { full:std.crypto.Sha256.new() }
+    let header = std.json.encode(real_path(root) ?? root.clone())
+    hashes.full.update("ROOT:$header\n")
+    if scoped { board_scopes(root,header,mut hashes) }
+    let git = false
     if std.sys.Fs.exists(native_join(root,".git")) ?? false {
         if board_git(root,["ls-files","-s","-z"]) is .Some(index) {
             if board_git(root,["status","--porcelain=v1","-uall","-z"]) is .Some(status) {
-                board_git_hash(root,board_modes(root,index,status),mut hash)
-                return std.enc.hex_32(hash.finish())
+                board_git_hash(root,board_modes(root,index,status),mut hashes)
+                git = true
             }
         }
     }
-    board_walk_hash(root,mut hash)
-    std.enc.hex_32(hash.finish())
+    if !git { board_walk_hash(root,mut hashes) }
+    let proofs = Map.new<str,str>()
+    for scope in mut hashes.scopes {
+        proofs.insert(scope.command.clone(),std.enc.hex_32(scope.hash.finish()))
+    }
+    BoardSnapshot { tree:std.enc.hex_32(hashes.full.finish()),proofs }
+}
+
+priv fn board_tree(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    board_snapshot(root,false).tree
+}
+
+priv fn board_stamp(snapshot: BoardSnapshot, row: BoardSpec) -> str {
+    if (row.proof_kind == "cmd" || row.proof_kind == "test") && snapshot.proofs.get_view(row.proof_cmd) is .Some(stamp) {
+        if row.subchecks.encode() == "[]" { return stamp.to_owned() }
+    }
+    snapshot.tree.clone()
 }
 
 test "board digest reads binary files in chunks and distinguishes missing and nonfile" {

@@ -68,7 +68,14 @@ priv struct LandTrial {
 }
 
 /// What a batch came to: jobs that pass together, and jobs to send back with the reason.
-priv struct LandOutcome { good: Vec<LandCandidate>, bad: Vec<(LandCandidate,str)>, trunk_broken: Option<str> }
+priv struct LandOutcome {
+    good: Vec<LandCandidate>,
+    /// Exact commit and tree of the accepted prefix. Never resolve HEAD after a judge ran.
+    commit: str,
+    tested: str,
+    bad: Vec<(LandCandidate,str)>,
+    trunk_broken: Option<str>,
+}
 
 priv fn land_git(root: str, args: Vec<str>) -> str needs { std.sys.Process } fails { DbError } {
     let (ok,out,err) = coverage_git(root,args)
@@ -164,10 +171,10 @@ priv fn land_reset(dir: str, commit: str) needs { std.sys.Process } fails { DbEr
     let _ = land_git(dir,["clean","-fdq"])?
 }
 
-/// Puts the jobs on top of the base in order. Returns the job that does not fit and the files it clashes in.
-priv fn land_combine(trial: LandTrial, jobs: Vec<LandCandidate>) -> Option<(str,str)>
+/// Puts the jobs on top of the accepted prefix in order. Returns the job that does not fit and the files it clashes in.
+priv fn land_combine(trial: LandTrial, prefix: str, jobs: Vec<LandCandidate>) -> Option<(str,str)>
     needs { std.sys.Process } fails { DbError } {
-    land_reset(trial.dir,trial.base)?
+    land_reset(trial.dir,prefix)?
     for one in jobs {
         let (ok,_,err) = coverage_git(trial.dir,land_as_dmb(["merge","--no-ff","--no-edit","-q",one.pull.head.clone()]))
         if ok { continue }
@@ -188,43 +195,58 @@ priv fn land_trunk_failure(mut trial: LandTrial) -> Option<str> needs { LandJudg
     trial.trunk_failure.clone()
 }
 
-priv fn land_together(first: Vec<LandCandidate>, second: Vec<LandCandidate>) -> Vec<LandCandidate> {
-    let all: Vec<LandCandidate> = []
-    for one in first { all.push(one.clone()) }
-    for one in second { all.push(one.clone()) }
-    all
+priv fn land_check_batch(trial: LandTrial, jobs: Vec<LandCandidate>, mut outcome: LandOutcome)
+    -> (Option<str>,str) needs { LandJudge,std.sys.Process } fails { DbError } {
+    let snapshot = land_git(trial.dir,["rev-parse","HEAD","HEAD^{tree}"])?
+    let ids = snapshot.split("\n")
+    let commit = ids[0].trim().clone()
+    let failure = LandJudge.check(trial.dir)
+    if failure.is_none() {
+        for one in jobs { outcome.good.push(one.clone()) }
+        outcome.commit = commit.clone()
+        outcome.tested = ids[1].trim().clone()
+    }
+    (failure,commit)
+}
+
+priv fn land_reject_conflict(jobs: Vec<LandCandidate>, clash: (str,str), has_accepted: bool, mut outcome: LandOutcome)
+    -> Vec<LandCandidate> fails { DbError } {
+    let rest: Vec<LandCandidate> = []
+    let others = if !has_accepted && jobs.len() == 1 { "the trunk" } else { "the trunk or a job that lands before it" }
+    for one in jobs {
+        if one.job.id == clash.0 {
+            outcome.bad.push((one.clone(),"changes the same lines as $others: ${clash.1}"))
+        } else { rest.push(one.clone()) }
+    }
+    if rest.len() == jobs.len() { fail DbError { message:"${clash.0} no longer combines: ${clash.1}" } }
+    rest
 }
 
 /// Finds the jobs that pass together. A failing batch is halved until the job to blame is alone, so
 /// one bad job among n costs about log n more checks and never holds back the others.
-priv fn land_sort_out(mut trial: LandTrial, accepted: Vec<LandCandidate>, jobs: Vec<LandCandidate>, mut outcome: LandOutcome)
+priv fn land_sort_out(mut trial: LandTrial, jobs: Vec<LandCandidate>, mut outcome: LandOutcome)
     needs { LandJudge,std.sys.Process } fails { DbError } {
     if jobs.is_empty() || outcome.trunk_broken.is_some() { return }
-    let all = land_together(accepted,jobs)
-    if land_combine(trial,all)? is .Some(clash) {
-        let rest: Vec<LandCandidate> = []
-        let out: Vec<LandCandidate> = []
-        for one in jobs { if one.job.id == clash.0 { out.push(one.clone()) } else { rest.push(one.clone()) } }
-        if out.is_empty() { fail DbError { message:"${clash.0} no longer combines: ${clash.1}" } }
-        let others = if accepted.is_empty() && rest.is_empty() { "the trunk" } else { "the trunk or a job that lands before it" }
-        for one in out { outcome.bad.push((one.clone(),"changes the same lines as $others: ${clash.1}")) }
-        land_sort_out(mut trial,accepted,rest,mut outcome)?
+    if land_combine(trial,outcome.commit,jobs)? is .Some(clash) {
+        let has_accepted = !outcome.good.is_empty()
+        let rest = land_reject_conflict(jobs,clash,has_accepted,mut outcome)?
+        if rest.is_empty() { land_reset(trial.dir,outcome.commit)?; return }
+        land_sort_out(mut trial,rest,mut outcome)?
         return
     }
-    let failure = LandJudge.check(trial.dir) ?? { outcome.good = all; return }
+    let (result,commit) = land_check_batch(trial,jobs,mut outcome)?
+    let failure = result ?? { return }
     if jobs.len() == 1 {
-        if accepted.is_empty() {
+        if outcome.good.is_empty() {
             if land_trunk_failure(mut trial)? is .Some(broken) {
                 outcome.trunk_broken = .Some(land_shortened(broken))
                 return
             }
         }
         // Once more before blaming the job, because a check can fail by chance.
-        if land_combine(trial,all)? is .Some(clash) {
-            fail DbError { message:"the same jobs no longer combine: ${clash.1}" }
-        }
-        if LandJudge.check(trial.dir).is_none() { outcome.good = all; return }
-        outcome.good = accepted.clone()
+        land_reset(trial.dir,commit)?
+        let (retry,_) = land_check_batch(trial,jobs,mut outcome)?
+        if retry.is_none() { return }
         outcome.bad.push((jobs[0].clone(),"the checks fail with it on top of the trunk and the jobs that land before it:\n${land_shortened(failure)}"))
         return
     }
@@ -232,9 +254,8 @@ priv fn land_sort_out(mut trial: LandTrial, accepted: Vec<LandCandidate>, jobs: 
     let first: Vec<LandCandidate> = []
     let second: Vec<LandCandidate> = []
     for i in 0..jobs.len() { if i < half { first.push(jobs[i].clone()) } else { second.push(jobs[i].clone()) } }
-    land_sort_out(mut trial,accepted,first,mut outcome)?
-    let kept = outcome.good.clone()
-    land_sort_out(mut trial,kept,second,mut outcome)?
+    land_sort_out(mut trial,first,mut outcome)?
+    land_sort_out(mut trial,second,mut outcome)?
 }
 
 /// The lock of the one queue a repository may have.
@@ -434,19 +455,15 @@ priv fn land_good_together(board: WorkBoard, trunk: LandTrunk, ready: Vec<LandCa
     needs { LandJudge,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { DbError } {
     let trial = land_trial(board.root,trunk.commit)?
     if land_tested_by_host(board.root,trial,ready)? is .Some(tested) { return (ready.clone(),tested.clone()) }
-    let outcome = LandOutcome { good:[],bad:[],trunk_broken:.None }
-    land_sort_out(mut trial,[],ready,mut outcome)?
+    let outcome = LandOutcome { good:[],commit:trial.base.clone(),tested:"",bad:[],trunk_broken:.None }
+    land_sort_out(mut trial,ready,mut outcome)?
     for one in outcome.bad { land_send_back(board,one.0.job.id,one.1,mut report)? }
     if outcome.trunk_broken is .Some(broken) {
         land_ask_for_repair(board,trunk,broken)?
         report.trunk_broken = .Some(broken.clone())
         return ([],"")
     }
-    if land_combine(trial,outcome.good)? is .Some(clash) {
-        fail DbError { message:"${clash.0} no longer combines: ${clash.1}" }
-    }
-    let tested = land_tree(trial.dir,"HEAD")?
-    (outcome.good.clone(),tested)
+    (outcome.good.clone(),outcome.tested.clone())
 }
 
 priv fn land_ask_for_repair(board: WorkBoard, trunk: LandTrunk, broken: str) needs { Sqlite,std.Unsafe } fails { DbError } {
@@ -470,10 +487,16 @@ priv fn land_trial(root: str, base: str) -> LandTrial
     LandTrial { dir:dir,base:base.clone(),trunk_known:false,trunk_failure:.None }
 }
 
+priv fn land_trunk_unchanged(root: str, before: LandTrunk) -> bool needs { std.sys.Process } fails { DbError } {
+    let advertised = land_git(root,["ls-remote","--symref","origin","HEAD"]) ?? ""
+    if advertised == "ref: refs/heads/${before.name}\tHEAD\n${before.commit}\tHEAD" { return true }
+    let now = land_fetched_trunk(root)?
+    now.commit == before.commit && now.name == before.name
+}
+
 priv fn land_merge_all(board: WorkBoard, before: LandTrunk, good: Vec<LandCandidate>, tested: str, mut report: LandReport)
     needs { LandHost,LandJudge,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { DbError } {
-    let now = land_fetched_trunk(board.root)?
-    if now.commit != before.commit || now.name != before.name {
+    if !land_trunk_unchanged(board.root,before)? {
         for one in good { report.waiting.push([one.job.id.clone(),LAND_MOVED.clone()]) }
         return
     }

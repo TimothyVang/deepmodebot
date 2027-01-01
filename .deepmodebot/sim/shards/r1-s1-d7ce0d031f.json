@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "CI load exposed six 30 second failures. Git trace shows the local host clones, fetches and pushes its own refs for each transaction while the real client also pays transport costs.",
+    "domain": "quality",
+    "files": [
+      "native/blood/land_queue_tests.blood"
+    ],
+    "fixed": [
+      "host-transport"
+    ],
+    "missed": [
+      "queue-ci"
+    ],
+    "passed": 1,
+    "policy": "behavior",
+    "predicted": [
+      "host-transport",
+      "queue-ci"
+    ],
+    "proposal_sha256": "d7ce0d031fdebe733895f59b946d00635004dee43ce2e898df75d7fe3a4a8332",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Use a detached host worktree at the bare origin with git update-ref guarded by the first parent. Keep client push, fetch, merge and rollback and every original test deadline."
+  },
+  "name": "CI load exposed six 30 second failures. Git trace shows the local host clones, fetches and pushes its own refs for each transaction while the real client also pays transport costs.",
+  "opened_round": 1,
+  "problem_id": "P-fed738b4",
+  "proposal_id": "r1-s1-d7ce0d031f",
+  "schema_version": 1
+}

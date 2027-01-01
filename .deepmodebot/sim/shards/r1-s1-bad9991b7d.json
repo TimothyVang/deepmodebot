@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Clean Windows proof and CI shells lack the portable compiler and LLVM paths",
+    "domain": "toolchain",
+    "files": [
+      "blood.cmd",
+      "native/blood/blood.cmd",
+      "test/cli/blood.cmd",
+      "test/fixtures/blood.cmd"
+    ],
+    "fixed": [
+      "clean-shell"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "clean-shell"
+    ],
+    "proposal_sha256": "bad9991b7dd387cdb4c6a9d800a84827ebae258b216b2858e9a8a91e73269314",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Expose the project-local Blood installation to Windows command shells, without a global PATH change"
+  },
+  "name": "Clean Windows proof and CI shells lack the portable compiler and LLVM paths",
+  "opened_round": 1,
+  "problem_id": "P-3f02176c",
+  "proposal_id": "r1-s1-bad9991b7d",
+  "schema_version": 1
+}

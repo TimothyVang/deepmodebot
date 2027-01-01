@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Suite exceeds the three minute local job lifetime, skipping gate-summary",
+    "domain": "ci",
+    "files": [
+      ".deepmodebot/ci.yml"
+    ],
+    "fixed": [
+      "cli-smoke"
+    ],
+    "missed": [
+      "gate-summary"
+    ],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "cli-smoke",
+      "gate-summary"
+    ],
+    "proposal_sha256": "e5ae730894d507769aa57a7c9d60fb69fb1dd7fc81373724ce73369d4c1ca233",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Use existing untimed mode across the seven local CI jobs by removing optional job deadlines while retaining required commands and exit statuses"
+  },
+  "name": "Suite exceeds the three minute local job lifetime, skipping gate-summary",
+  "opened_round": 1,
+  "problem_id": "P-7ae2474a",
+  "proposal_id": "r1-s1-e5ae730894",
+  "schema_version": 1
+}

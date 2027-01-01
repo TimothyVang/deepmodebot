@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The queue rebuilds a full merge batch solely to recover a tree after checks, doing redundant Git work and risking a different tree than verified.",
+    "domain": "performance",
+    "files": [
+      "native/blood/land_queue.blood"
+    ],
+    "fixed": [
+      "queue"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "behavior",
+    "predicted": [
+      "queue"
+    ],
+    "proposal_sha256": "9e7d38d14519bd5c701bed3fa7070f7d7a8a15c6ada791142385f87c150973c5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Capture the immutable tree ID before each check and keep it paired with the accepted batch, leaving host and rollback verification intact."
+  },
+  "name": "The queue rebuilds a full merge batch solely to recover a tree after checks, doing redundant Git work and risking a different tree than verified.",
+  "opened_round": 1,
+  "problem_id": "P-1117f7da",
+  "proposal_id": "r1-s1-9e7d38d145",
+  "schema_version": 1
+}

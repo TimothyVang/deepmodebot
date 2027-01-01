@@ -1,0 +1,42 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The first adapter can occupy every lead even when later providers contain more relevant results",
+    "domain": "research",
+    "files": [
+      "native/blood/loop_research.blood",
+      "native/blood/research_rank.blood",
+      "native/blood/research_engine.blood",
+      "native/blood/research_merge.blood",
+      "plugins/deepmodebot/skills/deepmodebot/references/research-sources.md",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [
+      "late-source",
+      "diversity",
+      "guard"
+    ],
+    "missed": [],
+    "passed": 31,
+    "policy": "blood",
+    "predicted": [
+      "late-source",
+      "diversity",
+      "guard"
+    ],
+    "proposal_sha256": "a463c0d29da820e7338c7b99af7b21796ae966ca89a10359ce202b1ce6c54684",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 31,
+    "what": "Rank eligible hits by coverage and distinct-provider fusion, then select diverse guarded leads from the full result pool"
+  },
+  "name": "The first adapter can occupy every lead even when later providers contain more relevant results",
+  "opened_round": 1,
+  "problem_id": "P-cb5c3a48",
+  "proposal_id": "r1-s1-a463c0d29d",
+  "schema_version": 1
+}

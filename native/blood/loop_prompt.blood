@@ -163,12 +163,16 @@ priv fn loop_prompt_text(fields: Map<str,str>, o: LoopPrompt, context: str, guar
     let constraints = fields.get("constraints") ?? "Existing project instructions and approvals apply."
     let text = "Work toward this fixed goal: $goal\nGoal file: ${o.goal_rel}\nFixed constraints: $constraints\n"
     text.push("Read the trail of earlier iterations in ${o.trail_rel} if it exists.\n")
+    text.push("Resolve routine decisions yourself. Use the closest verified project precedent or the smallest reversible option, implement it and run the check. Do not stop at a plan or a request for clarification. Never infer approval, obtain credentials, spend beyond limits, or take irreversible action. Continue independent work while a real authorization is outstanding.\n")
     text.push("Never edit frontmatter or protected paths (${o.protect_text}). ")
     if o.stalled_turns >= 1 { text.push("The previous iteration did not change the failure; discard dead-end edits and attack the root cause. ") }
     if o.limit == 0 {
         text.push("This is iteration ${o.iteration} of a persistent goal. Continue until the check passes.\n\n")
     } else {
         text.push("This is iteration ${o.iteration} of at most ${o.limit}.\n\n")
+    }
+    if (try fields.get("manifest")) is .Ok(path) {
+        text.push("Read $path, not just the first failure. Implement every remaining in-scope slice through the real entrypoint. If one item is blocked, continue independent work. Recheck the joined workflow and reconcile every requested outcome with evidence; a partial sprint is not goal completion.\n\n")
     }
     let delivery = loop_delivery_guidance(fields)
     if !delivery.is_empty() { text.push("$delivery\n\n") }

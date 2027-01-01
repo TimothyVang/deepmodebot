@@ -1,13 +1,14 @@
 namespace dmb
 
 priv fn loop_verify_round(mut run: LoopRun)
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks } {
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } {
     let started = std.sys.Clock.now()
     let gate = loop_evaluate_gates(run.ctx,run.skip,run.slop,Map.new<str,u64>(),true)
     run.verification_seconds += (std.sys.Clock.now()-started).to_f64()/1000000000.0
     run.rounds += 1
     if run.rounds == 1 { run.initial_seconds = run.verification_seconds }
-    else if loop_stop_reason(gate.stage).is_some() { gate.manifest_summary = run.gate.manifest_summary.clone() }
+    else if gate.manifest_summary.is_none() && loop_stop_reason(gate.stage).is_some() { gate.manifest_summary = run.gate.manifest_summary.clone() }
+    if run.ctx.opts.supervise && (try loop_attempt_inputs(run,true)) is .Err(stop) { gate = loop_invalid(stop.reason) }
     run.gate = gate
 }
 
@@ -53,8 +54,17 @@ priv fn loop_has_next(state: GoalProgress) -> bool {
     state.limit == 0 || state.iteration < state.limit
 }
 
-priv fn loop_after_check(mut state: GoalProgress,fields: Map<str,str>) fails { LoopStop } {
-    let stall = std.num.parse_u64(fields.get("stall_after") ?? "") ?? 3
+priv fn loop_stall_default(run:LoopRun) -> u64 {
+    if !run.ctx.opts.supervise { return 3 }
+    let failed = rules_rows(run.gate.manifest_summary ?? .Null,"slices").len()
+    let passed = plan_count(run.gate.manifest_summary ?? .Null,"passed")
+    let remaining = failed-std.num.min<u64>(failed,passed)
+    let evidence = !run.research.local.is_empty() || !run.research.public_sources.is_empty()
+    std.num.max<u64>(if evidence { 4 } else { 3 },std.num.min<u64>(remaining,12))
+}
+
+priv fn loop_after_check(mut state: GoalProgress,fields: Map<str,str>,default_stall:u64 = 3) fails { LoopStop } {
+    let stall = std.num.parse_u64(fields.get("stall_after") ?? "") ?? default_stall
     let checkpoint = std.num.parse_u64(fields.get("checkpoint_every") ?? "") ?? 0
     state.consecutive_failures += 1
     if checkpoint != 0 && state.iteration%checkpoint == 0 {
@@ -68,22 +78,14 @@ priv fn loop_after_check(mut state: GoalProgress,fields: Map<str,str>) fails { L
     } else if state.unchanged >= stall { fail LoopStop { code:3,reason:"stalled" } }
 }
 
-priv fn loop_report_success(run: LoopRun) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let deferred = rules_rows(run.gate.manifest_summary ?? .Null,"deferred_slices")
-    if deferred.is_empty() { std.sys.Stdio.write_out("goal met\n")?; return }
-    let sprint = if run.ctx.active_sprint is .Some(n) { "Some($n)" } else { "None" }
-    std.sys.Stdio.write_out("goal met for sprint $sprint (deferred slices remain)\n")?
-}
-
 priv fn loop_initial_result(run:LoopRun,improve:bool) -> Option<u8> needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
-    let ctx = run.ctx
     if loop_first_stop_reason(run.gate,run.state.iteration) is .Some(first) {
         let (reason,code) = first
         std.sys.Stdio.eprintln(run.gate.output)
         return .Some(loop_end(run,code,reason,0,false))
     }
     if !improve && run.gate.exit_code == .Some(0) {
-        std.sys.Stdio.write_out("${loop_existing_success(run.gate.manifest_summary,ctx.active_sprint)}\n")?
+        std.sys.Stdio.write_out("check already passes; nothing to do\n")?
         return .Some(loop_end(run,0,"already_met",0,false))
     }
     .None
@@ -97,7 +99,7 @@ priv fn loop_check_round(mut run:LoopRun,iter:u64,improve:bool) -> Option<u8> ne
     }
     if run.gate.exit_code == .Some(0) {
         if !improve {
-            loop_report_success(run)?
+            std.sys.Stdio.write_out("goal met\n")?
             return .Some(loop_end(run,0,"goal_met",iter))
         }
         let cycle = loop_cycle(run)
@@ -125,8 +127,50 @@ priv fn loop_sleep(seconds:f64) needs { std.sys.Clock } {
     if seconds > 0.0 { std.sys.Clock.sleep(std.time.millis(std.f64.round(seconds*1000.0).to_i64())) }
 }
 
-priv fn loop_execute(mut run: LoopRun) -> u8
-    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+priv fn loop_dispatch_round(mut run:LoopRun,lock:view std.os.Fd,mut workspace:str) -> (Option<i32>,bool)
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe } fails { LoopStop } {
+    let supervised = run.ctx.opts.supervise
+    let trial = if supervised { loop_trial_start(mut run) } else { LoopTrial {} }
+    if supervised && loop_cancelled(run) { fail LoopStop { code:6,reason:"cancelled" } }
+    let started = std.sys.Clock.now()
+    let spent = run.state.spent_usd
+    let exit = loop_attempt(mut run,lock)?
+    let progressed = false
+    if !supervised {
+        let after = loop_workspace_state(run.ctx.root,run.own)
+        progressed = after != workspace
+        workspace = after
+    }
+    loop_verify_round(mut run)
+    if supervised {
+        if loop_cancelled(run) { fail LoopStop { code:6,reason:"cancelled" } }
+        progressed = match try loop_record_trial(mut run,mut trial,started,spent,exit) {
+            .Ok(value) => value
+            .Err(e) => { std.sys.Stdio.eprintln(e.message); fail LoopStop { code:4,reason:"replay_write_failed" } }
+        }
+    }
+    (exit,progressed)
+}
+
+priv fn loop_plan_retry(mut run:LoopRun,exit:Option<i32>,progressed:bool,mut previous:str) -> f64
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { LoopStop } {
+    let fields = run.ctx.goal.fields
+    let delay = match try loop_after_harness(mut run.state,exit,fields) {
+        .Ok(seconds) => seconds
+        .Err(e) => { fail LoopStop { code:5,reason:e.message } }
+    }
+    let output = loop_normalize_stall_output(run.gate.output)
+    if progressed || (!run.ctx.opts.supervise && output != previous) { run.state.unchanged = 0 } else { run.state.unchanged += 1 }
+    previous = output
+    if loop_over_budget(run,run.state.iteration) { fail LoopStop { code:2,reason:"cost_cap" } }
+    let stall = loop_stall_default(run)
+    loop_after_check(mut run.state,fields,stall)?
+    if run.ctx.opts.supervise { loop_checkpoint_required(mut run.state,run.ctx.log_dir,"retry")? }
+    delay
+}
+
+priv fn loop_execute(mut run: LoopRun,lock:view std.os.Fd) -> u8
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe } fails { std.sys.IoError } {
     let ctx = run.ctx
     let fields = ctx.goal.fields
     let improve = run.state.identity.is_improve
@@ -134,10 +178,12 @@ priv fn loop_execute(mut run: LoopRun) -> u8
     run.slop = loop_head_slop_counts(ctx.root,run.skip)
     run.started = std.sys.Clock.now()
     loop_verify_round(mut run)
+    if ctx.opts.supervise && loop_cancelled(run) { return loop_end(run,6,"cancelled",run.state.iteration) }
     if loop_initial_result(run,improve)? is .Some(code) { return code }
+    if ctx.opts.supervise && run.cap.is_some() && run.state.unpriced_worker { return loop_end(run,2,"unknown_cost",run.state.iteration) }
     if improve { loop_restore_cycle(mut run) }
     let previous = loop_normalize_stall_output(run.gate.output)
-    let workspace = loop_workspace_state(ctx.root,run.own)
+    let workspace = if ctx.opts.supervise { "" } else { loop_workspace_state(ctx.root,run.own) }
     run.own.insert(".scratch/loop")
     let delay: f64 = 0.0
     while loop_has_next(run.state) {
@@ -147,25 +193,16 @@ priv fn loop_execute(mut run: LoopRun) -> u8
         if loop_over_budget(run,iter) { return loop_end(run,2,"cost_cap",iter-1) }
         if iter > 1 { loop_sleep(cooldown) }
         run.state.iteration = iter
-        let exit = match try loop_attempt(mut run) {
+        let (exit,progressed) = match try loop_dispatch_round(mut run,lock,mut workspace) {
             .Ok(value) => value
             .Err(stop) => return loop_end(run,stop.code,stop.reason,iter)
         }
-        let after = loop_workspace_state(ctx.root,run.own)
-        let progressed = after != workspace
-        workspace = after
-        loop_verify_round(mut run)
         if loop_check_round(mut run,iter,improve)? is .Some(code) { return code }
         if run.gate.exit_code == .Some(0) { continue }
-        delay = match try loop_after_harness(mut run.state,exit,fields) {
+        delay = match try loop_plan_retry(mut run,exit,progressed,mut previous) {
             .Ok(seconds) => seconds
-            .Err(e) => return loop_end(run,5,e.message,iter)
+            .Err(stop) => return loop_end(run,stop.code,stop.reason,iter)
         }
-        let output = loop_normalize_stall_output(run.gate.output)
-        if progressed || output != previous { run.state.unchanged = 0 } else { run.state.unchanged += 1 }
-        previous = output
-        if loop_over_budget(run,iter) { return loop_end(run,2,"cost_cap",iter) }
-        if (try loop_after_check(mut run.state,fields)) is .Err(stop) { return loop_end(run,stop.code,stop.reason,iter) }
     }
     loop_end(run,2,"iteration_cap",run.state.limit)
 }

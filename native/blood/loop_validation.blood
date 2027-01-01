@@ -2,6 +2,7 @@ namespace dmb
 
 priv const LOOP_INVENTORY_STATUSES: Vec<str> = ["included","duplicate","non_target","blocked","pending"]
 priv const LOOP_SEED_STATUSES: Vec<str> = ["adopted","superseded","reference_only"]
+priv const LOOP_COVERAGE_STATUSES: Vec<str> = ["exhausted","blocked","pending"]
 priv const LOOP_SME_GATE_VALUES: Vec<str> = ["none","required","cleared"]
 
 priv fn loop_load_manifest(arg: str, root: str, label: str) -> (str,std.json.Value)
@@ -81,14 +82,19 @@ priv fn loop_blocked_fields(item:std.json.Value,context:str) fails { DbError } {
     }
 }
 
-priv fn loop_inventory_link(item: std.json.Value, id: str, context: str, slices: Set<str>, seen: Set<str>) fails { DbError } {
+priv fn loop_inventory_link(item: std.json.Value, id: str, context: str, slices: Set<str>, included: Set<str>) fails { DbError } {
+    if (try item.get("resolve_by_slice")) is .Ok(_) {
+        if board_display(item,"status") != "blocked" || !slices.contains(loop_trim(item,"resolve_by_slice")) {
+            fail DbError { message:"$context 'resolve_by_slice' requires a blocked item and an existing slice id" }
+        }
+    }
     match board_display(item,"status") {
         "duplicate" => {
             let target = loop_trim(item,"duplicate_of")
             if target.is_empty() { fail DbError { message:"$context status 'duplicate' requires 'duplicate_of'" } }
             if target == id { fail DbError { message:"$context cannot be a duplicate of itself" } }
-            if !slices.contains(target) && !seen.contains(target) {
-                fail DbError { message:"$context 'duplicate_of' ${sim_debug(target)} must match a slice or inventory id" }
+            if !slices.contains(target) && !included.contains(target) {
+                fail DbError { message:"$context 'duplicate_of' ${sim_debug(target)} must match a slice or included inventory id" }
             }
         }
         "non_target" => {
@@ -100,11 +106,9 @@ priv fn loop_inventory_link(item: std.json.Value, id: str, context: str, slices:
             loop_blocked_fields(item,context)?
         }
         "included" => {
-            if !((item.get("slice") ?? .Null) is .Null) {
-                let link = loop_trim(item,"slice")
-                if link.is_empty() { fail DbError { message:"$context 'slice' must be a non-empty string" } }
-                if !slices.contains(link) { fail DbError { message:"$context 'slice' ${sim_debug(link)} must match a slice id" } }
-            }
+            let link = loop_trim(item,"slice")
+            if link.is_empty() { fail DbError { message:"$context status 'included' requires a non-empty 'slice' id" } }
+            if !slices.contains(link) { fail DbError { message:"$context 'slice' ${sim_debug(link)} must match a slice id" } }
         }
         _ => {}
     }
@@ -116,6 +120,7 @@ priv fn loop_validate_inventory(data: std.json.Value, slices: Set<str>, label: s
     }
     let rows = rules_rows(data,"inventory")
     let seen = Set.new<str>()
+    let included = Set.new<str>()
     for i in 0..rows.len() {
         let item = rows[i]
         let context = "$label: inventory item #${i+1}"
@@ -123,19 +128,114 @@ priv fn loop_validate_inventory(data: std.json.Value, slices: Set<str>, label: s
         let id = loop_trim(item,"id")
         if id.is_empty() { fail DbError { message:"$context requires a non-empty 'id' string" } }
         if !seen.insert(id.clone()) { fail DbError { message:"$label: duplicate inventory id ${sim_debug(id)}" } }
+        if board_display(item,"status") == "included" { let _ = included.insert(id.clone()) }
         if !LOOP_INVENTORY_STATUSES.contains(board_display(item,"status")) {
             fail DbError { message:"$context ($id) 'status' must be one of ${std.text.join(LOOP_INVENTORY_STATUSES,", ")}" }
         }
     }
     for i in 0..rows.len() {
         let id = loop_trim(rows[i],"id")
-        loop_inventory_link(rows[i],id,"$label: inventory item #${i+1} ($id)",slices,seen)?
+        loop_inventory_link(rows[i],id,"$label: inventory item #${i+1} ($id)",slices,included)?
+    }
+}
+
+priv fn loop_requirement_ids(raw: str, label: str) -> Vec<str> fails { DbError } {
+    let ids: Vec<str> = []
+    let seen = Set.new<str>()
+    for token in raw.split(",") {
+        let id = token.trim()
+        if id.is_empty() || !seen.insert(id.clone()) {
+            fail DbError { message:"$label: requirements must list unique, non-empty inventory IDs" }
+        }
+        ids.push(id.clone())
+    }
+    if ids.is_empty() { fail DbError { message:"$label: requirements must not be empty" } }
+    ids
+}
+
+priv fn loop_check_requirements(raw: Option<str>, manifest: Option<std.json.Value>, label: str) fails { DbError } {
+    let .Some(data) = manifest else {
+        if raw.is_some() { fail DbError { message:"$label: requirements needs a manifest" } }
+        return
+    }
+    let rows = rules_rows(data,"inventory")
+    let .Some(list) = raw else {
+        if rows.is_empty() { return }
+        fail DbError { message:"$label: inventory needs 'requirements: id1, id2' in goal frontmatter; list the original requests before planning slices" }
+    }
+    let required = loop_requirement_ids(list,label)?
+    let covered = Set.new<str>()
+    for row in rows {
+        let status = board_display(row,"status")
+        if status == "included" || status == "blocked" || status == "pending" {
+            let _ = covered.insert(loop_trim(row,"id"))
+        }
+    }
+    let missing: Vec<str> = []
+    for id in required {
+        if !covered.contains(id) { missing.push(id.clone()) }
+    }
+    if !missing.is_empty() {
+        fail DbError { message:"$label: missing or excluded requirements: ${std.text.join(missing,", ")}; mark each included, blocked or pending in inventory" }
+    }
+}
+
+test "loop goal does not let a smaller manifest silently redefine user requirements" {
+    let data = std.json.Value.parse(r#"{"inventory":[{"id":"find","status":"included","slice":"search"},{"id":"read","status":"blocked"},{"id":"sync","status":"pending"},{"id":"pdf","status":"non_target"},{"id":"export","status":"duplicate"}]}"#)?
+    let manifest: Option<std.json.Value> = .Some(data)
+    loop_check_requirements(.Some("find, read, sync"),manifest,"goal")?
+    loop_check_requirements(.None,.None,"goal")?
+    assert (try loop_check_requirements(.None,manifest,"goal")) is .Err(_)
+    assert (try loop_check_requirements(.Some("find"),.None,"goal")) is .Err(_)
+    for raw in ["","find,find","find,,read","find,missing","find,pdf","find,export"] {
+        assert (try loop_check_requirements(.Some(raw.clone()),manifest,"goal")) is .Err(_)
     }
 }
 
 priv fn loop_validate_sme(data: std.json.Value, context: str) fails { DbError } {
     if data.get_view("sme_gate").is_some() && !LOOP_SME_GATE_VALUES.contains(board_display(data,"sme_gate")) {
         fail DbError { message:"$context 'sme_gate' must be one of ${std.text.join(LOOP_SME_GATE_VALUES,", ")}" }
+    }
+}
+
+priv fn loop_validate_coverage(data: std.json.Value, label: str) fails { DbError } {
+    let coverage = data.get("coverage") ?? .Null
+    if rules_rows(data,"inventory").is_empty() {
+        fail DbError { message:"$label: 'coverage' requires a non-empty 'inventory' of the collected items" }
+    }
+    let sources = rules_rows(coverage,"sources")
+    if sources.is_empty() { fail DbError { message:"$label: coverage requires a non-empty 'sources' array" } }
+    let seen = Set.new<str>()
+    for i in 0..sources.len() {
+        let id = loop_trim(sources[i],"id")
+        let status = loop_trim(sources[i],"status")
+        let context = "$label: coverage source #${i+1}"
+        if id.is_empty() { fail DbError { message:"$context requires a non-empty 'id' string" } }
+        if !LOOP_COVERAGE_STATUSES.contains(status) {
+            fail DbError { message:"$context ($id) 'status' must be one of ${std.text.join(LOOP_COVERAGE_STATUSES,", ")}" }
+        }
+        if status != "pending" && loop_trim(sources[i],"evidence").is_empty() {
+            fail DbError { message:"$context ($id) status '$status' requires non-empty 'evidence'" }
+        }
+        if !seen.insert(id.clone()) { fail DbError { message:"$label: duplicate coverage source id ${sim_debug(id)}" } }
+    }
+    if !((coverage.get("sweeps") ?? .Null) is .List { .. }) {
+        fail DbError { message:"$label: coverage requires a 'sweeps' array" }
+    }
+    let sweeps = rules_rows(coverage,"sweeps")
+    for i in 0..sweeps.len() {
+        let valid = !loop_trim(sweeps[i],"query").is_empty()
+        for key in ["new_sources","new_items"] {
+            let count = sweeps[i].get(key) ?? .Null
+            if !eval_integer(count) || count.as_u64().is_none() { valid = false }
+        }
+        if !valid {
+            fail DbError { message:"$label: coverage sweep #${i+1} requires a 'query' string and non-negative integer 'new_sources' and 'new_items'" }
+        }
+    }
+    let artifacts = loop_trim(coverage,"artifacts")
+    if artifacts != "required" && artifacts != "none" {
+        fail DbError { message:"$label: coverage 'artifacts' must be 'required' or 'none'" }
     }
 }
 
@@ -162,6 +262,30 @@ priv fn loop_validate_manifest_value(data: std.json.Value, label: str) fails { D
     }
     if (try data.get("seed_ledger")) is .Ok(ledger) { loop_validate_seed_ledger(ledger,seen,label)? }
     if data.get_view("inventory").is_some() { loop_validate_inventory(data,seen,label)? }
+    if !((data.get("coverage") ?? .Null) is .Null) { loop_validate_coverage(data,label)? }
+}
+
+test "loop coverage rejects unproven sources, uncounted sweeps and an unstated artifact policy" {
+    let raw = r#"{"product":"P","slices":[{"id":"s","title":"Ship","check":"run"}],"inventory":[{"id":"i","status":"included","slice":"s"}],"coverage":{"sources":[{"id":"a","status":"exhausted","evidence":"page 9"},{"id":"b","status":"pending"}],"sweeps":[{"query":"q","new_sources":0,"new_items":3}],"artifacts":"required"}}"#
+    loop_validate_manifest_value(std.json.Value.parse(raw)?,"manifest")?
+    for (before,after,message) in [
+        ("[{\"id\":\"i\",\"status\":\"included\",\"slice\":\"s\"}]","[]","manifest: 'coverage' requires a non-empty 'inventory' of the collected items"),
+        ("\"sources\"","\"places\"","manifest: coverage requires a non-empty 'sources' array"),
+        ("\"id\":\"a\"","\"id\":\" \"","manifest: coverage source #1 requires a non-empty 'id' string"),
+        ("\"exhausted\"","\"done\"","manifest: coverage source #1 (a) 'status' must be one of exhausted, blocked, pending"),
+        ("page 9"," ","manifest: coverage source #1 (a) status 'exhausted' requires non-empty 'evidence'"),
+        ("\"id\":\"b\"","\"id\":\"a\"","manifest: duplicate coverage source id \"a\""),
+        ("\"sweeps\"","\"passes\"","manifest: coverage requires a 'sweeps' array"),
+        ("\"new_items\":3","\"new_items\":-1","manifest: coverage sweep #1 requires a 'query' string and non-negative integer 'new_sources' and 'new_items'"),
+        ("\"new_items\":3","\"new_items\":\"3\"","manifest: coverage sweep #1 requires a 'query' string and non-negative integer 'new_sources' and 'new_items'"),
+        ("\"artifacts\":\"required\"","\"artifacts\":\"links\"","manifest: coverage 'artifacts' must be 'required' or 'none'"),
+    ] {
+        let invalid = std.json.Value.parse(raw.replace(before,after))?
+        let actual = ""
+        loop_validate_manifest_value(invalid,"manifest") catch { DbError { message:text } => { actual = text } }
+        assert actual == message
+    }
+    loop_validate_manifest_value(std.json.Value.parse(r#"{"product":"P","slices":[{"id":"s","title":"Ship","check":"run"}],"coverage":null}"#)?,"manifest")?
 }
 
 test "loop manifests resolve forward references and preserve pinned seed choices" {
@@ -169,6 +293,8 @@ test "loop manifests resolve forward references and preserve pinned seed choices
     loop_validate_manifest_value(std.json.Value.parse(raw)?,"manifest")?
     for (before,after) in [("false","true"),("review"," "),("adopted","unknown"),
         ("\"sprint\":1","\"sprint\":true"),("\"slice\":\"s\"","\"slice\":\"missing\""),
+        (",\"slice\":\"s\"",""),("\"slice\":\"s\"","\"slice\":null"),
+        ("\"status\":\"included\",\"slice\":\"s\"","\"status\":\"duplicate\",\"duplicate_of\":\"i\""),
         ("\"duplicate_of\":\"j\"","\"duplicate_of\":\"i\"")] {
         let invalid = std.json.Value.parse(raw.replace(before,after))?
         assert (try loop_validate_manifest_value(invalid,"manifest")) is .Err(_)

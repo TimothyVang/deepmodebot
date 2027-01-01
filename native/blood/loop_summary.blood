@@ -2,10 +2,8 @@ namespace dmb
 
 priv fn loop_summary_resume(goal: str, identity: GoalIdentity, gate: LoopGate, code: u8) -> str {
     let scope = gate.manifest_summary ?? .Null
-    if code == 0 && !rules_rows(scope,"deferred_slices").is_empty() {
-        let prev = identity.active_sprint ?? 1
-        let next: i64 = if prev == 9223372036854775807 { -9223372036854775807-1 } else { prev+1 }
-        return loop_run_command(goal,.Some(next),identity.is_improve)
+    if code == 6 && gate.stage == "sprint_checkpoint" {
+        return loop_next_sprint_command(goal,identity.active_sprint,identity.is_improve,scope)
     }
     if code == 0 || code == 4 || gate.stage == "delivery" { return "dmb loop check $goal --json" }
     loop_run_command(goal,identity.active_sprint,identity.is_improve)
@@ -33,15 +31,25 @@ test "loop summaries distinguish explicitly free attempts from missing prices" {
     assert plan_count(free,"unpriced_attempts") == 1
 }
 
+priv fn loop_run_resume_command(run:LoopRun,identity:GoalIdentity,code:u8) -> str {
+    if run.ctx.opts.supervise && code != 0 { return "dmb loop ${loop_shlex_join(run.state.args)}" }
+    loop_summary_resume(run.ctx.goal_rel,identity,run.gate,code)
+}
+
 priv fn loop_summary_data(run: LoopRun, code: u8, reason: str, iters: u64, include_improve: bool) -> std.json.Value
     needs { std.sys.Clock } {
     let ctx = run.ctx
     let identity = run.state.identity.clone()
     identity.active_sprint = ctx.active_sprint
-    let resume = loop_summary_resume(ctx.goal_rel,identity,run.gate,code)
+    let resume = loop_run_resume_command(run,identity,code)
     let elapsed = (std.sys.Clock.now()-run.started).to_f64()/1000000000.0
     let fields = Map.new<str,std.json.Value>()
     fields.insert("run_id",cockpit_str(run.state.run_id))
+    if ctx.opts.supervise {
+        fields.insert("supervised",.Bool { value:true })
+        fields.insert("strategy",cockpit_num(run.strategy))
+        fields.insert("generation",cockpit_num(run.learning.generation))
+    }
     fields.insert("goal",cockpit_str(ctx.goal.fields.get("goal") ?? ""))
     fields.insert("goal_file",cockpit_str(ctx.goal_rel))
     fields.insert("harness",cockpit_str(identity.harness))
@@ -53,6 +61,10 @@ priv fn loop_summary_data(run: LoopRun, code: u8, reason: str, iters: u64, inclu
     fields.insert("stage",cockpit_str(run.gate.stage))
     fields.insert("active_sprint",std.json.Value.parse(std.json.encode(ctx.active_sprint)) ?? .Null)
     fields.insert("scope",run.gate.manifest_summary.clone() ?? .Null)
+    if ctx.manifest_data is .Some(data) {
+        fields.insert("manifest_sha256",cockpit_str(loop_manifest_digest(data)))
+        fields.insert("frontmatter_sha256",cockpit_str(ctx.goal.frontmatter_sha256))
+    }
     fields.insert("resume_command",cockpit_str(resume))
     fields.insert("elapsed_seconds",std.json.Value.parse(std.json.encode(elapsed)) ?? .Null)
     fields.insert("initial_verification_seconds",std.json.Value.parse(std.json.encode(run.initial_seconds)) ?? .Null)
@@ -122,9 +134,9 @@ priv fn loop_log_attempt(run: LoopRun, exit: Option<i32>, log: str, elapsed: f64
 
 test "loop summary resumes deferred work and rechecks integrity or delivery" {
     let identity = GoalIdentity { active_sprint:.Some(2), is_improve:true }
-    let gate = LoopGate { stage:"manifest",exit_code:.Some(0),output:"",
-        manifest_summary:.Some(std.json.Value.parse(r#"{"deferred_slices":["later"]}"#)?) }
-    assert loop_summary_resume("goal",identity,gate,0) == "dmb loop improve goal --sprint 3"
+    let gate = LoopGate { stage:"sprint_checkpoint",exit_code:.Some(6),output:"",
+        manifest_summary:.Some(std.json.Value.parse(r#"{"deferred_slices":["later"],"next_sprint":4}"#)?) }
+    assert loop_summary_resume("goal",identity,gate,6) == "dmb loop improve goal --sprint 4"
     assert loop_summary_resume("goal",identity,gate,4) == "dmb loop check goal --json"
     assert loop_summary_resume("goal",identity,gate,1) == "dmb loop improve goal --sprint 2"
     gate.stage = "delivery"

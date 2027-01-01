@@ -49,11 +49,7 @@ priv fn serve_entry(command:str, rest:Vec<str>) -> u8 needs { std.sys.Random,Sql
 
 priv fn research_entry(rest:Vec<str>) -> u8 needs { std.tasks.Tasks,Sqlite,std.Unsafe, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let sub = rest.get(0) ?? ""
-    if sub == "search" {
-        let search = rest.clone()
-        search[0] = "research"
-        return net_cli(search)?
-    }
+    if sub == "search" { return net_research("research",rest.slice(1,rest.len()),true)? }
     if ci_in(["sources","route","guard","cache-stats"],sub) {
         return net_cli(rest)?
     }

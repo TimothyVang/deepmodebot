@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Merge queue Git tests exceed 30 seconds only when mixed with other tests, so the launcher ran all 1,688 tests one at a time, and blood-cli ran the whole workspace a second time",
+    "domain": "evals",
+    "files": [
+      "blood.cmd",
+      "package.json",
+      ".deepmodebot/ci.yml",
+      "native/blood/README.md",
+      "native/blood/land_queue_tests.blood"
+    ],
+    "fixed": [
+      "blood-suite-duration",
+      "npm-test-duration",
+      "full-ci-duration"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "native-validation",
+    "predicted": [
+      "blood-suite-duration",
+      "npm-test-duration",
+      "full-ci-duration"
+    ],
+    "proposal_sha256": "5efb079c269e718cc815c9cab90289ad58312d07a5ee4c12b685a5bcf91ebf94",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Run merge queue tests in their own four-worker lane and the rest in a CPU-sized lane; run only the CLI package's tests in blood-cli; run four Node test files at once"
+  },
+  "name": "Merge queue Git tests exceed 30 seconds only when mixed with other tests, so the launcher ran all 1,688 tests one at a time, and blood-cli ran the whole workspace a second time",
+  "opened_round": 1,
+  "problem_id": "P-d6459d23",
+  "proposal_id": "r1-s1-5efb079c26",
+  "schema_version": 1
+}

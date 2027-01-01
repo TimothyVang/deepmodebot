@@ -1,9 +1,9 @@
 // node native/blood/live.test.mjs .scratch/dmb-blood.exe [dmb]
 // --reference-only validates the fixture against Rust while the port builds.
-import {installFixture,linkFixtureTool} from "./fixture.mjs";
+import {installFixture,linkFixtureTool,testFolder} from "./fixture.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from "node:fs";
+import {copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from "node:fs";
 import {delimiter, dirname, join, resolve} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {fileURLToPath} from "node:url";
@@ -29,8 +29,7 @@ function executable(name) {
 const rust = executable(process.argv[3] ?? "dmb");
 const candidate = referenceOnly ? null : executable(resolve(process.argv[2]));
 const gitBin = executable("git");
-mkdirSync(scratch, {recursive:true});
-const root = mkdtempSync(join(scratch, "blood-live-"));
+const root = testFolder(scratch, "blood-live-");
 after(() => rmSync(root, {recursive:true, force:true, maxRetries:10, retryDelay:200}));
 const blood = join(root, "dmb-blood" + suffix);
 if (candidate) copyFileSync(candidate,blood);

@@ -58,8 +58,10 @@ priv fn quota_rules() -> Map<str, Pattern> {
     rules.insert("handoff", compile_rule(r"\bhand\s+this\s+off\b|\bwrite\s+a\s+handoff\b|\bcontinue\s+in\s+a\s+new\s+session\b|\bstart\s+a\s+background\s+agent\s+on\s+the\s+rest\b"))
     rules.insert("git_guardrails", compile_rule(r"\bblock\s+dangerous\s+git\b|\b(?:add|set\s+up)\s+git\s+safety\s+hooks\b|\bstop\s+the\s+agent\s+from\s+force-pushing\b"))
     rules.insert("pre_commit", compile_rule(r"\b(?:add|set\s+up)\s+pre-commit\s+hooks\b|\bset\s+up\s+(?:husky|lint-staged|lefthook|pre-commit)\b|\bformat\s+and\s+typecheck\s+on\s+commit\b"))
-    rules.insert("run_goal", compile_rule(r"\bbe\s+my\s+chief\s+of\s+staff\b|\bgoing\s+to\s+bed\b|\bkeep\s+going\s+until\b|(?:^|[.;,]\s*)loop\s+until\b|\b(?:run|iterate|work|keep\s+running)\s+in\s+a\s+loop\s+until\b|\bloop\s+until\s+(?:it'?s?\s+|all\s+)?(?:green|done|passing|passes|clean|tests?\s+pass)\b|\bkeep\s+pushing\s+(?:it|this\s+goal)\s+forward\s+across\s+sessions\b|\bown\s+this\s+(?:goal|migration)\b"))
+    rules.insert("run_goal", compile_rule(r"\bbe\s+my\s+chief\s+of\s+staff\b|\bgoing\s+to\s+bed\b|\bkeep\s+going\s+until\b|(?:^|[.;,]\s*)loop\s+until\b|\b(?:run|iterate|work|keep\s+running)\s+in\s+a\s+loop\s+until\b|\bloop\s+until\s+(?:it'?s?\s+|all\s+)?(?:green|done|passing|passes|clean|tests?\s+pass)\b|\bkeep\s+pushing\s+(?:it|this\s+goal)\s+forward\s+across\s+sessions\b|\bown\s+this\s+(?:goal|migration)\b|\byou\s+can\s+do\s+more\b[\s.!]*$|\byou\s+g[ai]ve\s+up\s+too\s+(?:soon|early|easily)\b|^\s*(?:(?:ok|yes|please)[\s,]+)*(?:do\s+(?:all|it\s+all|all\s+of\s+(?:it|them))|keep\s+going)[\s.!]*$"))
     rules.insert("scrape", compile_rule(r"\b(?:scrape|pull|archive)\b.*\b(?:page|video|channel|playlist)\b|\bget\s+his\s+diagram\b"))
+    rules.insert("collect_all", compile_rule(r"^(?:https?://\S+\s+|please\s+|go\s+)*scrape\s|\b(?:find|get|collect|gather|clone|download|list|enumerate|catalog|scrape|archive)\s+(?:me\s+)?(?:all|every|each)\s+(?:[\w'-]+\s+){0,8}?(?:winners?|winning|hack\w{0,3}thons?|githubs?|repos?|repositories|listings?|datasets?|papers?|companies|products?)\b|\bcheck\s+(?:all|every|each)\s+(?:[\w'-]+\s+){0,4}?(?:winners?|hack\w{0,3}thons?)\b|\bput\s+(?:all|every|each)\s+(?:of\s+)?(?:(?:their|the|these|those|his|her|your|winning)\s+){0,2}(?:githubs|repos|repositories)\b|\b(?:we|you|still)(?:'re|\s+are)?\s+(?:still\s+)?miss(?:ing|ed)\s+(?:[\w'-]+\s+){0,4}?(?:winners|hack\w{0,3}thons|githubs|repos|repositories|listings|datasets|papers)\b"))
+    rules.insert("collect_all_excluded", compile_rule(r"\b(?:fix|build|implement|refactor|debug|change|remove|delete|update)\b|\b(?:all|every|each)\s+(?:[\w'-]+\s+){0,8}?(?:bugs?|errors?|failures?|tests?|callers?|usages?|references?|places?|functions?|vulnerabilit\w+|secrets?|leaks?|todos?)\b"))
     rules.insert("wayfinder", compile_rule(r"\bwayfinder\b|\bchart\s+the\s+way\b|\bplan\s+this\s+migration\s+before\s+anyone\s+builds\b"))
     rules.insert("refactoring", compile_rule(r"\b(?:rename|extract|dedupe)\b|^\s*inline\b|\binline\s+(?:the|this|that|these|those|helper|function|method|variable|const|class|module)\b|\b(?:port|rewrite|migrate)\b.*\bto\s+another\s+language\b|\b(?:port|rewrite)\b.*\bpreserving\s+behavior\b"))
     rules.insert("security_audit", compile_rule(r"\bsecurity-audit\b|\baudit\s+every\s+pr\b|\badd\s+a\s+security\s+gate\b|\bsecurity\s+audit\s+of\b"))
@@ -175,6 +177,39 @@ test "explicit routes honor compound triggers, precedence and exclusions" {
     assert quota_explicit(rules,"self-grill research gaps",false).mode == "self-grill"
 }
 
+test "collect-everything prompts route to scrape and bare nudges resume the goal" {
+    let rules = quota_rules()
+    for text in [
+        "find all 2026 devpost and chinese hackathon winners and get every one of their open source github repos",
+        "clone every repo from the AdventureX hackathon",
+        "we are missing chinese hackthons thaya e better too",
+        "thats pretty good can you put all their githubs in one private repo? i dont need the refrence i need to clone",
+        "go get it t enumerate each devpost  and find the winners",
+        "is it all 2026 use omp relay and check every devpost and winners",
+        "https://devpost.com/?x=1  scrape devpost the usally  share winning githubs",
+    ] {
+        let route = quota_explicit(rules,text,false)
+        assert route.mode == "scrape" && route.intent == "execute"
+    }
+    for text in [
+        "find all bugs in every repo",
+        "fix the scrape command so it handles all repos",
+        "build a page that can list all hackathon winners",
+        "find every place repositories are opened",
+        "list all callers of the products endpoint",
+        "we are missing error handling in the repo loader",
+        "we are missing tests for the login page",
+        "put all docs in the repo",
+        "fix the page, you missed the winners",
+    ] { assert quota_explicit(rules,text,false).mode != "scrape" }
+    for text in ["i think you can do more","do all","keep going","you give up too soon"] {
+        assert quota_explicit(rules,text,false).mode == "run-a-goal"
+    }
+    for text in ["do all the login forms validate email?","what can you do more cheaply here?"] {
+        assert quota_explicit(rules,text,false).mode != "run-a-goal"
+    }
+}
+
 // First match wins. Each entry is a rule key, a workflow mode and its default intent.
 priv const QUOTA_WORKFLOWS: Vec<(str,str,str)> = [
     ("pr_review","pr-review","audit"),
@@ -214,6 +249,7 @@ priv const QUOTA_WORKFLOWS: Vec<(str,str,str)> = [
     ("pre_commit","pre-commit","execute"),
     ("run_goal","run-a-goal","execute"),
     ("scrape","scrape","execute"),
+    ("collect_all","scrape","execute"),
     ("wayfinder","wayfinder","chart"),
     ("refactoring","refactoring","execute"),
     ("security_audit","security-audit","audit"),
@@ -262,6 +298,7 @@ priv fn quota_workflow_matches(rules: Map<str,Pattern>, key: str, text: str, low
         "grill" => matches(rules,key,text)
         "teach_me" => matches(rules,key,lower) && !matches(rules,"over_the_next",lower)
         "deep_stack" => matches(rules,key,lower) && !matches(rules,"greenfield_lead",text)
+        "collect_all" => matches(rules,key,lower) && !matches(rules,"collect_all_excluded",lower)
         _ => matches(rules,key,lower)
     }
 }

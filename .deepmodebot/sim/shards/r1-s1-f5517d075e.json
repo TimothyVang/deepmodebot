@@ -1,0 +1,45 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "goals",
+    "cause_key": "The manifest acts as both list of requirements and evidence, so a missing requirement is invisible",
+    "domain": "delivery",
+    "files": [
+      "native/blood/loop_context.blood",
+      "native/blood/loop_plan.blood",
+      "native/blood/loop_validation.blood",
+      "plugins/deepmodebot/skills/deepmodebot/references/full-scope.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/end-to-end.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md",
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md",
+      "README.md",
+      "docs/llms-full.txt"
+    ],
+    "fixed": [
+      "omitted-rejected",
+      "full-pass"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "full-goal",
+    "predicted": [
+      "omitted-rejected",
+      "full-pass"
+    ],
+    "proposal_sha256": "f5517d075eb07de4aa5bec8cefc8ae304422fcc5f786d90d8d2a466571bb1969",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Anchor required inventory IDs independently in protected goal frontmatter, compile from the operator contract, and reject omissions and exclusions"
+  },
+  "name": "The manifest acts as both list of requirements and evidence, so a missing requirement is invisible",
+  "opened_round": 1,
+  "problem_id": "P-caaaa744",
+  "proposal_id": "r1-s1-f5517d075e",
+  "schema_version": 1
+}

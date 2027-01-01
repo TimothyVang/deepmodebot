@@ -162,6 +162,17 @@ priv struct CiWork {
     steps: Vec<CiShellStep> = [],
 }
 
+priv fn ci_job_env(inherited: Vec<str>, folders: Option<str>) -> Vec<str> {
+    let env: Vec<str> = ["MIMALLOC_EAGER_COMMIT=0"]
+    for pair in inherited {
+        let key = child_key(pair.split("=")[0])
+        let replaced = key == child_key("MIMALLOC_EAGER_COMMIT") || (folders.is_some() && key == child_key("PATH"))
+        if !replaced && !ci_session_env(key) { env.push(pair.clone()) }
+    }
+    if folders is .Some(path) { env.push("PATH=$path") }
+    env
+}
+
 // Environment access stays on the dispatch thread. Workers own their commands.
 priv fn ci_prepare(root: str, id: str, job: CiJob, hash: Option<str>, pool: Option<CiPool>, cpus: u64, load: Vec<str>, share: u64) -> CiWork
     needs { CiMemory, std.sys.Fs, std.sys.Env, std.sys.Process } {
@@ -170,13 +181,7 @@ priv fn ci_prepare(root: str, id: str, job: CiJob, hash: Option<str>, pool: Opti
     let folders = ci_program_folders()
     for step in job.steps {
         let cmd = board_shell(root,step.run)
-        let env: Vec<str> = ["MIMALLOC_EAGER_COMMIT=0"]
-        for pair in cmd.env ?? [] {
-            let key = child_key(pair.split("=")[0])
-            if key == child_key("MIMALLOC_EAGER_COMMIT") || (folders.is_some() && key == child_key("PATH")) { continue }
-            env.push(pair.clone())
-        }
-        if folders is .Some(path) { env.push("PATH=$path") }
+        let env = ci_job_env(cmd.env ?? [],folders)
         if jobs is .Some(n) { env.push("CARGO_BUILD_JOBS=$n") }
         env.append_cloned(ci_load_env(load,share))
         cmd.env = .Some(env)
@@ -271,10 +276,35 @@ priv fn ci_settled(id: str, job: CiJob, hashes: Map<str,str>, cache: Map<str,str
     .Some(CiResult { id:id.clone(),status:"cached",hash:.Some(hash) })
 }
 
-priv fn ci_ready(wf: CiWorkflow, ids: Vec<str>, pending: Set<str>, done: Map<str,CiResult>) -> Vec<str> {
+priv fn ci_aliases(ids: Vec<str>, hashes: Map<str,str>) -> Map<str,str> {
+    let leaders = Map.new<str,str>()
+    let aliases = Map.new<str,str>()
+    for id in ids {
+        let key = hashes.get(id) ?? { continue }
+        if (try leaders.get(key)) is .Ok(leader) { aliases.insert(id.clone(),leader) }
+        else { leaders.insert(key,id.clone()) }
+    }
+    aliases
+}
+
+priv fn ci_leader_pending(aliases: Map<str,str>, done: Map<str,CiResult>, id: str) -> bool {
+    let leader = aliases.get(id) ?? { return false }
+    !done.contains(leader)
+}
+
+priv fn ci_finished(id: str, job: CiJob, hashes: Map<str,str>, cache: Map<str,str>, aliases: Map<str,str>, done: Map<str,CiResult>) -> Option<CiResult> {
+    let leader = aliases.get(id) ?? { return ci_settled(id,job,hashes,cache,done) }
+    let result = done.get(leader) ?? { return .None }
+    result.id = id.clone()
+    result.seconds = 0.0
+    result.tail = "same test as $leader: ${result.tail}"
+    .Some(result)
+}
+
+priv fn ci_ready(wf: CiWorkflow, ids: Vec<str>, pending: Set<str>, done: Map<str,CiResult>, aliases: Map<str,str>) -> Vec<str> {
     let ready: Vec<str> = []
     for id in ids {
-        if !pending.contains(id) { continue }
+        if !pending.contains(id) || ci_leader_pending(aliases,done,id) { continue }
         let job = wf.jobs.get_view(id) ?? { continue }
         let waiting = for dep in job.needs {
             if !done.contains(dep) { break true }
@@ -307,10 +337,11 @@ priv fn ci_schedule(root: str, wf: CiWorkflow, hashes: Map<str,str>, cache: Map<
     needs { CiMemory, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
     let ids = wf.jobs.keys()
     ids.sort()
+    let aliases = ci_aliases(ids,hashes)
     let pending = Set.new<str>()
     for id in ids { pending.insert(id.clone()) }
     let done = Map.new<str,CiResult>()
-    let policy = CiAdaptive { cap }
+    let policy = CiAdaptive { cap,limit:std.num.min<u64>(2,cap) }
     let active: u64 = 0
     let cores = load_cores(opts.load)
     let shares = Map.new<str,u64>()
@@ -319,9 +350,9 @@ priv fn ci_schedule(root: str, wf: CiWorkflow, hashes: Map<str,str>, cache: Map<
     while !pending.is_empty() || active > 0 {
         let limit = std.num.min<u64>(policy.limit,ci_memory_cap(opts.memory_mb,ci_available_mb(),opts.job_memory_mb,active))
         let queue: Vec<str> = []
-        for id in ci_ready(wf,ids,pending,done) {
+        for id in ci_ready(wf,ids,pending,done,aliases) {
             let job = wf.jobs.get_view(id) ?? { continue }
-            if ci_settled(id,job,hashes,cache,done) is .Some(result) {
+            if ci_finished(id,job,hashes,cache,aliases,done) is .Some(result) {
                 pending.remove(id)
                 done.insert(id.clone(),result)
             } else { queue.push(id.clone()) }
@@ -343,7 +374,7 @@ priv fn ci_schedule(root: str, wf: CiWorkflow, hashes: Map<str,str>, cache: Map<
             let work = ci_prepare(root,id,job,hash,pool,cpus,opts.load,share)
             ci_submit(move work,cap,commands,results)
         }
-        let ready = !ci_ready(wf,ids,pending,done).is_empty()
+        let ready = !ci_ready(wf,ids,pending,done,aliases).is_empty()
         if active == 0 && (limit == 0 || !ready) {
             ci_fail_pending(ids,pending,mut done)
             break

@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Methodology checks validate numbers but provide no book-backed counterexample or retrievable source passage for selecting optimizations.",
+    "domain": "deepmodebot",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/benchmark-checklist.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/architect.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/systems-library.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/systems-lessons.jsonl",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/perf-issue.md",
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md"
+    ],
+    "fixed": [
+      "Make a design or performance tradeoff retrievable by mechanism with repeatable source and verification steps."
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "skill-routing",
+    "predicted": [
+      "Make a design or performance tradeoff retrievable by mechanism with repeatable source and verification steps."
+    ],
+    "proposal_sha256": "2ff8456c455d5acb5871bcf9fa7b2bfecdd15912f42bbe7024e13c01f2a1a259",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Route architecture and performance work to measured case-based decisions and the full local books through indexed page search."
+  },
+  "name": "Methodology checks validate numbers but provide no book-backed counterexample or retrievable source passage for selecting optimizations.",
+  "opened_round": 1,
+  "problem_id": "P-4a63ea56",
+  "proposal_id": "r1-s1-2ff8456c45",
+  "schema_version": 1
+}

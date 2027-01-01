@@ -1,0 +1,47 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Only passes URLs to worker, no bounded reading, counterexamples or link to failed requirement",
+    "domain": "research",
+    "files": [
+      "native/blood/dispatch.blood",
+      "native/blood/loop_research.blood",
+      "native/blood/loop_evolve.blood",
+      "native/blood/research_read.blood",
+      "native/blood/research_investigate.blood",
+      "native/blood/research_evidence.blood",
+      "test/persistent-loop.test.mjs",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [
+      "source-reading",
+      "citations",
+      "counterexamples",
+      "gate-outcomes"
+    ],
+    "missed": [],
+    "passed": 38,
+    "policy": "blood",
+    "predicted": [
+      "source-reading",
+      "citations",
+      "counterexamples",
+      "gate-outcomes"
+    ],
+    "proposal_sha256": "ea71210883004a68903603993135ca6130552b42b42c3771c1e33576818264eb",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 38,
+    "what": "Read controlled primary sources and citations; label limitations, target unmet requirements and compare outcomes against fixed checks"
+  },
+  "name": "Only passes URLs to worker, no bounded reading, counterexamples or link to failed requirement",
+  "opened_round": 1,
+  "problem_id": "P-92ebf5ba",
+  "proposal_id": "r1-s1-ea71210883",
+  "schema_version": 1
+}

@@ -123,20 +123,47 @@ priv fn ci_shared_replace(jobs: Set<str>, src: Map<str,str>, mut dest: Map<str,s
     }
 }
 
-priv fn ci_shared_load(session: CiShared, mut cache: Map<str,str>) needs { std.sys.Fs } {
-    ci_shared_replace(session.jobs,ci_load_cache(session.path),mut cache)
+priv fn ci_shared_load(session: CiShared, keys: CiHashes, mut cache: Map<str,str>) needs { std.sys.Fs } {
+    ci_shared_restore(session.jobs,ci_load_cache(session.path),keys,mut cache)
 }
 
-priv fn ci_shared_finish(move session: CiShared, root: str, cache: Map<str,str>)
+priv fn ci_shared_restore(jobs: Set<str>, records: Map<str,str>, keys: CiHashes, mut cache: Map<str,str>) {
+    for id in jobs.items_view() {
+        let key = keys.portable.get(id) ?? { continue }
+        if (records.get(id) ?? "") == key {
+            cache.insert(id.clone(),keys.local.get(id) ?? { continue })
+        }
+    }
+}
+
+priv fn ci_shared_updates(jobs: Set<str>, results: Vec<CiResult>, before: CiHashes, after: CiHashes) -> (Set<str>,Map<str,str>) {
+    let updates = Map.new<str,str>()
+    let changed = Set.new<str>()
+    for result in results {
+        if !jobs.contains(result.id) || result.status == "cached" { continue }
+        let _ = changed.insert(result.id.clone())
+        let key = before.portable.get(result.id) ?? { continue }
+        if result.status == "passed" && (after.portable.get(result.id) ?? "") == key {
+            updates.insert(result.id.clone(),key)
+        }
+    }
+    (changed,updates)
+}
+
+priv fn ci_shared_writable(path: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) ?? { return true }
+    info.kind == .File
+}
+
+priv fn ci_shared_finish(move session: CiShared, root: str, results: Vec<CiResult>, before: CiHashes, after: CiHashes)
     needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     let CiShared { jobs,tree,common,path,lock } = move session
     defer { std.sys.Fs.close(lock) ?? () }
-    if !ci_shared_current(common,tree,root) { return }
-    if (try std.sys.Fs.lstat(path)) is .Ok(info) {
-        if info.kind != .File { return }
-    }
+    if !ci_shared_current(common,tree,root) || !ci_shared_writable(path) { return }
+    let (changed,updates) = ci_shared_updates(jobs,results,before,after)
+    if changed.is_empty() { return }
     let records = ci_load_cache(path)
-    ci_shared_replace(jobs,cache,mut records)
+    ci_shared_replace(changed,updates,mut records)
     ci_save_cache(path,records)
 }
 

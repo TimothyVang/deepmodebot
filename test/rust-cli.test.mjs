@@ -50,7 +50,7 @@ test("Blood publishes a runnable cache from the current executable without a com
   assert.equal(resolve(run(dmbBin())), binary);
   assert.equal(execFileSync(binary, ["--runtime"], { env, encoding: "utf8" }).trim(), "deepmodebot-runtime:blood");
   const published = resolve(run(binary));
-  assert.equal(published, process.platform === "win32" ? join(release, "dmb-next.exe") : binary);
+  assert.equal(published, process.platform === "win32" ? join(release, "next", "dmb.exe") : binary);
   assert.ok(readFileSync(published).equals(readFileSync(dmbBin())));
   const blocked = join(tmp, "invalid-cache");
   mkdirSync(join(blocked, "release"), { recursive: true });
@@ -68,16 +68,17 @@ test("Windows launcher reuses the alternate Blood build after a locked update", 
   const target = join(tmp, "alternate-blood-target");
   const dir = join(target, "release");
   mkdirSync(dir, { recursive: true });
-  for (const [name, offset] of [["dmb.exe", -86400000], ["dmb-next.exe", 60000]]) {
-    const binary = join(dir, name);
-    copyFileSync(dmbBin(), binary);
-    const time = new Date(Date.now() + offset);
-    utimesSync(binary, time, time);
-  }
+  const primary = join(dir, "dmb.exe");
+  copyFileSync(dmbBin(), primary);
+  execFileSync(primary, ["prebuilt", "cache", target], { env: testEnv() });
+  const stale = new Date(Date.now() - 86400000);
+  utimesSync(primary, stale, stale);
   const env = { ...envWithoutDmbBin(), DMB_BLOOD_TARGET_DIR: target, PATH: dir };
   const result = spawnSync(process.execPath, [cliBin, "--runtime"], { encoding: "utf8", env });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.stdout.trim(), "deepmodebot-runtime:blood");
+  const gate = runOwnGate(target, { ...envWithoutDmbBin(), DMB_BLOOD_TARGET_DIR: target });
+  assert.equal(gate.status, 0, gate.stdout + gate.stderr);
 });
 
 test("Blood dmb hook agy enforces rust-only-no-python policy on write_file", () => {
@@ -502,16 +503,19 @@ test("deepmode front-door CLI handles prompt shorthand, --route, --dry-run, typo
 });
 
 test("dmb gate ci runs its dmb steps with the program that runs the gate, not an installed one", () => {
-  const demo = join(tmp, "gate-steps");
-  const installed = join(tmp, "installed");
+  const gate = runOwnGate(tmp, testEnv());
+  assert.equal(gate.status, 0, gate.stdout + gate.stderr);
+});
+
+function runOwnGate(root, env) {
+  const demo = join(root, "gate-steps");
+  const installed = join(root, "installed");
   mkdirSync(join(demo, ".deepmodebot"), { recursive: true });
   mkdirSync(installed, { recursive: true });
   writeFileSync(join(demo, ".deepmodebot", "ci.yml"), "name: demo\njobs:\n  own:\n    steps:\n      - run: dmb version\n");
   if (process.platform === "win32") writeFileSync(join(installed, "dmb.cmd"), "@exit /b 7\r\n");
   else writeFileSync(join(installed, "dmb"), "#!/bin/sh\nexit 7\n", { mode: 0o755 });
-  const env = testEnv();
   const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
   env[pathKey] = `${installed}${delimiter}${env[pathKey]}`;
-  const run = spawnSync(process.execPath, [cliBin, "gate", "ci", "run", "--root", demo], { encoding: "utf8", env, timeout: 60_000 });
-  assert.equal(run.status, 0, run.stdout + run.stderr);
-});
+  return spawnSync(process.execPath, [cliBin, "gate", "ci", "run", "--root", demo], { encoding: "utf8", env, timeout: 60_000 });
+}

@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "windows-link-cache",
+    "cause_key": "Windows native test proofs decline SQLite package link inputs even when linkage succeeds",
+    "domain": "build",
+    "files": [
+      "blood.cmd",
+      "test/blood-link-cache.test.mjs"
+    ],
+    "fixed": [
+      "native-hit",
+      "parity-hit",
+      "link-invalidation"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "correctness",
+    "predicted": [
+      "native-hit",
+      "parity-hit",
+      "link-invalidation"
+    ],
+    "proposal_sha256": "aad7f041165bab6f8b0367c0f0983742bf4413feabee9cf98c0191a038677f96",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Verify SDK import library and CRT identity for Windows Blood verdict caching"
+  },
+  "name": "Windows native test proofs decline SQLite package link inputs even when linkage succeeds",
+  "opened_round": 1,
+  "problem_id": "P-4d3e2fc7",
+  "proposal_id": "r1-s1-aad7f04116",
+  "schema_version": 1
+}

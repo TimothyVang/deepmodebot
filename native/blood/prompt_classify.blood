@@ -55,7 +55,7 @@ priv fn prompt_explicit_reason(mode: str) -> (str,str) {
         "git-guardrails" => ("low","Git safety hook setup request.")
         "pre-commit" => ("low","Pre-commit hook setup request.")
         "run-a-goal" => ("low","Sustained autonomous goal execution request.")
-        "scrape" => ("low","Media or page archive request.")
+        "scrape" => ("low","Media, page archive, or collect-everything request.")
         "wayfinder" => ("high","Multi-session foggy route mapping request.")
         "refactoring" => ("low","Behavior-preserving structural change.")
         "security-audit" => ("low","Security audit request.")

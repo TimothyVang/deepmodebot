@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "CI option validation mixes approval eligibility and receipt combinations",
+    "domain": "ci",
+    "files": [
+      "native/blood/ci_options.blood"
+    ],
+    "fixed": [
+      "scope-validation"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "scope-validation"
+    ],
+    "proposal_sha256": "a5c29c91c936497149e03f0974eff1318a32501adad0a48eb9631d5d6edc78a2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Separate run scope validation from receipt compatibility checks while retaining every rejection"
+  },
+  "name": "CI option validation mixes approval eligibility and receipt combinations",
+  "opened_round": 1,
+  "problem_id": "P-278263c5",
+  "proposal_id": "r1-s1-a5c29c91c9",
+  "schema_version": 1
+}

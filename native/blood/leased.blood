@@ -44,7 +44,7 @@ priv fn leased_unix(fd: i32, exe: str, cmd: std.sys.Command, options: std.sys.Sp
 }
 
 priv fn leased_close(cancel: i32) needs { LeaseHost } {
-    if std.os.target() != .Windows { let _ = LeaseHost.close(cancel) }
+    if cancel >= 0 && std.os.target() != .Windows { let _ = LeaseHost.close(cancel) }
 }
 
 priv fn leased_wait(move held: LeasedChild) -> std.sys.Exit needs { LeaseHost,std.sys.Process } fails { std.sys.IoError } {
@@ -55,7 +55,7 @@ priv fn leased_wait(move held: LeasedChild) -> std.sys.Exit needs { LeaseHost,st
 
 priv fn leased_abort(move held: LeasedChild) needs { LeaseHost,std.sys.Process } {
     let LeasedChild { child,cancel } = move held
-    if std.os.target() == .Windows { std.sys.IoChild.abort(move child); return }
+    if cancel < 0 || std.os.target() == .Windows { std.sys.IoChild.abort(move child); return }
     leased_close(cancel)
     let _ = try std.sys.IoChild.wait(move child)
 }

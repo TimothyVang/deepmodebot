@@ -10,6 +10,22 @@ priv fn rh_richness(hit:std.json.Value) -> u64 {
     score
 }
 
+priv fn rh_rank_key(hit:std.json.Value) -> str {
+    let doi = std.text.ascii_lower_str(board_display(hit,"doi").trim())
+    for prefix in ["https://doi.org/","http://doi.org/","https://dx.doi.org/","http://dx.doi.org/","doi:"] {
+        if (try doi.strip_prefix(prefix)) is .Ok(id) { doi = id.trim(); break }
+    }
+    if !doi.is_empty() { return "doi:$doi" }
+    let source = board_display(hit,"source")
+    let id = board_display(hit,"id")
+    if ci_in(["github-repos","github-issues","npm","pypi","crates","deps-dev"],source) && !id.is_empty() {
+        return "$source:$id"
+    }
+    let words = rh_words(board_display(hit,"title"))
+    if !words.is_empty() { return "title:${std.text.join(words," ")}" }
+    "$source:$id:${board_display(hit,"url")}"
+}
+
 priv fn rh_dedup_key(hit:std.json.Value) -> str {
     let doi = board_display(hit,"doi")
     if !doi.is_empty() { return "doi:${std.text.ascii_lower_str(doi)}" }
@@ -20,11 +36,19 @@ priv fn rh_dedup_key(hit:std.json.Value) -> str {
     std.text.ascii_lower_str(norm)
 }
 
-priv fn rh_merge_duplicate(existing:std.json.Value,incoming:std.json.Value) -> std.json.Value {
+priv fn rh_merge_details(mut fields:Map<str,std.json.Value>,preferred:std.json.Value,other:std.json.Value,ranked:bool) {
+    if !ranked { return }
+    for key in ["title","summary","url"] {
+        if board_display(preferred,key).is_empty() { rh_optional(mut fields,key,board_display(other,key)) }
+    }
+}
+
+priv fn rh_merge_duplicate(existing:std.json.Value,incoming:std.json.Value,ranked:bool) -> std.json.Value {
     let prefer_new = rh_richness(incoming) > rh_richness(existing)
     let preferred = if prefer_new { incoming } else { existing }
     let other = if prefer_new { existing } else { incoming }
     let fields = decision_fields(preferred)
+    rh_merge_details(mut fields,preferred,other,ranked)
     if mcp_bool(other,"retracted") { fields.insert("retracted",.Bool { value:true }) }
     for key in ["code_urls","institutions"] {
         let values = visual_strings(preferred,key)
@@ -36,26 +60,34 @@ priv fn rh_merge_duplicate(existing:std.json.Value,incoming:std.json.Value) -> s
     rules_obj(fields)
 }
 
-priv fn rh_merge(hits:Vec<std.json.Value>,peer:bool,since:Option<u32>) -> Vec<std.json.Value> {
+priv fn rh_eligible(hit:std.json.Value,peer:bool,since:Option<u32>) -> bool {
+    if peer && !mcp_bool(hit,"peer_reviewed") { return false }
+    let .Some(minimum) = since else { return true }
+    let .Some(year) = (hit.get("year") ?? .Null).as_u64() else { return true }
+    year >= minimum.to_u64()
+}
+
+priv fn rh_merge(hits:Vec<std.json.Value>,peer:bool,since:Option<u32>,query:str = "") -> Vec<std.json.Value> {
     let indices = Map.new<str,u64>()
+    let positions = Map.new<str,u64>()
+    let votes:Vec<RhVotes> = []
+    let ranked = !query.is_empty()
     let out: Vec<std.json.Value> = []
     for hit in hits {
-        if peer && !mcp_bool(hit,"peer_reviewed") { continue }
-        if since is .Some(minimum) {
-            if (hit.get("year") ?? .Null).as_u64() is .Some(year) {
-                if year < minimum.to_u64() { continue }
-            }
-        }
-        let key = rh_dedup_key(hit)
-        if (try indices.get(key)) is .Ok(index) {
-            let merged = rh_merge_duplicate(out[index],hit)
-            out[index] = merged
-        } else {
-            indices.insert(key,out.len())
+        if !rh_eligible(hit,peer,since) { continue }
+        let key = if ranked { rh_rank_key(hit) } else { rh_dedup_key(hit) }
+        let index = indices.get(key) ?? out.len()
+        if index == out.len() {
+            indices.insert(key,index)
             out.push(hit.clone())
+            if ranked { votes.push(RhVotes {}) }
+        } else {
+            let merged = rh_merge_duplicate(out[index],hit,ranked)
+            out[index] = merged
         }
+        if ranked { rh_vote(mut votes[index],mut positions,board_display(hit,"source")) }
     }
-    out
+    if ranked { rh_rank(out,votes,query) } else { out }
 }
 
 priv fn rh_quarantine(hits:Vec<std.json.Value>) -> (Vec<std.json.Value>,Vec<std.json.Value>) {
