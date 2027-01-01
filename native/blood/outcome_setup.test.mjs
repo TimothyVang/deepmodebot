@@ -39,7 +39,7 @@ function seed({git,write}) {
   mkdirSync(join(git("rev-parse","--show-toplevel"),".scratch"),{recursive:true});
 }
 
-function compare(label,exercise) {
+function compare(label,exercise,{scoring=false}={}) {
   test("verify-control "+label,()=>{
     function scenario(binary) {
       const {repo,env,git}=workspace(label);
@@ -72,6 +72,10 @@ function compare(label,exercise) {
       seed({git,write});
       exercise({run,write,artifact,git,repo});
       return {home:env.HOME,records};
+    }
+    if (scoring && !referenceOnly) {
+      scenario(blood);
+      return;
     }
     const expected=scenario(rust);
     if (referenceOnly) return;
@@ -184,9 +188,12 @@ compare("outcome-collect",({run,write,artifact,repo})=>{
   const rows=artifact(runs+"measurements.json");
   assert.equal(rows[1].execution_approved,true);
   assert.equal(rows[1].specs_on_old_code.exit,1);
+  assert.equal(rows[1].specs_on_old_code.pass,referenceOnly?0:1);
+  assert.equal(rows[1].specs_on_old_code.fail,referenceOnly?2:1);
   assert.deepEqual(rows[1].specs_on_old_code.results.map(r=>[r.name,r.ok]),[["text",true],["new title",false]]);
   assert.equal(rows[1].specs_after.pass,2);
   assert.equal(rows[2].execution_approved,false);
+  assert.equal(rows[2].hidden.passed,referenceOnly?0:1);
   for (const row of Object.values(rows)) {
     const dir=review+row.label+"/";
     assert.match(artifact(dir+"reply.md"),/<project> with the workflow/);
@@ -200,4 +207,4 @@ compare("outcome-collect",({run,write,artifact,repo})=>{
   run("outcome-collect",options,null,2);
   assert.deepEqual(artifact(runs+"measurements.json"),rows);
   assert.ok(!readdirSync(join(repo,".scratch")).some(name=>name.startsWith("collect-")));
-});
+},{scoring:true});

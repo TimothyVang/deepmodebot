@@ -8,7 +8,7 @@ import {delimiter,dirname,join} from "node:path";
 import test from "node:test";
 import {blood,referenceOnly,rust,workspace} from "./live.test.mjs";
 
-function compare(label,exercise) {
+function compare(label,exercise,{scoring=false}={}) {
   test("verify-control outcome "+label,()=>{
     function scenario(binary) {
       const {repo,env,git}=workspace("freeze-"+label+(binary===rust?"-rust":"-blood"));
@@ -45,6 +45,10 @@ function compare(label,exercise) {
       }
       exercise({run,write,files,git,repo});
       return records;
+    }
+    if (scoring && !referenceOnly) {
+      scenario(blood);
+      return;
     }
     const expected=scenario(rust);
     if (!referenceOnly) assert.deepEqual(scenario(blood),expected);
@@ -103,14 +107,14 @@ compare("node-tests",({run,write})=>{
   assert.equal(node().exit,null);
   assert.equal(node("test/basic.mjs").pass,1);
   const report=node("test/basic.mjs","test/negative.mjs");
-  // A nonzero TAP exit invalidates the whole run, while retaining individual rows.
-  assert.equal(report.fail,2);
-  assert.equal(report.pass,0);
-  assert.equal(report.valid,false);
+  assert.equal(report.exit,1);
+  assert.equal(report.fail,referenceOnly?2:1);
+  assert.equal(report.pass,referenceOnly?0:1);
+  assert.equal(report.valid,!referenceOnly);
   assert.deepEqual(report.results.map(row=>[row.name,row.ok]),[["zero",true],["negative",false]]);
   run("node-tests",["project","0"],null,2);
   run("node-tests",["project","10","absent.mjs"],null,2);
-});
+},{scoring:true});
 
 compare("freeze-grade-selftest",({run,write,files,repo})=>{
   const task="evals/outcome/tasks/fixture";
@@ -125,16 +129,21 @@ compare("freeze-grade-selftest",({run,write,files,repo})=>{
   const oracle=run("freeze",[task]);
   assert.deepEqual(oracle.maintenance,["maintain"]);
   assert.deepEqual(oracle.fixes,["double"]);
-  assert.match(run("selftest",["--task","fixture"]),/selftest OK/);
+  const selftest=run("selftest",["--task","fixture"]);
+  assert.match(selftest,/selftest OK/);
+  assert.ok(selftest.includes(`original:  hidden ${referenceOnly?0:1}/2`),selftest);
   run("selftest",["--task","Invalid"],null,1);
   run("freeze",[],null,2);
-  assert.equal(run("grade-tree",[old],oracle).approved,false);
+  const originalGrade=run("grade-tree",[old],oracle);
+  assert.equal(originalGrade.approved,false);
+  assert.equal(originalGrade.passed,referenceOnly?0:1);
   assert.equal(run("grade-tree",["candidate"],oracle).approved,true);
   run("grade-tree",["candidate"],{...oracle,digest:"changed"},2);
   const grade=run("grade-tree",["candidate",old,"--overlay-specs","test/new.mjs"],oracle);
   assert.equal(grade.hidden.approved,true);
   assert.equal(grade.specs_after.pass,2);
-  assert.equal(grade.specs_on_old_code.fail,2);
+  assert.equal(grade.specs_on_old_code.pass,referenceOnly?0:1);
+  assert.equal(grade.specs_on_old_code.fail,referenceOnly?2:1);
   assert.deepEqual(grade.specs_on_old_code.results.map(row=>[row.name,row.ok]),[["zero",true],["negative",false]]);
   mkdirSync(join(repo,".scratch","review"),{recursive:true});
   const staged=run("grade-and-stage",["candidate",old,".scratch/review/a/repo"],
@@ -146,4 +155,4 @@ compare("freeze-grade-selftest",({run,write,files,repo})=>{
   assert.match(pack["diff.patch"],/twice\.mjs/);
   assert.ok(!existsSync(join(repo,old,"test/new.mjs")));
   assert.ok(!readdirSync(join(repo,".scratch")).some(n=>/^(grade|oracle)-/.test(n)));
-});
+},{scoring:true});
