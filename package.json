@@ -53,6 +53,7 @@
   "scripts": {
     "test:package": "node test/pack-blood.mjs",
     "test:blood": "cd native/blood && blood check && blood lint && blood test",
+    "pretest": "node -e \"import('./test/dmb-bin.mjs').then(m => m.dmbBin())\"",
     "test": "node --test --test-concurrency=4 \"test/*.test.mjs\""
   },
   "publishConfig": {
