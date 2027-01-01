@@ -2,11 +2,11 @@
 // Rust prepares the disposable boards. Both binaries inspect the same state.
 import assert from "node:assert/strict";
 import {spawn,spawnSync} from "node:child_process";
-import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync,symlinkSync} from "node:fs";
+import {existsSync,mkdirSync,readFileSync,writeFileSync,symlinkSync} from "node:fs";
 import {join} from "node:path";
 import test from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
-import {bin,blood,mapSizes,referenceOnly,rust,workspace} from "./live.test.mjs";
+import {bin,blood,mapSizes,referenceOnly,rust,workspace,moveFolder} from "./live.test.mjs";
 
 if(process.platform!=="win32") symlinkSync("/bin/sh",join(bin,"sh"));
 
@@ -177,7 +177,7 @@ function lifecycle(label,exercise,bloodOnly=false) {
     if(bloodOnly) { scenario(blood); return; }
     const expected=scenario(rust);
     if(referenceOnly) return;
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     // The pinned reference predates the result hooks listed in the usage text.
     for(const record of expected.records) record.stderr=record.stderr
       .replace("|tool-call|session-stop>","|tool-call|tool-result|session-stop>").replace("| enforce | stop]","| enforce | post | stop]");

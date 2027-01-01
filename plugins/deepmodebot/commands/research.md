@@ -1,5 +1,5 @@
 ---
-description: "Run multi-source adversarial SOTA, university study, and repo gap research across 161 curated sources and 34 live Blood adapters"
+description: "Run multi-source adversarial SOTA, university study, and repo gap research across 162 curated sources and 35 live Blood adapters"
 argument-hint: "<question, university study topic, repo, GitHub org URL, paper, or subsystem to gap-audit>"
 ---
 

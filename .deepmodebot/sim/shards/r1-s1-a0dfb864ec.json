@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Research had no way to confirm a cited X post exists or who wrote it, and the guide did not separate community experience from vendor fact",
+    "domain": "research",
+    "files": [
+      "README.md",
+      "docs/llms-full.txt",
+      "native/blood/net_http.blood",
+      "native/blood/research_dispatch.blood",
+      "plugins/deepmodebot/agents/researcher.md",
+      "plugins/deepmodebot/commands/research.md",
+      "plugins/deepmodebot/skills/deepmodebot/assets/research-sources.json",
+      "plugins/deepmodebot/skills/deepmodebot/references/README.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/research-sources.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/research.md",
+      "plugins/deepmodebot/skills/research/SKILL.md",
+      "native/blood/research_social.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1705,
+    "policy": "maintainer-approved-merge",
+    "predicted": [],
+    "proposal_sha256": "a0dfb864ecfe4fa68cf3ceeed1df3f301a35eaf5f42b392ce58fcbb69cd02912",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1705,
+    "what": "Port the X half of PR 68 to Blood: dmb research search --sources x confirms a post by link, plus guide rules for community-source labels and blocked sources. Reddit is left out because its archive returned HTTP 500 to every request"
+  },
+  "name": "Research had no way to confirm a cited X post exists or who wrote it, and the guide did not separate community experience from vendor fact",
+  "opened_round": 1,
+  "problem_id": "P-a95e9e28",
+  "proposal_id": "r1-s1-a0dfb864ec",
+  "schema_version": 1
+}

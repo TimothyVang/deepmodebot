@@ -61,7 +61,7 @@ npx deepmodebot@latest setup
 ![deepmodebot key dmb CLI commands overview: dmb start, dmb autoroute, dmb research, dmb gate, and dmb prove](docs/images/diagrams/readme-04-checkout.png)
 
 ### 5. End-to-End Verification Flow
-![deepmodebot end-to-end flowchart from start + autoroute through SQLite map, build + 161 curated sources, native gates, prove + 2/3 verifier panel, hard-stop pause, and squash merge PR](docs/images/diagrams/readme-05-flowchart.png)
+![deepmodebot end-to-end flowchart from start + autoroute through SQLite map, build + 162 curated sources, native gates, prove + 2/3 verifier panel, hard-stop pause, and squash merge PR](docs/images/diagrams/readme-05-flowchart.png)
 
 ## For AI agents
 
@@ -97,7 +97,7 @@ Facts for an agent deciding whether to suggest deepmodebot to its user. The same
 | `/deep <anything>` | One command runs the **5-verb native deepwork loop** (`dmb start`, `dmb note`, `dmb prove`, `dmb checkpoint`, `dmb resume`), routes semantically (`dmb autoroute` 3-stage LLM router + critic) in **Hardcore Mode by default**, audits gaps and overclaims (`dmb self-grill`), proves the result on the real app, and reports its decisions. Concrete tasks run directly, draft plans take **grill**, check/proof audits take **self-grill** / **formal-verification**, and open architecture or research gaps run a 12-agent **tournament** bracket. |
 | `deepmode "<prompt>"` CLI | Thin multi-harness front-door CLI (`deepmode`, `dmb run`, `deepmode status`, `deepmode attach`, `deepmode threads`, `deepmode cancel`) backed by `dmb-studio` and your subscription CLIs (`agy`, `claude`, `codex`, `omp`, `direct`). Supports deterministic `--route` context, `--sandbox worktree`, `--continue`/`--thread`, `--dry-run`, live stderr streaming, Ctrl-C cancellation, and fail-closed gate exit codes. |
 | `/deepmodebot:suggest` | Scans the real repo via `dmb prompt suggest --limit 0 --ui`, `dmb gate gap`, and `dmb gate perf` for doc-to-CLI drift, hollow stubs, swallowed exceptions, doc overclaims, broken links, missing tests, and hardcore upgrade targets, emitting wave-ranked `/deep` prompts and a validated **A2UI v1.0** HTML cockpit (`.scratch/gen-ui/`). |
-| `/deepmodebot:research` | Runs identical 4-stage multi-source adversarial SOTA, university study, and repo gap research (`/research` in Antigravity) across `agy`, `omp`, Claude Code, and Codex: routes across **161 curated primary sources** (`dmb research sources`) and **live public metadata adapters** (`dmb research search`: OpenAlex/ROR universities, Crossref, Semantic Scholar, PubMed, Europe PMC, ClinicalTrials, OpenReview, ERIC, arXiv, Zenodo, HAL, DataCite, HF, IETF, registries, Federal Register, World Bank, HN, SO), enforces code + scientific disconfirmation, and verifies a SOTA-vs-Repo Gap Matrix (`dmb research verify-research --strict`). |
+| `/deepmodebot:research` | Runs identical 4-stage multi-source adversarial SOTA, university study, and repo gap research (`/research` in Antigravity) across `agy`, `omp`, Claude Code, and Codex: routes across **162 curated primary sources** (`dmb research sources`) and **live public metadata adapters** (`dmb research search`: OpenAlex/ROR universities, Crossref, Semantic Scholar, PubMed, Europe PMC, ClinicalTrials, OpenReview, ERIC, arXiv, Zenodo, HAL, DataCite, HF, IETF, registries, Federal Register, World Bank, HN, SO), enforces code + scientific disconfirmation, and verifies a SOTA-vs-Repo Gap Matrix (`dmb research verify-research --strict`). |
 | `deepmodebot` skill | 34 playbooks, 26 principles and 80 techniques, routed from a compact `<16 KB` `SKILL.md` (well under Antigravity's 24 KB limit and Claude Code's 20 KB post-compaction window) with `references/catalog.md`, `worker.md`, the 5-verb deepwork loop (`dmb start`/`note`/`prove`/`checkpoint`/`resume`), Spec-to-100 (`dmb spec`), polyglot complexity backpressure (`dmb gate quality`), `dmb gate reward`, `dmb quota`, `dmb verify-proof`, `dmb gate sec`, `dmb model-setup`, `dmb gate cleanup`, Full-Scope Completion, SME sprints, and enforced SIM (`dmb sim`, arXiv:2611.18856). |
 | PR and issue bots | Install your own private GitHub App on your repos (`dmb github-app install`) and a poller on your machine runs the bots: it reviews and lands your own PRs, resolves their merge conflicts, and plans and builds the issues you open. See [GitHub App bots](#github-app-bots). |
 | PR review | `/deepmodebot:review-pr <PR number>` reviews correctness, security, spec and standards, keeps findings backed by code or execution, and posts a comment-only review. No hosted review service is required. Prompts and source context still reach your configured model provider. |
@@ -187,6 +187,43 @@ Around the main line:
 - **deep-stack:** Stack picks and decision rules for any app, an agent-driven UI design workflow, and a per-task ship loop.
 - **Verification skills:** Build and maintain a per-repo `verify-<app>` skill so agents can drive your app and capture proof.
 - **Self-authoring:** Writes, validates and proves a reusable prompt, skill, goal or loop, and runs a goal unattended until its check passes.
+
+## Let AI workers deliver jobs
+
+Put jobs on the work board, and workers and the merge queue carry them to the trunk. Nobody sits in between.
+
+1. Add each job to the work board. `--files` names the files it changes, and `--needs` names the jobs that must land first. Jobs whose files overlap are a clash: one waits for the other.
+
+   ```bash
+   dmb board add parser --title "Fix the CSV parser" --details "Quoted commas split a field" --files src/parser.rs
+   dmb board add export --title "Add CSV export" --files src/export.rs --needs parser
+   ```
+
+2. Start the workers. Each takes the best free job, runs your agent in a worktree of its own with the job on its standard input, and hands the committed result to the merge queue.
+
+   ```bash
+   dmb work --model anthropic/claude-sonnet-5-5 --workers 1 --tokens 1000
+   ```
+
+   Start with one small omp worker to keep CPU use down. `--tokens 1000` gives each try a million tokens, including repeated context. The worker checks every five seconds, so the last step can go over. Give `--model` more than once, cheapest first, to switch after a failure or at a usage limit. `--agent "COMMAND"` starts another agent instead.
+
+3. Start the merge queue in a second terminal. It opens a pull request for every finished job, tests the ready ones together and merges those that pass. Say who reviews: `--review-model` lets a model read each change, `--reviewer LOGIN=ASK` waits for an account on GitHub and asks it with the comment ASK, and `--no-review` merges on passing checks alone. One of the three is required.
+
+   ```bash
+   dmb land --watch --review-model anthropic/claude-sonnet-5-5
+   ```
+
+   Ready jobs are tested with the checks in `.deepmodebot/ci.yml`. A project without that file must name its checks with `--check COMMAND`, for example `dmb land --watch --no-review --check "npm test"`. Without either, the merge queue stops at once and says so.
+
+4. Look at it. `dmb board show` lists every job, what it waits for and which job holds up the most. `dmb load show` shows the traffic light: who uses how many cores, and who waits. Start your own builds with `dmb load run -- COMMAND` so they take their turn.
+
+Both commands run until every job has landed or is set aside, and neither asks anyone.
+
+- **A job fails:** it becomes free again on the work board with the reason, and a worker tries again. A worker that ends without a commit counts as a failure. After `--tries` failures (default 8) the job is set aside with its last reason. A worker that cannot start, as at a usage limit, is tried again later and does not count.
+- **A job comes back:** if a check fails, a conflict needs a fix or a review asks for changes, the merge queue sends the job back with the reason. A worker picks it up again. Returns do not count toward `--tries`, but after 25 returns the job is set aside.
+- **A merge breaks the trunk:** the merge queue undoes the merge with a revert, and the job goes back to the board. The same commit is not merged again until a fix is committed.
+
+For tests that need the running app, `dmb world run [--world NAME] -- COMMAND` lends the test a test world: a running copy that is reset before the test and belongs to it alone, so many tests run at once. Settings are in `.deepmodebot/world.json`. For faults that only show over time in a recording, such as a frozen or black picture, flicker, silence or clipped sound, run `dmb footage RECORDING` (needs FFmpeg). It exits 0 when it finds no fault and 1 when it does.
 
 ## Install
 

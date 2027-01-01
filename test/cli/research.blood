@@ -128,7 +128,8 @@ priv fn research_run(listener:std.os.Fd,mut c:ResearchCase,args:Vec<str>,n:u64,s
     keys.sort()
     c.records.push(parse(std.json.encode(args))?)
     c.records.push(parse(std.json.encode(keys))?)
-    c.records.push(parse(std.json.encode(r.err))?)
+    let err = if exe == c.reference { r.err.replace("wikipedia, worldbank, zenodo)","wikipedia, worldbank, x, zenodo)") } else { r.err.clone() }
+    c.records.push(parse(std.json.encode(err))?)
     let output = if status != 0 || !args.contains("--json") { parse(std.json.encode(r.out))? }
         else if args[1] == "cache-stats" { parse(r.out)? }
         else { research_output(parse(r.out)?,exe == c.reference)? }

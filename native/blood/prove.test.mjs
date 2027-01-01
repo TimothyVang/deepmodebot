@@ -1,10 +1,10 @@
 // node native/blood/prove.test.mjs .scratch/dmb-blood.exe [dmb]
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {copyFileSync,existsSync,readFileSync,renameSync,symlinkSync,writeFileSync} from "node:fs";
+import {copyFileSync,existsSync,readFileSync,symlinkSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import test from "node:test";
-import {bin,blood,parseShared,referenceOnly,rows,rust,workspace} from "./live.test.mjs";
+import {bin,blood,parseShared,referenceOnly,rows,rust,workspace,moveFolder} from "./live.test.mjs";
 
 if(process.platform!=="win32") symlinkSync("/bin/sh",join(bin,"sh"));
 const baseline = "def score(n):\n    return n\n";
@@ -91,7 +91,7 @@ function compare(label,exercise) {
     }
     const expected = scenario(rust);
     if(referenceOnly) return;
-    if(existsSync(scratch)) renameSync(scratch,join(env.HOME,"rust-scratch"));
+    if(existsSync(scratch)) moveFolder(scratch,join(env.HOME,"rust-scratch"));
     write(baseline);
     git("add","score.py");
     // Rust's JSON capture requires the installed executable name.

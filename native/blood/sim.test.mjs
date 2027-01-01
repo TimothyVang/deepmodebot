@@ -2,10 +2,10 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {existsSync,mkdirSync,readFileSync,renameSync,unlinkSync,writeFileSync} from "node:fs";
+import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 import test from "node:test";
-import {rust,blood,referenceOnly,workspace} from "./live.test.mjs";
+import {rust,blood,referenceOnly,workspace,moveFolder} from "./live.test.mjs";
 
 const store = ".deepmodebot/sim.json";
 const receipt = ".scratch/sim/read-receipt.json";
@@ -72,7 +72,7 @@ function compare(label,exercise) {
     }
     const expected = scenario(rust);
     if(referenceOnly) return;
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     assert.deepEqual(scenario(blood).records,expected.records);
   });
 }

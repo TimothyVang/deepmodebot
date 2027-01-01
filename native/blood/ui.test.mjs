@@ -6,7 +6,7 @@ import {createHash} from "node:crypto";
 import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
 import {delimiter,dirname,isAbsolute,join} from "node:path";
 import test from "node:test";
-import {blood,rust,referenceOnly,workspace} from "./live.test.mjs";
+import {blood,rust,referenceOnly,workspace,moveFolder} from "./live.test.mjs";
 
 function compare(label,gate,exercise,options={}) {
   test("UI "+label,options,()=>{
@@ -42,7 +42,7 @@ function compare(label,gate,exercise,options={}) {
     }
     const expected=scenario(rust);
     if (referenceOnly) return;
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     assert.deepEqual(scenario(blood).records,expected.records);
   });
 }

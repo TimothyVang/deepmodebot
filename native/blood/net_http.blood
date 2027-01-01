@@ -11,7 +11,7 @@ priv fn net_validate_origin(host:str,port:Option<u16>,scheme:str) -> bool needs 
             "api.crossref.org","api.semanticscholar.org","www.ebi.ac.uk","eutils.ncbi.nlm.nih.gov","api2.openreview.net",
             "api.ies.ed.gov","clinicaltrials.gov","api.biorxiv.org","zenodo.org","api.archives-ouvertes.fr","api.datacite.org",
             "huggingface.co","datatracker.ietf.org","registry.npmjs.org","crates.io","pypi.org","api.deps.dev","www.federalregister.gov",
-            "search.worldbank.org","hn.algolia.com","api.stackexchange.com","en.wikipedia.org","www.wikidata.org"],host) {
+            "search.worldbank.org","hn.algolia.com","api.fxtwitter.com","api.stackexchange.com","en.wikipedia.org","www.wikidata.org"],host) {
             fail UsageError { message:"egress host \"$host\" is not in the allowlist (set DMB_ALLOW_LOCAL_API_BASE=1 for loopback local tests)" }
         }
         if port is .Some(p) && p != 443 { fail UsageError { message:"egress URL must use standard HTTPS port 443 (got $p)" } }
