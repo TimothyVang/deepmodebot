@@ -1,0 +1,158 @@
+namespace dmb
+
+priv const HAR_HELP:str = "Usage: dmb har sanitize --har <recording.har> --output <new-file>\nWrites a minimized HAR: no headers, cookies, query values or non-JSON bodies; JSON values become type-shaped examples.\nURL paths and field names remain. Review the result before sharing it.\n"
+
+priv fn har_base(raw:str) -> (str,str) fails { UsageError } {
+    let url = std.url.parse(raw) ?? { fail UsageError { message:"HAR has an invalid request URL" } }
+    if (url.scheme != "http" && url.scheme != "https") || url.host.is_empty() {
+        fail UsageError { message:"HAR request URLs must be HTTP(S)" }
+    }
+    let whole = std.text.splitn(raw,"#",2)[0]
+    let parts = std.text.splitn(whole,"?",2)
+    let base = parts[0]
+    let rest = std.text.splitn(base,"://",2).get(1) ?? ""
+    if std.text.splitn(rest,"/",2)[0].contains("@") {
+        fail UsageError { message:"HAR request URLs must not contain credentials" }
+    }
+    (base.clone(),(parts.get(1) ?? "").clone())
+}
+
+priv fn har_query_keys(query:str) -> Vec<str> {
+    let keys:Vec<str> = []
+    for field in query.split("&") {
+        if !field.is_empty() { keys.push(std.text.splitn(field,"=",2)[0].clone()) }
+    }
+    keys
+}
+
+priv fn har_shape(value:std.json.Value) -> std.json.Value {
+    if value is .Object { keys,values } {
+        let fields:Vec<(str,std.json.Value)> = []
+        for i in 0..keys.len() { fields.push((keys[i].clone(),har_shape(values[i]))) }
+        return cockpit_object(fields)
+    }
+    if value is .List { items } {
+        let first:Vec<std.json.Value> = []
+        if items.len() > 0 { first.push(har_shape(items[0])) }
+        return tour_rows(first)
+    }
+    if value is .Str { .. } { return cockpit_str("REDACTED") }
+    if value is .Bool { .. } { return std.json.Value.Bool { value:false } }
+    if value is .Number { .. } { return cockpit_num(0) }
+    .Null
+}
+
+priv fn har_body(part:std.json.Value) -> Option<str> {
+    if !(hook_string(part,"mimeType") ?? "").contains("json") { return .None }
+    if !(hook_string(part,"encoding") ?? "").is_empty() { return .None }
+    let text = hook_string(part,"text") ?? { return .None }
+    let body = std.json.Value.parse(text) ?? { return .None }
+    .Some(har_shape(body).encode())
+}
+
+priv fn har_entry(entry:std.json.Value) -> std.json.Value fails { UsageError } {
+    let request = entry.get("request") ?? { fail UsageError { message:"HAR entry has no request" } }
+    let response = entry.get("response") ?? { fail UsageError { message:"HAR entry has no response" } }
+    let method = hook_string(request,"method") ?? { fail UsageError { message:"HAR request has no method" } }
+    let raw = hook_string(request,"url") ?? { fail UsageError { message:"HAR request has no URL" } }
+    let status = (response.get("status") ?? .Null).as_i64() ?? { fail UsageError { message:"HAR response has no status" } }
+    let (base,query) = har_base(raw)?
+    let pairs:Vec<str> = []
+    let listed:Vec<std.json.Value> = []
+    for key in har_query_keys(query) {
+        pairs.push("$key=REDACTED")
+        listed.push(cockpit_object([("name",cockpit_str(percent_unquote(key.replace("+"," ")))),("value",cockpit_str("REDACTED"))]))
+    }
+    let url = if pairs.is_empty() { base } else { "$base?${std.text.join(pairs,"&")}" }
+    let none:Vec<std.json.Value> = []
+    let unknown = std.json.Value.parse("-1") ?? .Null
+    let sent:Vec<(str,std.json.Value)> = [("method",cockpit_str(method)),("url",cockpit_str(url)),
+        ("httpVersion",cockpit_str("HTTP/1.1")),("headers",tour_rows(none)),("cookies",tour_rows(none)),
+        ("queryString",tour_rows(listed)),("headersSize",unknown.clone()),("bodySize",cockpit_num(0))]
+    if har_body(request.get("postData") ?? .Null) is .Some(text) {
+        sent.push(("postData",cockpit_object([("mimeType",cockpit_str("application/json")),("text",cockpit_str(text))])))
+    }
+    let content = response.get("content") ?? .Null
+    let kept:Vec<(str,std.json.Value)> = [("size",cockpit_num(0)),("mimeType",cockpit_str(hook_string(content,"mimeType") ?? ""))]
+    if har_body(content) is .Some(text) { kept.push(("text",cockpit_str(text))) }
+    let got = cockpit_object([("status",std.json.Value.parse("$status") ?? .Null),("statusText",cockpit_str("")),
+        ("httpVersion",cockpit_str("HTTP/1.1")),("headers",tour_rows(none)),("cookies",tour_rows(none)),
+        ("content",cockpit_object(kept)),("redirectURL",cockpit_str("")),("headersSize",unknown.clone()),("bodySize",cockpit_num(0))])
+    cockpit_object([("startedDateTime",cockpit_str("2000-01-01T00:00:00Z")),("time",cockpit_num(0)),
+        ("request",cockpit_object(sent)),("response",got),("cache",cockpit_object([])),
+        ("timings",cockpit_object([("send",cockpit_num(0)),("wait",cockpit_num(0)),("receive",cockpit_num(0))]))])
+}
+
+priv fn har_sanitized(raw:str) -> str fails { UsageError } {
+    let doc = std.json.Value.parse(raw) catch {
+        bad => { fail UsageError { message:"invalid HAR JSON: ${guard_json_error(raw,bad)}" } }
+    }
+    let rows = rules_rows(doc.get("log") ?? .Null,"entries")
+    if rows.is_empty() { fail UsageError { message:"HAR contains no requests" } }
+    let entries:Vec<std.json.Value> = []
+    for row in rows { entries.push(har_entry(row)?) }
+    let creator = cockpit_object([("name",cockpit_str("dmb har sanitize")),("version",cockpit_str("1"))])
+    let log = cockpit_object([("version",cockpit_str("1.2")),("creator",creator),("entries",tour_rows(entries))])
+    "${pretty_json(ordered_json(cockpit_object([("log",log)])))}\n"
+}
+
+priv fn har_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    if args.is_empty() || ci_in(["-h","--help"],args[0]) { std.sys.Stdio.write_out(HAR_HELP)?; return 0 }
+    if args.len() != 5 || args[0] != "sanitize" || args[1] != "--har" || args[3] != "--output" {
+        std.sys.Stdio.eprintln(HAR_HELP.trim())
+        return 2
+    }
+    let raw = std.sys.Fs.read_text(args[2]) ?? { std.sys.Stdio.eprintln("har: cannot read ${args[2]}"); return 1 }
+    let clean = har_sanitized(raw) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("har: $message"); return 1 }
+    }
+    workflow_write_new(args[4],std.bytes.of_str(clean)) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("har: $message"); return 1 }
+    }
+    rules_print("Wrote ${args[4]}. Review URL paths, field names and body shapes before sharing it.")
+    0
+}
+
+test "har sanitize drops secrets and keeps endpoint shape" {
+    let raw = r#"{"log":{"entries":[{"request":{"method":"POST","url":"https://api.test/v1/items?token=s3cret&page=2#frag","headers":[{"name":"Authorization","value":"s3cret"}],"cookies":[{"name":"sid","value":"s3cret"}],"postData":{"mimeType":"application/json","text":"{\"password\":\"s3cret\",\"n\":7}"}},"response":{"status":201,"headers":[{"name":"Set-Cookie","value":"s3cret"}],"content":{"mimeType":"application/json; charset=utf-8","text":"{\"rows\":[{\"id\":42,\"ok\":true,\"name\":\"s3cret\",\"gone\":null},{\"id\":43}]}"}}}]}}"#
+    let clean = har_sanitized(raw)?
+    assert !clean.contains("s3cret")
+    assert !clean.contains("42")
+    assert !clean.contains("Authorization")
+    let doc = std.json.Value.parse(clean)?
+    let entry = rules_rows(doc.get("log") ?? .Null,"entries")[0]
+    let request = entry.get("request") ?? .Null
+    assert hook_string(request,"url") == .Some("https://api.test/v1/items?token=REDACTED&page=REDACTED")
+    let response = entry.get("response") ?? .Null
+    assert (response.get("status") ?? .Null).as_i64() == .Some(201)
+    let body = std.json.Value.parse(hook_string(response.get("content") ?? .Null,"text") ?? "")?
+    let rows = rules_rows(body,"rows")
+    assert rows.len() == 1
+    assert hook_string(rows[0],"name") == .Some("REDACTED")
+    assert (rows[0].get("id") ?? .Null).as_i64() == .Some(0)
+}
+
+test "har sanitize omits bodies it cannot shape" {
+    for content in [r#"{"mimeType":"text/html","text":"s3cret"}"#,r#"{"mimeType":"application/json","text":"s3cret"}"#,r#"{"mimeType":"application/json","encoding":"base64","text":"InMzY3JldCI="}"#] {
+        let raw = r#"{"log":{"entries":[{"request":{"method":"GET","url":"http://localhost:8080/a"},"response":{"status":200,"content":BODY}}]}}"#.replace("BODY",content)
+        let clean = har_sanitized(raw)?
+        assert !clean.contains("\"text\"")
+        assert !clean.contains("s3cret")
+    }
+}
+
+test "har sanitize refuses empty captures and credential URLs" {
+    for raw in ["not json",r#"{"log":{"entries":[]}}"#,
+        r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://user:pw@api.test/"},"response":{"status":200}}]}}"#,
+        r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://user:pw@api.test?a=b"},"response":{"status":200}}]}}"#,
+        r#"{"log":{"entries":[{"request":{"method":"GET","url":"file:///etc/passwd"},"response":{"status":200}}]}}"#] {
+        assert (try har_sanitized(raw)) is .Err(_)
+    }
+}
+
+test "har output never overwrites an existing file" {
+    provide { std.sys.MemFs } {
+        workflow_write_new("/clean.har",std.bytes.of_str("first"))?
+        assert (try workflow_write_new("/clean.har",std.bytes.of_str("second"))) is .Err(_)
+    }
+}
