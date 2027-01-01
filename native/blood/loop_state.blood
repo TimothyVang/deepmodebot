@@ -119,6 +119,9 @@ priv fn loop_resume_or(new_state: GoalProgress,dir: str,fresh: bool) -> GoalProg
     if prior.guard_digest != new_state.guard_digest {
         fail LoopBeginError { code:4,message:"protected files or guardrail configs changed while this loop was interrupted; restore them, or rerun with --fresh to accept them and start over" }
     }
+    if prior.deadline_ms.is_none() && new_state.deadline_ms.is_some() {
+        fail LoopBeginError { code:4,message:"an untimed interrupted run already exists; use --fresh to start a time window" }
+    }
     prior.args = new_state.args.clone()
     prior.pid = new_state.pid
     prior.limit = new_state.limit
@@ -167,6 +170,28 @@ priv fn loop_after_harness(mut state: GoalProgress,exit: Option<i32>,fields: Map
     if delay > 600.0 { 600.0 } else { delay }
 }
 
+priv fn loop_wall_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns/1000000
+}
+
+priv fn loop_check_time(state:GoalProgress) needs { std.sys.Clock,std.sys.Stdio } fails { LoopStop } {
+    if state.deadline_ms is .Some(deadline) && loop_wall_ms() >= deadline {
+        std.sys.Stdio.eprintln("time window expired; no more workers will be launched")
+        fail LoopStop { code:2,reason:"time_window" }
+    }
+}
+
+priv fn loop_sleep(state:GoalProgress,seconds:f64) needs { std.sys.Clock } {
+    if seconds <= 0.0 { return }
+    let ms = std.f64.round(seconds*1000.0)
+    if state.deadline_ms is .Some(deadline) {
+        let remaining = deadline-loop_wall_ms()
+        if remaining <= 0 { return }
+        if remaining.to_f64() < ms { ms = remaining.to_f64() }
+    }
+    std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+}
+
 priv fn loop_wait_for_quota(mut state: GoalProgress,dir: str,fields: Map<str,str>) -> bool
     needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } {
     let left = (std.num.parse_f64(fields.get("quota_wait_minutes") ?? "") ?? 0.0)-state.quota_waited_minutes
@@ -174,7 +199,7 @@ priv fn loop_wait_for_quota(mut state: GoalProgress,dir: str,fields: Map<str,str
     let nap = if left < 15.0 { left } else { 15.0 }
     std.sys.Stdio.eprintln("iteration ${state.iteration}: usage limit reached; trying again in ${std.f64.round(nap).to_u64()} min")
     loop_state_save(mut state,dir,"waiting_quota")
-    std.sys.Clock.sleep(std.time.millis(std.f64.round(nap*60000.0).to_i64()))
+    loop_sleep(state,nap*60.0)
     state.quota_waited_minutes += nap
     state.on_fallback = false
     true

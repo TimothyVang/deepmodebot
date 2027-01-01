@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "persistent-loop",
+    "cause_key": "The original autoloop used the retired Python runtime; a per-run time window belongs in the live persisted goal loop.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/loop_cli.blood",
+      "native/blood/loop_run.blood",
+      "native/blood/loop_state.blood",
+      "native/blood/board_recovery.blood",
+      "native/blood/loop_execute.blood",
+      "native/blood/loop_attempt.blood",
+      "native/blood/loop_improve.blood",
+      "native/blood/loop_summary.blood",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 4,
+    "policy": "opt-in-run-deadline",
+    "predicted": [],
+    "proposal_sha256": "04021b3a28112216df5dd52991379797e00313dd05a960e08965f17fd692f930",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Keep the opt-in wall time window across restart, and do not admit a new worker once it expires."
+  },
+  "name": "The original autoloop used the retired Python runtime; a per-run time window belongs in the live persisted goal loop.",
+  "opened_round": 1,
+  "problem_id": "P-84ca11e9",
+  "proposal_id": "land-pr-139-window",
+  "schema_version": 1
+}

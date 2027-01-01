@@ -75,7 +75,7 @@ needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.S
     let retries: u64 = 0
     let dir = run.ctx.log_dir.clone()
     loop {
-        loop_admit_worker(mut run,dir)?
+        loop_check_time(run.state)?
         let body = loop_attempt_inputs(run,false)?
         let current = loop_cost_fields(fields,run.cap,run.state.spent_usd)
         let extra = loop_harness_args(run.state,fields)
@@ -86,6 +86,8 @@ needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.S
             }
         }
         let prompt = loop_prompt(run,body,false)
+        loop_check_time(run.state)?
+        loop_admit_worker(mut run,dir)?
         let start = std.sys.Clock.now()
         let (exit,log) = loop_run_harness(run.ctx.root,cmd,minutes,prompt,lock,run.ctx.opts.supervise) catch {
             DbError { message } => {
@@ -101,7 +103,7 @@ needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.S
         if kind == "other" { return exit }
         if kind == "rate_limit" && retries < max_retries {
             let delay = loop_rate_delay(backoff,suggested)
-            std.sys.Clock.sleep(std.time.millis(std.f64.round(delay*1000.0).to_i64()))
+            loop_sleep(run.state,delay)
             retries += 1
             backoff = loop_rate_delay(backoff*2.0,.None)
             continue

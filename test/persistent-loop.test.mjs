@@ -244,8 +244,8 @@ test("supervised strategy promotion requires independent validation, then rolls 
   assert.equal(p.loop("supervise", "goal.md", "--dry-run").status, 4);
 });
 
-async function killDuringLaunch(p, n) {
-  const child = p.start("run", "goal.md", "--harness", "claude");
+async function killDuringLaunch(p, n, ...flags) {
+  const child = p.start("run", "goal.md", "--harness", "claude", ...flags);
   const exited = new Promise((resolve) => child.once("exit", resolve));
   const launches = join(p.root, ".scratch", "launches");
   for (let i = 0; i < 300 && !(existsSync(launches) && p.launches().length === n); i++) await sleep(100);
@@ -278,6 +278,54 @@ test("a killed loop continues with its iterations, spend, and budget intact", as
   assert.equal(p.summary().spent_usd, 4);
   assert.equal(existsSync(p.state), false, "a finished run leaves nothing to resume");
   assert.match(p.loop("resume").stdout, /no interrupted loops/);
+});
+
+test("a time window expires across interruption without launching another worker", async () => {
+  const p = project("interrupted-window", [{ hangMs: 60_000 }, { write: "done.txt" }]);
+  const run = await killDuringLaunch(p, 1, "--hours", "0.001");
+  const { deadline_ms } = p.status().run_state;
+  await run.kill();
+  await sleep(Math.max(0, deadline_ms - Date.now()) + 10);
+  const resumed = p.loop("resume");
+  assert.equal(resumed.status, 2, resumed.stdout + resumed.stderr);
+  assert.equal(p.summary().exit_reason, "time_window");
+  assert.equal(p.summary().deadline_ms, deadline_ms);
+  assert.equal(p.launches().length, 1);
+  assert.equal(p.loop("run", "goal.md", "--harness", "claude", "--fresh").status, 0);
+  assert.equal(p.summary().deadline_ms, undefined);
+});
+
+test("a time window clips cooldown and preserves a completed attempt", () => {
+  const p = project("cooldown-window", [{ cost: 1 }, { write: "done.txt" }], { cooldown_seconds: 120 });
+  const r = p.loop("run", "goal.md", "--harness", "claude", "--hours", "0.001");
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(p.summary().exit_reason, "time_window");
+  assert.equal(p.summary().iterations_run, 1);
+  assert.equal(p.launches().length, 1);
+});
+
+test("a time window repeats improvement cycles unless a cycle target was set", () => {
+  for (const [name, args, reason, launches] of [
+    ["default-cycle", [], "improve_complete", 3],
+    ["timed-cycle", ["--hours", "1"], "iteration_cap", 4],
+    ["fixed-cycle", ["--hours", "1", "--cycles", "1"], "improve_complete", 3],
+  ]) {
+    const p = project(name, [], { check: "test -f guard.txt", max_iterations: 4 });
+    const r = p.loop("improve", "goal.md", "--harness", "claude", ...args);
+    assert.equal(r.status, reason === "improve_complete" ? 0 : 2, r.stderr);
+    assert.equal(p.summary().exit_reason, reason);
+    assert.equal(p.launches().length, launches);
+  }
+});
+
+test("a time window rejects invalid input and non-running actions", () => {
+  const p = project("invalid-window", []);
+  for (const value of ["0", "-1", "NaN", "1e999", "1e20"]) {
+    assert.match(p.loop("run", "goal.md", "--hours", value).stderr, /--hours must specify/);
+  }
+  assert.match(p.loop("run", "goal.md", "--hours").stderr, /missing value/);
+  assert.match(p.loop("status", "goal.md", "--hours", "1").stderr, /--hours requires/);
+  assert.equal(existsSync(p.state), false);
 });
 
 test("a loop that keeps being killed cannot exceed max_iterations", async () => {

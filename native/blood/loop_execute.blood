@@ -123,10 +123,6 @@ priv fn loop_check_round(mut run:LoopRun,iter:u64,improve:bool) -> Option<u8> ne
     .None
 }
 
-priv fn loop_sleep(seconds:f64) needs { std.sys.Clock } {
-    if seconds > 0.0 { std.sys.Clock.sleep(std.time.millis(std.f64.round(seconds*1000.0).to_i64())) }
-}
-
 priv fn loop_dispatch_round(mut run:LoopRun,lock:view std.os.Fd,mut workspace:str) -> (Option<i32>,bool)
     needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe } fails { LoopStop } {
     let supervised = run.ctx.opts.supervise
@@ -162,6 +158,7 @@ priv fn loop_plan_retry(mut run:LoopRun,exit:Option<i32>,progressed:bool,mut pre
     let output = loop_normalize_stall_output(run.gate.output)
     if progressed || (!run.ctx.opts.supervise && output != previous) { run.state.unchanged = 0 } else { run.state.unchanged += 1 }
     previous = output
+    loop_check_time(run.state)?
     if loop_over_budget(run,run.state.iteration) { fail LoopStop { code:2,reason:"cost_cap" } }
     let stall = loop_stall_default(run)
     loop_after_check(mut run.state,fields,stall)?
@@ -177,6 +174,9 @@ priv fn loop_execute(mut run: LoopRun,lock:view std.os.Fd) -> u8
     let cooldown = std.num.parse_f64(fields.get("cooldown_seconds") ?? "") ?? 0.0
     run.slop = loop_head_slop_counts(ctx.root,run.skip)
     run.started = std.sys.Clock.now()
+    if (try loop_check_time(run.state)) is .Err(stop) {
+        return loop_end(run,stop.code,stop.reason,run.state.iteration,false)
+    }
     loop_verify_round(mut run)
     if ctx.opts.supervise && loop_cancelled(run) { return loop_end(run,6,"cancelled",run.state.iteration) }
     if loop_initial_result(run,improve)? is .Some(code) { return code }
@@ -187,15 +187,20 @@ priv fn loop_execute(mut run: LoopRun,lock:view std.os.Fd) -> u8
     run.own.insert(".scratch/loop")
     let delay: f64 = 0.0
     while loop_has_next(run.state) {
-        loop_sleep(delay)
+        loop_sleep(run.state,delay)
         delay = 0.0
         let iter = run.state.iteration+1
         if loop_over_budget(run,iter) { return loop_end(run,2,"cost_cap",iter-1) }
-        if iter > 1 { loop_sleep(cooldown) }
+        if iter > 1 { loop_sleep(run.state,cooldown) }
+        if (try loop_check_time(run.state)) is .Err(stop) { return loop_end(run,stop.code,stop.reason,iter-1) }
         run.state.iteration = iter
+        let attempts = run.invocation_cost.priced+run.invocation_cost.unpriced
         let (exit,progressed) = match try loop_dispatch_round(mut run,lock,mut workspace) {
             .Ok(value) => value
-            .Err(stop) => return loop_end(run,stop.code,stop.reason,iter)
+            .Err(stop) => {
+                let admitted = attempts != run.invocation_cost.priced+run.invocation_cost.unpriced
+                return loop_end(run,stop.code,stop.reason,if stop.reason == "time_window" && !admitted { iter-1 } else { iter })
+            }
         }
         if loop_check_round(mut run,iter,improve)? is .Some(code) { return code }
         if run.gate.exit_code == .Some(0) { continue }

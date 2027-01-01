@@ -13,6 +13,7 @@ priv struct GoalProgress {
     consecutive_failures: u64 = 0, harness_failures: u64 = 0, unchanged: u64 = 0,
     quota_waited_minutes: f64 = 0.0,
     unpriced_worker: bool = false,
+    deadline_ms: Option<i64> = .None,
 }
 
 priv fn goal_active(dir: str) -> bool needs { std.sys.Fs } {

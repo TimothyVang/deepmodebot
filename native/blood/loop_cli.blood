@@ -5,6 +5,7 @@ priv struct LoopCliOpts {
     harness_opt: Option<str> = .None,
     max_iterations_opt: Option<u64> = .None,
     cycles_opt: Option<u64> = .None,
+    window_ms: Option<i64> = .None,
     max_cost_opt: Option<str> = .None,
     sprint_opt: Option<i64> = .None,
     dry_run: bool = false,
@@ -31,6 +32,13 @@ priv fn loop_cli_value(mut o:LoopCliOpts,flag:str,raw:str) fails { DbError } {
     match flag {
         "--harness" => o.harness_opt = .Some(raw.clone())
         "--write-goal" => o.write_goal_opt = .Some(raw.clone())
+        "--hours" => {
+            let ms = std.f64.round((std.num.parse_f64(raw.trim()) ?? 0.0)*3600000.0)
+            if !std.f64.is_finite(ms) || ms < 1.0 || ms > 9000000000000000.0 {
+                fail DbError { message:"--hours must specify a finite duration of at least one millisecond within range" }
+            }
+            o.window_ms = .Some(ms.to_i64())
+        }
         "--max-cost" => {
             let _ = loop_parse_positive_cost_usd(raw,flag)?
             o.max_cost_opt = .Some(raw.clone())
@@ -68,7 +76,7 @@ priv fn loop_parse_cli_opts(action: str,args: Vec<str>) -> LoopCliOpts fails { D
             "--init-ratchet" => o.init_ratchet = true
             "--reset-ratchet" => o.reset_ratchet = true
             "--net-negative" => { o.ratchet_flag = true; o.net_negative_flag = true }
-            "--harness" | "--max-iterations" | "--cycles" | "--max-cost" | "--sprint" | "--write-goal" => {
+            "--harness" | "--max-iterations" | "--cycles" | "--max-cost" | "--hours" | "--sprint" | "--write-goal" => {
                 let raw = args.get(i) ?? { fail DbError { message:"missing value for $flag" } }
                 i += 1
                 loop_cli_value(mut o,flag,raw)?
@@ -84,6 +92,9 @@ priv fn loop_parse_cli_opts(action: str,args: Vec<str>) -> LoopCliOpts fails { D
 }
 
 priv fn loop_validate_cli_opts(action:str,o:LoopCliOpts) fails { DbError } {
+    if o.window_ms.is_some() && action != "run" && action != "improve" && !o.supervise {
+        fail DbError { message:"--hours requires loop run, improve, or supervise" }
+    }
     if o.background && (action != "supervise" || o.dry_run || o.ticket.is_some()) {
         fail DbError { message:"--background requires loop supervise without --dry-run" }
     }
@@ -103,6 +114,7 @@ priv fn loop_cli(args: Vec<str>) -> u8
     if action == "-h" || action == "--help" || action == "help" {
         std.sys.Stdio.write_out("dmb loop — autonomous goal-driven verification & improvement loop\nSubcommands:\n  audit [path] [--json] [--strict] [--init-ratchet] [--reset-ratchet] [--write-goal <goal.md>]\n  manifest <init|add|update|check|<manifest.json>> [flags]\n  status <goal.md> [--sprint N] [--json]\n  check <goal.md> [--sprint N] [--json]\n  run <goal.md> [--harness auto|claude|codex|agy|omp] [--max-iterations N] [--sprint N] [--fresh] [--dry-run]\n      continues the goal's interrupted run, if any; --fresh starts over\n  resume [path]   continue every interrupted run in this project\n  improve [path_or_goal] [--cycles N] [--harness auto|claude|codex|agy|omp] [--ratchet] [--net-negative] [--max-cost USD] [--dry-run]\n  holdout add --root R --name N --cmd CMD [--cwd REL] [--timeout S] [--suite-dir DIR]\n  holdout run --root R [--json]\n  plan [--contract FILE] [--candidate FILE] [--reviews FILE] [--output FILE] [--json]\nDelivery goal fields: delivery_repo, delivery_head, delivery_base, delivery_workflow (all four or none).\n")?
         std.sys.Stdio.write_out("  supervise <goal.md> [--background] [--harness NAME] [--max-iterations N] [--max-cost USD] [--dry-run] [--fresh]\n      requires full requirements, manifest and distinct joined check; background restarts interrupted supervision\n  cancel <goal.md>   request a supervised stop at the next worker boundary\n  replay <goal.md>   inspect goal-local strategy evidence and decisions\n")?
+        std.sys.Stdio.write_out("  --hours N   optional wall-clock window on run, improve, and supervise; persists on resume\n")?
         return 0
     }
     let rest = args.slice(1,args.len())
