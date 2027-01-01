@@ -1,6 +1,6 @@
 // node native/blood/replay_fixture.test.mjs .scratch/dmb-blood.exe path/to/reference/dmb.exe
 // node native/blood/replay_fixture.test.mjs --reference-only path/to/reference/dmb.exe
-import {installFixture} from "./fixture.mjs";
+import {assertSpawned,installFixture} from "./fixture.mjs";
 import assert from "node:assert/strict";
 import {spawn,spawnSync} from "node:child_process";
 import {setTimeout as delay} from "node:timers/promises";
@@ -195,7 +195,7 @@ function compare(label,exercise) {
         write("docker.log","");
         const proc=spawnSync(exe,["verify-control",command,"--root",".",...args],
           {cwd:repo,env,input:JSON.stringify(packet),encoding:"utf8",timeout:30000,windowsHide:true});
-        if (proc.error) throw proc.error;
+        assertSpawned(proc);
         assert.equal(proc.status,status,[command,proc.stdout,proc.stderr].join(" "));
         const calls=readFileSync(join(repo,"docker.log"),"utf8").split("\n").filter(Boolean).map(line=>line.split("\t"));
         checkCalls(calls,mode,expected,repo);
