@@ -280,10 +280,10 @@ priv fn learn_resume(db: u64, source: LearnSource, size: u64) -> LearnScan needs
 
 /// Reads what a chat log gained since last time. The saved place is the last prompt, so its reply is read again once it is complete.
 priv fn learn_tail_file(db: u64, rules: LearnRules, source: LearnSource) -> u64 needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Clock } fails { DbError } {
+    let size = (std.sys.Fs.stat(source.path) ?? { return 0 }).len
+    if learn_count(db,"SELECT count(*) FROM files WHERE path=?1 AND size=?2",[.Text(source.path.clone()),.Integer(size.to_i64())])? > 0 { return 0 }
     let fd = std.sys.Fs.open(source.path,.Read) ?? { return 0 }
     defer { std.sys.Fs.close(move fd) ?? () }
-    let size = std.sys.Fs.size(fd) ?? { return 0 }
-    if learn_count(db,"SELECT count(*) FROM files WHERE path=?1 AND size=?2",[.Text(source.path.clone()),.Integer(size.to_i64())])? > 0 { return 0 }
     let scan = learn_resume(db,source,size)?
     if scan.skip || scan.offset >= size { return 0 }
     let place = scan.offset
