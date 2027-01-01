@@ -7,6 +7,9 @@ import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {blood, referenceOnly, rust, workspace} from "./live.test.mjs";
 
+// macOS links its own SQLite, which lays out the same rows in a different number of pages.
+const ownSqlite = process.platform === "darwin";
+
 function snapshot(path) {
   const db = new DatabaseSync(path, {readOnly:true});
   try {
@@ -78,7 +81,10 @@ function fixture(label) {
       const {status,stderr,stdout} = result;
       assert.equal(status,0,[exe,...command,stderr,stdout].join(" "));
       assert.equal(stderr,"");
-      if (text) return stdout.replaceAll("\r\n","\n").replace(/ in [\d.]+ms/g," in <time>ms");
+      if (text) {
+        const shown = stdout.replaceAll("\r\n","\n").replace(/ in [\d.]+ms/g," in <time>ms");
+        return ownSqlite ? shown.replace(/\b[1-9]\d*\.\d( ?KB\b)/g,"<size>$1") : shown;
+      }
       const data = JSON.parse(stdout);
       for (const row of data.workspaces ?? []) {
         assert.ok(Number.isFinite(row.updated_at) && row.updated_at > 0);
@@ -89,6 +95,7 @@ function fixture(label) {
           assert.ok(Number.isFinite(row.elapsed_ms) && row.elapsed_ms >= 0);
           delete row.elapsed_ms;
         }
+        if (ownSqlite && row.db_size_kb > 0) row.db_size_kb = "<size>";
         if ("db_path" in row) {
           assert.equal(row.db_path.replaceAll("\\","/"),db.replaceAll("\\","/"));
           row.db_path = "<db>";

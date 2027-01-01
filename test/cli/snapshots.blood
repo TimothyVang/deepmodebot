@@ -34,6 +34,15 @@ priv fn board_row(path:str) -> std.json.Value needs {FixtureDb,std.Unsafe} fails
     snapshot_query(path,"SELECT json_object('slug',slug,'session_id',session_id,'title',title,'size',size,'spec_lock_sha256',spec_lock_sha256,'baseline_tree_sha',baseline_tree_sha,'max_rounds',max_rounds,'paused',paused,'pause_reason',pause_reason,'paused_at',paused_at,'created_at',created_at,'updated_at',updated_at) FROM boards ORDER BY slug LIMIT 1")?
 }
 
+// macOS links its own SQLite, which lays out the same rows in a different number of pages.
+priv fn without_map_size(text:str) -> str {
+    let start = (text.find(" | db:") ?? { return text.clone() })+6
+    let n = text[start..text.len()].find("KB\n") ?? { return text.clone() }
+    let size = std.num.parse_f64(text[start..start+n]) ?? { return text.clone() }
+    if size <= 0.0 { return text.clone() }
+    "${text[0..start]}<size>${text[start+n..text.len()]}"
+}
+
 // Timestamps differ across runs. Zero is a state marker and must match exactly.
 // Recovery uses independent Git roots, while startup shares a checkout.
 priv fn snapshot_equal(a:std.json.Value,b:std.json.Value,separate:bool,key:str = "") -> bool {
@@ -62,6 +71,9 @@ priv fn snapshot_equal(a:std.json.Value,b:std.json.Value,separate:bool,key:str =
             if !snapshot_equal(items[i],other[i],separate) { return false }
         }
         return true
+    }
+    if std.os.target() == .MacOs && a.as_str().is_some() && b.as_str().is_some() {
+        return without_map_size(a.as_str() ?? "") == without_map_size(b.as_str() ?? "")
     }
     a == b
 }
@@ -132,6 +144,14 @@ test "board comparison drops only a valid proof fingerprint" {
     assert !equivalent(board_json("{\"specs\":[{\"id\":\"S1\",\"extra\":1,\"stale\":false}]}")?,kept)
     assert (try board_json("{\"specs\":[{\"current_proof_sha\":\"\"}]}")) is .Err(_)
     assert json_difference(kept,parse("{\"specs\":[{\"id\":\"S2\",\"stale\":false}]}")?).starts_with("$$.specs[0].id")
+}
+
+test "workspace map comparison drops only a positive database size" {
+    let map = "repo: repo [master] | files:3 syms:1 | db:156.0KB\nroot: /repo"
+    assert without_map_size(map) == without_map_size(map.replace("156.0","124.0"))
+    assert without_map_size(map) != without_map_size(map.replace("files:3","files:4"))
+    assert without_map_size(map) != without_map_size(map.replace("156.0","0.0"))
+    assert without_map_size(map) != without_map_size(map.replace("156.0","none"))
 }
 
 test "snapshot comparison validates time and tree fields without ignoring other differences" {
