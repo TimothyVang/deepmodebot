@@ -1,0 +1,116 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct QualitySnapshot {
+    files_compared: u64, has_function_delta: bool, blocking_worse: u64, blocking_outliers: u64,
+    new_trivial_wrappers: u64, receipt_recorded: bool = false, receipt: Option<CqReceipt> = .None,
+    receipt_error: Option<str> = .None, summary: str,
+}
+
+priv fn quality_snapshot(root: str, args: Vec<str>, write: bool) -> QualitySnapshot
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let staged = args.contains("--staged")
+    let diff = cq_diff(root,board_option(args,"--base"),staged,[],false)
+    let (acks,_) = cq_acks(root)
+    let result = QualitySnapshot {
+        files_compared: diff.files_compared.len(), has_function_delta: diff.has_function_delta,
+        blocking_worse: diff.blocking_worse.len(), blocking_outliers: diff.blocking_outliers.len(),
+        new_trivial_wrappers: diff.new_trivial_wrappers.len(), summary: cq_brief(diff,acks,false)
+    }
+    if write {
+        result.receipt = cq_record(root,diff,"diff",staged) catch {
+            DbError { message } => { result.receipt_error = .Some(message); .None }
+        }
+        result.receipt_recorded = result.receipt.is_some()
+    }
+    result
+}
+
+priv fn checkpoint_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, Sqlite, std.Unsafe } fails { std.sys.IoError } {
+    let root = board_option(args,"--root") ?? real_path(".")?
+    let dir = native_join(native_join(root,".scratch"),"spec-rubric")
+    let session = board_implicit_session(dir,board_option(args,"--session"))
+    let selected = board_resolve(root,board_option(args,"--slug"),.Some(session))
+    let slug = if selected.is_some() { selected } else { board_resolve(root,.None,.None) }
+    let board = "null"
+    let banner = "No active Spec-to-100 board."
+    let paused = false
+    if slug is .Some(id) {
+        let state: Option<BoardState> = try { .Some(board_evaluate(root,id,false)?) } catch { DbError { .. } => .None }
+        if state is .Some(found) {
+            let value = board_json(found) ?? { std.sys.Stdio.eprintln("invalid spec board JSON"); return 1 }
+            board = ordered_json(value)
+            banner = board_banner(value)
+            paused = found.paused
+        }
+    }
+    let snapshot = quality_snapshot(root,args,false)
+    if args.contains("--json") {
+        let raw = "{\"ok\":true,\"paused\":$paused,\"slug\":${std.json.encode(slug)},\"banner\":${std.json.encode(banner)},\"board\":$board,\"code_quality\":${std.json.encode(snapshot)}}"
+        std.sys.Stdio.write_out("${pretty_json(raw)}\n")?
+    } else {
+        std.sys.Stdio.write_out("$banner\n")?
+        if paused { std.sys.Stdio.write_out("Board state: PAUSED\n")? }
+        std.sys.Stdio.write_out("Code quality: ${snapshot.summary}\n")?
+    }
+    0
+}
+
+priv fn prove_args(root: str, args: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    if board_option(args,"--id") is .Some(id) {
+        out.push("verify")
+        out.push("--id")
+        out.push(id.clone())
+    } else {
+        out.push("reverify-all")
+        out.push("--include-pending")
+        if !args.contains("--rerun") { out.push("--stale-only") }
+    }
+    out.push("--root")
+    out.push(root.clone())
+    if board_option(args,"--slug") is .Some(slug) {
+        out.push("--slug")
+        out.push(slug.clone())
+    } else {
+        let dir = native_join(native_join(root,".scratch"),"spec-rubric")
+        let explicit = board_option(args,"--session")
+        let sid = board_implicit_session(dir,explicit)
+        if explicit.is_some() || (sid != "" && board_resolve(root,.None,.Some(sid.clone())).is_some()) {
+            out.push("--session")
+            out.push(explicit ?? sid)
+        }
+    }
+    if board_option(args,"--timeout") is .Some(timeout) {
+        out.push("--timeout")
+        out.push(timeout.clone())
+    }
+    if args.contains("--json") { out.push("--json") }
+    out
+}
+
+priv fn prove_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, Sqlite, std.Unsafe, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.contains("--help") || (args.get(0) ?? "") == "-h" {
+        std.sys.Stdio.write_out("Usage: dmb prove [--root DIR] [--slug S] [--session ID] [--id S1] [--rerun] [--timeout N] [--base REF] [--staged] [--json]\n")?
+        return 0
+    }
+    let root = board_option(args,"--root") ?? real_path(".")?
+    let json = args.contains("--json")
+    let (code,text) = spec_query(prove_args(root,args)) catch {
+        DbError { message } => { (2u8,"ERROR: $message") }
+    }
+    if !json {
+        if code == 2 { std.sys.Stdio.eprintln(text) } else { std.sys.Stdio.write_out("$text\n")? }
+    }
+    let snapshot = quality_snapshot(root,args,true)
+    if json {
+        let spec = if (try std.json.Value.parse(text)).is_ok() { text.clone() } else { "null" }
+        let error = if code != 0 && !text.trim().is_empty() { std.json.encode(text.trim()) } else { "null" }
+        let raw = "{\"ok\":${code == 0},\"spec_exit\":$code,\"spec\":$spec,\"spec_error\":$error,\"code_quality\":${std.json.encode(snapshot)}}"
+        std.sys.Stdio.write_out("${pretty_json(raw)}\n")?
+        return code
+    }
+    let status = if snapshot.receipt_recorded { "receipt refreshed" } else { "no code diff" }
+    std.sys.Stdio.write_out("Code quality ($status): ${snapshot.summary}\n")?
+    if code == 0 { 0 } else { 1 }
+}

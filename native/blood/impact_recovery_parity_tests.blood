@@ -1,0 +1,90 @@
+namespace dmb
+
+// Build once and execute as a real health probe in each isolated deployment.
+priv const RECOVER_FIXTURE:str = r#"namespace fixture
+
+pub fn main() -> u8 needs { std.sys.Fs,std.sys.Stdio,std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let target = args[0]
+    if target.ends_with("failed.txt") { return 1 }
+    let text = std.sys.Fs.read_text(target) ?? { return 2 }
+    let bad = text == "bad"
+    if bad && target.ends_with("tamper.txt") { std.sys.write_text("old.txt","tampered")? }
+    let value:u8 = if bad || target.ends_with("unhealthy.txt") { 10 } else { 1 }
+    std.sys.Stdio.write_out("{\"value\":$value}\n")?
+    0
+}
+"#
+
+priv fn recover_parity_case(parent:str,probe:str,name:str)
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random }
+    fails { UsageError,std.sys.IoError,std.json.Bad,std.Malformed,std.NotFound } {
+    let root = native_join(parent,name)
+    freeze_new_dir(root)?
+    let target = native_join(root,"$name.txt")
+    let deploy = native_join(root,"new.txt")
+    std.sys.write_text(target,"good")?
+    std.sys.write_text(native_join(root,"old.txt"),"good")?
+    std.sys.write_text(deploy,if name == "healthy" { "acceptable" } else { "bad" })?
+    let duration = if name == "healthy" { "2" } else { "6" }
+    let digest = recover_action(root,["recovery","approve","--target","$name.txt","--deploy","new.txt",
+        "--rollback","old.txt","--probe",probe.clone(),"--output","plan.json","--duration",duration,
+        "--interval","3","--threshold","5","--baseline-max","2","--expires","${board_now()+30.0}"])?
+    let receipt = "$target.recovery-$digest.json"
+    let run:Vec<str> = ["recovery","run","--approval","plan.json","--digest",digest.clone()]
+    if name == "locked" {
+        let wrong:Vec<str> = ["recovery","run","--approval","plan.json","--digest","0000000000000000000000000000000000000000000000000000000000000000"]
+        assert (try recover_action(root,wrong)) is .Err(UsageError { message:"approval digest mismatch" })
+        freeze_new_dir("$target.recovery-lock")?
+        assert (try recover_action(root,run)) is .Err(UsageError { message:"cannot acquire target lock" })
+        assert std.sys.Fs.read_text(target)? == "good" && !file_exists(receipt)
+        return
+    }
+    if name == "drift" { std.sys.write_text(deploy,"changed")? }
+    let start = std.sys.Clock.now()
+    let outcome = try recover_action(root,run)
+    let elapsed = std.sys.Clock.now()-start
+    let stored = std.sys.Fs.read_text(receipt)?
+    let record = std.json.Value.parse(stored)?
+    let state = board_display(record,"state")
+    let current = std.sys.Fs.read_text(target)?
+    if name == "regression" || name == "healthy" {
+        let result = match outcome { .Ok(value) => value, .Err(err) => { fail err.clone() } }
+        assert eval_json_equal(std.json.Value.parse(result)?,record)
+        assert record.get("baseline")?.as_i64() == .Some(1)
+        if name == "healthy" {
+            assert state == "healthy" && elapsed >= 2000000000 && current == "acceptable"
+        } else {
+            assert state == "rolled_back" && record.get("observed")?.as_i64() == .Some(10)
+            assert current == "good"
+            assert (try recover_action(root,run)) is .Err(_)
+            assert std.sys.Fs.read_text(receipt)? == stored
+        }
+        return
+    }
+    let expected = match name {
+        "drift" => "deploy drifted"
+        "tamper" => "rollback drifted"
+        "unhealthy" => "baseline is not healthy"
+        "failed" => "health probe failed"
+        _ => { fail UsageError { message:"unknown recovery fixture" } }
+    }
+    let .Err(err) = outcome else { fail UsageError { message:"expected $expected" } }
+    assert err.message == expected && state == "error"
+    assert current == (if name == "tamper" { "bad" } else { "good" })
+}
+
+test "impact recovery parity runs real probes for regression, monitoring, drift, locking and failed baselines" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live } {
+        let root = rv_fixture_root()?
+        defer { f2p_cleanup(root) }
+        let probe = rv_fixture_build(root,RECOVER_FIXTURE)?
+        for name in ["regression","healthy","drift","tamper","locked","unhealthy","failed"] {
+            recover_parity_case(root,probe,name)?
+            let plan = native_join(native_join(root,name),"plan.json")
+            let paths = std.json.Value.parse(std.sys.Fs.read_text(plan)?)?.get("paths")?
+            assert board_display(paths,"target") == recover_path(native_join(root,name),"$name.txt")?
+        }
+    }
+}

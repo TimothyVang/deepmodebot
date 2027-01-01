@@ -1,0 +1,159 @@
+namespace dmb
+
+priv struct RehPaths { root: str, slug: str, db: str, md: str }
+priv struct RehFlow {
+    app: str,
+    kind: str,
+    intent: str,
+    beats: Vec<str>,
+    standard: std.json.Value,
+    approved: bool,
+    note: str,
+    cap: i64,
+}
+
+priv struct RehRun {
+    version: i64 = 0,
+    video: str = "",
+    sha: str = "",
+    duration: f64 = 0.0,
+    covered: Vec<str> = [],
+    auto_ok: bool = false,
+    watched: bool = false,
+    notes: str = "",
+    critic: str = "revise",
+    defects: i64 = 0,
+    critic_notes: str = "",
+    passed: bool = false,
+    provenance: str = "",
+    compared: Vec<str> = [],
+}
+
+priv fn e2e_reh_paths(root: str, raw: str) -> RehPaths needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let slug = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(std.text.ascii_lower_str(raw.trim())) {
+        if std.text.is_ascii_alnum(c) || c == 45 || c == 95 { slug.push_byte(c) }
+    }
+    let clean = slug.to_str() ?? ""
+    if clean.is_empty() { fail DbError { message:"invalid slug: ${sim_debug(raw)}" } }
+    let safe = board_real(root)?
+    let scratch = grill_scratch(safe)?
+    let dir = proof_contained(native_join(scratch,"e2e/$clean"),safe)?
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+    let db = native_join(dir,"rehearsal.db")
+    if (try std.sys.Fs.lstat(db)) is .Ok(info) {
+        if info.kind == .Symlink { fail DbError { message:"refusing symlinked rehearsal DB: $db" } }
+    }
+    for suffix in ["-wal","-shm","-journal"] { board_check_link("$db$suffix","rehearsal sidecar")? }
+    RehPaths { root:safe,slug:clean,db,md:native_join(dir,"REHEARSAL.md") }
+}
+
+priv fn e2e_reh_schema(db: u64) needs { Sqlite,std.Unsafe } fails { DbError } {
+    execute(db,"PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?
+    execute(db,"CREATE TABLE IF NOT EXISTS workflows ( slug TEXT PRIMARY KEY, app_name TEXT NOT NULL, target_kind TEXT NOT NULL, intent TEXT NOT NULL, beats_json TEXT NOT NULL, standard_json TEXT NOT NULL, approved_by_user INTEGER NOT NULL DEFAULT 0, approved_at REAL, approval_note TEXT NOT NULL DEFAULT '', max_rounds INTEGER NOT NULL DEFAULT 25, created_at REAL NOT NULL );")?
+    execute(db,"CREATE TABLE IF NOT EXISTS rehearsals ( id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, version INTEGER NOT NULL, video_path TEXT NOT NULL, video_sha256 TEXT NOT NULL, video_bytes INTEGER NOT NULL, video_duration_sec REAL NOT NULL, desktop_width INTEGER NOT NULL DEFAULT 1440, mobile_width INTEGER NOT NULL DEFAULT 390, beats_covered_json TEXT NOT NULL, automated_gate_ok INTEGER NOT NULL DEFAULT 0, watched_full_video INTEGER NOT NULL DEFAULT 0, video_notes TEXT NOT NULL DEFAULT '', critic_verdict TEXT NOT NULL DEFAULT 'revise', open_p0_p1 INTEGER NOT NULL DEFAULT 0, critic_notes TEXT NOT NULL DEFAULT '', passed INTEGER NOT NULL DEFAULT 0, provenance_receipt TEXT NOT NULL DEFAULT '', compared_refs_json TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL, UNIQUE(slug, version), FOREIGN KEY(slug) REFERENCES workflows(slug) ON DELETE CASCADE );")?
+}
+
+priv fn e2e_reh_hash(root: str, raw: str, video: bool) -> (str,str,i64) needs { std.sys.Fs } fails { DbError } {
+    if std.path.OsPath.from_str(raw).is_absolute() { fail DbError { message:"path must be repo-relative: ${sim_debug(raw)}" } }
+    let candidate = native_join(root,raw)
+    if (try std.sys.Fs.lstat(candidate)) is .Ok(info) {
+        if info.kind == .Symlink { fail DbError { message:"refusing symlinked file: $candidate" } }
+    }
+    let path = board_real(candidate)?
+    let rel = fence_relative(root,path) ?? { fail DbError { message:"path escapes project root: ${sim_debug(raw)}" } }
+    if !file_exists(path) { fail DbError { message:"file not found: $path" } }
+    if video {
+        let ext = cq_ext(path)
+        if !ci_in([".mp4",".webm",".mov",".mkv",".gif"],ext) {
+            let suffix = if ext.is_empty() { "." } else { ext.clone() }
+            fail DbError { message:"video must be one of [\"mp4\", \"webm\", \"mov\", \"mkv\", \"gif\"], got '$suffix'" }
+        }
+    }
+    let info = std.sys.Fs.stat(path) ?? { fail DbError { message:"file not found: $path" } }
+    if info.len == 0 { fail DbError { message:"file is empty (0 bytes): $path" } }
+    let digest = board_digest(path)
+    if digest.len() != 64 { fail DbError { message:"cannot hash file: $path" } }
+    (rel,digest,info.len.to_i64())
+}
+
+priv fn e2e_reh_provenance(receipt: str, producer: str) -> bool {
+    let colon = receipt.find(":") ?? { return false }
+    let name = std.text.ascii_lower_str(receipt[0..colon].trim())
+    let job = std.text.ascii_lower_str(receipt[colon+1..receipt.len()].trim())
+    if name.is_empty() || ci_in(["local","mock","fake","primitive","primitives","blender-primitives","none"],name) { return false }
+    if job.len() < 4 || ci_in(["none","null","local","mock","fake","todo","0"],job) { return false }
+    producer.is_empty() || name == std.text.ascii_lower_str(producer.trim())
+}
+
+priv fn e2e_reh_flow(db: u64, slug: str) -> Option<RehFlow> needs { Sqlite,std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db,"SELECT app_name,target_kind,intent,beats_json,standard_json,approved_by_user,approval_note,max_rounds FROM workflows WHERE slug=?1",[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { return .None }
+    .Some(RehFlow {
+        app:column_text(stmt,0),kind:column_text(stmt,1),intent:column_text(stmt,2),
+        beats:std.json.decode<Vec<str>>(column_text(stmt,3)) ?? [],
+        standard:std.json.Value.parse(column_text(stmt,4)) ?? .Null,
+        approved:Sqlite.number(stmt,5) != 0,note:column_text(stmt,6),cap:Sqlite.number(stmt,7),
+    })
+}
+
+priv fn e2e_reh_init(db: u64, p: RehPaths, o: RehOptions) needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Clock } fails { DbError } {
+    let locked = Map.new<str,std.json.Value>()
+    for path in o.refs {
+        let (rel,sha,_) = e2e_reh_hash(p.root,path,false)?
+        locked.insert(rel,cockpit_str(sha))
+    }
+    let standard = decision_fields(std.json.Value.parse(r#"{"require_user_approval":true,"require_full_video":true,"require_collective_video_review":true,"require_fresh_eye_critic":true,"viewports":["1440x900","390x844"]}"#) ?? .Null)
+    if locked.len() != 0 { standard.insert("locked_references",rules_obj(locked)) }
+    let producer = (o.fields.get("--required-producer") ?? "").trim()
+    if !producer.is_empty() { standard.insert("required_producer",cockpit_str(producer)) }
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    execute_bound(db,"INSERT INTO workflows(slug,app_name,target_kind,intent,beats_json,standard_json,approved_by_user,max_rounds,created_at) VALUES (?1,?2,?3,?4,?5,?6,0,?7,?8) ON CONFLICT(slug) DO UPDATE SET app_name=excluded.app_name,target_kind=excluded.target_kind,intent=excluded.intent,beats_json=excluded.beats_json,standard_json=excluded.standard_json,approved_by_user=0,approved_at=NULL,approval_note='',max_rounds=excluded.max_rounds",[
+        .Text(p.slug.clone()),.Text((o.fields.get("--app") ?? "").trim()),.Text(o.fields.get("--kind") ?? "web"),.Text((o.fields.get("--intent") ?? "").trim()),
+        .Text(std.json.encode(o.beats)),.Text(ordered_json(rules_obj(standard))),.Integer(std.num.max<i64>(1,o.cap)),.Real(board_now())
+    ])?
+    execute_bound(db,"DELETE FROM rehearsals WHERE slug=?1",[.Text(p.slug.clone())])?
+    execute(db,"COMMIT")?
+}
+
+priv fn e2e_reh_next(db: u64, slug: str) -> i64 needs { Sqlite,std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db,"SELECT COALESCE(MAX(version),0)+1 FROM rehearsals WHERE slug=?1",[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { fail DbError { message:"missing rehearsal version" } }
+    Sqlite.number(stmt,0)
+}
+
+priv fn e2e_reh_record(db: u64, p: RehPaths, o: RehOptions) needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Clock } fails { DbError } {
+    let (video,sha,size) = e2e_reh_hash(p.root,o.fields.get("--video") ?? "",true)?
+    let compared: Vec<str> = []
+    for path in o.refs {
+        let (rel,_,_) = e2e_reh_hash(p.root,path,false)?
+        if !compared.contains(rel) { compared.push(rel) }
+    }
+    compared.sort()
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    let flow = e2e_reh_flow(db,p.slug)? ?? { fail DbError { message:"workflow ${sim_debug(p.slug)} not found; run init first" } }
+    let version = e2e_reh_next(db,p.slug)?
+    if version > flow.cap { fail DbError { message:"rehearsal round cap reached (${flow.cap}); review blockers with user before extending" } }
+    let run = RehRun {
+        version,video,sha,duration:o.duration,covered:o.beats.clone(),auto_ok:o.auto_ok,watched:o.watched,
+        notes:(o.fields.get("--video-notes") ?? "").trim(),critic:o.fields.get("--critic-verdict") ?? "revise",defects:o.defects,
+        critic_notes:(o.fields.get("--critic-notes") ?? "").trim(),provenance:(o.fields.get("--provenance-receipt") ?? "").trim(),compared,
+    }
+    let (failed,_) = e2e_reh_checks(p.root,flow,run,true)
+    let passed = failed.is_empty() && run.defects == 0
+    execute_bound(db,"INSERT INTO rehearsals(slug,version,video_path,video_sha256,video_bytes,video_duration_sec,desktop_width,mobile_width,beats_covered_json,automated_gate_ok,watched_full_video,video_notes,critic_verdict,open_p0_p1,critic_notes,passed,provenance_receipt,compared_refs_json,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",[
+        .Text(p.slug.clone()),.Integer(version),.Text(run.video.clone()),.Text(run.sha.clone()),.Integer(size),.Real(run.duration),
+        .Integer(o.desktop),.Integer(o.mobile),.Text(std.json.encode(run.covered)),.Integer(if run.auto_ok { 1 } else { 0 }),
+        .Integer(if run.watched { 1 } else { 0 }),.Text(run.notes.clone()),.Text(run.critic.clone()),.Integer(run.defects),
+        .Text(run.critic_notes.clone()),.Integer(if passed { 1 } else { 0 }),.Text(run.provenance.clone()),
+        .Text(std.json.encode(run.compared)),.Real(board_now())
+    ])?
+    execute(db,"COMMIT")?
+}
+

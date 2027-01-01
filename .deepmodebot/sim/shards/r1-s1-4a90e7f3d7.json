@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Quality scan metrics absent in Blood",
+    "domain": "cli",
+    "files": [
+      "native/blood/quality_types.blood",
+      "native/blood/quality_tokens.blood",
+      "native/blood/quality_functions.blood",
+      "native/blood/quality_body.blood",
+      "native/blood/quality_python.blood",
+      "native/blood/quality_py_tokens.blood",
+      "native/blood/quality_summary.blood",
+      "native/blood/quality_scan.blood",
+      "native/blood/quality_cli.blood",
+      "native/blood/quality.test.mjs",
+      "native/blood/gate.blood",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "quality-scan"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "quality-scan"
+    ],
+    "proposal_sha256": "4a90e7f3d71058d7abcb0a5c9ae2a14dcceed914cdeb4c4fd6687b2ba75a6ced",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Port source metrics and scan reports to Blood with Rust comparison fixtures"
+  },
+  "name": "Quality scan metrics absent in Blood",
+  "opened_round": 1,
+  "problem_id": "P-56e62d11",
+  "proposal_id": "r1-s1-4a90e7f3d7",
+  "schema_version": 1
+}

@@ -1,0 +1,87 @@
+namespace dmb
+
+priv fn tk_executable() -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    if route_executable("tclsh") is .Some(path) {
+        if std.os.target() != .Windows || std.text.ascii_lower_str(path).ends_with(".exe") { return .Some(path) }
+    }
+    if std.os.target() != .Windows { return .None }
+    // Git for Windows ships Tk for git-gui but normally adds only cmd to PATH.
+    let git = route_executable("git") ?? { return .None }
+    let bin = std.path.parent_in(std.path.host_flavor(),git) ?? { return .None }
+    let root = std.path.parent_in(std.path.host_flavor(),bin) ?? { return .None }
+    let path = native_join(root,"mingw64/bin/tclsh.exe")
+    if file_exists(path) { return .Some(path) }
+    .None
+}
+
+priv fn tk_decode(text:str) -> Option<str> {
+    let bytes = std.enc.base64_decode_vec(text,.Standard) ?? { return .None }
+    .Some(std.text.from_utf8(bytes) ?? { return .None })
+}
+
+priv fn tk_observed(line:str) -> Option<std.json.Value> {
+    let parts = line.split("|")
+    if parts.len() != 5 || parts[0] != "O" || !ci_in(["normal","disabled"],parts[2]) { return .None }
+    let count = std.num.parse_u64(parts[1]) ?? { return .None }
+    let input = tk_decode(parts[3]) ?? { return .None }
+    let raw = tk_decode(parts[4]) ?? { return .None }
+    let rows:Vec<std.json.Value> = []
+    for item in raw.lines() {
+        if !item.starts_with("[ ] ") && !item.starts_with("[x] ") { return .None }
+        rows.push(tour_rows([cockpit_str(item[4..].clone()),.Bool { value:item.starts_with("[x] ") }]))
+    }
+    .Some(cockpit_object([("tasks",tour_rows(rows)),("count",cockpit_num(count)),
+        ("undo",.Bool { value:parts[2] == "normal" }),("input",cockpit_str(input))]))
+}
+
+priv fn tk_journal(actions:Vec<std.json.Value>,output:str) -> str {
+    let events = ""
+    let sent:u64 = 0
+    let pending = true
+    for line in output.lines() {
+        if line == "P" && !pending && sent == actions.len() {
+            events.push("{\"event\":\"passed\"}\n")
+            break
+        }
+        if line == "D" && !pending && sent < actions.len() {
+            events.push("{\"event\":\"dispatch\",\"index\":$sent,\"action\":${actions[sent].encode()}}\n")
+            sent += 1
+            pending = true
+            continue
+        }
+        if !pending { break }
+        let state = tk_observed(line) ?? { break }
+        let tag = if sent == 0 { "\"initial\"" } else { "\"observed\",\"index\":${sent-1}" }
+        events.push("{\"event\":$tag,\"observed\":${state.encode()}}\n")
+        pending = false
+    }
+    events
+}
+
+priv fn tk_worker(run:AppRun,dir:str,exe:str) -> (AppExit,str)
+    needs { std.sys.Process,std.sys.Env,std.sys.Clock } fails { UsageError } {
+    let cmd = std.sys.command(exe)
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(app_environment(dir))
+    let actions = rules_rows(run.plan,"actions")
+    let out = std.bytes.Bytes.new()
+    let exit = app_process(cmd,tk_commands(actions),run.timeout,mut out)?
+    let journal = tk_journal(actions,out.to_str() ?? "")
+    (exit,journal)
+}
+
+test "Tk observations decode widget values independently of command text" {
+    let state = tk_observed("O|1|normal||WyBdIPCfp6ogdGFzaw==") ?? .Null
+    let expected = std.json.Value.parse(r#"{"tasks":[["\ud83e\uddea task",false]],"count":1,"undo":true,"input":""}"#)?
+    assert eval_json_equal(state,expected)
+    assert tk_observed("O|0|normal||?").is_none()
+    assert tk_observed("O|0|disabled||").is_some()
+}
+
+test "desktop timeout preserves the dispatched action without a fabricated observation" {
+    let plan = app_generate(cockpit_num(17),2,.None)?
+    let events = tk_journal(rules_rows(plan,"actions"),"O|0|disabled||\nD\nO|1|norm")
+    assert events.lines().len() == 2
+    assert events.contains("\"dispatch\"")
+    assert !events.contains("\"observed\",\"index\"")
+}

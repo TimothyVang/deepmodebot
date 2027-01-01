@@ -1,0 +1,186 @@
+namespace dmb
+
+priv struct MemoryWrite {
+    key: str,
+    kind: str,
+    content: str,
+    tags: str = "",
+    source: str = "",
+    priority: i64 = 2,
+    ttl_hours: f64 = 0.0,
+}
+
+// Rust trims Unicode whitespace before applying the scalar limit.
+priv fn trim_memory(text: str, limit: u64) -> str {
+    let result = ""
+    let count: u64 = 0
+    let end: u64 = 0
+    for c in text.chars() {
+        let space = std.text.is_whitespace(c)
+        if space && count == 0 { continue }
+        if count < limit {
+            std.text.push_char(mut result, c)
+            count += 1
+        }
+        if !space {
+            end = result.len()
+            if count == limit { break }
+        }
+    }
+    result[0..end].clone()
+}
+
+priv fn sorted_tags(tags: str, normalize: bool) -> str {
+    let seen = Set.new<str>()
+    let result: Vec<str> = []
+    for raw in tags.split(",") {
+        let tag = if normalize {
+            std.text.ascii_lower_str(trim_memory(raw, std.u64.MAX))
+        } else { raw.clone() }
+        if !tag.is_empty() && seen.insert(tag.clone()) { result.push(tag) }
+    }
+    result.sort()
+    std.text.join(result, ",")
+}
+
+priv fn clean_memory(mut note: MemoryWrite) fails { DbError } {
+    let kinds: Vec<str> = ["fact", "decision", "gotcha", "convention", "ci_result", "hotspot", "handoff"]
+    if !kinds.contains(note.kind) {
+        let expected = std.json.encode(kinds).replace(",", ", ")
+        fail DbError { message: "invalid kind ${std.json.encode(note.kind)}; expected one of $expected" }
+    }
+    note.priority = std.num.clamp(note.priority, 0, 3)
+    note.content = trim_memory(note.content, 2048)
+    if note.content.is_empty() { fail DbError { message: "content must be non-empty" } }
+    note.tags = sorted_tags(note.tags, true)
+}
+
+priv fn estimate_tokens(key: str, content: str, source: str) -> i64 {
+    let count = std.text.char_count(key) + std.text.char_count(content) + std.text.char_count(source)
+    ((count + 32) / 4).to_i64()
+}
+
+priv fn content_digest(kind: str, content: str) -> str {
+    let normalized = ""
+    let space = false
+    for c in content.chars() {
+        if std.text.is_whitespace(c) {
+            space = !normalized.is_empty()
+        } else {
+            if space { normalized.push(" "); space = false }
+            std.text.push_char(mut normalized, std.text.lower_char(c))
+            if c == 0x130 { std.text.push_char(mut normalized, std.text.Char(0x307)) }
+        }
+    }
+    let hash = std.enc.hex_32(std.crypto.sha256("$kind:$normalized"))
+    hash[0..16].clone()
+}
+
+@derive(std.Json)
+priv struct WriteReceipt {
+    content_hash: str,
+    @std.Json(omit_empty)
+    db: Option<str> = .None,
+    key: str,
+    status: str,
+    tokens_est: i64,
+}
+
+priv struct DuplicateMemory {
+    id: i64,
+    key: str,
+    tags: str,
+}
+
+priv fn find_duplicate(db: u64, note: MemoryWrite, digest: str) -> Option<DuplicateMemory> needs { Sqlite, std.Unsafe } fails { DbError } {
+    let sql = "SELECT id,key,tags FROM memories WHERE content_hash=?1 AND kind=?2 AND key!=?3"
+    let stmt = prepare_bound(db, sql, [.Text(digest.clone()), .Text(note.kind.clone()), .Text(note.key.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db, stmt)? { return .None }
+    .Some(DuplicateMemory { id: Sqlite.number(stmt, 0), key: column_text(stmt, 1), tags: column_text(stmt, 2) })
+}
+
+priv fn has_memory_key(db: u64, key: str) -> bool needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db, "SELECT id FROM memories WHERE key=?1", [.Text(key.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    next_row(db, stmt)?
+}
+
+// The caller has normalized and screened all fields before opening the write transaction.
+priv fn persist_memory(db: u64, path: str, note: MemoryWrite, now: f64) -> str needs { Sqlite, std.Unsafe } fails { DbError } {
+    let digest = content_digest(note.kind, note.content)
+    let tokens = estimate_tokens(note.key, note.content, note.source)
+    let expiry: Param = if note.ttl_hours > 0.0 { .Real(now + note.ttl_hours * 3600.0) } else { .Null }
+    execute(db, "BEGIN IMMEDIATE")?
+    errdefer { execute(db, "ROLLBACK") ?? () }
+    let receipt = WriteReceipt { content_hash: digest.clone(), tokens_est: tokens, key: note.key.clone(), status: "inserted" }
+    if find_duplicate(db, note, digest)? is .Some(existing) {
+        let merged = sorted_tags("${existing.tags},${note.tags}", false)
+        let sql = "UPDATE memories SET priority=MIN(priority,?1),tags=?2,updated_at=?3,expires_at=?4 WHERE id=?5"
+        execute_bound(db, sql, [.Integer(note.priority), .Text(merged), .Real(now), expiry, .Integer(existing.id)])?
+        receipt.key = existing.key.clone()
+        receipt.status = "deduped"
+    } else {
+        let insert = "INSERT INTO memories(key,kind,priority,content,tags,source,content_hash,tokens_est,hits,created_at,updated_at,last_accessed,expires_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?9,?9,?9,?10)"
+        let update = "UPDATE memories SET kind=?2,priority=?3,content=?4,tags=?5,source=?6,content_hash=?7,tokens_est=?8,updated_at=?9,expires_at=?10 WHERE key=?1"
+        let exists = has_memory_key(db, note.key)?
+        execute_bound(db, if exists { update } else { insert }, [
+            .Text(note.key.clone()), .Text(note.kind.clone()), .Integer(note.priority), .Text(note.content.clone()),
+            .Text(note.tags.clone()), .Text(note.source.clone()), .Text(digest), .Integer(tokens), .Real(now), expiry,
+        ])?
+        if exists { receipt.status = "updated" }
+        receipt.db = .Some(path.clone())
+    }
+    execute(db, "COMMIT")?
+    let json = std.json.encode(receipt)
+    std.json.format_pretty(json) ?? json
+}
+
+priv fn write_memory(path: str, note: MemoryWrite, now: f64) -> str needs { Sqlite, std.Unsafe } fails { DbError } {
+    let db = open_db(path, false)?
+    defer { let _ = Sqlite.close(db) }
+    execute(db, "PRAGMA busy_timeout=5000; PRAGMA mmap_size=0; PRAGMA cache_size=-8000;")?
+    init_schema(db)?
+    persist_memory(db, path, note, now)?
+}
+
+test "memory normalization precedes screening and preserves Unicode length" {
+    let note = MemoryWrite { key: "k", kind: "fact", content: "  HELLO\t WORLD ", priority: 8, tags: " z, A, ,a,Z " }
+    clean_memory(mut note)?
+    assert note.priority == 3 && note.tags == "a,z" && note.content == "HELLO\t WORLD"
+    assert content_digest("fact", note.content) == "d3d9b7802467bd56"
+    let gap = ""
+    std.text.push_char(mut gap, std.text.Char(0x3000))
+    assert content_digest("fact", "hello${gap}world") == "d3d9b7802467bd56"
+    assert estimate_tokens(gap, gap, gap) == 8
+    assert trim_memory("a b", 2) == "a "
+    assert trim_memory("a  ", 2) == "a"
+    note.content = gap
+    assert (try clean_memory(mut note)).is_err()
+    note.content = "valid"
+    note.kind = "unknown"
+    assert (try clean_memory(mut note)).is_err()
+}
+
+test "dedup merges tags and TTL while updating a key preserves hits and creation" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:", false)?
+        defer { let _ = Sqlite.close(db) }
+        init_schema(db)?
+        let note = MemoryWrite { key: "orig", kind: "fact", content: "Hello world", tags: "a,c", source: "src", ttl_hours: 0.5 }
+        let first = persist_memory(db, "db", note, 10.0)?
+        assert first.contains("\"status\": \"inserted\"") && first.contains("\"db\": \"db\"")
+        assert scalar(db, "SELECT COUNT(*) FROM memories WHERE expires_at=1810 AND created_at=10")? == 1
+        let other = MemoryWrite { key: "dup", kind: "fact", content: "HELLO   WORLD", tags: "a,b", priority: 0 }
+        let duplicate = persist_memory(db, "db", other, 12.0)?
+        assert duplicate.contains("\"status\": \"deduped\"") && duplicate.contains("\"key\": \"orig\"")
+        assert !duplicate.contains("\"db\"")
+        assert scalar(db, "SELECT COUNT(*) FROM memories WHERE expires_at IS NULL AND priority=0 AND tags='a,b,c' AND source='src' AND updated_at=12")? == 1
+        execute(db, "UPDATE memories SET hits=4")?
+        note.content = "new value"
+        let update = persist_memory(db, "db", note, 20.0)?
+        assert update.contains("\"status\": \"updated\"")
+        assert scalar(db, "SELECT COUNT(*) FROM memories WHERE hits=4 AND created_at=10 AND last_accessed=10 AND updated_at=20 AND expires_at=1820")? == 1
+        assert scalar(db, "SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH 'hello'")? == 0
+    }
+}

@@ -1,0 +1,109 @@
+namespace dmb
+
+priv struct BoardSetup {
+    slug: str, title: str, size: str, rounds: i64, session: str,
+    specs: Vec<BoardInput>, force: bool, confirm: bool,
+}
+
+priv fn board_setup(args: Vec<str>) -> BoardSetup needs { std.sys.Fs, std.sys.Stdio } fails { DbError } {
+    let raw = board_option(args,"--slug") ?? { fail DbError { message: "--slug is required" } }
+    let slug = board_slug(raw)?
+    let title = board_option(args,"--title") ?? { fail DbError { message: "--title is required" } }
+    let size = std.text.ascii_upper_str(board_option(args,"--size") ?? "M")
+    if size != "S" && size != "M" && size != "L" {
+        fail DbError { message: "--size must be one of [\"S\", \"M\", \"L\"]" }
+    }
+    let value = board_option(args,"--max-rounds") ?? "3"
+    let rounds = std.num.parse_i64(value) ?? { fail DbError { message: "invalid --max-rounds" } }
+    let session = board_session(board_option(args,"--session") ?? "")
+    BoardSetup { slug, title: title.trim(), size, rounds, session, specs: board_inputs(args)?,
+        force: args.contains("--force"), confirm: args.contains("--confirm-reset") }
+}
+
+priv fn board_insert(db: u64, spec: BoardInput, now: f64) needs { Sqlite, std.Unsafe } fails { DbError } {
+    let sql = "INSERT INTO specs (id,title,proof_kind,proof_cmd,subchecks_json,score,status,gap_to_100,next_action,updated_at) VALUES (?1,?2,?3,?4,?5,0,'open',?6,?7,?8)"
+    execute_bound(db,sql,[.Text(spec.id.clone()),.Text(spec.title.clone()),.Text(spec.proof_kind.clone()),
+        .Text(spec.proof_cmd.clone()),.Text(std.json.encode(spec.subchecks)),.Text(spec.gap_to_100.clone()),
+        .Text(spec.next_action.clone()),.Real(now)])?
+}
+
+// Both init and add-spec derive the lock from the same committed column ordering as status.
+priv fn board_new_lock(db: u64) -> str needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare(db,"SELECT id,proof_kind,proof_cmd,subchecks_json FROM specs ORDER BY id")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let locks: Vec<Vec<str>> = []
+    while next_row(db,stmt)? {
+        let checks = std.json.decode<Vec<BoardCheck>>(column_text(stmt,3)) ?? { fail DbError { message: "invalid subchecks" } }
+        locks.push([column_text(stmt,0),column_text(stmt,1),board_locked_proof(column_text(stmt,2),checks)])
+    }
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(locks)))
+}
+
+priv fn board_create(root: str, setup: BoardSetup) -> BoardState needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe } fails { DbError } {
+    let slug = setup.slug
+    let path = board_path(root,slug)?
+    let quoted = std.json.encode(slug)
+    if !setup.session.is_empty() && !setup.confirm {
+        if board_resolve(root,.None,.Some(setup.session.clone())) is .Some(prev) {
+            if prev != slug && !board_rebind_ok(root,prev) {
+                let prior = std.json.encode(prev)
+                fail DbError { message: "refusing to rebind session ${std.json.encode(setup.session)} away from incomplete board $prior with unverified open specs; finish/pause $prior or pass --confirm-reset" }
+            }
+        }
+    }
+    let exists = std.sys.Fs.exists(path) ?? false
+    let conflict = "spec board $quoted already exists; use add-spec/update/verify or pass --force"
+    if exists && !setup.force { fail DbError { message: conflict } }
+    if exists && !setup.confirm && !board_reset_ok(root,slug) {
+        fail DbError { message: "refusing `init --force` on incomplete board $quoted with unverified open specs; verify/pause first or pass --confirm-reset" }
+    }
+    let baseline = board_tree(root)
+    let now = board_now()
+    {
+        let db = board_open(root,slug)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,"BEGIN IMMEDIATE")?
+        // Reset the existing database inside the insert transaction. A rejected
+        // spec must never leave a previously usable board half replaced.
+        if exists {
+            execute(db,"DELETE FROM notes; DELETE FROM events; DELETE FROM specs; DELETE FROM boards; DELETE FROM sqlite_sequence WHERE name IN ('events','notes')")?
+        } else if scalar(db,"SELECT count(*) FROM boards")? != 0 {
+            fail DbError { message: conflict }
+        }
+        for spec in setup.specs { board_insert(db,spec,now)? }
+        let sql = "INSERT INTO boards (slug,session_id,title,size,spec_lock_sha256,baseline_tree_sha,max_rounds,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8)"
+        execute_bound(db,sql,[.Text(slug.clone()),.Text(setup.session.clone()),.Text(setup.title.clone()),.Text(setup.size.clone()),
+            .Text(board_new_lock(db)?),.Text(baseline.clone()),.Integer(setup.rounds),.Real(now)])?
+        execute_bound(db,"INSERT INTO events (spec_id,action,score,detail,created_at) VALUES ('','init',0,?1,?2)",
+            [.Text("${setup.specs.len()} specs"),.Real(now)])?
+        execute(db,"COMMIT")?
+    }
+    board_pointers(root,slug,setup.session)?
+    board_sync(root,slug)?
+}
+
+priv fn board_add(root: str, args: Vec<str>) -> BoardState needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe } fails { DbError } {
+    let slug = board_target(root,args)?
+    let raw = board_option(args,"--spec") ?? { fail DbError { message: "--spec is required" } }
+    let spec = board_parse_spec(raw)?
+    let now = board_now()
+    {
+        let db = board_open(root,slug)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,"BEGIN IMMEDIATE")?
+        {
+            let stmt = prepare_bound(db,"SELECT 1 FROM specs WHERE id=?1",[.Text(spec.id.clone())])?
+            defer { let _ = Sqlite.finalize(stmt) }
+            if next_row(db,stmt)? {
+                fail DbError { message: "spec ${std.json.encode(spec.id)} already exists in board ${std.json.encode(slug)}" }
+            }
+        }
+        board_insert(db,spec,now)?
+        execute_bound(db,"UPDATE boards SET spec_lock_sha256=?1,updated_at=?2",[.Text(board_new_lock(db)?),.Real(board_now())])?
+        execute_bound(db,"INSERT INTO events (spec_id,action,score,detail,created_at) VALUES (?1,'add-spec',0,?2,?3)",
+            [.Text(spec.id.clone()),.Text(spec.title.clone()),.Real(now)])?
+        execute(db,"COMMIT")?
+    }
+    board_sync(root,slug)?
+}
+

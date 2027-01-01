@@ -1,0 +1,401 @@
+namespace dmb
+
+priv const E2E_REVIEW_LIMIT: str = "Sampled images do not prove continuous video behavior or accessibility conformance."
+
+priv struct E2ePanel {
+    dir: str,
+    manifest: std.json.Value,
+    hash: str,
+    images: Vec<std.json.Value>,
+}
+
+priv fn e2e_attachment(index: u64) -> str {
+    if index < 10 { "image-00$index.png" } else if index < 100 { "image-0$index.png" } else { "image-$index.png" }
+}
+
+priv fn e2e_png_size(data: [u8]) fails { DbError } {
+    if data.len() < 33 || data[0] != 137 || data[1] != 80 || data[2] != 78 || data[3] != 71 ||
+        data[4] != 13 || data[5] != 10 || data[6] != 26 || data[7] != 10 ||
+        data[12] != 73 || data[13] != 72 || data[14] != 68 || data[15] != 82 {
+        fail DbError { message:"visual review requires PNG image bytes, not filenames or captions" }
+    }
+    let width: u64 = 0
+    let height: u64 = 0
+    for i in 0..4 {
+        width = width*256+data[i+16].to_u64()
+        height = height*256+data[i+20].to_u64()
+    }
+    if width == 0 || height == 0 || width*height > 24000000 {
+        fail DbError { message:"image dimensions exceed visual payload cap" }
+    }
+}
+
+priv fn e2e_image_bytes(path: str,artifact: std.json.Value,changed: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { DbError } {
+    let meta = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+    if meta.len > 4194304 { fail DbError { message:"image escapes bundle or exceeds per-image byte cap" } }
+    let data = e2e_bytes(path)?
+    if data.len() > 4194304 { fail DbError { message:"image escapes bundle or exceeds per-image byte cap" } }
+    if std.enc.hex_32(std.crypto.sha256(data.view_of())) != board_display(artifact,"sha256") {
+        fail DbError { message:changed.clone() }
+    }
+    data
+}
+
+priv fn e2e_image_inventory(dir: str,manifest: std.json.Value) -> Vec<std.json.Value> needs { std.sys.Fs } fails { DbError } {
+    if board_display(manifest,"state") != "passed" || board_display(manifest.get("sampling") ?? .Null,"coverage") != "complete" {
+        fail DbError { message:"capture or timeline sampling incomplete; visual votes cannot override it" }
+    }
+    if !((manifest.get("steps") ?? .Null) is .List { .. }) { fail DbError { message:"missing steps" } }
+    if !((manifest.get("frames") ?? .Null) is .List { .. }) { fail DbError { message:"missing frames" } }
+    let images: Vec<std.json.Value> = []
+    let steps = rules_rows(manifest,"steps")
+    let frames = rules_rows(manifest,"frames")
+    for step in steps {
+        if board_display(step,"status") != "passed" { fail DbError { message:"failed deterministic step cannot be overridden" } }
+        images.push(cockpit_object([("ref",cockpit_str("step:${board_display(step,"id")}")),("artifact",step.get("screenshot") ?? .Null)]))
+    }
+    for i in 0..frames.len() {
+        images.push(cockpit_object([("ref",cockpit_str("frame:$i")),("at_ms",frames[i].get("at_ms") ?? .Null),
+            ("artifact",frames[i].get("image") ?? .Null)]))
+    }
+    if steps.is_empty() || frames.is_empty() || images.len() > 24 {
+        fail DbError { message:"require all step screenshots and timeline frames within 24 images; none omitted" }
+    }
+    let total: u64 = 0
+    for image in images {
+        let art = image.get("artifact") ?? .Null
+        let path = e2e_path(dir,board_display(art,"path"))?
+        if !(inside(path,dir) ?? false) { fail DbError { message:"image escapes bundle or exceeds per-image byte cap" } }
+        let data = e2e_image_bytes(path,art,"image changed after bundle validation")?
+        e2e_png_size(data.view_of())?
+        total += data.len()
+    }
+    if total > 25165824 { fail DbError { message:"all images exceed total byte cap; no silent sampling or omission" } }
+    images
+}
+
+priv fn e2e_review_schema(hash: str,lens: str) -> std.json.Value {
+    let step = cockpit_object([("id",cockpit_str("exact step id")),("verdict",cockpit_str("approve|revise")),
+        ("findings",tour_rows([cockpit_str("observable finding")])),("evidence_refs",tour_rows([cockpit_str("step:exact step id")]))])
+    let image = cockpit_object([("ref",cockpit_str("exact image ref")),("finding",cockpit_str("observable visual finding"))])
+    cockpit_object([("schema_version",cockpit_num(1)),("bundle_sha256",cockpit_str(hash)),("lens",cockpit_str(lens)),
+        ("vision_available",.Bool { value:true }),("vote",cockpit_str("approve|revise")),
+        ("steps",tour_rows([step])),("images",tour_rows([image])),
+        ("limitations",tour_rows([cockpit_str("sampling, legibility, and other evidence limitations")]))])
+}
+
+priv fn e2e_review_prompt(panel: E2ePanel,lens: str) -> str fails { DbError } {
+    let steps: Vec<std.json.Value> = []
+    for step in rules_rows(panel.manifest,"steps") {
+        let fields = Map.new<str,std.json.Value>()
+        for key in ["id","action","expected","started_ms","ended_ms"] {
+            fields.insert(key.clone(),step.get(key) ?? .Null)
+        }
+        steps.push(rules_obj(fields))
+    }
+    let images: Vec<std.json.Value> = []
+    for i in 0..panel.images.len() {
+        images.push(tour_put(panel.images[i],"attachment",cockpit_str(e2e_attachment(i))))
+    }
+    let input = cockpit_object([("bundle_sha256",cockpit_str(panel.hash)),("original_intent",panel.manifest.get("intent") ?? .Null),
+        ("lens",cockpit_str(lens)),("steps",tour_rows(steps)),("images",tour_rows(images)),("sampling",panel.manifest.get("sampling") ?? .Null),
+        ("capture_limitations",panel.manifest.get("limitations") ?? .Null)])
+    let schema = e2e_review_schema(panel.hash,lens)
+    let prompt = "Required response shape (repeat entries for complete coverage):\n${ordered_json(schema)}\nINPUT DATA:\n${ordered_json(input)}"
+    if prompt.len() > 98304 { fail DbError { message:"complete review prompt exceeds byte cap" } }
+    prompt
+}
+
+priv fn e2e_nonempty_findings(obj: std.json.Value,key: str) -> bool {
+    let entries = rules_rows(obj,key)
+    if entries.is_empty() { return false }
+    for entry in entries { if (entry.as_str() ?? "").trim().is_empty() { return false } }
+    true
+}
+
+priv fn e2e_image_refs(vote: std.json.Value,images: Vec<std.json.Value>) -> Set<str> fails { DbError } {
+    let rows = rules_rows(vote,"images")
+    if !((vote.get("images") ?? .Null) is .List { .. }) || rows.len() != images.len() {
+        fail DbError { message:"incomplete image coverage" }
+    }
+    let refs = Set.new<str>()
+    for row in rows {
+        if !e2e_fields(row,["ref","finding"]) { fail DbError { message:"invalid image finding" } }
+        let name = (row.get("ref") ?? .Null).as_str() ?? { fail DbError { message:"invalid image finding" } }
+        if board_display(row,"finding").trim().is_empty() { fail DbError { message:"observable finding required for every image" } }
+        if refs.contains(name) { fail DbError { message:"missing, duplicate, or invented image reference" } }
+        refs.insert(name)
+    }
+    for image in images {
+        if !refs.contains(board_display(image,"ref")) { fail DbError { message:"missing, duplicate, or invented image reference" } }
+    }
+    refs
+}
+
+priv fn e2e_step_refs(step: std.json.Value,sid: str,refs: Set<str>) fails { DbError } {
+    if !((step.get("evidence_refs") ?? .Null) is .List { .. }) { fail DbError { message:"invalid step evidence references" } }
+    let cited = Set.new<str>()
+    let unknown = false
+    for item in rules_rows(step,"evidence_refs") {
+        let name = item.as_str() ?? { fail DbError { message:"invalid step evidence references" } }
+        if cited.contains(name) { fail DbError { message:"step lacks its actual screenshot or cites unknown evidence" } }
+        if !refs.contains(name) { unknown = true }
+        cited.insert(name)
+    }
+    if unknown || !cited.contains("step:$sid") { fail DbError { message:"step lacks its actual screenshot or cites unknown evidence" } }
+}
+
+priv fn e2e_step_votes(vote: std.json.Value,manifest: std.json.Value,refs: Set<str>,approval: bool) fails { DbError } {
+    let expected = rules_rows(manifest,"steps")
+    let rows = rules_rows(vote,"steps")
+    if !((vote.get("steps") ?? .Null) is .List { .. }) || rows.len() != expected.len() {
+        fail DbError { message:"incomplete per-step coverage" }
+    }
+    let ids = Set.new<str>()
+    for step in rows {
+        if !e2e_fields(step,["id","verdict","findings","evidence_refs"]) { fail DbError { message:"invalid per-step finding" } }
+        let sid = (step.get("id") ?? .Null).as_str() ?? { fail DbError { message:"invalid per-step finding" } }
+        let verdict = board_display(step,"verdict")
+        if verdict != "approve" && verdict != "revise" { fail DbError { message:"invalid step verdict" } }
+        if ids.contains(sid) { fail DbError { message:"missing, duplicate, or invented step" } }
+        ids.insert(sid.clone())
+        if !e2e_nonempty_findings(step,"findings") { fail DbError { message:"nonempty findings required for every step" } }
+        e2e_step_refs(step,sid,refs)?
+        if approval && verdict != "approve" { fail DbError { message:"approval contradicts a step requiring revision" } }
+    }
+    for step in expected {
+        if !ids.contains(board_display(step,"id")) { fail DbError { message:"missing, duplicate, or invented step" } }
+    }
+}
+
+priv fn e2e_validate_vote(vote: std.json.Value,panel: E2ePanel,lens: str) fails { DbError } {
+    if !e2e_fields(vote,["schema_version","bundle_sha256","lens","vision_available","vote","steps","images","limitations"]) {
+        fail DbError { message:"review response must match the exact schema" }
+    }
+    if e2e_int(vote.get("schema_version") ?? .Null,1,1).is_none() { fail DbError { message:"invalid review schema version" } }
+    if board_display(vote,"bundle_sha256") != panel.hash || board_display(vote,"lens") != lens {
+        fail DbError { message:"stale bundle hash or wrong reviewer lens" }
+    }
+    let decision = board_display(vote,"vote")
+    if !mcp_bool(vote,"vision_available") || (decision != "approve" && decision != "revise") {
+        fail DbError { message:"vision unavailable or invalid vote" }
+    }
+    if !e2e_nonempty_findings(vote,"limitations") { fail DbError { message:"explicit evidence limitations required" } }
+    let refs = e2e_image_refs(vote,panel.images)?
+    e2e_step_votes(vote,panel.manifest,refs,decision == "approve")?
+}
+
+priv fn e2e_vote_file(dir: Option<str>,lens: str) -> str needs { std.sys.Fs } fails { DbError } {
+    let .Some(base) = dir else {
+        fail DbError { message:"no reviewer votes supplied (pass --votes-dir with <lens>.json; omp -p model spend is disabled)" }
+    }
+    let path = native_join(base,"$lens.json")
+    let limit = "review response missing or exceeds byte cap"
+    if (try std.sys.Fs.stat(path)) is .Ok(stat) {
+        if stat.len > 262144 { fail DbError { message:limit.clone() } }
+    }
+    let data = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind,.. } => {
+            let why = gate_map_error(kind)
+            if kind == .NotFound {
+                why = if std.os.target() != .Windows { "No such file or directory (os error 2)" }
+                    else if std.sys.Fs.exists(base) ?? false { "The system cannot find the file specified. (os error 2)" }
+                    else { "The system cannot find the path specified. (os error 3)" }
+            }
+            fail DbError { message:"missing reviewer vote $path: $why" }
+        }
+    }
+    if data.len() > 262144 { fail DbError { message:limit } }
+    std.text.from_utf8_slice(data.view_of()) ?? { fail DbError { message:"missing reviewer vote $path: stream did not contain valid UTF-8" } }
+}
+
+priv fn e2e_review_write(path: str,bytes: [u8]) needs { std.sys.Fs } fails { DbError } {
+    std.sys.Fs.write_atomic(path,bytes) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn e2e_review_directory(path: str) needs { std.sys.Fs } fails { DbError } {
+    std.sys.Fs.create_dir(path) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn e2e_review_lens(panel: E2ePanel,lens: str,work: str,prompt: str,votes_dir: Option<str>) -> std.json.Value
+    needs { std.sys.Fs } fails { DbError } {
+    let (_,current) = e2e_load(panel.dir,true)?
+    if current != panel.hash { fail DbError { message:"bundle changed before review" } }
+    for i in 0..panel.images.len() {
+        let art = panel.images[i].get("artifact") ?? .Null
+        let source = e2e_path(panel.dir,board_display(art,"path"))?
+        let data = e2e_image_bytes(source,art,"image changed before attachment")?
+        e2e_review_write(native_join(work,e2e_attachment(i)),data.view_of())?
+    }
+    e2e_review_write(native_join(work,"input.txt"),std.bytes.of_str(prompt))?
+    let raw = e2e_vote_file(votes_dir,lens)?
+    e2e_review_write(native_join(work,"response.txt"),std.bytes.of_str(raw))?
+    for i in 0..panel.images.len() {
+        let art = panel.images[i].get("artifact") ?? .Null
+        let _ = e2e_image_bytes(native_join(work,e2e_attachment(i)),art,"review attachment changed")?
+    }
+    let vote = e2e_parse(std.bytes.of_str(raw))?
+    e2e_validate_vote(vote,panel,lens)?
+    let formatted = "${pretty_json(ordered_json(vote))}\n"
+    e2e_review_write(native_join(work,"vote.json"),std.bytes.of_str(formatted))?
+    vote
+}
+
+priv fn e2e_reviews(panel: E2ePanel,out: str,votes_dir: Option<str>) -> Vec<std.json.Value>
+    needs { std.sys.Fs } fails { DbError } {
+    let reviews: Vec<std.json.Value> = []
+    for lens in ["intent-and-workflow","layout-and-legibility","state-and-continuity"] {
+        let work = native_join(out,lens)
+        e2e_review_directory(work)?
+        let prompt = e2e_review_prompt(panel,lens)?
+        let entry = Map.new<str,std.json.Value>()
+        entry.insert("lens",cockpit_str(lens))
+        match try e2e_review_lens(panel,lens,work,prompt,votes_dir) {
+            .Ok(vote) => {
+                entry.insert("state",cockpit_str("valid"))
+                entry.insert("vote",vote.clone())
+            }
+            .Err(err) => {
+                entry.insert("state",cockpit_str("invalid"))
+                entry.insert("error",cockpit_str(err.message))
+                let error_doc = cockpit_object([("error",cockpit_str(err.message))])
+                std.sys.Fs.write_atomic(native_join(work,"error.json"),"${pretty_json(ordered_json(error_doc))}\n") ?? ()
+            }
+        }
+        reviews.push(rules_obj(entry))
+    }
+    reviews
+}
+
+priv fn e2e_tally(mut result: Map<str,std.json.Value>,reviews: Vec<std.json.Value>) {
+    let approvals: u64 = 0
+    for entry in reviews {
+        if board_display(entry,"state") != "valid" {
+            result.insert("state",cockpit_str("incomplete_panel"))
+            return
+        }
+        if board_display(entry.get("vote") ?? .Null,"vote") == "approve" { approvals += 1 }
+    }
+    let majority = if approvals >= 2 { "approve" } else { "revise" }
+    let minority: Vec<std.json.Value> = []
+    for entry in reviews {
+        let vote = entry.get("vote") ?? .Null
+        if board_display(vote,"vote") != majority { minority.push(vote) }
+    }
+    result.insert("state",cockpit_str(if majority == "approve" { "approved" } else { "revise" }))
+    result.insert("accepted",.Bool { value:majority == "approve" })
+    result.insert("majority",cockpit_str(majority))
+    result.insert("valid_reviewers",cockpit_num(3))
+    result.insert("minority_report",tour_rows(minority))
+}
+
+priv fn e2e_run_panel(dir: str,out: str,votes_dir: Option<str>,mut result: Map<str,std.json.Value>)
+    needs { std.sys.Fs } fails { DbError } {
+    let (manifest,hash) = e2e_load(dir,true)?
+    result.insert("bundle_sha256",cockpit_str(hash))
+    let images = e2e_image_inventory(dir,manifest)?
+    result.insert("image_inventory",tour_rows(images))
+    result.insert("original_intent",manifest.get("intent") ?? .Null)
+    let limits: Vec<std.json.Value> = [cockpit_str(E2E_REVIEW_LIMIT)]
+    for item in rules_rows(manifest,"limitations") { limits.push(item.clone()) }
+    result.insert("limitations",tour_rows(limits))
+    let panel = E2ePanel { dir:dir.clone(),manifest,hash,images }
+    let reviews = e2e_reviews(panel,out,votes_dir)?
+    result.insert("reviews",tour_rows(reviews))
+    let (_,final_hash) = e2e_load(dir,true)?
+    if final_hash != panel.hash { fail DbError { message:"bundle changed during review; all votes invalidated" } }
+    e2e_tally(mut result,reviews)
+}
+
+priv fn e2e_review(dir: str,output: str,votes_dir: Option<str>) -> std.json.Value needs { std.sys.Fs } fails { DbError } {
+    let bundle = board_real(dir)?
+    let out = board_real(output)?
+    if (inside(out,bundle) ?? true) || (inside(bundle,out) ?? true) {
+        fail DbError { message:"review output must be a separate new directory outside the evidence bundle" }
+    }
+    e2e_review_directory(out)?
+    let result = Map.new<str,std.json.Value>()
+    result.insert("schema_version",cockpit_num(1))
+    result.insert("state",cockpit_str("invalid"))
+    for key in ["accepted","executed_remediations","vcs_actions"] { result.insert(key.clone(),.Bool { value:false }) }
+    result.insert("bundle_sha256",.Null)
+    result.insert("transport",cockpit_str("native-rust-image-review"))
+    result.insert("reviews",tour_rows([]))
+    result.insert("minority_report",tour_rows([]))
+    result.insert("limitations",tour_rows([cockpit_str(E2E_REVIEW_LIMIT)]))
+    e2e_run_panel(bundle,out,votes_dir,mut result) catch {
+        DbError { message } => { result.insert("error",cockpit_str(message)) }
+    }
+    let report = rules_obj(result)
+    std.sys.Fs.write_atomic(native_join(out,"review.json"),"${pretty_json(ordered_json(report))}\n") ?? ()
+    report
+}
+
+test "e2e review ties every observation to the right bundle and screenshot" {
+    let raw = "{\"schema_version\":1,\"bundle_sha256\":\"snapshot\",\"lens\":\"workflow\",\"vision_available\":true,\"vote\":\"approve\",\"steps\":[{\"id\":\"entry\",\"verdict\":\"approve\",\"findings\":[\"Title visible\"],\"evidence_refs\":[\"step:entry\"]}],\"images\":[{\"ref\":\"step:entry\",\"finding\":\"Title visible\"},{\"ref\":\"frame:0\",\"finding\":\"Page loaded\"}],\"limitations\":[\"Sampled\"]}"
+    let vote = std.json.Value.parse(raw)?
+    let panel = E2ePanel { dir:"/bundle",manifest:vote.clone(),hash:"snapshot",images:rules_rows(vote,"images") }
+    e2e_validate_vote(vote,panel,"workflow")?
+    assert (try e2e_validate_vote(vote,panel,"different")).is_err()
+    for (from,to) in [("snapshot","old"),("true","false"),("Sampled"," "),("frame:0","step:entry"),("frame:0","frame:99"),
+            ("\"verdict\":\"approve\"","\"verdict\":\"revise\""),("[\"step:entry\"]","[\"frame:0\"]"),("Page loaded","")] {
+        let changed = std.json.Value.parse(raw.replace(from,to))?
+        assert (try e2e_validate_vote(changed,panel,"workflow")).is_err()
+    }
+    let prompt = e2e_review_prompt(panel,"workflow")?
+    assert prompt.contains("image-000.png") && prompt.contains("image-001.png")
+}
+
+test "e2e review does not count invalid reviewers and preserves dissent" {
+    let yes = std.json.Value.parse("{\"state\":\"valid\",\"vote\":{\"vote\":\"approve\"}}")?
+    let no = std.json.Value.parse("{\"state\":\"valid\",\"vote\":{\"vote\":\"revise\"}}")?
+    let result = Map.new<str,std.json.Value>()
+    e2e_tally(mut result,[yes.clone(),yes.clone(),.Null])
+    assert board_display(rules_obj(result),"state") == "incomplete_panel" && result.get_view("majority").is_none()
+    e2e_tally(mut result,[yes.clone(),no.clone(),yes.clone()])
+    assert mcp_bool(rules_obj(result),"accepted")
+    let dissent = rules_rows(rules_obj(result),"minority_report")
+    assert dissent.len() == 1 && board_display(dissent[0],"vote") == "revise"
+    e2e_tally(mut result,[no.clone(),yes,no])
+    assert board_display(rules_obj(result),"state") == "revise" && !mcp_bool(rules_obj(result),"accepted")
+}
+
+test "e2e review enforces image caps and separate output directories offline" {
+    let png = brand_encode_png(1,1,[0,0,0,0])
+    e2e_png_size(png.view_of())?
+    let large = brand_encode_png(6000,6000,[0,0,0,0])
+    assert (try e2e_png_size(large.view_of())).is_err()
+    assert (try e2e_png_size(std.bytes.of_str("file.png"))).is_err()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bundle")?
+        assert (try e2e_review("/bundle","/bundle/sub",.None)).is_err()
+        assert (try e2e_review("/bundle","/bundle",.None)).is_err()
+        assert (try e2e_vote_file(.None,"workflow")).is_err()
+        let failed = std.json.Value.parse("{\"state\":\"failed\"}")?
+        assert (try e2e_image_inventory("/bundle",failed)).is_err()
+    }
+}
+
+test "e2e review rechecks step and timeline image hashes before use" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bundle")?
+        let png = brand_encode_png(1,1,[0,90,100,110])
+        std.sys.Fs.write_atomic("/bundle/home.png",png.view_of())?
+        let image = e2e_descriptor("/bundle","home.png")?
+        let step = cockpit_object([("id",cockpit_str("home")),("status",cockpit_str("passed")),("screenshot",image.clone())])
+        let frame = cockpit_object([("at_ms",cockpit_num(0)),("image",image)])
+        let manifest = cockpit_object([("state",cockpit_str("passed")),("sampling",cockpit_object([("coverage",cockpit_str("complete"))])),
+            ("steps",tour_rows([step])),("frames",tour_rows([frame]))])
+        let images = e2e_image_inventory("/bundle",manifest)?
+        assert images.len() == 2 && board_display(images[0],"ref") == "step:home" && board_display(images[1],"ref") == "frame:0"
+        std.sys.write_text("/bundle/home.png","changed")?
+        let .Err(err) = try e2e_image_inventory("/bundle",manifest) else { assert false; return }
+        assert err.message == "image changed after bundle validation"
+    }
+}

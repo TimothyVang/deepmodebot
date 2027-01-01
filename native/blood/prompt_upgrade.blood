@@ -1,0 +1,188 @@
+namespace dmb
+
+priv const READ_ONLY_MODES: Vec<str> = [
+    "investigation", "runtime-forensics", "trace-forensics", "triage", "pr-review", "grill",
+    "product-lens", "devex-review", "self-grill", "tournament", "research", "flows",
+    "architecture-review", "retro", "course", "questionnaire", "re-explain", "security-audit",
+    "variant-analysis", "pr-agent", "blast-radius", "sharpen", "reframe", "reflect", "recall",
+    "catchup-video", "interrogate", "sme-review", "formal-verification", "statechart", "prior-art",
+    "wizard", "scrape", "suggest", "teach", "why", "how", "autoroute", "goal-review",
+    "workspace-map", "open-design-evidence", "deep-stack", "seo-and-geo", "multi-phase-plan",
+]
+
+priv const FLEXIBLE_SIZE_MODES: Vec<str> = [
+    "eval", "arena", "prompt-upgrade", "self-authoring", "video-forensics", "gen-ui", "webhook-ui",
+    "model-setup", "modernize-pr", "expand-contract", "release-and-canary", "mutation-testing",
+    "office-documents", "pause-safely", "triage", "inner-loop", "code-quality", "tool-routing",
+    "agent-collaboration", "visual-e2e", "create-verification-skill", "maintain-verification-skill",
+    "create-formal-verification-skill", "maintain-formal-verification-skill", "outer-loop-intake",
+    "automate-me", "motion-graphics", "no-prose", "typescript-best-practices", "scrape",
+]
+
+
+priv struct UpgradeContext {
+    factory: bool = false, empty: bool = false, skills: Vec<str> = [], diff: std.json.Value = .Null,
+}
+
+priv fn upgrade_context(dir: Option<str>) -> UpgradeContext needs { std.sys.Fs,std.sys.Process,std.sys.Env } fails { DbError } {
+    let ctx = UpgradeContext {}
+    let .Some(path) = dir else { return ctx }
+    let root = quota_root(path) catch { UsageError { message } => { fail DbError { message } } }
+    ctx.factory = file_exists(native_join(root,"factory.json"))
+    if (try std.sys.Fs.list(root)) is .Ok(files) {
+        ctx.empty = true
+        for file in files {
+            if !ci_in([".git",".scratch",".worktrees",".DS_Store"],file.name) { ctx.empty = false; break }
+        }
+    }
+    ctx.skills = upgrade_skills(root)
+    ctx.diff = prompt_diff(root)?
+    ctx
+}
+
+priv fn upgrade_skills(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let skills: Vec<str> = []
+    for base in [".omp/skills",".claude/skills",".agents/skills"] {
+        let list: Vec<str> = []
+        for file in std.sys.Fs.list(native_join(root,base)) ?? [] {
+            let rel = "$base/${file.name}/SKILL.md"
+            if file.name.starts_with("verify-") && file_exists(native_join(root,rel)) { list.push(rel) }
+        }
+        list.sort_by(gate_path_order)
+        for name in list { skills.push(name.clone()) }
+    }
+    skills
+}
+
+priv fn upgrade_rank(size: str) -> u64 {
+    match size { "L" => 3, "M" => 2, "S" => 1, _ => 0 }
+}
+
+priv fn upgrade_floor(mut route: PromptRoute,parts: u64,hard: bool,system: bool,sensitive: bool,measured: str) {
+    if READ_ONLY_MODES.contains(route.mode) || FLEXIBLE_SIZE_MODES.contains(route.mode) { return }
+    if hard && (system || parts >= 3) { route.size = "L" }
+    else if (parts >= 2 || sensitive) && upgrade_rank(route.size) < 2 { route.size = "M" }
+    if upgrade_rank(measured) > upgrade_rank(route.size) { route.size = measured.clone() }
+    if route.size == "L" || sensitive {
+        route.self_grill = "both"
+        route.model_tier = "L"
+        route.effort = if route.size == "L" { "xhigh" } else { "high" }
+    } else if route.size == "M" && route.self_grill == "none" { route.self_grill = "checks" }
+}
+
+priv fn upgrade_seeds(mut lines: Vec<str>,analysis: SeedAnalysis) {
+    let pinned: Vec<str> = []
+    let examples: Vec<str> = []
+    for item in analysis.seeds {
+        if item.pinned {
+            if pinned.len() < 4 { pinned.push(item.seed.clone()) }
+        } else if examples.len() < 4 { examples.push(item.seed.clone()) }
+    }
+    if !pinned.is_empty() {
+        let names = std.text.join(pinned,", ")
+        lines.push("- Pinned by the user ($names): use it as given and do not propose a replacement.")
+    }
+    if analysis.de_anchor_required {
+        let names = std.text.join(examples,", ")
+        lines.push("- Reference check ($names): the user offered this as an example, not a requirement. State the job without naming it, compare it with at least 2 alternatives on the user's own requirements (`dmb trending expand \"<repo or terms>\" --prompt \"<ask>\" --json` finds peer repos), and report which one you chose and why. Do not add scope the user did not ask for.")
+    }
+}
+
+priv fn upgrade_render(text: str,result: PromptUpgrade,diff: std.json.Value) -> str {
+    let r = result.route
+    let label = if result.hardcore_mode { "HARDCORE MODE ON" } else { "minimal-scope opt-out" }
+    let lines: Vec<str> = [
+        "/deep Execute the following full-scope request [$label] (advisory prior: ${r.mode}, size: ${r.size}, self_grill: ${r.self_grill}, tier: ${r.model_tier}/${r.effort}; confirm via `dmb autoroute`):",
+        "","Deliverables (keep 100% of scope; do not drop or demote any item):",
+    ]
+    for i in 0..result.decoded_deliverables.len() { lines.push("${i+1}. ${result.decoded_deliverables[i]}") }
+    lines.push("")
+    lines.push("Required execution & quality gates:")
+    if ((diff.get("file_count") ?? .Null).as_u64() ?? 0) > 0 {
+        let fc = board_render_score(diff,"file_count")
+        let added = board_render_score(diff,"lines_added")
+        let deleted = board_render_score(diff,"lines_deleted")
+        let size = board_display(diff,"measured_size")
+        let comments = board_render_score(diff,"added_comment_count")
+        let smells = board_render_score(diff,"workaround_smell_count")
+        lines.push("- Active repo diff: $fc file(s), +$added/-$deleted lines (size=$size, comments_added=$comments, workaround_smells=$smells).")
+    }
+    if result.hardcore_mode { lines.push("- Hardcore Mode by default (references/principles/hardcore-mode.md): aim straight for the first-principles architectural ceiling (batch query plans, bounded async concurrency, cache-friendly flat data structures, real solvers/algorithms, crisp native representations, full integration); never ship toy MVPs, stubs, or defer real craft to '(optional hardcore mode)'.") }
+    else { lines.push("- Respect explicit minimal-scope opt-out while preserving correctness and real-artifact proof.") }
+    lines.push("- Ground in real repo files and git state first; resolve reversible ambiguity from evidence and state assumptions.")
+    upgrade_seeds(mut lines,result.seed_analysis)
+    if find_rule(compile_rule(r"(?i)\b(?:backend|server|endpoint|route|api|fastapi|starlette|express|axum|tokio|go|postgres|sqlite|mysql|database|sql|query|queries|orm|prisma|drizzle|sqlalchemy|pgx|asyncpg|npgsql|n\+1|pagination|cursor|pool|latency|p9[59]|throughput|rps|cache|redis|serialization|orjson|gzip|simd|memory\s+layout)\b"),text,0).is_some() || ci_in(["perf-issue","hillclimb"],r.mode) {
+        lines.push("- Backend & systems hot-path optimization: load skill://domain-rules/references/high-scale-server-optimization.md + data-structures-and-cache-optimization.md, run `dmb gate perf --fail-on-high`, and eliminate N+1/await-in-loop waterfalls, sync-in-async blocking, missing timeouts, per-request pools, OFFSET scans, and cache stampedes.")
+    }
+    lines.push("- Audit for gaps and overclaims: verify every claim, count, link, and 'passes/works' statement against current files or fresh runs; fix or downgrade any unbacked claim.")
+    if result.verify_skills.is_empty() {
+        lines.push("- Verification: Prove every behavior change on the real CLI/app/test path after the final edit with raw exit code 0.")
+    } else {
+        let names = std.text.join(result.verify_skills,", ")
+        lines.push("- Verification: Reuse existing verify skill ($names) plus real tests/commands.")
+    }
+    lines.push("- Self-grill & hygiene: run `dmb self-grill check-diff` (including hardcore-craft-depth), eliminate lying/narration comments (no-comments) and workaround smells, and keep all writes inside the project root.")
+    lines.push("- Report concise observed results, exact receipts, remaining risks, and any real blockers.")
+    std.text.join(lines,"\n")
+}
+
+@derive(std.Json)
+priv struct PromptUpgrade {
+    original_prompt: str, hardcore_mode: bool, promoted_optional_hardcore: bool,
+    decoded_deliverables: Vec<str>, seed_analysis: SeedAnalysis, weaknesses: Vec<str>,
+    needs_upgrade: bool, clarification: std.json.Value, route: PromptRoute, verify_skills: Vec<str>,
+    upgraded_prompt: str = "",
+}
+
+priv fn prompt_weaknesses(raw:str,text:str,route:PromptRoute,items:Vec<str>,hard:bool,promoted:bool) -> Vec<str> {
+    let weak: Vec<str> = []
+    if std.text.split_whitespace(text).len() < 8 || route.anchors == 0 { weak.push("shorthand_or_vague") }
+    if items.len() > 1 && find_rule(compile_rule(r"(?:^|\s)1[.)]\s"),raw,0).is_none() { weak.push("multi_part_unnumbered") }
+    if find_rule(compile_rule(r"(?i)\b(?:unittest|pytest|vitest|jest|playwright|cypress|npm\s+test|cargo\s+test|go\s+test|failing\s+test|regression\s+test|verify\s+on|prove\s+(?:it|on)|benchmark|eval|exit\s+0|screenshot|repro|assert)\b"),text,0).is_none() { weak.push("missing_acceptance_oracle") }
+    if find_rule(compile_rule(r"(?i)\b(?:overclaim|overclaims|gaps?|blind\s*spots?|unverified|false\s+positive|audit\s+claims)\b"),text,0).is_none() { weak.push("missing_gap_overclaim_check") }
+    if find_rule(compile_rule(r"(?i)\b(?:naetc|als[oy]|wehres|revuew|optimzie|misintepet|plz|pls|idk|w/e|etc|stuff|things)\b"),text,0).is_some() { weak.push("contains_typos_or_fragments") }
+    if hard && (promoted || find_rule(compile_rule(r"(?i)(?:\(\s*optional\s+hardcore(?:\s+mode)?[^)]*\)|\boptional\s+hardcore(?:\s+mode)?\b|\bbonus\s+(?:hardcore|tier|goal)\b|\bbasic\s+mvp\b|\bsimple\s+placeholder\b|\bquick\s+hack\b|\bstub\s+for\s+now\b|\bminimal\s+toy\b)"),text,0).is_some()) {
+        weak.push("watered_down_or_optional_hardcore")
+    }
+    weak
+}
+
+priv fn upgrade_prompt(raw: str,dir: Option<str>) -> PromptUpgrade needs { std.sys.Fs,std.sys.Process,std.sys.Env } fails { DbError } {
+    let text = std.text.join(std.text.split_whitespace(raw)," ")
+    if text.is_empty() { fail DbError { message:"prompt cannot be empty" } }
+    let ctx = upgrade_context(dir)?
+    let route = classify_prompt(text,ctx.factory,ctx.empty)
+    let parts = extract_deliverables(raw,false).len()
+    let seeds = analyze_seeds(raw)
+    let rules = quota_rules()
+    let hard = !quota_minimal(rules,text)
+    let system = matches(rules,"hardcore_system",text)
+    let sensitive = matches(rules,"sensitive",text) || !visual_strings(ctx.diff,"sensitive_paths").is_empty()
+    let promoted = false
+    let items: Vec<str> = []
+    for item in extract_deliverables(raw,true) {
+        if hard {
+            let (value,changed) = promote_optional_hardcore_item(item)
+            if changed { promoted = true }
+            items.push(value)
+        } else { items.push(item.clone()) }
+    }
+    if hard && system && route.mode == "bug-fix" && find_rule(compile_rule(r"(?i)\b(?:bug|broken|crash|error|fail|failing|fix|regression|leak|hang)\b"),text,0).is_none() {
+        route.mode = if parts >= 2 { "phased-build" } else { "feature" }
+    }
+    upgrade_floor(mut route,parts,hard,system,sensitive,board_display(ctx.diff,"measured_size"))
+    let weak = prompt_weaknesses(raw,text,route,items,hard,promoted)
+    if seeds.de_anchor_required {
+        weak.push("seed_or_example_tunnel_risk")
+        if route.size == "S" { route.size = "M" }
+        if route.size == "none" && route.self_grill == "none" { route.self_grill = "plan" }
+        else if ci_in(["M","L"],route.size) && ci_in(["none","checks","plan"],route.self_grill) { route.self_grill = "both" }
+    }
+    let needed = !weak.is_empty()
+    let result = PromptUpgrade { original_prompt:raw.trim(),hardcore_mode:hard,promoted_optional_hardcore:promoted,
+        decoded_deliverables:items,seed_analysis:seeds,weaknesses:weak,needs_upgrade:needed,
+        clarification:analyze_ambiguity(raw),route,verify_skills:ctx.skills }
+    result.upgraded_prompt = upgrade_render(text,result,ctx.diff)
+    result
+}
+

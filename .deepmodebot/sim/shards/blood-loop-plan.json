@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Loop planning checks still require Node",
+    "domain": "testing",
+    "files": [
+      "native/blood/loop.test.mjs",
+      "test/cli/loop_plan.blood",
+      "test/cli/main.blood",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "planning",
+      "inventory"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "planning",
+      "inventory"
+    ],
+    "proposal_sha256": "275b2a1b02d6ec350812ba46b48c08a154f806a88aafa7e3aeacd78e4b712ec1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Move plan, audit, manifest and inventory comparisons to the Blood suite"
+  },
+  "name": "Loop planning checks still require Node",
+  "opened_round": 1,
+  "problem_id": "P-bf239d81",
+  "proposal_id": "blood-loop-plan",
+  "schema_version": 1
+}

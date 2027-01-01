@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Board journal coverage still runs on Node and its SQLite wrapper.",
+    "domain": "cli",
+    "files": [
+      "test/cli/main.blood",
+      "test/cli/journal.blood",
+      "native/blood/board.test.mjs"
+    ],
+    "fixed": [
+      "alias",
+      "validation",
+      "journal",
+      "selector"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "blood",
+    "predicted": [
+      "alias",
+      "validation",
+      "journal",
+      "selector"
+    ],
+    "proposal_sha256": "ef564fd794d3a3be28bac599f6d7a07046d88a5a09337f45bfe2d47aed5161df",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Compare notes with the archived CLI and verify records and selectors with Blood fixtures and SQL assertions."
+  },
+  "name": "Board journal coverage still runs on Node and its SQLite wrapper.",
+  "opened_round": 1,
+  "problem_id": "P-74898b31",
+  "proposal_id": "blood-journal-suite",
+  "schema_version": 1
+}

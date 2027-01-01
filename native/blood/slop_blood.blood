@@ -1,0 +1,76 @@
+namespace dmb
+
+// Only a complete top-level test declaration owns a test scope. Jump over
+// balanced production bodies so nested calls and source examples stay inert.
+priv fn blood_test_bodies(tokens:Vec<SlopToken>) -> Vec<TestBody> {
+    let out:Vec<TestBody> = []
+    let i:u64 = 0
+    while i < tokens.len() {
+        if token_sequence(tokens,i,["test","<literal>","{"]) {
+            if brace_body(tokens,i+2,false) is .Some(body) {
+                out.push(body)
+                i = body.end+1
+                continue
+            }
+        }
+        let end = tokens[i].pair ?? i
+        i = std.num.max(end,i)+1
+    }
+    out
+}
+
+priv fn slop_inline_ranges(ext:str,text:str) -> Vec<SlopRange> {
+    if ext == "rs" { return slop_rust_ranges(text) }
+    let out:Vec<SlopRange> = []
+    if ext != "blood" || !text.contains("test") { return out }
+    let tokens = slop_tokens(text,"blood")
+    for body in blood_test_bodies(tokens) {
+        let first = body.start-3
+        let start = tokens[first].line
+        let end = tokens[body.end].line
+        // Mixed lines must still be checked for executable production code.
+        if first > 0 && tokens[first-1].line == start { start += 1 }
+        if body.end+1 < tokens.len() && tokens[body.end+1].line == end { end -= 1 }
+        if start <= end { out.push(SlopRange { start,end }) }
+    }
+    out
+}
+
+priv fn blood_check_body(rel:str,tokens:Vec<SlopToken>,body:TestBody,added:Set<u64>,mut out:Vec<SlopFinding>) {
+    let line = tokens[body.start-3].line
+    if body.start == body.end {
+        out.push(test_theater(rel,line,"test-theater-empty","Empty test proves nothing."))
+        return
+    }
+    let oracle = false
+    for i in body.start..body.end {
+        if tokens[i].value != "assert" { continue }
+        oracle = true
+        if added.contains(tokens[i].line) && blood_trivial_assert(tokens,i) {
+            out.push(test_theater(rel,tokens[i].line,"test-theater-tautology","Test assertion always passes."))
+        }
+    }
+    if !oracle { out.push(test_theater(rel,line,"test-theater-no-assert","Test has zero behavioral assertions.")) }
+}
+
+priv fn blood_test_scan(rel:str,text:str,added:Set<u64>,count_file:bool,mut result:SlopTestResult) -> bool {
+    let tokens = slop_tokens(text,"blood")
+    let bodies = blood_test_bodies(tokens)
+    for body in bodies {
+        if !test_touched(added,tokens[body.start-3].line,tokens[body.end].line) { continue }
+        result.test_touched = true
+        blood_check_body(rel,tokens,body,added,mut result.findings)
+    }
+    if count_file {
+        let next:u64 = 0
+        let last:u64 = 0
+        for i in 0..tokens.len() {
+            if next < bodies.len() && i > bodies[next].end { next += 1 }
+            if next < bodies.len() && i >= bodies[next].start-3 { continue }
+            let line = tokens[i].line
+            if line != last && added.contains(line) { result.production += 1 }
+            last = line
+        }
+    }
+    !bodies.is_empty()
+}

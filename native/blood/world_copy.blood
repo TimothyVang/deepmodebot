@@ -1,0 +1,244 @@
+namespace dmb
+
+@derive(std.Json)
+struct WorldStarted { pid: u32, identity: Option<str> = .None, from: Option<str> = .None }
+
+/// One copy of the app: a slot with its own port.
+struct WorldCopy { root: str, dir: str, settings: WorldSettings, slot: u16, port: u16 }
+
+priv fn world_file(copy: WorldCopy, ending: str) -> str { native_join(copy.dir,"slot${copy.slot}.$ending") }
+
+priv fn world_fill(copy: WorldCopy, text: str, world: str) -> str {
+    text.replace("{port}","${copy.port}").replace("{slot}","${copy.slot}").replace("{world}",world)
+}
+
+priv fn world_url(copy: WorldCopy, world: str) -> str {
+    if copy.settings.ready is .Some(ready) { return world_fill(copy,ready,world) }
+    "http://127.0.0.1:${copy.port}"
+}
+
+priv fn world_connect(copy: WorldCopy) -> Option<std.os.Fd> needs { std.sys.Net } {
+    let address = std.sys.SocketAddr.parse("127.0.0.1:${copy.port}") ?? { return .None }
+    try std.sys.Net.connect(address,.Some(std.os.Timespec { sec:0,nsec:500000000 }))
+}
+
+/// Whether something listens on the port of the copy.
+priv fn world_answers(copy: WorldCopy) -> bool needs { std.sys.Net } {
+    let .Some(fd) = world_connect(copy) else { return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+priv fn world_good_status(head: [u8]) -> bool {
+    head.len() >= 12 && std.text.from_utf8_lossy(head[0..7]) == "HTTP/1." && (head[9] == 50 || head[9] == 51)
+}
+
+priv fn world_ready(copy: WorldCopy) -> bool needs { std.sys.Net,std.sys.Clock } {
+    let .Some(ready) = copy.settings.ready else { return world_answers(copy) }
+    let .Some(path) = world_address(ready) else { return false }
+    let .Some(fd) = world_connect(copy) else { return false }
+    defer { std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.set_nonblocking(fd,true) ?? { return false }
+    let request = "GET ${world_fill(copy,path,"")} HTTP/1.1\r\nHost: 127.0.0.1:${copy.port}\r\nConnection: close\r\n\r\n"
+    std.sys.Net.send(fd,std.bytes.of_str(request)) ?? { return false }
+    let buf = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + 5000000000
+    while buf.len() < 12 {
+        let n = std.sys.Net.recv_upto(fd,mut buf,4096) catch {
+            std.sys.IoError { kind:.WouldBlock,.. } => {
+                if std.sys.Clock.now() > end { return false }
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            }
+            std.sys.IoError { .. } => { return false }
+        }
+        if n == 0 { return false }
+    }
+    world_good_status(buf.view_of())
+}
+
+priv fn world_file_hash(path: str) -> Option<str> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(path) ?? { return .None }
+    .Some(std.enc.hex_32(std.crypto.sha256(data)))
+}
+
+priv fn world_git_state(root: str, args: Vec<str>) -> Option<Vec<u8>> needs { std.sys.Env,std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = args.clone()
+    cmd.cwd = root.clone()
+    let out = std.sys.run_bytes(cmd,0) ?? { return .None }
+    if out.truncated || out.status != (.Code { code:0 }) { return .None }
+    .Some(out.stdout)
+}
+
+priv fn world_walk(root: str, below: str, mut hash: std.crypto.Sha256) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(if below.is_empty() { root } else { native_join(root,below) }) ?? { return false }
+    for entry in entries {
+        if below.is_empty() && (entry.name == ".git" || entry.name == ".scratch") { continue }
+        let path = if below.is_empty() { entry.name.clone() } else { "$below/${entry.name}" }
+        let info = std.sys.Fs.lstat(native_join(root,path)) ?? { return false }
+        hash.update(std.bytes.of_str("$path\u{0}"))
+        if info.kind == .Dir {
+            hash.update(std.bytes.of_str("d"))
+            if !world_walk(root,path,mut hash) { return false }
+        } else if info.kind == .File {
+            let .Some(digest) = world_file_hash(native_join(root,path)) else { return false }
+            hash.update(std.bytes.of_str("f$digest"))
+        } else { return false }
+    }
+    true
+}
+
+/// Adds the state of all sources, so that a copy is only used again while they stay the same.
+priv fn world_snapshot(root: str, mut hash: std.crypto.Sha256) -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    let head: Option<Vec<u8>> = if (std.sys.Fs.exists(native_join(root,".git")) ?? false) { world_git_state(root,["rev-parse","HEAD"]) } else { .None }
+    let .Some(commit) = head else {
+        hash.update(std.bytes.of_str("\u{0}files\u{0}"))
+        return world_walk(root,"",mut hash)
+    }
+    let .Some(diff) = world_git_state(root,["diff","HEAD","--binary","--no-ext-diff"]) else { return false }
+    let .Some(names) = world_git_state(root,["ls-files","--others","--exclude-standard","-z"]) else { return false }
+    hash.update(std.bytes.of_str("\u{0}git\u{0}"))
+    hash.update(commit)
+    hash.update(diff)
+    let listed = std.text.from_utf8(names) ?? { return false }
+    for name in listed.split("\u{0}") {
+        if name.is_empty() { continue }
+        let .Some(digest) = world_file_hash(native_join(root,name)) else { return false }
+        hash.update(std.bytes.of_str("\u{0}$name\u{0}$digest"))
+    }
+    true
+}
+
+/// What the copy runs, or None when it must be started anew for each test.
+priv fn world_source(copy: WorldCopy) -> Option<str> needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if copy.settings.reset.is_none() { return .None }
+    let hash = std.crypto.Sha256.new()
+    hash.update(std.bytes.of_str(world_fill(copy,copy.settings.start,"")))
+    if !copy.settings.live && !world_snapshot(copy.root,mut hash) { return .None }
+    .Some(std.enc.hex_32(hash.finish()))
+}
+
+priv fn world_started(copy: WorldCopy) -> Option<WorldStarted> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(world_file(copy,"json")) ?? { return .None }
+    try std.json.decode<WorldStarted>(text)
+}
+
+/// The process of a started copy, or None when it ended or its pid now belongs to another program.
+priv fn world_owner(started: WorldStarted) -> Option<WorldProcess> needs { WorldHost,std.Unsafe,std.sys.Fs,std.sys.Process } fails { UsageError } {
+    let .Some(identity) = started.identity else { return .None }
+    if started.pid < 2 || started.pid > 2147483647 { return .None }
+    let found = world_identify(started.pid) catch {
+        UsageError { message } => { fail UsageError { message:"cannot verify process ${started.pid}: $message" } }
+    }
+    let .Some((process,now)) = found else { return .None }
+    if now != identity { world_close(process); return .None }
+    .Some(process)
+}
+
+/// Ends the copy if this pool started it. Returns whether one ran.
+priv fn world_stop(copy: WorldCopy) -> bool needs { WorldHost,std.Unsafe,std.sys.Fs,std.sys.Clock,std.sys.Process } fails { UsageError } {
+    let .Some(started) = world_started(copy) else { return false }
+    let owner = world_owner(started)?
+    if owner is .Some(process) {
+        defer { world_close(process) }
+        world_kill_tree(process.pid)
+        let end = std.sys.Clock.now() + 10000000000
+        loop {
+            let .Some(left) = world_owner(started)? else { break }
+            world_close(left)
+            if std.sys.Clock.now() > end { fail UsageError { message:"process ${started.pid} does not end" } }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+    }
+    std.sys.Fs.remove(world_file(copy,"json")) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    owner.is_some()
+}
+
+priv fn world_record(copy: WorldCopy, pid: u32, from: Option<str>) needs { WorldHost,std.Unsafe,std.sys.Fs,std.sys.Process } fails { UsageError } {
+    let .Some((process,identity)) = world_identify(pid)? else { fail UsageError { message:"app process is no longer running" } }
+    world_close(process)
+    std.sys.Fs.write_atomic(world_file(copy,"json"),std.json.encode(WorldStarted { pid,identity:.Some(identity),from:from.clone() })) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn world_log_end(log: str) -> str {
+    let lines = log.lines()
+    let first = if lines.len() > 15 { lines.len() - 15 } else { 0 }
+    std.text.join(lines.slice(first,lines.len()),"\n")
+}
+
+priv fn world_start(copy: WorldCopy, world: str, from: Option<str>) needs { WorldHost,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process } fails { UsageError } {
+    if world_stop(copy)? {
+        let released = std.sys.Clock.now() + 10000000000
+        while world_answers(copy) && std.sys.Clock.now() < released { std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+    if world_answers(copy) { fail UsageError { message:"port ${copy.port} is in use by another program" } }
+    let log = world_file(copy,"log")
+    std.sys.Fs.write(log,[]) catch { std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } } }
+    let .Some(child) = world_spawn(world_fill(copy,copy.settings.start,world),copy.root,log) else {
+        fail UsageError { message:"cannot start the app" }
+    }
+    defer { world_close(WorldProcess { pid:child.pid,handle:child.handle }) }
+    let recorded = try world_record(copy,child.pid,from)
+    let end = std.sys.Clock.now() + copy.settings.ready_seconds * 1000000000
+    let what = loop {
+        let ready = recorded.is_ok() && world_ready(copy)
+        if world_ended(child) is .Some(status) { break "ended at once ($status)" }
+        if recorded is .Err(error) {
+            world_kill_tree(child.pid)
+            fail UsageError { message:"cannot record the app process: ${error.message}" }
+        }
+        if ready { return }
+        if std.sys.Clock.now() > end {
+            world_kill_tree(child.pid)
+            break "is not ready after ${copy.settings.ready_seconds} s"
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let text = std.sys.Fs.read_text(log) ?? ""
+    fail UsageError { message:"the app on port ${copy.port} $what\n${world_log_end(text)}" }
+}
+
+priv fn world_reset(copy: WorldCopy, world: str, lock: view std.os.Fd) needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process } fails { UsageError } {
+    let .Some(reset) = copy.settings.reset else { return }
+    let log = world_file(copy,"reset.log")
+    let cmd = board_shell(copy.root,world_fill(copy,reset,world))
+    let opts = std.sys.SpawnOptions { stdin:.Null,stdout:.File { path:log.clone() },stderr:.File { path:log.clone() },own_group:true,reset_sigpipe:true }
+    let child = leased_spawn(lock,cmd,opts) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"cannot run the reset: ${gate_map_error(kind)}" } }
+    }
+    let status = leased_wait(move child) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"cannot run the reset: ${gate_map_error(kind)}" } }
+    }
+    if status == (.Code { code:0 }) { return }
+    fail UsageError { message:"the reset to $world failed: ${std.sys.Fs.read_text(log) ?? ""}" }
+}
+
+/// Makes the copy run the current sources in the wanted world. A copy that cannot be reset is started anew once.
+priv fn world_prepare(copy: WorldCopy, world: str, lock: view std.os.Fd) needs { LeaseHost,WorldHost,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process } fails { UsageError } {
+    let from = world_source(copy)
+    if from.is_some() && world_started(copy) is .Some(started) && started.from == from {
+        if world_owner(started)? is .Some(process) {
+            world_close(process)
+            if world_ready(copy) && (try world_reset(copy,world,lock)).is_ok() { return }
+        }
+    }
+    world_start(copy,world,from)?
+    world_reset(copy,world,lock)?
+}
+
+test "the readiness answer must be a good or moved status" {
+    assert world_good_status(std.bytes.of_str("HTTP/1.1 200")) && world_good_status(std.bytes.of_str("HTTP/1.0 302"))
+    assert !world_good_status(std.bytes.of_str("HTTP/1.1 503")) && !world_good_status(std.bytes.of_str("HTTP/1.1"))
+}
+
+test "a failed start shows the end of the log" {
+    let lines: Vec<str> = []
+    for i in 0..20 { lines.push("line $i") }
+    let end = world_log_end(std.text.join(lines,"\n"))
+    assert end.starts_with("line 5\n") && end.ends_with("line 19")
+}

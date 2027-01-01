@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Impact operator routing combines command help with evidence processing.",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_operator.blood"
+    ],
+    "fixed": [
+      "routing"
+    ],
+    "missed": [],
+    "passed": 15,
+    "policy": "runtime",
+    "predicted": [
+      "routing"
+    ],
+    "proposal_sha256": "af8053e3b6192f4fb16ca274df39c205d9f64637b4f7705e5c15467b4f8a598e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 15,
+    "what": "Move impact usage text into a focused helper to simplify routing while retaining CLI behavior."
+  },
+  "name": "Impact operator routing combines command help with evidence processing.",
+  "opened_round": 1,
+  "problem_id": "P-9862cbb1",
+  "proposal_id": "r1-s1-af8053e3b6",
+  "schema_version": 1
+}

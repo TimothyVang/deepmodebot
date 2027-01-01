@@ -1,0 +1,89 @@
+namespace dmb
+
+priv struct ChartDrawing {
+    names:Vec<str>,
+    states:Map<str,std.json.Value> = Map.new<str,std.json.Value>(),
+    order:Vec<str> = [],
+    steps:Vec<std.json.Value> = [],
+    ids:Map<str,str> = Map.new<str,str>(),
+    taken:Map<str,std.json.Value> = Map.new<str,std.json.Value>(),
+    outgoing:Set<str> = Set.new<str>(),
+    past:Map<str,Vec<std.json.Value>> = Map.new<str,Vec<std.json.Value>>(),
+}
+
+priv fn chart_edge_key(src:str,dest:str,action:str) -> str {
+    let parts:Vec<str> = [src.clone(),dest.clone(),action.clone()]
+    std.json.encode(parts)
+}
+
+priv fn chart_add_edge(mut g:ChartDrawing,src:str,dest:str,action:str) -> std.json.Value {
+    let key = chart_edge_key(src,dest,action)
+    if (try g.taken.get(key)) is .Ok(step) { return step }
+    let step = cockpit_object([("from",cockpit_str(src)),("to",cockpit_str(dest)),("action",cockpit_str(action))])
+    g.taken.insert(key,step.clone())
+    g.steps.push(step.clone())
+    let _ = g.outgoing.insert(src.clone())
+    step
+}
+
+priv fn chart_path_id(mut g:ChartDrawing,vars:std.json.Value,start:bool,create:bool) -> str fails { UsageError } {
+    if vars is .Null {
+        if !create { return "" }
+        fail UsageError { message:"TLC's trace has a state with no values." }
+    }
+    let key = chart_state_key(vars,g.names)
+    if (try g.ids.get(key)) is .Ok(id) {
+        if start && create {
+            let state = g.states.get(id) ?? .Null
+            g.states.insert(id.clone(),tour_put(state,"start",.Bool { value:true }))
+        }
+        return id
+    }
+    if !create { return "" }
+    let id = "${g.order.len()}"
+    g.order.push(id.clone())
+    g.ids.insert(key,id.clone())
+    g.states.insert(id.clone(),cockpit_object([("vars",vars.clone()),("start",.Bool { value:start }),("breaks",tour_rows([]))]))
+    id
+}
+
+// A dump constrains every edge of a lasso. When TLC only supplied traces,
+// construct a shared graph instead, reusing states and labeled edges.
+priv fn chart_route(mut g:ChartDrawing,seq:Vec<std.json.Value>,create:bool) -> Option<std.json.Value> fails { UsageError } {
+    if seq.is_empty() { return .None }
+    let start = chart_path_id(mut g,seq[0].get("vars") ?? .Null,true,create)?
+    if start.is_empty() { return .None }
+    let src = start.clone()
+    let path:Vec<std.json.Value> = []
+    for i in 1..seq.len() {
+        let dest = chart_path_id(mut g,seq[i].get("vars") ?? .Null,false,create)?
+        if dest.is_empty() { return .None }
+        let action = board_display(seq[i],"action")
+        let step = if create { chart_add_edge(mut g,src,dest,action) }
+            else { g.taken.get(chart_edge_key(src,dest,action)) ?? { return .None } }
+        path.push(cockpit_object([("action",cockpit_str(action)),("state",cockpit_str(dest)),("step",step)]))
+        src = dest
+    }
+    .Some(cockpit_object([("start",cockpit_str(start)),("path",tour_rows(path))]))
+}
+
+priv fn chart_properties(mut g:ChartDrawing,properties:Vec<std.json.Value>,create:bool) -> std.json.Value fails { UsageError } {
+    let out:Vec<std.json.Value> = []
+    for verdict in properties {
+        let fields = decision_fields(verdict)
+        let _ = fields.remove("trace")
+        if board_display(verdict,"outcome") == "broken" {
+            let trace = verdict.get("trace") ?? .Null
+            let seq = rules_rows(trace,"seq")
+            if chart_route(mut g,seq,create)? is .Some(route) {
+                let offset = trace.get("loop") ?? .Null
+                let stutters = offset.as_i64() == .Some(seq.len().to_i64()-1)
+                let bug = tour_put(route,"stutters",.Bool { value:stutters })
+                if !(offset is .Null) { bug = tour_put(bug,"loop",offset) }
+                fields.insert("bug",bug)
+            }
+        }
+        out.push(rules_obj(fields))
+    }
+    tour_rows(out)
+}

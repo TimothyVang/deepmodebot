@@ -1,0 +1,183 @@
+namespace dmb
+
+priv const RV_BINDING_FIELDS: Vec<str> = ["schema","base","head","patch_sha256","changed_paths","context","dependencies","files"]
+
+priv fn rv_hex_id(value: std.json.Value,widths: Vec<i32>) -> bool {
+    let .Some(id) = value.as_str() else { return false }
+    if !widths.contains(id.len().to_i32()) { return false }
+    for b in std.bytes.of_str(id) {
+        if !(b >= 48 && b <= 57) && !(b >= 97 && b <= 102) { return false }
+    }
+    true
+}
+
+priv fn rv_portable(path: str) -> str fails { UsageError } {
+    let invalid = UsageError { message:"paths must be portable, canonical repository-relative files" }
+    for b in std.bytes.of_str(path) {
+        if b < 32 || b == 92 || b == 58 || b == 60 || b == 62 || b == 34 || b == 124 || b == 63 || b == 42 { fail invalid }
+    }
+    for part in path.split("/") {
+        if part.is_empty() || part.ends_with(".") || part.ends_with(" ") || std.text.ascii_lower_str(part) == ".git" ||
+            rv_reserved(part.split(".")[0]) { fail invalid }
+    }
+    path.clone()
+}
+
+priv fn rv_valid_binding(binding: std.json.Value) -> bool {
+    if (binding.get("schema") ?? .Null).as_u64() != .Some(1) { return false }
+    for key in ["base","head"] { if !rv_hex_id(binding.get(key) ?? .Null,[40,64]) { return false } }
+    if !rv_hex_id(binding.get("patch_sha256") ?? .Null,[64]) { return false }
+    let .List { items } = binding.get("changed_paths") ?? .Null else { return false }
+    for i in 0..items.len() { if items[i].as_str().is_none() { return false } }
+    for key in ["context","dependencies","files"] { if !(binding.get(key) ?? .Null).is_object() { return false } }
+    true
+}
+
+priv fn rv_stale_fields(previous: std.json.Value,current: std.json.Value) -> Vec<str> fails { UsageError } {
+    if !previous.is_object() || !current.is_object() { fail UsageError { message:"incremental bindings must be objects" } }
+    let schema = omp_keys(previous).len() != RV_BINDING_FIELDS.len() || omp_keys(current).len() != RV_BINDING_FIELDS.len()
+    let stale: Vec<str> = []
+    for key in RV_BINDING_FIELDS {
+        if (try previous.get(key)).is_err() || (try current.get(key)).is_err() {
+            schema = true
+            stale.push(key.clone())
+        } else if !eval_json_equal(previous.get(key) ?? .Null,current.get(key) ?? .Null) {
+            stale.push(key.clone())
+        }
+    }
+    if !rv_valid_binding(previous) || !rv_valid_binding(current) { stale.push("invalid_binding") }
+    if schema { stale.push("binding_schema") }
+    stale
+}
+
+priv fn rv_unchanged_file(previous: std.json.Value,current: std.json.Value,path: str) -> bool {
+    let old = (previous.get("files") ?? .Null).get(path) ?? .Null
+    let new = (current.get("files") ?? .Null).get(path) ?? .Null
+    let blob = old.get("head_blob") ?? .Null
+    let mode = board_display(old,"head_mode")
+    let deps = old.get("dependencies") ?? .Null
+    rv_hex_id(blob,[40,64]) && blob == (new.get("head_blob") ?? .Null) &&
+        ci_in(["100644","100755"],mode) && mode == board_display(new,"head_mode") &&
+        deps.is_object() && eval_json_equal(deps,new.get("dependencies") ?? .Null)
+}
+
+priv fn rv_changed_paths(binding: std.json.Value) -> Map<str,bool> fails { UsageError } {
+    let paths = Map.new<str,bool>()
+    for item in rv_optional(binding,"changed_paths")? {
+        paths.insert(rv_portable(rv_text(item,"changed path")?)?,true)
+    }
+    paths
+}
+
+priv fn rv_review_mode(previous: std.json.Value,current: std.json.Value,stale: Vec<str>) -> str {
+    if stale.is_empty() { return "reuse" }
+    if (previous.get("head") ?? .Null) != (current.get("base") ?? .Null) { return "full" }
+    for key in ["schema","context","dependencies","invalid_binding","binding_schema"] {
+        if stale.contains(key) { return "full" }
+    }
+    "delta"
+}
+
+priv fn rv_carried(item: std.json.Value,previous: std.json.Value,current: std.json.Value) -> std.json.Value {
+    let finding = Map.new<str,std.json.Value>()
+    for key in ["id","file","line","severity","claim","evidence"] {
+        if (try item.get(key)) is .Ok(value) { finding.insert(key.clone(),value.clone()) }
+    }
+    cockpit_object([("finding",rules_obj(finding)),("source_head",previous.get("head") ?? .Null),
+        ("target_head",current.get("head") ?? .Null),("approval",.Bool { value:false })])
+}
+
+priv fn rv_incremental_review(previous: std.json.Value,current: std.json.Value,diagnostics: Vec<std.json.Value>) -> std.json.Value fails { UsageError } {
+    let stale = rv_stale_fields(previous,current)?
+    let old_paths = rv_changed_paths(previous)?
+    let new_paths = rv_changed_paths(current)?
+    for item in diagnostics {
+        let file = item.get("file") ?? .Null
+        if !item.is_object() || (!(file is .Null) && file.as_str().is_none()) {
+            fail UsageError { message:"incremental diagnostics must be finding records with optional string file paths" }
+        }
+    }
+    let mode = rv_review_mode(previous,current,stale)
+    let paths = if mode == "reuse" { Map.new<str,bool>() } else { new_paths }
+    let carried: Vec<std.json.Value> = []
+    if mode == "full" {
+        for path in old_paths.keys() { paths.insert(path.clone(),true) }
+    }
+    if mode != "reuse" {
+        for item in diagnostics {
+            let .Some(path) = hook_string(item,"file") else { continue }
+            if mode == "delta" {
+                let _ = rv_portable(path)?
+                if rv_unchanged_file(previous,current,path) {
+                    carried.push(rv_carried(item,previous,current))
+                    continue
+                }
+            }
+            paths.insert(path,true)
+        }
+    }
+    let review = paths.keys()
+    review.sort()
+    cockpit_object([("mode",cockpit_str(mode)),("stale_fields",model_list(stale)),("binding_sha256",cockpit_str(review_score_digest(current))),
+        ("carry_forward",tour_rows(carried)),("review_paths",model_list(review)),("carry_votes",.Bool { value:false }),
+        ("carry_approval",.Bool { value:false }),("review_base",current.get("base") ?? .Null),("review_head",current.get("head") ?? .Null)])
+}
+
+// Blood keeps the original number token, so range checks never round through f64.
+priv fn rv_check_integers(value: std.json.Value) fails { UsageError } {
+    if value is .Number { value:n } {
+        if !n.text.contains(".") && !n.text.contains("e") && !n.text.contains("E") {
+            let signed:Option<i64> = try std.num.parse_i64(n.text)
+            let unsigned:Option<u64> = try std.num.parse_u64(n.text)
+            if signed.is_some() || unsigned.is_some() { return }
+            fail UsageError { message:"incremental evidence contains an integer outside the supported lossless range" }
+        }
+    } else if value is .List { items } {
+        for i in 0..items.len() { rv_check_integers(items[i])? }
+    } else if value is .Object { values,.. } {
+        for i in 0..values.len() { rv_check_integers(values[i])? }
+    }
+}
+
+priv fn rv_parse_incremental(bytes: [u8]) -> std.json.Value fails { UsageError } {
+    let value = rv_parse(bytes)?
+    rv_check_integers(value)?
+    value
+}
+
+priv fn rv_incremental_load(root: str,path: str) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let bytes = wf_read(native_join(root,path))?
+    rv_parse_incremental(bytes.view_of())?
+}
+
+priv fn rv_diagnostics(value: std.json.Value) -> Vec<std.json.Value> fails { UsageError } {
+    if value is .Null { return [] }
+    rv_array(value,"incremental diagnostics")?
+}
+
+priv fn rv_incremental(root: str,args: Vec<str>) -> std.json.Value needs { std.sys.Fs,std.sys.Stdio } fails { UsageError } {
+    if args.len() == 1 && args[0] == "--stdin" {
+        let bytes = rv_stdin()?
+        let packet = rv_parse_incremental(bytes.view_of())?
+        return rv_incremental_review(packet.get("previous") ?? .Null,packet.get("binding") ?? .Null,rv_diagnostics(packet.get("findings") ?? .Null)?)?
+    }
+    let flags = Map.new<str,str>()
+    let i: u64 = 0
+    while i+1 < args.len() {
+        let flag = args[i].clone()
+        if !ci_in(["--previous","--binding","--findings","--out"],flag) || flags.contains(flag) {
+            fail UsageError { message:"unexpected or repeated argument: $flag" }
+        }
+        flags.insert(flag,args[i+1].clone())
+        i += 2
+    }
+    if i != args.len() { fail UsageError { message:"expected a value after each option" } }
+    let previous = rv_incremental_load(root,flags.get("--previous") ?? { fail UsageError { message:"--previous FILE is required" } })?
+    let current = rv_incremental_load(root,flags.get("--binding") ?? { fail UsageError { message:"--binding FILE is required" } })?
+    let diagnostics: Vec<std.json.Value> = []
+    if (try flags.get("--findings")) is .Ok(path) { diagnostics = rv_diagnostics(rv_incremental_load(root,path)?)? }
+    let result = rv_incremental_review(previous,current,diagnostics)?
+    if (try flags.get("--out")) is .Ok(output) { rv_evidence(root,output,result)? }
+    result
+}
+

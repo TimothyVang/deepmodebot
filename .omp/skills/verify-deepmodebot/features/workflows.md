@@ -21,7 +21,7 @@ Read `evals/workflows/README.md`, choose a journey and invoke deepmodebot throug
 Preconditions: `dmb verify-control doctor` passes; no real issues, PRs, deployments or credentials are required by the chosen journey.
 
 Run `dmb verify-control run --id workflows-inventory workflows -- validate` to check the inventory and `dmb verify-control workflows-report` to summarize its evidence without Python. To capture a report receipt, use `dmb verify-control run --id workflows-summary workflows -- report`.
-Prepare with `dmb verify-control workflows-prepare SCENARIO --id ID --ref COMMIT`, capture with `dmb verify-control workflows-capture`, and collect with `dmb verify-control workflows-collect --id ID --assessment FILE`. Collection checks captured artifacts in Rust. Only the handoff probe uses Python to run the candidate's Python behavior and regression tests on a disposable copy.
+Prepare with `dmb verify-control workflows-prepare SCENARIO --id ID --ref COMMIT`, capture with `dmb verify-control workflows-capture`, and collect with `dmb verify-control workflows-collect --id ID --assessment FILE`. The Blood CLI checks captured artifacts during collection. Only the handoff probe uses Python to run the candidate's Python behavior and regression tests on a disposable copy.
 For a journey, use explicit models, isolated context, and a fresh run ID. Independently read the resulting artifacts and attach evidence to the assessment before marking a scenario passed.
 Inspect the newly collected `checks.json`, its capture and scenario bindings, and its retained evidence. A prewritten passing receipt must not rescue a failing artifact. The independent assessment remains required.
 Verify capture `input_snapshot` chains and schema-version-2 result metadata. Older unbound passes remain invalid.
@@ -74,16 +74,13 @@ This demonstrates use of the guidance, not candidate functionality or automatic 
 
 ## Investigation recovery
 
-Run `cargo test --manifest-path native/Cargo.toml -p dmb-hooks --test investigation`.
-Use synthetic accounts only. Two unsuccessful observations, even across tools and
-a resumed prompt, must stop an equivalent third call. Inspect another authorized
-interface and ask an independent agent to test the named strategy. Access alone
-is not delivery: use the session-bound outcome spec printed by the stop guard
-and `dmb prove` with a test of the actual requested content. A repeated stop
-without new evidence must pause without another blocker notification.
+Run `blood test -k investigation` and the other tests in `hook_investigation_tests.blood` from `native/blood/`.
+Use synthetic accounts only. An investigation opens only for prompts about a mailbox, inbox, browser session or reported account; ordinary prompts must leave no state file.
+Two unsuccessful observations of one strategy, even across tools and a resumed prompt, must add a note naming the conflict. The tool call itself is never denied.
+Asking the user the same question again without new evidence, or asking about sign-in, identity or visibility before inspecting another authorized interface, must be denied.
+Access alone is not delivery: the first stop without a verified outcome must continue the work and name the spec to bind, and a repeated stop must end the turn normally.
 Use `/deep cancel investigation` to abandon the objective, not to certify it.
-Codex custom hook installations must route result events as well as pre-call,
-prompt and stop events to `dmb hook codex auto`.
+Codex custom hook installations must route result events as well as pre-call, prompt and stop events to `dmb hook codex auto`.
 
 ## Gotchas
 

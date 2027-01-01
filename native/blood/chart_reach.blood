@@ -1,0 +1,222 @@
+namespace dmb
+
+// Explicit input position breaks equal keys exactly as a stable sort would.
+@derive(Copy)
+priv struct ChartRank { first:u64, second:u64, pos:u64 }
+
+priv fn chart_rank_order(a:ChartRank,b:ChartRank) -> Ordering {
+    if a.first != b.first { return if a.first < b.first { .Less } else { .Greater } }
+    if a.second != b.second { return if a.second < b.second { .Less } else { .Greater } }
+    if a.pos < b.pos { return .Less }
+    if a.pos > b.pos { return .Greater }
+    .Equal
+}
+
+priv fn chart_name_ranks(names:Vec<str>) -> Vec<u64> {
+    let sorted = names.clone()
+    sorted.sort_by(chart_by_text)
+    let ranks = Map.new<str,u64>()
+    for name in sorted {
+        if !ranks.contains(name) {
+            let n = ranks.len()
+            ranks.insert(name.clone(),n)
+        }
+    }
+    let result:Vec<u64> = []
+    for name in names { result.push(ranks.get(name) ?? 0) }
+    result
+}
+
+priv struct ChartTraversal {
+    ids:Vec<str> = [],
+    states:Vec<std.json.Value> = [],
+    index:Map<str,u64> = Map.new<str,u64>(),
+    names:Vec<str> = [],
+    ranks:Vec<u64> = [],
+    sources:Vec<u64> = [],
+    targets:Vec<u64> = [],
+    actions:Vec<u64> = [],
+    depth:Vec<i64> = [],
+    via:Vec<i64> = [],
+    reached:Vec<u64> = [],
+    starts:Vec<u64> = [],
+}
+
+priv fn chart_lookup(index:Map<str,u64>,id:str) -> u64 fails { UsageError } {
+    index.get(id) ?? { fail UsageError { message:"The chart lost track of ${std.json.encode(id)}." } }
+}
+
+priv fn chart_prepare_walk(graph:std.json.Value) -> ChartTraversal fails { UsageError } {
+    let walk = ChartTraversal {}
+    let .Object { keys,values } = graph.get("states") ?? .Null else {
+        fail UsageError { message:"The chart needs a state map." }
+    }
+    // Object enumeration can reorder numeric state IDs across the view boundary.
+    let order = cockpit_strings(graph,"stateOrder")
+    let positions = Map.new<str,u64>()
+    if graph.get_view("stateOrder").is_some() {
+        if order.len() != keys.len() { fail UsageError { message:"State order must include every state once." } }
+        for i in 0..keys.len() { positions.insert(keys[i].clone(),i) }
+    }
+    for i in 0..keys.len() {
+        let j = if order.is_empty() { i } else { chart_lookup(positions,order[i])? }
+        if walk.index.contains(keys[j]) { fail UsageError { message:"State order must include every state once." } }
+        walk.ids.push(keys[j].clone())
+        walk.states.push(values[j].clone())
+        walk.index.insert(keys[j].clone(),i)
+        walk.names.push(chart_default_state(values[j].get("vars") ?? .Null))
+        walk.depth.push(-1)
+        walk.via.push(-1)
+    }
+    walk.ranks = chart_name_ranks(walk.names)
+    let names:Vec<str> = []
+    for step in rules_rows(graph,"steps") {
+        walk.sources.push(chart_lookup(walk.index,board_display(step,"from"))?)
+        walk.targets.push(chart_lookup(walk.index,board_display(step,"to"))?)
+        names.push(board_display(step,"action"))
+    }
+    walk.actions = chart_name_ranks(names)
+    walk
+}
+
+priv fn chart_breadth_first(mut walk:ChartTraversal) {
+    let starts:Vec<ChartRank> = []
+    let edges:Vec<Vec<ChartRank>> = []
+    for i in 0..walk.ids.len() {
+        edges.push([])
+        if mcp_bool(walk.states[i],"start") {
+            starts.push(ChartRank { first:walk.ranks[i], second:0, pos:i })
+        }
+    }
+    for j in 0..walk.sources.len() {
+        let t = walk.targets[j]
+        edges[walk.sources[j]].push(ChartRank { first:walk.actions[j], second:walk.ranks[t], pos:j })
+    }
+    starts.sort_by(chart_rank_order)
+    for start in starts {
+        walk.starts.push(start.pos)
+        walk.reached.push(start.pos)
+        walk.depth[start.pos] = 0
+    }
+    let q:u64 = 0
+    while q < walk.reached.len() {
+        let source = walk.reached[q]
+        q += 1
+        edges[source].sort_by(chart_rank_order)
+        for edge in edges[source] {
+            let target = walk.targets[edge.pos]
+            if walk.depth[target] >= 0 { continue }
+            walk.depth[target] = walk.depth[source] + 1
+            walk.via[target] = edge.pos.to_i64()
+            walk.reached.push(target)
+        }
+    }
+}
+
+priv fn chart_indices(nums:Vec<u64>) -> std.json.Value {
+    std.json.Value.parse(std.json.encode(nums)) ?? .Null
+}
+
+priv fn chart_walk(graph:std.json.Value) -> std.json.Value fails { UsageError } {
+    let walk = chart_prepare_walk(graph)?
+    chart_breadth_first(mut walk)
+    cockpit_object([
+        ("ids",model_list(walk.ids)),
+        ("states",tour_rows(walk.states)),
+        ("index",std.json.Value.parse(std.json.encode(walk.index)) ?? .Null),
+        ("nameOf",model_list(walk.names)),
+        ("nameRank",chart_indices(walk.ranks)),("from",chart_indices(walk.sources)),
+        ("to",chart_indices(walk.targets)),("action",chart_indices(walk.actions)),
+        ("depth",std.json.Value.parse(std.json.encode(walk.depth)) ?? .Null),
+        ("via",std.json.Value.parse(std.json.encode(walk.via)) ?? .Null),
+        ("reached",chart_indices(walk.reached)),("starts",chart_indices(walk.starts)),
+    ])
+}
+
+priv fn chart_draw_order(walked:std.json.Value) -> std.json.Value {
+    let depth = rules_rows(walked,"depth")
+    let names = rules_rows(walked,"nameRank")
+    let sorted:Vec<ChartRank> = []
+    for i in 0..depth.len() {
+        let d = depth[i].as_i64() ?? -1
+        let level = if d < 0 { depth.len() } else { d.to_u64() }
+        sorted.push(ChartRank { first:level, second:(names[i].as_i64() ?? 0).to_u64(), pos:i })
+    }
+    sorted.sort_by(chart_rank_order)
+    let order:Vec<u64> = []
+    let rank = Vec.filled<u64>(depth.len(),0)
+    for item in sorted {
+        rank[item.pos] = order.len()
+        order.push(item.pos)
+    }
+    cockpit_object([("order",chart_indices(order)),("rank",chart_indices(rank))])
+}
+
+priv fn chart_ends(states:Vec<std.json.Value>) -> Map<str,u64> {
+    let ends = Map.new<str,u64>()
+    for i in 0..states.len() {
+        for rule in rules_rows(states[i],"ends") { ends.insert(chart_rule_key(rule),i) }
+    }
+    ends
+}
+
+priv fn chart_bugs(graph:std.json.Value,walked:std.json.Value) -> Vec<std.json.Value> {
+    let states = rules_rows(walked,"states")
+    let ids = rules_rows(walked,"ids")
+    let sources = rules_rows(walked,"from")
+    let via = rules_rows(walked,"via")
+    let steps = rules_rows(graph,"steps")
+    let ends = chart_ends(states)
+    let seen = Set.new<str>()
+    let found:Vec<std.json.Value> = []
+    for item in rules_rows(walked,"reached") {
+        let i = (item.as_i64() ?? 0).to_u64()
+        let field = if mcp_bool(states[i],"past") { "ends" } else { "breaks" }
+        for rule in rules_rows(states[i],field) {
+            let key = chart_rule_key(rule)
+            if (ends.get(key) ?? i) != i || seen.contains(key) { continue }
+            let _ = seen.insert(key.clone())
+            let path:Vec<std.json.Value> = []
+            let start = i
+            loop {
+                let j = via[start].as_i64() ?? -1
+                if j < 0 { break }
+                let step = steps[j.to_u64()]
+                path.push(cockpit_object([("action",step.get("action") ?? .Null),
+                    ("state",step.get("to") ?? .Null),("step",step.clone())]))
+                start = (sources[j.to_u64()].as_i64() ?? 0).to_u64()
+            }
+            path.reverse()
+            found.push(cockpit_object([("rule",rule.clone()),("start",ids[start].clone()),("path",tour_rows(path))]))
+        }
+    }
+    found
+}
+
+test "statechart walk preserves numeric state insertion order" {
+    let graph = std.json.Value.parse(r#"{"states":{"1":{"vars":{"x":1}},"2":{"vars":{"x":2},"start":true}},"stateOrder":["2","1"],"steps":[{"from":"2","to":"1","action":"Move"}]}"#)?
+    let walked = chart_walk(graph)?
+    assert json_field(walked,"ids") == r#"["2","1"]"#
+    assert json_field(walked,"depth") == "[0,1]"
+    assert (try chart_walk(tour_put(graph,"stateOrder",model_list(["1","1"])))).is_err()
+}
+
+test "statechart walk orders starts, chooses shortest paths and draws unreachable states last" {
+    let graph = std.json.Value.parse(r#"{"states":{"r":{"vars":{"x":3},"start":true},"l":{"vars":{"x":1},"start":true},"t":{"vars":{"x":2},"breaks":[{"kind":"invariant","name":"Safe"}]},"u":{"vars":{"x":0}}},"steps":[{"from":"r","to":"t","action":"a"},{"from":"l","to":"t","action":"z"},{"from":"l","to":"t","action":"b"}]}"#)?
+    let walked = chart_walk(graph)?
+    assert json_field(walked,"reached") == "[1,0,2]"
+    assert json_field(walked,"depth") == "[0,0,1,-1]"
+    assert json_field(walked,"via") == "[-1,-1,2,-1]"
+    assert json_field(chart_draw_order(walked),"order") == "[1,0,2,3]"
+    let bugs = chart_bugs(graph,walked)
+    assert bugs.len() == 1 && board_display(bugs[0],"start") == "l"
+    assert board_display(rules_rows(bugs[0],"path")[0],"action") == "b"
+}
+
+test "statechart marked endpoints override earlier breaks and unknown states fail" {
+    let graph = std.json.Value.parse(r#"{"states":{"a":{"vars":{},"start":true,"breaks":[{"kind":"invariant","name":"Safe"}]},"b":{"vars":{},"past":true,"ends":[{"kind":"invariant","name":"Safe"}]}},"steps":[{"from":"a","to":"b","action":"Move"}]}"#)?
+    let found = chart_bugs(graph,chart_walk(graph)?)
+    assert found.len() == 1 && rules_rows(found[0],"path").len() == 1
+    let broken = std.json.Value.parse(r#"{"states":{},"steps":[{"from":"missing","to":"other","action":"A"}]}"#)?
+    assert (try chart_walk(broken)).is_err()
+}

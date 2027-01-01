@@ -1,0 +1,151 @@
+namespace dmb
+
+priv fn relay_target_rows(filter:str) -> std.json.Value {
+    let rows:Vec<std.json.Value> = []
+    for target in relay_demo_targets(filter) {
+        rows.push(cockpit_object([("targetId",cockpit_str(target.id)),("title",cockpit_str(target.title)),
+            ("location",cockpit_str(target.location)),("owned",.Bool {value:target.owned})]))
+    }
+    tour_rows(rows)
+}
+
+priv fn relay_control(item:RelayControl) -> std.json.Value {
+    let fields:Vec<(str,std.json.Value)> = [("id",cockpit_num(item.id)),("role",cockpit_str(item.role)),("states",model_list(item.states))]
+    if !item.name.is_empty() { fields.push(("name",cockpit_str(item.name))) }
+    if item.value is .Some(value) {
+        let json = match value {
+            .Text {value:text} => cockpit_str(text)
+            .Number {value:n} => std.json.Value.parse("$n") ?? .Null
+        }
+        fields.push(("value",json))
+    }
+    if item.description is .Some(text) { fields.push(("description",cockpit_str(text))) }
+    if item.keyshortcuts is .Some(keys) { fields.push(("keyshortcuts",cockpit_str(keys))) }
+    if item.bounds is .Some(rect) { fields.push(("bounds",std.json.Value.parse("[${rect[0]},${rect[1]},${rect[2]},${rect[3]}]") ?? .Null)) }
+    cockpit_object(fields)
+}
+
+priv fn relay_observation(view:RelayObservation) -> std.json.Value {
+    let elements:Vec<std.json.Value> = []
+    for item in view.elements { elements.push(relay_control(item)) }
+    let viewport = cockpit_object([("width",cockpit_num(view.width)),("height",cockpit_num(view.height)),("scale",cockpit_num(view.scale))])
+    let fields:Vec<(str,std.json.Value)> = [("targetId",cockpit_str(view.target.id)),("location",cockpit_str(view.target.location)),
+        ("title",cockpit_str(view.target.title)),("revision",cockpit_num(view.revision)),
+        ("viewport",viewport),("elements",tour_rows(elements))]
+    if view.text is .Some(text) { fields.push(("text",cockpit_str(text))) }
+    cockpit_object(fields)
+}
+
+priv fn relay_demo_invalid(op:str) -> UsageError {
+    UsageError {message:"Invalid relay operation or arguments: $op"}
+}
+
+priv fn relay_demo_integer(value:std.json.Value) -> Option<u64> {
+    let n = value.as_f64() ?? { return .None }
+    if n < 0.0 || n > 9007199254740991.0 { return .None }
+    if n.to_u64().to_f64() != n { return .None }
+    .Some(n.to_u64())
+}
+
+priv fn relay_demo_act(mut app:RelayDemo,target:str,args:std.json.Value) -> std.json.Value fails { UsageError } {
+    let invalid = relay_demo_invalid("act")
+    let action = (args.get("op") ?? .Null).as_str() ?? { fail invalid }
+    if !ci_in(["click","fill","press","select","check","uncheck","scroll","invoke"],action) { fail invalid }
+    let id = relay_demo_integer(args.get("id") ?? .Null) ?? { fail invalid }
+    let revision = relay_demo_integer(args.get("revision") ?? .Null) ?? { fail invalid }
+    let value = (args.get("value") ?? cockpit_str("")).as_str() ?? { fail invalid }
+    let key = (args.get("key") ?? cockpit_str("")).as_str() ?? { fail invalid }
+    if id == 0 { fail invalid }
+    let request = RelayAction {target:target.clone(),id,revision,op:action,value,key}
+    let next = relay_demo_apply(mut app,request) catch {
+        RelayAdapterError {message} => { fail UsageError {message:message.clone()} }
+    }
+    cockpit_object([("ok",.Bool { value:true }),("revision",cockpit_num(next))])
+}
+
+priv fn relay_demo_wait(app:RelayDemo,target:str,args:std.json.Value) -> std.json.Value fails { UsageError } {
+    let text = (args.get("textContains") ?? .Null).as_str() ?? ""
+    let timeout = relay_demo_integer(args.get("timeoutMs") ?? cockpit_num(5000)) ?? 60001
+    if text.is_empty() || timeout > 60000 { fail relay_demo_invalid("waitFor") }
+    let (matched,revision) = relay_demo_sample(app,target,text) catch {
+        RelayAdapterError {message} => { fail UsageError {message:message.clone()} }
+    }
+    cockpit_object([("matched",.Bool { value:matched }),("revision",cockpit_num(revision))])
+}
+
+priv fn relay_dispatch(mut app:RelayDemo,op:str,args:std.json.Value) -> std.json.Value fails { UsageError } {
+    if op == "targets" {
+        if (args.get("filter") ?? cockpit_str("")).as_str() is .Some(filter) { return relay_target_rows(filter) }
+    }
+    let target = (args.get("targetId") ?? .Null).as_str() ?? ""
+    if target.is_empty() { fail UsageError {message:"targetId is required"} }
+    match op {
+        "observe" => {
+            let include_text = (args.get("includeText") ?? .Bool { value:true }).as_bool() ?? { fail relay_demo_invalid(op) }
+            let view = relay_demo_observe(app,target,include_text) catch {
+                RelayAdapterError {message} => { fail UsageError {message:message.clone()} }
+            }
+            relay_observation(view)
+        }
+        "act" => relay_demo_act(mut app,target,args)?
+        "waitFor" => relay_demo_wait(app,target,args)?
+        _ => { fail relay_demo_invalid(op) }
+    }
+}
+
+test "relay demo observes the current revision and only submits enabled queries" {
+    let app = RelayDemo {}
+    let target = cockpit_object([("targetId",cockpit_str("win-1"))])
+    let before = relay_dispatch(mut app,"observe",target)?
+    assert before.get("text")?.as_str() == .Some("Ready")
+    assert cockpit_strings(rules_rows(before,"elements")[1],"states")[0] == "disabled"
+    let click = std.json.Value.parse("{\"targetId\":\"win-1\",\"op\":\"click\",\"id\":2,\"revision\":1}")?
+    let disabled = try relay_dispatch(mut app,"act",click)
+    assert disabled is .Err(e) && e.message == "Submit is disabled"
+    let fill = std.json.Value.parse("{\"targetId\":\"win-1\",\"op\":\"fill\",\"id\":1.0,\"revision\":1,\"value\":\"hello\"}")?
+    let filled = relay_dispatch(mut app,"act",fill)?
+    assert filled.get("revision")?.as_u64() == .Some(2)
+    let stale = try relay_dispatch(mut app,"act",click)
+    assert stale is .Err(e) && e.message == "STALE_REVISION: expected 2, got 1 — re-observe first"
+    let wait = tour_put(target,"textContains",cockpit_str("hello"))
+    assert relay_dispatch(mut app,"waitFor",wait)?.get("matched")?.as_bool() == .Some(false)
+    let submit = tour_put(click,"revision",cockpit_num(2))
+    assert relay_dispatch(mut app,"act",submit)?.get("ok")?.as_bool() == .Some(true)
+    assert relay_dispatch(mut app,"waitFor",wait)?.get("matched")?.as_bool() == .Some(true)
+    let after = relay_dispatch(mut app,"observe",tour_put(target,"includeText",.Bool { value:false }))?
+    assert (try after.get("text")).is_err()
+    assert rules_rows(after,"elements")[2].get("name")?.as_str() == .Some("Submitted: hello")
+    assert app.revision == 3
+}
+
+test "relay demo filters targets and rejects invalid arguments without changing revision" {
+    let app = RelayDemo {}
+    let filter = cockpit_object([("filter",cockpit_str("MO a"))])
+    assert relay_dispatch(mut app,"targets",filter)?.encode().contains("win-1")
+    assert relay_dispatch(mut app,"targets",cockpit_object([("filter",cockpit_str("other"))]))?.encode() == "[]"
+    let target = cockpit_object([("targetId",cockpit_str("win-1"))])
+    assert (try relay_dispatch(mut app,"observe",tour_put(target,"includeText",.Null))).is_err()
+    assert (try relay_dispatch(mut app,"observe",cockpit_object([]))).is_err()
+    let wait = tour_put(target,"textContains",cockpit_str("Ready"))
+    for raw in ["-1","0.5","60001","null","\"100\""] {
+        let invalid = tour_put(wait,"timeoutMs",std.json.Value.parse(raw)?)
+        assert (try relay_dispatch(mut app,"waitFor",invalid)).is_err()
+    }
+    let fill = std.json.Value.parse("{\"targetId\":\"win-1\",\"op\":\"fill\",\"id\":1,\"revision\":1}")?
+    for (key,raw) in [("id","0"),("revision","9007199254740992"),("key","false"),("value","null"),("op","\"type\"")] {
+        let invalid = tour_put(fill,key,std.json.Value.parse(raw)?)
+        let result = try relay_dispatch(mut app,"act",invalid)
+        assert result is .Err(e) && e.message == "Invalid relay operation or arguments: act"
+    }
+    assert app.revision == 1 && app.query.is_empty()
+}
+
+test "relay controls retain numeric values, bounds and optional accessibility fields" {
+    let item = RelayControl {id:4,role:"slider",description:.Some("Level"),keyshortcuts:.Some("Right"),
+        bounds:.Some([-25,3,100,12]),value:.Some(.Number {value:1.5})}
+    let data = relay_control(item)
+    assert (data.get("value") ?? .Null).as_f64() == .Some(1.5)
+    assert (data.get("bounds") ?? .Null).encode() == "[-25,3,100,12]"
+    assert board_display(data,"description") == "Level" && board_display(data,"keyshortcuts") == "Right"
+    assert data.get_view("name").is_none()
+}

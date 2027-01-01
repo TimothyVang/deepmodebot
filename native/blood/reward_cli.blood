@@ -1,0 +1,125 @@
+namespace dmb
+
+priv struct RewardOptions {
+    root: str = ".",
+    base: str = "",
+    staged: bool = false,
+    primitives: bool = true,
+    scratch: bool = true,
+    advisory: bool = false,
+    json: bool = false,
+    files: Vec<str> = [],
+}
+
+priv fn reward_args(args: Vec<str>) -> RewardOptions fails { UsageError } {
+    let opts = RewardOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        match arg {
+            "scan" => {}
+            "--root" | "--base" => {
+                if i == args.len() { fail UsageError { message: arg.clone() } }
+                if arg == "--root" { opts.root = args[i].clone() } else { opts.base = args[i].clone() }
+                i += 1
+            }
+            "--staged" => opts.staged = true
+            "--allow-primitives" => opts.primitives = false
+            "--no-scratch" => opts.scratch = false
+            "--advisory" => opts.advisory = true
+            "--json" => opts.json = true
+            "--files" => {
+                while i < args.len() && !args[i].starts_with("--") { opts.files.push(args[i].clone()); i += 1 }
+            }
+            _ => fail UsageError { message: arg.clone() }
+        }
+    }
+    opts
+}
+
+priv fn reward_add_paths(root: str, args: Vec<str>, mut paths: Set<str>) needs { std.sys.Process } {
+    for path in slop_git_paths(root,args) {
+        if !path.starts_with(".scratch/") && !path.starts_with(".worktrees/") { let _ = paths.insert(path.clone()) }
+    }
+}
+
+priv fn reward_changes(opts: RewardOptions, scripts: Vec<str>) -> SlopChanges needs { std.sys.Process } {
+    let root = opts.root
+    let head = (quota_git(root,["rev-parse","--verify","HEAD"]) ?? "").trim()
+    let base = if opts.staged || opts.base.is_empty() || opts.base.starts_with("-") { head.clone() } else { opts.base.clone() }
+    let files = slop_explicit(opts.files)
+    if opts.files.is_empty() {
+        let paths = Set.new<str>()
+        if opts.staged || !base.is_empty() {
+            let against = if opts.staged { "--cached" } else { base.clone() }
+            reward_add_paths(root,["diff",against,"--name-only","-z","--diff-filter=ACMR"],mut paths)
+        }
+        if !opts.staged {
+            reward_add_paths(root,["ls-files","--others","--exclude-standard","-z"],mut paths)
+        }
+        for path in scripts { let _ = paths.insert(path.clone()) }
+        files = slop_unique(paths)
+    }
+    slop_snapshot(root,opts.staged,files,base,!head.is_empty())
+}
+
+priv fn reward_file(changes: SlopChanges, change: MovedFile, opts: RewardOptions) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process } {
+    let rel = change.rel
+    let added = change.added.clone()
+    let text = slop_source(changes.root,rel,opts.staged,18446744073709551615) ?? ""
+    if added.is_empty() && !opts.files.is_empty() {
+        for line in text.lines() { added.push(SlopLine { number: added.len()+1, text: line.clone() }) }
+    }
+    if added.is_empty() && change.hunks.is_empty() { return [] }
+    reward_scan(rel,added,change.hunks,text,opts.primitives)
+}
+
+@derive(std.Json)
+priv struct RewardRow { severity: str, rule: str, file: str, line: u64, message: str, fix: str }
+
+priv fn reward_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Clock, std.sys.Env, Sqlite, std.Unsafe } fails { std.sys.IoError } {
+    match args.get(0) ?? "" {
+        "lock-contract" | "record-provenance" | "run-judge" | "verdict" | "record-judge" => { return ledger_cli(args)? }
+        _ => {}
+    }
+    let opts = try { reward_args(args)? } catch {
+        UsageError { message } => {
+            std.sys.Stdio.eprintln("dmb-gate reward error: unknown or forbidden argument `$message` (self-reported `record-judge` is banned; use `run-judge`).")
+            return 2
+        }
+    }
+    opts.root = real_path(opts.root)?
+    let scripts: Vec<str> = []
+    let warnings: Vec<SlopFinding> = []
+    if opts.scratch && !opts.staged && opts.files.is_empty() {
+        let (paths,errors) = reward_scratch(opts.root,true)
+        scripts = paths
+        warnings = errors
+    }
+    let changes = reward_changes(opts,scripts)
+    let groups = std.tasks.par_map(moved_files(changes,changes.changed),|change| reward_file(changes,change,opts))
+    let rows: Vec<SlopFinding> = []
+    for group in groups { slop_collect(mut rows,group) }
+    slop_collect(mut rows,reward_contracts(opts.root))
+    slop_collect(mut rows,warnings)
+    let counts = gate_counts(rows)
+    let ok = counts.P0 == 0 && counts.P1 == 0
+    let n = changes.changed.len()
+    if opts.json {
+        let items: Vec<RewardRow> = []
+        for f in rows {
+            items.push(RewardRow { severity: f.severity.clone(), rule: f.rule.clone(), file: f.file.clone(),
+                line: f.line, message: f.message.clone(), fix: f.fix.clone() })
+        }
+        std.sys.Stdio.write_out("{\"ok\":$ok,\"engine\":\"rust-parallel\",\"files_checked\":$n,\"counts\":${std.json.encode(counts)},\"findings\":${std.json.encode(items)}}\n")?
+    } else {
+        let status = if ok { "OK" } else { "BLOCKED" }
+        std.sys.Stdio.write_out("dmb-gate reward [$status]: $n file(s) — P0:${counts.P0} P1:${counts.P1} P2:${counts.P2}\n")?
+        for f in rows {
+            std.sys.Stdio.write_out("  ${f.file}:${f.line} [${f.severity}:${f.rule}] ${f.message} -> ${f.fix}\n")?
+        }
+    }
+    if ok || opts.advisory { 0 } else { 1 }
+}
+

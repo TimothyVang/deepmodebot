@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Stored schedules have no runner in Blood",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_server.blood",
+      "native/blood/http_scheduler.blood",
+      "native/blood/http_async.blood",
+      "native/blood/http.test.mjs"
+    ],
+    "fixed": [
+      "schedules"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "schedules"
+    ],
+    "proposal_sha256": "beab147458d0be74b0d5783a640221dbd75b7438d476b3a14d711342da4ec5f4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Execute stored cron schedules on Studio background jobs using UTC and suppress repeated or overlapping runs"
+  },
+  "name": "Stored schedules have no runner in Blood",
+  "opened_round": 1,
+  "problem_id": "P-4d6070f6",
+  "proposal_id": "r1-s1-beab147458",
+  "schema_version": 1
+}

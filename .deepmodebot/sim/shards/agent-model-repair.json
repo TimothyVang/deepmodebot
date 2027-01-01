@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Installed OMX role files force unsupported model IDs in ChatGPT sessions.",
+    "domain": "agents",
+    "files": [
+      ".scratch/check-agent-models.cjs"
+    ],
+    "fixed": [
+      "roles"
+    ],
+    "missed": [],
+    "passed": 20,
+    "policy": "native",
+    "predicted": [
+      "roles"
+    ],
+    "proposal_sha256": "57dab547692c5986b04c60c2777080edff3b9d7d02ca7e64b7ebc7ff2e4a7bbd",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 20,
+    "what": "Check all installed role model pins and preserve their prompts and effort settings when switching to GPT-5.6 Luna."
+  },
+  "name": "Installed OMX role files force unsupported model IDs in ChatGPT sessions.",
+  "opened_round": 1,
+  "problem_id": "P-ee3e623d",
+  "proposal_id": "agent-model-repair",
+  "schema_version": 1
+}

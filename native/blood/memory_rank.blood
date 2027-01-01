@@ -1,0 +1,150 @@
+namespace dmb
+
+priv struct MemoryRow {
+    id: i64,
+    entry: MemoryEntry,
+    hits: i64 = 0,
+    updated_at: f64 = 0.0,
+    boost: f64 = 0.0,
+    is_flagged: bool = false,
+}
+
+// Only ASCII words of two bytes or more are valid FTS prefix terms.
+priv fn fts_query(raw: str) -> str {
+    let tokens: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..=raw.len() {
+        if i < raw.len() && (std.text.is_ascii_alnum(raw.byte(i)) || raw.byte(i) == 95) {
+            continue
+        }
+        if i - start >= 2 {
+            let term = std.text.ascii_lower_str(raw[start..i].clone())
+            tokens.push("$term*")
+            if tokens.len() == 12 { break }
+        }
+        start = i + 1
+    }
+    std.text.join(tokens, " OR ")
+}
+
+priv fn priority_weight(priority: i64) -> f64 {
+    match priority {
+        0 => 4.0
+        1 => 2.4
+        2 => 1.4
+        3 => 0.7
+        _ => 1.0
+    }
+}
+
+priv fn decay_lambda(priority: i64) -> f64 {
+    match priority {
+        0 => 0.004
+        1 => 0.02
+        3 => 0.18
+        _ => 0.05
+    }
+}
+
+priv fn score_row(row: MemoryRow, now: f64) -> f64 {
+    let priority = row.entry.priority
+    let age = if now > row.updated_at { (now - row.updated_at) / 86400.0 } else { 0.0 }
+    let decay = std.f64.exp(-decay_lambda(priority) * age)
+    let frequency = 0.15 * std.f64.ln(1.0 + std.num.max(row.hits, 0).to_f64())
+    (priority_weight(priority) + row.boost + frequency) * decay
+}
+
+@derive(Copy)
+priv struct RankedMemory {
+    index: u64,
+    pinned: bool,
+    score: f64,
+    tokens: i64,
+    rank: f64,
+}
+
+priv fn compare_memory(a: RankedMemory, b: RankedMemory) -> Ordering {
+    if a.pinned != b.pinned { return if a.pinned { .Less } else { .Greater } }
+    if a.rank > b.rank { return .Less }
+    if a.rank < b.rank { return .Greater }
+    // Preserve the original query order for equal scores.
+    if a.index < b.index { return .Less }
+    if a.index > b.index { return .Greater }
+    .Equal
+}
+
+priv fn select_memories(rows: Vec<MemoryRow>, now: f64, limit: u64, mut payload: MemoryPayload) -> Vec<i64> {
+    let ranked: Vec<RankedMemory> = []
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let pinned = row.entry.priority == 0
+        let score = score_row(row, now)
+        let tokens = std.num.max(1, row.entry.tokens_est)
+        let rank = if pinned { score } else { score / tokens.to_f64() }
+        ranked.push(RankedMemory { index: i, pinned: pinned, score: score, tokens: tokens, rank: rank })
+    }
+    ranked.sort_by(compare_memory)
+    let chosen: Vec<i64> = []
+    let dropped: u64 = 0
+    payload.items.clear()
+    payload.used_tokens = 0
+    for candidate in ranked {
+        if chosen.len() >= limit { break }
+        // The first clean note is retained even when it exceeds the token budget.
+        if !chosen.is_empty() && (payload.used_tokens > payload.budget_tokens ||
+            candidate.tokens > payload.budget_tokens - payload.used_tokens) { continue }
+        let row = rows[candidate.index]
+        if row.is_flagged {
+            dropped += 1
+            continue
+        }
+        let item = row.entry.clone()
+        item.tokens_est = candidate.tokens
+        item.score = std.f64.round(candidate.score * 1000.0) / 1000.0
+        payload.items.push(item)
+        payload.used_tokens += candidate.tokens
+        chosen.push(row.id)
+    }
+    payload.flagged_dropped = if dropped > 0 { .Some(dropped) } else { .None }
+    chosen
+}
+
+test "FTS keeps ASCII prefix terms including duplicates up to twelve" {
+    assert fts_query("A 1 __ x_y-B2: AB!AB") == "__* OR x_y* OR b2* OR ab* OR ab*"
+    assert fts_query("a-1@") == ""
+    let query = fts_query("aa bb cc dd ee ff gg hh ii jj kk ll mm")
+    assert query == "aa* OR bb* OR cc* OR dd* OR ee* OR ff* OR gg* OR hh* OR ii* OR jj* OR kk* OR ll*"
+}
+
+test "pinned items use raw score and the first clean item can exceed budget" {
+    let rows: Vec<MemoryRow> = [
+        MemoryRow { id: 1, entry: MemoryEntry { key: "small", kind: "fact", content: "a", priority: 0, tokens_est: 1 } },
+        MemoryRow { id: 2, entry: MemoryEntry { key: "big", kind: "fact", content: "b", priority: 0, tokens_est: 10 }, boost: 1.0 },
+        MemoryRow { id: 3, entry: MemoryEntry { key: "flag", kind: "fact", content: "c", priority: 0 }, boost: 2.0, is_flagged: true },
+        MemoryRow { id: 4, entry: MemoryEntry { key: "hit", kind: "fact", content: "d" }, boost: 5.0 },
+    ]
+    let payload = MemoryPayload { repo: "test", budget_tokens: 2, items: [] }
+    let chosen = select_memories(rows, 0.0, 5, mut payload)
+    assert chosen.len() == 1 && chosen[0] == 2
+    assert payload.used_tokens == 10
+    assert (payload.flagged_dropped ?? 0) == 1
+    assert payload.items[0].score == 5.0
+    assert select_memories(rows, 0.0, 0, mut payload).is_empty()
+    assert payload.items.is_empty() && payload.flagged_dropped.is_none() && payload.used_tokens == 0
+}
+
+test "ordinary notes rank by score per token with stable ties and a one token floor" {
+    let rows: Vec<MemoryRow> = [
+        MemoryRow { id: 8, entry: MemoryEntry { key: "long", kind: "fact", content: "a", priority: 1, tokens_est: 4 } },
+        MemoryRow { id: 6, entry: MemoryEntry { key: "first", kind: "fact", content: "b", priority: 3 }, hits: -1, updated_at: 90000.0 },
+        MemoryRow { id: 4, entry: MemoryEntry { key: "second", kind: "fact", content: "c", priority: 3 }, updated_at: 86400.0 },
+        MemoryRow { id: 2, entry: MemoryEntry { key: "old", kind: "fact", content: "d", tokens_est: 1 }, hits: 1 },
+    ]
+    let payload = MemoryPayload { repo: "test", budget_tokens: 3, items: [] }
+    let chosen = select_memories(rows, 86400.0, 4, mut payload)
+    assert chosen.len() == 3 && chosen[0] == 2 && chosen[1] == 6 && chosen[2] == 4
+    assert payload.used_tokens == 3
+    assert payload.items[0].score == 1.431
+    assert payload.items[1].tokens_est == 1
+    assert payload.items[1].score == 0.7
+}

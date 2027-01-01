@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood lacks the local skill utility commands",
+    "domain": "cli",
+    "files": [
+      "native/blood/dl_cli.blood",
+      "native/blood/dl_weights.blood",
+      "native/blood/dl_stats.blood",
+      "native/blood/agy_check.blood"
+    ],
+    "fixed": [
+      "utilities"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "parity",
+    "predicted": [
+      "utilities"
+    ],
+    "proposal_sha256": "66787f4032c926bfe6cb8f439ab164e82f3e1d49bb043172db2fe18ef2be1827",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Port offline tensor inspection, paired statistics, budget and local client diagnostics"
+  },
+  "name": "Blood lacks the local skill utility commands",
+  "opened_round": 1,
+  "problem_id": "P-a1c73afc",
+  "proposal_id": "r1-s1-66787f4032",
+  "schema_version": 1
+}

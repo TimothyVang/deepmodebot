@@ -1,0 +1,62 @@
+namespace dmb
+
+test "Codex hooks collect every patch target and ignore examples in the body" {
+    let input = std.json.Value.parse(r#"{"command":["apply_patch","*** Begin Patch\n*** Add File: a.rs\n+*** Add File: body.rs\n *** Update File: b.rs\n\t*** Move to: c.rs\n  *** Delete File: d.rs\n context *** Add File: e.rs\n*** End Patch"],"file_path":"b.rs"}"#)?
+    let edit = codex_parse_write(input)
+    assert edit.targets == ["a.rs","b.rs","c.rs","d.rs"]
+    assert edit.lines == 1
+    let plain = codex_parse_write(std.json.Value.parse(r#"{"file_path":" a ","new_string":"1\n2\n"}"#)?)
+    assert plain.targets == ["a"] && plain.lines == 2
+}
+
+test "Codex CLI routes incoming events and rejects data-dir without a value" {
+    assert codex_args([]) == ("auto","")
+    assert codex_args(["--data-dir"]) == ("","")
+    assert codex_args(["stop","--data-dir"]) == ("","")
+    assert codex_args(["--data-dir","d"]) == ("auto","d")
+    assert codex_args(["stop","--data-dir","d"]) == ("stop","d")
+    assert codex_args(["activate","d"]) == ("activate","d")
+    assert codex_auto_mode(std.json.Value.parse(r#"{"hook_event_name":"SubagentStop"}"#)?) == ""
+    assert codex_auto_mode(std.json.Value.parse(r#"{"hookEventName":"Stop"}"#)?) == "stop"
+    assert codex_activated(r"please $deepmodebot fix it")
+    assert codex_activated(r"$deepmodebot:deepmodebot ship")
+    assert !codex_activated(r"cost is $deepmodebotx")
+    assert codex_read_only(r"$deepmodebot:review-pr 12")
+    let deny = codex_deny("reason")
+    let out = deny.get("hookSpecificOutput") ?? .Null
+    assert board_display(out,"permissionDecision") == "deny"
+    assert board_display(out,"permissionDecisionReason") == "reason"
+    assert codex_context("PreToolUse",[]).encode() == "{}"
+}
+
+test "Codex hooks retain legacy active markers and persist thrash context in memory" {
+    provide { std.sys.MemFs,std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/guard/active-sessions")?
+        let mark = "/guard/active-sessions/example"
+        assert codex_read_mark(mark).is_none()
+        std.sys.write_text(mark,"")?
+        assert (codex_read_mark(mark) ?? HookSessionMark {}).active
+        let state = HookSessionMark { spec_enforced:true, resume_injected:true }
+        hook_write_mark(mark,state)
+        let saved = codex_read_mark(mark) ?? HookSessionMark {}
+        assert !saved.active && saved.spec_enforced && saved.resume_injected
+        let session = HookCodexSession { cwd:"/project",roots:["/project"],sid:"example",mark:mark.clone() }
+        let call = CodexCall { session,state:saved,active:false,enforced:true,worker:false }
+        let _ = codex_record(call,true,.Edit("/project/a"))
+        let next = codex_read_mark(mark) ?? HookSessionMark {}
+        assert next.edited_repo && next.thrash.sameFileEditStreak == 1
+    }
+}
+
+test "Codex checks project write policies before activation and fences outside paths when active" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/project/.deepmodebot")?
+        std.sys.write_text("/project/.deepmodebot/policy.xml",r#"<runtime no-python="true"/>"#)?
+        let session = HookCodexSession { cwd:"/project",roots:["/project"],sid:"example",mark:"" }
+        let call = CodexCall { session,state:HookSessionMark {},active:false,enforced:false,worker:false }
+        assert codex_write_reason(call,"file.py",CodexWrite {}).is_some()
+        call.active = true
+        assert codex_write_reason(call,"../elsewhere/file.rs",CodexWrite {}).is_some()
+        assert codex_write_reason(call,"file.rs",CodexWrite {}).is_none()
+    }
+}

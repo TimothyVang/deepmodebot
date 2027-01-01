@@ -1,0 +1,500 @@
+namespace dmb
+
+priv fn gap_cell(text: str) -> str { text.replace("|","\\|").replace("\r"," ").replace("\n"," ") }
+
+priv fn gap_ledger_scope_entities(ledger: ResearchLedger) -> Vec<str> {
+    if ledger.scope_entities.is_empty() { gap_extract_scope_entities(ledger.question) } else { ledger.scope_entities.clone() }
+}
+
+priv fn gap_uncovered_scope_entities(ledger: ResearchLedger, scope: Vec<str>) -> Vec<str> {
+    if scope.is_empty() { return [] }
+    let text = ""
+    for c in ledger.claims {
+        if !gap_active(c) { continue }
+        text.push("${c.claim}\n${c.primary_receipt}\n${c.caveat}\n${c.counterfactual_check}\n${std.text.join(c.tags," ")}\n")
+    }
+    for g in ledger.gaps { text.push("${g.capability}\n${g.source_ref}\n${g.repo_evidence}\n${g.leverage}\n") }
+    let lower = http_catalog_lower(text)
+    let tokens = gap_coverage_tokens(text)
+    let missing: Vec<str> = []
+    for entity in scope {
+        let key = http_catalog_lower(entity)
+        let word = for c in key.chars() { if !std.text.is_alphanumeric(c) { break false } } else { true }
+        let covered = if word { tokens.contains(key) } else { lower.contains(key) }
+        if !covered { missing.push(entity.clone()) }
+    }
+    missing
+}
+
+priv fn gap_trim_end(text: str, chars: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end-1) < 128 && chars.contains(text[end-1..end]) { end -= 1 }
+    text[0..end].clone()
+}
+
+priv fn gap_normalize_reference(raw: str) -> str {
+    let lower = http_catalog_lower(gap_trim_end(md_trim(raw.trim(),"<>`\"'").trim(),".,;/"))
+    let start: u64 = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { 0 }
+    if lower[start..lower.len()].starts_with("www.") { start += 4 }
+    let bare = lower[start..lower.len()]
+    for p in ["doi.org/","dx.doi.org/"] {
+        if bare.starts_with(p) { return "doi:${bare[p.len()..bare.len()]}" }
+    }
+    if bare.starts_with("arxiv.org/abs/") { return "arxiv:${bare[14..bare.len()]}" }
+    bare.clone()
+}
+
+priv fn gap_canonical_references(ledger: ResearchLedger) -> Vec<str> {
+    let sources: Vec<str> = []
+    for c in ledger.claims { if gap_active(c) { sources.push(c.primary_receipt.clone()) } }
+    for g in ledger.gaps {
+        for s in [g.source_ref.clone(),g.repo_evidence.clone()] {
+            if !s.starts_with("scan:") && !s.starts_with("missing:") { sources.push(s.clone()) }
+        }
+    }
+    let refs: Vec<str> = []
+    let seen = Set.new<str>()
+    for source in sources {
+        let value = source.trim()
+        if value.is_empty() { continue }
+        let key = gap_normalize_reference(value)
+        if seen.contains(key) { continue }
+        let _ = seen.insert(key)
+        refs.push(value)
+    }
+    refs
+}
+
+priv fn gap_ref_index(refs: Vec<str>) -> Map<str,u64> {
+    let index = Map.new<str,u64>()
+    for i in 0..refs.len() { index.insert(gap_normalize_reference(refs[i]),i+1) }
+    index
+}
+
+priv fn gap_cite(index: Map<str,u64>, source: str) -> str {
+    let n = index.get(gap_normalize_reference(source)) ?? { return "" }
+    " [$n]"
+}
+
+priv fn gap_refs_block(refs: Vec<str>) -> str {
+    let lines: Vec<str> = ["## References",""]
+    if refs.is_empty() { lines.push("_No canonical references recorded._") }
+    for i in 0..refs.len() {
+        let r = refs[i]
+        let display = if r.starts_with("https://") || r.starts_with("http://") { "<$r>" }
+            else if r.contains("`") { "`` $r ``" } else { "`$r`" }
+        lines.push("- [${i+1}] $display")
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn gap_render_questions(questions: Vec<ResearchQuestion>, mut lines: Vec<str>) {
+    if questions.is_empty() { return }
+    let resolved: u64 = 0
+    let high: u64 = 0
+    for q in questions {
+        if q.status == "resolved" { resolved += 1 }
+        if q.priority == "high" && gap_open(q) { high += 1 }
+    }
+    lines.push("## Question Bank & Coverage\n\nResolved `$resolved/${questions.len()}`; open high-priority: `$high`.\n")
+    lines.push("| ID | Priority | Status | Question |")
+    lines.push("| :--- | :--- | :--- | :--- |")
+    for q in questions {
+        lines.push("| `${gap_cell(q.id)}` | `${gap_cell(q.priority)}` | `${gap_cell(q.status)}` | ${gap_cell(q.question)} |")
+    }
+    lines.push("")
+}
+
+priv fn gap_support_score(score: f64) -> str {
+    let n = std.f64.abs(score)
+    let scaled = n*100.0
+    let rounded = std.f64.round_ties_even(scaled)
+    if std.f64.abs(rounded-scaled) == 0.5 {
+        let residual = ((n*64.0-scaled)+n*32.0)+n*4.0
+        if residual < 0.0 { rounded = scaled-0.5 }
+        if residual > 0.0 { rounded = scaled+0.5 }
+    }
+    let value = rounded.to_u64()
+    let sign = if score < 0.0 { "-" } else { "" }
+    "$sign${value/100}.${value/10%10}${value%10}"
+}
+
+priv fn gap_claim_line(c: ResearchClaim, index: Map<str,u64>, active: bool) -> str {
+    let support = ""
+    let cite = ""
+    let trailing = ""
+    if active {
+        cite = gap_cite(index,c.primary_receipt)
+        if c.support is .Some(s) { support = " / support ${s.band} ${gap_support_score(s.score)}" }
+        if !c.counterfactual_check.is_empty() { trailing.push("; Counterfactual: ${c.counterfactual_check}") }
+        if !c.caveat.is_empty() { trailing.push(" (Bound: ${c.caveat})") }
+    }
+    "- **${c.id}** [${c.evidence_tier} / ${c.disconfirmation_result} / ${c.curation_status}$support]: ${c.claim}$cite — Source: `${c.primary_receipt}`; Disconfirmation probe: ${c.disconfirmation_probe}$trailing"
+}
+
+priv fn gap_render_claims(ledger: ResearchLedger, index: Map<str,u64>, mut lines: Vec<str>) {
+    lines.push("## Verified Claims & Disconfirmation Receipts\n")
+    let inactive: Vec<str> = []
+    for c in ledger.claims {
+        if gap_active(c) { lines.push(gap_claim_line(c,index,true)) }
+        else { inactive.push(gap_claim_line(c,index,false)) }
+    }
+    if ledger.claims.len() == inactive.len() { lines.push("- _No active claims._") }
+    if !ledger.contradictions.is_empty() {
+        lines.push("\n## Contradictions\n")
+        lines.push("| ID | Status | Claims | Summary | Resolution |")
+        lines.push("| :--- | :--- | :--- | :--- | :--- |")
+        for x in ledger.contradictions {
+            lines.push("| `${gap_cell(x.id)}` | `${gap_cell(x.status)}` | `${gap_cell(x.claim_a)}` vs `${gap_cell(x.claim_b)}` | ${gap_cell(x.summary)} | ${gap_cell(x.resolution)} |")
+        }
+    }
+    if !inactive.is_empty() {
+        lines.push("\n## Refuted / Discarded Evidence\n")
+        for line in inactive { lines.push(line.clone()) }
+    }
+}
+
+priv fn gap_render_research_markdown(ledger: ResearchLedger) -> str {
+    let refs = gap_canonical_references(ledger)
+    let index = gap_ref_index(refs)
+    let lines: Vec<str> = ["# Research & Gap Brief: ${ledger.question}","","As-of: `${ledger.as_of}` | Slug: `${ledger.slug}`",""]
+    gap_render_questions(ledger.questions,mut lines)
+    let uncovered = gap_uncovered_scope_entities(ledger,gap_ledger_scope_entities(ledger))
+    if !uncovered.is_empty() {
+        let list: Vec<str> = []
+        for entity in uncovered { list.push("`$entity`") }
+        lines.push("> **Uncovered scope entities:** ${std.text.join(list,", ")}\n")
+    }
+    gap_render_claims(ledger,index,mut lines)
+    lines.push("\n## SOTA vs Target-Repo Differential Gap Matrix\n")
+    lines.push("| ID | Priority | Capability / Invariant | Upstream Source | Repo State | Repo Evidence | Actionable Leverage |")
+    lines.push("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
+    for rank in 0..3 {
+        for g in ledger.gaps {
+            let priority: u64 = if g.priority == "P0" { 0 } else if g.priority == "P1" { 1 } else { 2 }
+            if priority != rank { continue }
+            let src = gap_cite(index,g.source_ref)
+            let repo = gap_cite(index,g.repo_evidence)
+            lines.push("| `${gap_cell(g.id)}` | `${gap_cell(g.priority)}` | ${gap_cell(g.capability)} | `${gap_cell(g.source_ref)}`$src | `${gap_cell(g.repo_state)}` | `${gap_cell(g.repo_evidence)}`$repo | ${gap_cell(g.leverage)} |")
+        }
+    }
+    lines.push("")
+    lines.push(gap_refs_block(refs))
+    let checked = cq_ack_number(ledger.repo_gap_baseline,"files_checked")
+    let counts = ledger.repo_gap_baseline.get("counts") ?? .Null
+    lines.push("\n## Deterministic Repo Gap Baseline\n")
+    lines.push("- Scanned `$checked` files: `P0=${cq_ack_number(counts,"P0")}`, `P1=${cq_ack_number(counts,"P1")}`, `P2=${cq_ack_number(counts,"P2")}`.\n")
+    std.text.join(lines,"\n")
+}
+
+@derive(std.Json)
+priv struct GapReference { n: u64, target: str }
+
+priv struct GapReportScan {
+    code: Vec<bool> = [], section: Option<u64> = .None, end: u64 = 0,
+    citations: Set<u64>, entries: Vec<GapReference> = [],
+}
+
+priv fn gap_run_length(text: str, start: u64, marker: u8) -> u64 {
+    let j = start
+    while j < text.len() && text.byte(j) == marker { j += 1 }
+    j-start
+}
+
+priv fn gap_ref_target(text: str, url: Pattern) -> str {
+    if find_rule(url,text,0) is .Some(hit) { return gap_trim_end(hit.groups[0],".,;:") }
+    if (try text.find("`")) is .Ok(start) {
+        let body = start + gap_run_length(text,start,96)
+        let rest = text[body..text.len()]
+        if (try rest.find(text[start..body])) is .Ok(end) { return rest[0..end].trim() }
+    }
+    text.trim()
+}
+
+priv fn gap_scan_heading(lines: Vec<str>, i: u64, n: u64, heading: Pattern, mut scan: GapReportScan) {
+    let t = lines[i].trim()
+    if !t.starts_with("#") || n > 6 || (n < t.len() && !std.text.is_whitespace(std.text.decode_char(t,n).c)) { return }
+    if scan.section.is_some() {
+        if scan.end == lines.len() { scan.end = i }
+    } else if lines[i].starts_with("#") && find_rule(heading,t,0).is_some() { scan.section = .Some(i) }
+}
+
+priv fn gap_scan_layout(lines: Vec<str>, mut scan: GapReportScan) {
+    let heading = compile_rule(r"(?i)^#{1,4}\s*(?:references|sources|bibliography|works\s+cited)\s*$")
+    let fence: u8 = 0
+    let width: u64 = 0
+    scan.end = lines.len()
+    for i in 0..lines.len() {
+        let t = lines[i].trim()
+        let ch: u8 = if t.is_empty() { 0 } else { t.byte(0) }
+        let n = gap_run_length(t,0,ch)
+        if fence != 0 {
+            scan.code.push(true)
+            if ch == fence && n >= width && n == t.len() { fence = 0 }
+        } else if (ch == 96 || ch == 126) && n >= 3 {
+            scan.code.push(true)
+            fence = ch
+            width = n
+        } else {
+            scan.code.push(false)
+            gap_scan_heading(lines,i,n,heading,mut scan)
+        }
+    }
+}
+
+// Split only at closed spans. Unmatched backticks remain plain text.
+priv fn gap_spans(line: str) -> Vec<SlopRange> {
+    let spans: Vec<SlopRange> = []
+    let pos: u64 = 0
+    while pos < line.len() {
+        if line.byte(pos) != 96 { pos += 1; continue }
+        let width = gap_run_length(line,pos,96)
+        let start = pos
+        pos += width
+        let j = pos
+        while j < line.len() {
+            if line.byte(j) != 96 { j += 1; continue }
+            let run = gap_run_length(line,j,96)
+            j += run
+            if run == width { spans.push(SlopRange { start, end:j }); pos = j; break }
+        }
+    }
+    spans
+}
+
+priv fn gap_plain(line: str) -> str {
+    let plain = ""
+    let start: u64 = 0
+    for span in gap_spans(line) {
+        plain.push(line[start..span.start])
+        plain.push(" ")
+        start = span.end
+    }
+    plain.push(line[start..line.len()])
+    plain
+}
+
+priv fn gap_citation_pattern() -> Pattern { compile_rule(r"\[(\d+(?:\s*,\s*\d+)*)\]") }
+
+priv fn gap_scan_report(text: str) -> GapReportScan {
+    let lines = text.lines()
+    let scan = GapReportScan { citations:Set.new<u64>() }
+    gap_scan_layout(lines,mut scan)
+    let entry = compile_rule(r"^\s*(?:[-*+]\s+)?(?:\[(\d+)\]:?|(\d+)[.)])\s+(.+?)\s*$")
+    let url = compile_rule(r#"https?://[^\s<>`\]\)"']+"#)
+    let citation = gap_citation_pattern()
+    for i in 0..lines.len() {
+        if scan.code[i] || scan.section == .Some(i) { continue }
+        if i > (scan.section ?? lines.len()) && i < scan.end {
+            if find_rule(entry,lines[i],0) is .Some(hit) {
+                let digit = if hit.groups[1].is_empty() { hit.groups[2].clone() } else { hit.groups[1].clone() }
+                let n = std.num.parse_u64(digit) ?? std.u64.MAX
+                scan.entries.push(GapReference { n, target:gap_ref_target(hit.groups[3],url) })
+            }
+            continue
+        }
+        if !lines[i].contains("[") { continue }
+        let plain = gap_plain(lines[i])
+        let pos: u64 = 0
+        loop {
+            let .Some(hit) = find_rule(citation,plain,pos) else { break }
+            for num in hit.groups[1].split(",") {
+                let _ = scan.citations.insert(std.num.parse_u64(num.trim()) ?? std.u64.MAX)
+            }
+            pos = hit.end
+        }
+    }
+    scan
+}
+
+priv fn gap_remap_segment(text: str, pattern: Pattern, remap: Map<u64,u64>) -> str {
+    let out = ""
+    let pos: u64 = 0
+    loop {
+        let .Some(hit) = find_rule(pattern,text,pos) else { break }
+        out.push(text[pos..hit.start])
+        let parts: Vec<str> = []
+        for part in hit.groups[1].split(",") {
+            let raw = part.trim()
+            let number: Option<u64> = try std.num.parse_u64(raw)
+            if number is .Some(n) {
+                if (try remap.get(n)) is .Ok(mapped) { parts.push("$mapped"); continue }
+            }
+            parts.push(raw)
+        }
+        out.push("[${std.text.join(parts,", ")}]")
+        pos = hit.end
+    }
+    out.push(text[pos..text.len()])
+    out
+}
+
+priv fn gap_remap_line(line: str, pattern: Pattern, remap: Map<u64,u64>) -> str {
+    let out = ""
+    let pos: u64 = 0
+    for span in gap_spans(line) {
+        out.push(gap_remap_segment(line[pos..span.start],pattern,remap))
+        out.push(line[span.start..span.end])
+        pos = span.end
+    }
+    out.push(gap_remap_segment(line[pos..line.len()],pattern,remap))
+    out
+}
+
+priv fn gap_reference_numbers(scan: GapReportScan, refs: Vec<str>) -> Map<u64,u64> {
+    let index = gap_ref_index(refs)
+    let remap = Map.new<u64,u64>()
+    for entry in scan.entries {
+        let n = index.get(gap_normalize_reference(entry.target)) ?? { continue }
+        remap.insert(entry.n,n)
+    }
+    remap
+}
+
+priv fn gap_repaired_report(text: str, scan: GapReportScan, refs: Vec<str>) -> str {
+    let lines = text.lines()
+    let remap = gap_reference_numbers(scan,refs)
+    let needs_remap = for n in remap.keys_view() { if (remap.get(n) ?? n) != n { break true } } else { false }
+    let pattern = gap_citation_pattern()
+    let out: Vec<str> = []
+    let start = scan.section ?? lines.len()
+    if scan.section.is_none() {
+        while start > 0 && lines[start-1].trim().is_empty() { start -= 1 }
+    }
+    for i in 0..lines.len() {
+        if i == start && scan.section.is_some() {
+            out.push(gap_refs_block(refs))
+            if scan.end < lines.len() { out.push("") }
+        }
+        if i >= start && i < scan.end { continue }
+        if needs_remap && !scan.code[i] && lines[i].contains("[") { out.push(gap_remap_line(lines[i],pattern,remap)) }
+        else { out.push(lines[i].clone()) }
+    }
+    if scan.section.is_none() {
+        if !out.is_empty() { out.push("") }
+        out.push(gap_refs_block(refs))
+    }
+    "${std.text.join(out,"\n")}\n"
+}
+
+@derive(std.Json)
+priv struct GapUnmatched { n: u64, target: str, expected: Option<str> }
+
+@derive(std.Json)
+priv struct GapPreRepair { invalid_inline: Vec<u64>, unmatched_refs: u64, hallucinated_refs: u64 }
+
+@derive(std.Json)
+priv struct GapCitations {
+    ok: bool = true, canonical_count: u64, has_references_section: bool,
+    inline_refs: Vec<u64> = [], invalid_inline: Vec<u64> = [], llm_ref_entries: u64,
+    unmatched_refs: u64 = 0, unmatched: Vec<GapUnmatched> = [], uncited_canonical: Vec<std.json.Value> = [],
+    @std.Json(omit_empty)
+    pre_repair: Option<GapPreRepair> = .None,
+    @std.Json(omit_empty)
+    hallucinated_refs: Vec<GapReference> = [],
+    file: str = "", canonical: Vec<str> = [], repaired: bool = false, changed: bool = false,
+}
+
+priv fn gap_citation_audit(scan: GapReportScan, refs: Vec<str>) -> GapCitations {
+    let audit = GapCitations { canonical_count:refs.len(), has_references_section:scan.section.is_some(), llm_ref_entries:scan.entries.len() }
+    for n in scan.citations.items_view() { audit.inline_refs.push(n) }
+    audit.inline_refs.sort()
+    for n in audit.inline_refs {
+        if n == 0 || n > refs.len() { audit.invalid_inline.push(n) }
+    }
+    let index = gap_ref_index(refs)
+    for entry in scan.entries {
+        let n = entry.n
+        let key = gap_normalize_reference(entry.target)
+        if !index.contains(key) { audit.hallucinated_refs.push(entry.clone()) }
+        let expected: Option<str> = .None
+        if n > 0 && n <= refs.len() {
+            if gap_normalize_reference(refs[n-1]) == key { continue }
+            expected = .Some(refs[n-1].clone())
+        }
+        audit.unmatched.push(GapUnmatched { n, target:entry.target.clone(), expected })
+    }
+    audit.unmatched_refs = audit.unmatched.len()
+    for i in 0..refs.len() {
+        if !scan.citations.contains(i+1) {
+            let row = "{\"n\":${i+1},\"ref\":${std.json.encode(refs[i])}}"
+            audit.uncited_canonical.push(std.json.Value.parse(row) ?? .Null)
+        }
+    }
+    audit.ok = audit.invalid_inline.is_empty() && audit.unmatched.is_empty()
+    audit
+}
+
+priv fn gap_check_citations(target: LedgerTarget, report: str, repair: bool) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { UsageError } {
+    let (path,ledger) = gap_load(target)?
+    let root = gap_safe_root(ledger)?
+    let raw = if std.path.OsPath.from_str(report).is_absolute() { report.clone() } else { native_join(root,report) }
+    let file = real_path(raw) ?? { fail UsageError { message:"cannot resolve report $raw" } }
+    if !(inside(file,root) ?? false) { fail UsageError { message:"report path $file escapes root $root" } }
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message:"cannot read report $file: ${gate_map_error(kind)}" } }
+        std.Malformed { .. } => { fail UsageError { message:"cannot read report $file: stream did not contain valid UTF-8" } }
+    }
+    let refs = gap_canonical_references(ledger)
+    let scan = gap_scan_report(text)
+    let audit = gap_citation_audit(scan,refs)
+    if repair {
+        let fixed = gap_repaired_report(text,scan,refs)
+        if fixed != text { gap_write(file,fixed)? }
+        let pre = GapPreRepair { invalid_inline:audit.invalid_inline.clone(), unmatched_refs:audit.unmatched_refs, hallucinated_refs:audit.hallucinated_refs.len() }
+        let original = audit.hallucinated_refs.clone()
+        audit = gap_citation_audit(gap_scan_report(fixed),refs)
+        audit.pre_repair = .Some(pre)
+        audit.changed = fixed != text
+        if !original.is_empty() { audit.ok = false; audit.hallucinated_refs = original }
+    }
+    audit.repaired = repair
+    audit.file = file.clone()
+    audit.canonical = refs
+    let detail = std.json.Value.parse("{\"ok\":${audit.ok},\"repaired\":$repair,\"changed\":${audit.changed}}") ?? .Null
+    gap_append_research_audit(path,ledger,"check-citations",std.path.file_name(file.replace("\\","/")) ?? "",detail)
+    std.json.Value.parse(std.json.encode(audit)) ?? { fail UsageError { message:"cannot encode citation audit" } }
+}
+
+test "gap citation audit skips fenced and inline code and preserves unrelated headings" {
+    let refs: Vec<str> = ["src/file.rs:1-5","rfc:8032","src/file.rs:2"]
+    let text = "# Brief\n\nClaims [1] and [2].\n\n```rust\nlet x = arr[99];\n```\n\nInline `v[42]`.\n\n~~~\n[77]\n~~~\n\nBogus [99].\n\n## Sources and Methods\n\nNotes.\n\n## Sources\n\n1. https://example.com/fake\n2. `rfc:8032`\n"
+    let scan = gap_scan_report(text)
+    let audit = gap_citation_audit(scan,refs)
+    let expected: Vec<u64> = [1,2,99]
+    assert audit.inline_refs == expected && audit.invalid_inline.len() == 1 && !audit.ok
+    assert audit.has_references_section && audit.llm_ref_entries == 2 && audit.unmatched_refs == 1
+    assert audit.hallucinated_refs[0].target == "https://example.com/fake"
+    assert audit.uncited_canonical.len() == 1
+    let fixed = gap_repaired_report(text,scan,refs)
+    assert fixed.contains("## Sources and Methods\n\nNotes.") && !fixed.contains("example.com")
+    assert fixed.contains("## References\n\n- [1] `src/file.rs:1-5`\n- [2] `rfc:8032`\n- [3] `src/file.rs:2`\n")
+    assert gap_repaired_report(fixed,gap_scan_report(fixed),refs) == fixed
+}
+
+test "gap repairs reordered references outside code and keeps following sections" {
+    let refs: Vec<str> = ["doi:10.1/a","arxiv:123"]
+    let text = "Cites [1,2] and `` a`[1] ``.\n## Works Cited\n[1]: <https://arxiv.org/abs/123>\n2) https://doi.org/10.1/A.\n## After\n[2]\n"
+    let fixed = gap_repaired_report(text,gap_scan_report(text),refs)
+    assert fixed.starts_with("Cites [2, 1] and `` a`[1] ``.\n")
+    assert fixed.ends_with("\n\n## After\n[1]\n")
+    assert gap_citation_audit(gap_scan_report(fixed),refs).ok
+    let bare = "Claim [1].\n\n\n"
+    assert gap_repaired_report(bare,gap_scan_report(bare),refs).starts_with("Claim [1].\n\n## References\n\n- [1]")
+}
+
+test "gap brief deduplicates sources and audits its own rendered citations" {
+    let ledger = ResearchLedger {
+        claims:[ResearchClaim { id:"C1", claim:"Observed", primary_receipt:"doi:10.1/a" },
+            ResearchClaim { id:"C2", claim:"Discarded", primary_receipt:"inactive", curation_status:"discarded" }],
+        gaps:[ResearchGap { id:"G1", source_ref:"https://doi.org/10.1/A", repo_evidence:"src/example:1", capability:"a|b" }],
+    }
+    let refs = gap_canonical_references(ledger)
+    assert refs.len() == 2 && refs[1] == "src/example:1"
+    let text = gap_render_research_markdown(ledger)
+    assert text.contains("## Refuted / Discarded Evidence") && text.contains("a\\|b")
+    let audit = gap_citation_audit(gap_scan_report(text),refs)
+    assert audit.ok && audit.uncited_canonical.is_empty() && audit.llm_ref_entries == 2
+    assert gap_support_score(0.9) == "0.90" && gap_support_score(0.125) == "0.12"
+}

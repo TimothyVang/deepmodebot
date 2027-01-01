@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Native Blood quality scan reports excessive complexity in the command and scanner paths and redundant wrappers",
+    "domain": "cli",
+    "files": [
+      "native/blood/*.blood"
+    ],
+    "fixed": [
+      "dispatch"
+    ],
+    "missed": [],
+    "passed": 1268,
+    "policy": "parity",
+    "predicted": [
+      "dispatch"
+    ],
+    "proposal_sha256": "3c8b1fce08a497a33aa36f0302ae2d5dfe01461d1f36f426b63ea066c01df0a9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1268,
+    "what": "Simplify Blood command dispatch, consolidate scanner state transitions and remove redundant forwarding functions with regression coverage"
+  },
+  "name": "Native Blood quality scan reports excessive complexity in the command and scanner paths and redundant wrappers",
+  "opened_round": 1,
+  "problem_id": "P-2a51df38",
+  "proposal_id": "r1-s1-3c8b1fce08",
+  "schema_version": 1
+}

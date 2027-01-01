@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Prompt commands and prompt-based routing are missing in Blood",
+    "domain": "cli",
+    "files": [
+      "native/blood/prompt_cli.blood"
+    ],
+    "fixed": [
+      "prompt-cli"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "prompt-cli"
+    ],
+    "proposal_sha256": "3b34720b66e3551f64e201c91aad5adb844b6615c5ca33c311d25288792b8ba8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Port prompt clarification, masking and prompt upgrade CLI to Blood"
+  },
+  "name": "Prompt commands and prompt-based routing are missing in Blood",
+  "opened_round": 1,
+  "problem_id": "P-35f34268",
+  "proposal_id": "r1-s1-3b34720b66",
+  "schema_version": 1
+}

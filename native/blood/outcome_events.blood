@@ -1,0 +1,186 @@
+namespace dmb
+
+priv struct OutcomeTrace {
+    reply: str = "",cost: f64 = 0.0,models: Vec<str> = [],calls: Vec<std.json.Value> = [],
+    retries: u64 = 0,denials: u64 = 0,tokens: Option<u64> = .Some(0),
+}
+
+// Quantize to four decimal places using the exact binary mantissa, so a
+// halfway decimal is rounded to even without first rounding cost*10000.
+priv fn outcome_round_cost(cost: f64) -> f64 {
+    let bits = std.f64.to_bits(std.f64.abs(cost))
+    let exponent = bits >> 52
+    if exponent >= 1071 { return cost }
+    if exponent <= 1007 { return 0.0 }
+    let shift = 1071-exponent
+    let one: u64 = 1
+    let unit = one << shift
+    let scaled = ((bits & 0xfffffffffffff) | 0x10000000000000)*625
+    let whole = scaled >> shift
+    let rem = scaled & (unit-1)
+    if rem > unit/2 || (rem == unit/2 && (whole & 1) != 0) { whole += 1 }
+    let rounded = std.num.parse_f64("${whole}e-4") ?? std.f64.abs(cost)
+    if cost < 0.0 { -rounded } else { rounded }
+}
+
+priv fn outcome_event_cost(value: std.json.Value) -> f64 fails { UsageError } {
+    if !sim_truthy(value) { return 0.0 }
+    if value.as_bool() == .Some(true) { return 1.0 }
+    let error = UsageError { message:"invalid event cost" }
+    let cost = value.as_f64() ?? std.num.parse_f64((value.as_str() ?? "").trim()) ?? { fail error }
+    if !std.f64.is_finite(cost) { fail error }
+    cost
+}
+
+priv fn outcome_message_tokens(usage: std.json.Value) -> Option<u64> {
+    let tokens = usage.get("totalTokens") ?? .Null
+    let total: u64 = 0
+    if tokens is .Null {
+        for name in ["input","output","cacheRead","cacheWrite"] {
+            let count = usage.get(name) ?? { if name.starts_with("cache") { continue }; return .None }
+            let n = count.as_u64() ?? { return .None }
+            if n > std.u64.MAX-total { return .None }
+            total += n
+        }
+    } else { total = tokens.as_u64() ?? { return .None } }
+    if total == 0 { .None } else { .Some(total) }
+}
+
+priv fn outcome_tool_call(part: std.json.Value,helper: Option<str>) -> std.json.Value {
+    let args = part.get("arguments") ?? .Null
+    if !sim_truthy(args) { args = part.get("input") ?? .Null }
+    if !sim_truthy(args) { args = cockpit_object([]) }
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("args",args)
+    fields.insert("name",part.get("name") ?? .Null)
+    if helper is .Some(name) { fields.insert("helper",cockpit_str(name)) }
+    rules_obj(fields)
+}
+
+priv fn outcome_usage_tokens(mut trace:OutcomeTrace,usage:std.json.Value,observe:bool) {
+    if observe && trace.tokens is .Some(total) {
+        trace.tokens = .None
+        if outcome_message_tokens(usage) is .Some(n) {
+            if n <= std.u64.MAX-total { trace.tokens = .Some(total+n) }
+        }
+    }
+}
+
+priv fn outcome_absorb(mut trace: OutcomeTrace,event: std.json.Value,helper: Option<str>,observe: bool) -> f64 fails { UsageError } {
+    if !(event is .Object { .. }) { if observe { trace.tokens = .None }; return 0.0 }
+    let kind = hook_string(event,"type") ?? ""
+    if observe {
+        if kind == "auto_retry_start" || kind == "retry_start" { trace.retries += 1 }
+        if kind == "tool_denied" || kind == "permission_denied" { trace.denials += 1 }
+    }
+    if kind != "message_end" && kind != "message" { return 0.0 }
+    let msg = event.get("message") ?? .Null
+    if hook_string(msg,"role") != .Some("assistant") { return 0.0 }
+    let usage = msg.get("usage") ?? .Null
+    outcome_usage_tokens(mut trace,usage,observe)
+    let provider = hook_string(msg,"provider") ?? "None"
+    let model = hook_string(msg,"model") ?? "None"
+    let id = "$provider/$model"
+    if !trace.models.contains(id) { trace.models.push(id) }
+    let cost = outcome_event_cost((usage.get("cost") ?? .Null).get("total") ?? .Null)?
+    let text = ""
+    for part in rules_rows(msg,"content") {
+        let tag = hook_string(part,"type") ?? ""
+        if tag == "text" && helper.is_none() { text.push(hook_string(part,"text") ?? "") }
+        if tag == "toolCall" || tag == "tool_use" { trace.calls.push(outcome_tool_call(part,helper)) }
+    }
+    if !outcome_trim(text).is_empty() { trace.reply = text }
+    cost
+}
+
+priv fn outcome_event_chunk(mut trace:OutcomeTrace,mut line:std.bytes.Bytes,chunk:std.bytes.Bytes,n:u64,path:str,helper:Option<str>,observe:bool,mut cost:f64) fails { UsageError } {
+    let start: u64 = 0
+    for i in 0..(n+1) {
+        if i < n && chunk.view_of()[i] != 10 { continue }
+        let end = if i < n { i+1 } else { i }
+        if line.len()+end-start > 33554432 { fail UsageError { message:"$path: event line exceeds 32 MiB" } }
+        line.push_bytes(chunk.view_of()[start..end])
+        start = end
+        if (i == n && n != 0) || line.len() == 0 { continue }
+        let event = std.json.Value.parse(std.text.from_utf8_lossy(line.view_of())) ?? .Null
+        cost += outcome_absorb(mut trace,event,helper,observe)?
+        line.clear()
+    }
+}
+
+priv fn outcome_events_file(mut trace: OutcomeTrace,path: str,helper: Option<str>,observe: bool) needs { std.sys.Fs } fails { UsageError } {
+    let file = std.sys.Fs.open(path,.Read) catch {
+        std.sys.IoError { kind,.. } => {
+            if !observe && kind == .NotFound { return }
+            fail UsageError { message:"$path: ${gate_map_error(kind)}" }
+        }
+    }
+    defer { std.sys.Fs.close(file) ?? () }
+    let cost = 0.0
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let n = std.sys.Fs.read_some_max(file,mut chunk,65536) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+        }
+        outcome_event_chunk(mut trace,mut line,chunk,n,path,helper,observe,mut cost)?
+        if n == 0 { break }
+    }
+    let rounded = outcome_round_cost(cost)
+    trace.cost = if helper.is_some() { outcome_round_cost(trace.cost+rounded) } else { rounded }
+}
+
+priv fn outcome_helpers(folder: str) -> Vec<str> needs { std.sys.Fs } fails { UsageError } {
+    let sessions = workflow_inside(folder,"sessions")?
+    let paths: Vec<str> = []
+    if !ws_is_dir(sessions) { return paths }
+    try {
+        for session in std.sys.Fs.list(sessions)? {
+            if session.kind != .Dir { continue }
+            let dir = native_join(sessions,session.name)
+            for entry in std.sys.Fs.list(dir)? {
+                if entry.kind != .File { continue }
+                let file = if std.os.target() == .Windows { std.text.ascii_lower_str(entry.name) } else { entry.name.clone() }
+                if file.ends_with(".jsonl") { paths.push(native_join(dir,entry.name)) }
+            }
+        }
+    } catch {
+        std.sys.IoError { kind,path } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+    }
+    if std.os.target() == .Windows {
+        paths.sort_by(|a,b| gate_path_order(http_catalog_lower(a.replace("\\","/")),http_catalog_lower(b.replace("\\","/"))))
+    } else { paths.sort_by(gate_path_order) }
+    paths
+}
+
+priv fn outcome_read_trace(folder: str,observe: bool) -> OutcomeTrace needs { std.sys.Fs } fails { UsageError } {
+    let trace = OutcomeTrace {}
+    outcome_events_file(mut trace,workflow_inside(folder,"events.jsonl")?,.None,observe)?
+    for path in outcome_helpers(folder)? {
+        let file = std.path.file_name_in(std.path.host_flavor(),path) ?? { fail UsageError { message:"invalid helper name" } }
+        let name = if file.len() == 6 { file.clone() } else { file[0..file.len()-6].clone() }
+        outcome_events_file(mut trace,path,.Some(name),observe)?
+    }
+    trace.models.sort()
+    trace.reply = outcome_trim(trace.reply)
+    if trace.tokens == .Some(0) { trace.tokens = .None }
+    trace
+}
+
+test "outcome trace tracks helpers, models, token accounting and the last nonempty reply" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/run/sessions/sub")?
+        std.sys.write_text("/run/events.jsonl",r#"{"type":"message_end","message":{"role":"assistant","provider":"z","model":"m","content":[{"type":"text","text":" reply "}],"usage":{"cost":{"total":0.123456},"totalTokens":4}}}
+{"type":"tool_denied"}
+{"type":"retry_start"}
+{"type":"message","message":{"role":"assistant","provider":"z","model":"m","content":[{"type":"text","text":" "}],"usage":{"input":1,"output":2}}}"#)?
+        std.sys.write_text("/run/sessions/sub/probe.jsonl",r#"{"type":"message","message":{"role":"assistant","provider":"a","model":"m","usage":{"input":2,"output":1,"cacheRead":3,"cost":{"total":"0.2"}},"content":[{"type":"text","text":"helper"},{"type":"tool_use","name":"Read","input":{"path":"x"}}]}}"#)?
+        let trace = outcome_read_trace("/run",true)?
+        assert trace.reply == "reply" && trace.models == ["a/m","z/m"] && trace.cost == 0.3235
+        assert trace.tokens == .Some(13) && trace.denials == 1 && trace.retries == 1
+        assert trace.calls.len() == 1 && hook_string(trace.calls[0],"helper") == .Some("probe")
+        std.sys.write_text("/run/events.jsonl","invalid\n")?
+        assert outcome_read_trace("/run",true)?.tokens.is_none()
+    }
+}

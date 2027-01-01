@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Review scoring tests call the wrong executable when the global CLI differs from the checkout.",
+    "domain": "evaluation",
+    "files": [
+      "native/blood/review_scoring_parity_tests.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 8,
+    "policy": "blood",
+    "predicted": [],
+    "proposal_sha256": "e115460ce51780dce254e4b414aad4db06662322036a3b72a040690a04d35dc1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Port the Python scoring behavior assertions to fixture-based Blood VM tests and retain the subprocess oracle."
+  },
+  "name": "Review scoring tests call the wrong executable when the global CLI differs from the checkout.",
+  "opened_round": 1,
+  "problem_id": "P-6032369c",
+  "proposal_id": "r1-s1-e115460ce5",
+  "schema_version": 1
+}

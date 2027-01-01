@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Shared native data files are outside existing local CI input globs",
+    "domain": "cli",
+    "files": [
+      ".deepmodebot/ci.yml"
+    ],
+    "fixed": [
+      "data-cache"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "Retain all existing CI inputs and jobs",
+    "predicted": [
+      "data-cache"
+    ],
+    "proposal_sha256": "f7f4c321566a6fac1956aca4116969d4f9c3c27fb43b2537ea9ef2495d253dd9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Invalidate local CI caches when shared runtime catalogs and templates change"
+  },
+  "name": "Shared native data files are outside existing local CI input globs",
+  "opened_round": 1,
+  "problem_id": "P-8a8925bc",
+  "proposal_id": "r1-s1-f7f4c32156",
+  "schema_version": 1
+}

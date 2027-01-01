@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "One nested function mixes scheduling and verdict projection",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/run.ts"
+    ],
+    "fixed": [
+      "chart-drive"
+    ],
+    "missed": [],
+    "passed": 33,
+    "policy": "blood",
+    "predicted": [
+      "chart-drive"
+    ],
+    "proposal_sha256": "25851026c51b7bf721bc63953c2b7454ae4607d7c1851949df26a97013054036",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 33,
+    "what": "Separate the Java request loop from terminal outcome projection for readability"
+  },
+  "name": "One nested function mixes scheduling and verdict projection",
+  "opened_round": 1,
+  "problem_id": "P-02e696fb",
+  "proposal_id": "r1-s1-25851026c5",
+  "schema_version": 1
+}

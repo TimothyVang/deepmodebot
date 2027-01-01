@@ -1,0 +1,325 @@
+namespace dmb
+
+priv fn sim_digest_list(att: std.json.Value, key: str) -> str {
+    let values = Set.new<str>()
+    for item in rules_rows(att,key) {
+        let raw = sim_str(item)
+        let value = if key == "files" { sim_norm(raw) } else { raw.trim() }
+        if !value.is_empty() { let _ = values.insert(value) }
+    }
+    std.text.join(slop_unique(values),",")
+}
+
+priv fn sim_digest_round(value: std.json.Value) -> i64 {
+    if value.as_i64() is .Some(n) { return n }
+    if value.as_bool() is .Some(b) { return if b { 1 } else { 0 } }
+    if value.as_str() is .Some(s) { return std.num.parse_i64(s.trim()) ?? 0 }
+    if value.as_f64() is .Some(f) {
+        if f >= 9223372036854775808.0 { return 9223372036854775807 }
+        if f <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
+        return f.to_i64()
+    }
+    0
+}
+
+priv fn sim_digest(att: std.json.Value) -> str {
+    let payload: Vec<str> = [
+        "dmb-sim-proposal-v1",
+        sim_cause(sim_text(att,"cause_key")),
+        "round=${sim_digest_round(att.get("round") ?? .Null)}",
+        "sample=${sim_get(att,"sample","").trim()}",
+        "domain=${sim_get(att,"domain","").trim()}",
+        "benchmark=${sim_text(att,"benchmark").trim()}",
+        "policy=${sim_get(att,"policy","").trim()}",
+        "what=${sim_ws(sim_text(att,"what"))}",
+        "files=${sim_digest_list(att,"files")}",
+        "predicted=${sim_digest_list(att,"predicted")}",
+    ]
+    std.enc.hex_32(std.crypto.sha256(std.text.join(payload,"\n")))
+}
+
+priv fn sim_hashed(cause: str) -> str {
+    let hash = std.enc.hex_32(std.crypto.sha256(sim_cause(cause)))
+    "P-${hash[0..8]}"
+}
+
+priv fn sim_problem_num(pid: str) -> Option<u64> {
+    if pid.starts_with("P-") && pid.len() == 10 {
+        for c in pid[2..10].chars() {
+            if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return .None }
+        }
+        return .Some(0)
+    }
+    if !pid.starts_with("P") || pid.len() < 2 || pid.starts_with("P0") { return .None }
+    for c in pid[1..pid.len()].chars() {
+        if c < 48 || c > 57 { return .None }
+    }
+    .Some(std.num.parse_u64(pid[1..pid.len()]) ?? { return .None })
+}
+
+priv fn sim_wildcard(raw: str) -> bool {
+    let rel = sim_norm(raw).trim()
+    for c in rel.chars() {
+        if c != 42 && c != 63 && c != 47 && c != 46 { return false }
+    }
+    true
+}
+
+priv fn sim_validate_id(id: str) fails { UsageError } {
+    let valid = !id.is_empty() && id.len() <= 81 && !id.contains("..")
+    let first = true
+    for c in id.chars() {
+        if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) &&
+           (first || (c != 46 && c != 95 && c != 45)) { valid = false; break }
+        first = false
+    }
+    if !valid { fail UsageError { message:"invalid proposal id ${sim_debug(id)}" } }
+}
+
+priv fn sim_schema(message: str, fix: str, severity: RuleSeverity = .P1) -> SlopFinding {
+    sim_finding("sim-schema-invalid",severity,SIM_REL,message,fix)
+}
+
+priv fn sim_contains(rows: Vec<std.json.Value>, value: std.json.Value) -> bool {
+    for row in rows { if same_json(row,value) { return true } }
+    false
+}
+
+priv fn sim_attempt_files(at:str,att:std.json.Value,mut out:Vec<SlopFinding>) {
+    let files = rules_rows(att,"files")
+    let valid_files = !files.is_empty()
+    let wildcard = false
+    for f in files {
+        let path = f.as_str() ?? ""
+        if sim_norm(path).is_empty() { valid_files = false; break }
+        if sim_wildcard(path) { wildcard = true }
+    }
+    if !valid_files {
+        out.push(sim_schema("$at needs a non-empty `files` list.","List the harness files the edit changed."))
+    } else if wildcard {
+        out.push(sim_schema("$at uses wildcard-only `files` entry.","List specific harness files or scoped paths, not `*`, `**`, or `./*`."))
+    }
+}
+
+priv fn sim_attempt_outcomes(at:str,att:std.json.Value,mut out:Vec<SlopFinding>) {
+    for key in ["predicted","fixed","missed"] {
+        if !(att.get(key) ?? .Null).is_array() {
+            out.push(sim_schema("$at needs `predicted`, `fixed`, `missed` lists.",
+                "Record predictions before evaluation and both outcome lists after it."))
+            return
+        }
+    }
+    let fixed = rules_rows(att,"fixed")
+    let missed = rules_rows(att,"missed")
+    let overlap = for item in fixed { if sim_contains(missed,item) { break true } } else { false }
+    let missing = for item in rules_rows(att,"predicted") {
+        if !sim_contains(fixed,item) && !sim_contains(missed,item) { break true }
+    } else { false }
+    if overlap || missing {
+        out.push(sim_finding("sim-prediction-mismatch",.P1,SIM_REL,"$at drops or double-counts a prediction.",
+            "Keep each predicted task in exactly one of `fixed` or `missed`, unresolved ones included."))
+    }
+}
+
+priv fn sim_attempt(pid: str, idx: u64, att: std.json.Value, mut out: Vec<SlopFinding>) {
+    let at = "$pid attempt[$idx]"
+    if !att.is_object() {
+        out.push(sim_schema("$at must be an object.","Record attempts with `dmb sim record`.",.P0))
+        return
+    }
+    let split = sim_text(att,"split")
+    if sim_truthy(att.get("split") ?? .Null) && std.text.ascii_lower_str(split.trim()) != "evolve" {
+        out.push(sim_finding("sim-holdout-leakage",.P0,SIM_REL,"$at uses split=${sim_debug(split)}.",
+            "SIM takes evolve-set feedback only; keep held-out evaluation outside the loop."))
+    }
+    if (att.get("accepted") ?? .Null).as_bool() != .Some(true) {
+        out.push(sim_schema("$at is not an accepted edit.","SIM stores the selected candidate only; record rejected ones with `--no-accepted`."))
+    }
+    if std.text.char_count(sim_ws(sim_text(att,"what"))) < 15 {
+        out.push(sim_schema("$at lacks the modification and rationale (`what`).","State what changed and why."))
+    }
+    sim_attempt_files(at,att,mut out)
+    let passed = (att.get("passed") ?? .Null).as_i64() ?? -1
+    let total = (att.get("total") ?? .Null).as_i64() ?? 0
+    if passed < 0 || passed > total || total <= 0 {
+        out.push(sim_schema("$at has invalid passed/total (${sim_get(att,"passed","None")}/${sim_get(att,"total","None")}).",
+            "Record evolve-set trials with 0 <= passed <= total and total > 0."))
+    }
+    if sim_ws(sim_text(att,"domain")).is_empty() || sim_ws(sim_text(att,"policy")).is_empty() {
+        out.push(sim_schema("$at lacks `domain` or `policy` provenance.","Record the benchmark domain and the policy model that executed the tasks."))
+    }
+    sim_attempt_outcomes(at,att,mut out)
+    if !sim_truthy(att.get("backfilled") ?? .Null) && sim_text(att,"proposal_sha256") != sim_digest(att) {
+        out.push(sim_finding("sim-proposal-digest-invalid",.P1,SIM_REL,"$at does not match its pre-evaluation proposal digest.",
+            "Stage with `dmb sim propose` before evaluating, then `dmb sim record`; never hand-edit attempts."))
+    }
+}
+
+priv fn sim_validate(data: std.json.Value) -> Vec<SlopFinding> {
+    let out: Vec<SlopFinding> = []
+    let next_id = (data.get("next_id") ?? .Null).as_i64()
+    if (next_id ?? 0) < 1 {
+        out.push(sim_schema("`next_id` must be a positive integer.","Run `dmb sim init`.",.P0))
+    }
+    if !(data.get("aliases") ?? .Null).is_object() {
+        out.push(sim_schema("`aliases` must be an object.","Set `aliases` to `{}`.",.P0))
+    }
+    if !(data.get("problems") ?? .Null).is_array() {
+        out.push(sim_schema("`problems` must be a list.","Restore the SIM store.",.P0))
+        return out
+    }
+    let mode = sim_text(data.get("carried_from") ?? .Null,"mode")
+    let seen = Set.new<str>()
+    let causes = Map.new<str,str>()
+    let maximum: u64 = 0
+    let problems = rules_rows(data,"problems")
+    for idx in 0..problems.len() {
+        let prob = problems[idx]
+        let pid = sim_text(prob,"id")
+        let number = sim_problem_num(pid)
+        if number.is_none() || seen.contains(pid) {
+            out.push(sim_schema("problems[$idx] has an invalid or duplicate id ${sim_debug(pid)}.","Use unique ids P1, P2, ...",.P0))
+            continue
+        }
+        let _ = seen.insert(pid.clone())
+        maximum = std.num.max(maximum,number ?? 0)
+        let cause = sim_cause(sim_text(prob,"name"))
+        if std.text.char_count(cause) < 8 {
+            out.push(sim_schema("$pid needs a specific root-cause `name`.","Name the recurring harness problem (8+ characters)."))
+        } else if (try causes.get(cause)) is .Ok(first) {
+            out.push(sim_finding("sim-unmerged-duplicate-cause",.P1,SIM_REL,"$pid repeats the root cause of $first.",
+                "Merge entries with identical root-cause text and keep the id in `aliases`."))
+        } else { causes.insert(cause,pid.clone()) }
+        let attempts = rules_rows(prob,"attempts")
+        if attempts.is_empty() && (mode != "problem-only" || !(prob.get("attempts") ?? .Null).is_array()) {
+            out.push(sim_schema("$pid has no recorded attempts.","Open a problem only by recording an accepted attempt."))
+        }
+        for i in 0..attempts.len() { sim_attempt(pid,i,attempts[i],mut out) }
+    }
+    if next_id is .Some(n) {
+        if maximum.to_i64() >= n {
+            let fix = if maximum == 0 { "Set it to 1." } else { "Set it above the highest problem id." }
+            out.push(sim_schema("`next_id` must exceed P$maximum.",fix))
+        }
+    }
+    out
+}
+
+priv fn sim_alias(aliases: std.json.Value, pid: str) -> str {
+    let current = pid.trim()
+    let seen = Set.new<str>()
+    while !seen.contains(current) {
+        let next = aliases.get(current) ?? { break }
+        let _ = seen.insert(current.clone())
+        current = sim_str(next).trim()
+    }
+    current
+}
+
+priv fn sim_tamper(message: str, fix: str) -> SlopFinding {
+    sim_finding("sim-history-tamper",.P0,SIM_REL,message,fix)
+}
+
+// Matching consumes one copy at a time so duplicate committed attempts survive merges.
+priv fn sim_reconcile(pid: str, prob: std.json.Value, pending: Vec<std.json.Value>,
+    mut out: Vec<SlopFinding>, mut added: Vec<std.json.Value>) {
+    let used = Set.new<u64>()
+    for att in rules_rows(prob,"attempts") {
+        if !att.is_object() { continue }
+        let matched = for i in 0..pending.len() {
+            if !used.contains(i) && same_json(pending[i],att) {
+                let _ = used.insert(i)
+                break true
+            }
+        } else { false }
+        if matched { continue }
+        if sim_truthy(att.get("backfilled") ?? .Null) {
+            out.push(sim_tamper("Newly added attempt under $pid cannot set `backfilled: true`.",
+                "Stage new attempts with `dmb sim propose` and `dmb sim record`; `backfilled` is reserved for committed history."))
+        } else { added.push(att.clone()) }
+    }
+    if used.len() < pending.len() {
+        out.push(sim_tamper("Committed attempts under $pid were deleted or rewritten.",
+            "Restore them; record a new attempt to revise, replace, or remove an edit."))
+    }
+}
+
+priv fn sim_compare(base: std.json.Value, cur: std.json.Value) -> (Vec<SlopFinding>,Vec<std.json.Value>) {
+    let out: Vec<SlopFinding> = []
+    if (base.get("next_id") ?? .Null).as_i64() is .Some(b) {
+        if ((cur.get("next_id") ?? .Null).as_i64() ?? b) < b {
+            out.push(sim_tamper("`next_id` went backwards.","Keep `next_id` monotonic."))
+        }
+    }
+    let aliases = cur.get("aliases") ?? .Null
+    let ids: Vec<str> = []
+    let current = Map.new<str,std.json.Value>()
+    for prob in rules_rows(cur,"problems") {
+        if !prob.is_object() { continue }
+        let id = sim_get(prob,"id","None")
+        if !current.contains(id) { ids.push(id.clone()) }
+        current.insert(id,prob.clone())
+    }
+    let expected = Map.new<str,Vec<std.json.Value>>()
+    for prob in rules_rows(base,"problems") {
+        if !prob.is_object() { continue }
+        let id = sim_get(prob,"id","None")
+        let target = sim_alias(aliases,id)
+        if !current.contains(target) {
+            out.push(sim_tamper("Committed problem $id was removed.",
+                "SIM is append-only; merge duplicates through `aliases` instead of deleting."))
+            continue
+        }
+        let pending = expected.remove(target) ?? []
+        for att in rules_rows(prob,"attempts") {
+            if att.is_object() { pending.push(att.clone()) }
+        }
+        expected.insert(target,pending)
+    }
+    let added: Vec<std.json.Value> = []
+    for pid in ids {
+        let prob = current.remove(pid) ?? { continue }
+        sim_reconcile(pid,prob,expected.remove(pid) ?? [],mut out,mut added)
+    }
+    (out,added)
+}
+
+test "SIM canonical proposal digests match Rust and Python vectors" {
+    let att = std.json.Value.parse(r#"{"cause_key":"  Premature  Completion ","round":3,"sample":" s2 ","domain":"coding","benchmark":"tb4","policy":"gemini","what":"Gate  completion\n on evidence.","files":["./b.md","a\\x.py","b.md"],"predicted":["t2","t1","t1"]}"#)?
+    assert sim_digest(att) == "a3dedd7a14c6858ada865b5d27bf812474af97d677dfe5f5cff2bd3f30c11d02"
+    let other = std.json.Value.parse(r#"{"round":3,"sample":" s2 ","domain":"coding","benchmark":null,"policy":"gemini","what":"Gate  completion\n on evidence.","files":["./b.md","a\\x.py","b.md"],"predicted":["t2","t1","t1"]}"#)?
+    assert sim_digest(other) == "2da420bda35514955d99baa80dca6edd4648b0be6f2670e69481b3c899447e52"
+}
+
+test "SIM problem ids, proposal names and scoped paths" {
+    assert sim_problem_num("P76") == .Some(76)
+    assert sim_problem_num("P-0a1b2c3d") == .Some(0)
+    for bad in ["P0","P01","P-0A1B2C3D","P-0a1b2c3","P-0a1b2c3d4","P-","Q1","P"] {
+        assert sim_problem_num(bad).is_none()
+    }
+    sim_validate_id("r2-s1.0_a")?
+    for bad in ["","-abc","a..b","../x","x\\y","a/b","a b"] {
+        assert (try sim_validate_id(bad)) is .Err(_)
+    }
+    assert sim_wildcard("./**/?") && !sim_wildcard("native/**")
+    assert sim_hashed("  Repeated Failure ") == sim_hashed("repeated   failure")
+}
+
+test "SIM validates carried problems and flags missing predictions and unsealed proposals" {
+    let carried = std.json.Value.parse(r#"{"next_id":1,"aliases":{},"carried_from":{"mode":"problem-only"},"problems":[{"id":"P-0a1b2c3d","name":"recurring failure","attempts":[]}]}"#)?
+    assert sim_validate(carried).is_empty()
+    let store = std.json.Value.parse(r#"{"next_id":2,"aliases":{},"problems":[{"id":"P1","name":"recurring failure","attempts":[{"split":"test","accepted":true,"what":"change the harness to check outcomes","files":["**"],"passed":1,"total":2,"domain":"coding","policy":"p","predicted":["a"],"fixed":[],"missed":[]}]}]}"#)?
+    let findings = sim_validate(store)
+    assert findings.len() == 4
+    assert findings[0].rule == "sim-holdout-leakage" && findings[1].message.contains("wildcard-only")
+    assert findings[2].rule == "sim-prediction-mismatch" && findings[3].rule == "sim-proposal-digest-invalid"
+}
+
+test "SIM history preserves duplicate attempts through aliases and detects backfill and deletion" {
+    let base = std.json.Value.parse(r#"{"next_id":3,"problems":[{"id":"P1","attempts":[{"x":1,"y":2}]},{"id":"P2","attempts":[{"x":1,"y":2}]}]}"#)?
+    let cur = std.json.Value.parse(r#"{"next_id":3,"aliases":{"P1":"P2"},"problems":[{"id":"P2","attempts":[{"y":2,"x":1},{"backfilled":true},{"fresh":true}]}]}"#)?
+    let (issues,added) = sim_compare(base,cur)
+    assert issues.len() == 2 && issues[0].message.contains("backfilled") && issues[1].message.contains("deleted")
+    assert added.len() == 1 && added[0].get("fresh")?.as_bool() == .Some(true)
+    assert sim_alias(std.json.Value.parse(r#"{"P1":"P2","P2":"P1"}"#)?," P1 ") == "P1"
+}

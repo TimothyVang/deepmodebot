@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Studio analytics dashboard routes were missing from the Blood server.",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_analytics.blood",
+      "native/blood/http_routes.blood",
+      "native/blood/http.test.mjs"
+    ],
+    "fixed": [
+      "analytics"
+    ],
+    "missed": [],
+    "passed": 9,
+    "policy": "parity",
+    "predicted": [
+      "analytics"
+    ],
+    "proposal_sha256": "bf81f302ff5913a64ee9417eb1ce47e4d6688d783da0713d6d0f462c0de05486",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 9,
+    "what": "Read local aggregated performance and quota statistics on both Studio analytics URLs"
+  },
+  "name": "Studio analytics dashboard routes were missing from the Blood server.",
+  "opened_round": 1,
+  "problem_id": "P-52e9e75b",
+  "proposal_id": "r1-s1-bf81f302ff",
+  "schema_version": 1
+}

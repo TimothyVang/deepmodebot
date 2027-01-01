@@ -1,0 +1,160 @@
+namespace dmb
+
+priv fn impact_ref_char(b:u8) -> bool {
+    reward_word(b) || b == 45 || b == 46 || b >= 128
+}
+
+priv fn impact_relative_skill(source:str,parts:Vec<str>) -> str {
+    let stack = source.split("/")
+    let _ = stack.pop() ?? ""
+    for part in parts {
+        if part == "." { continue }
+        if part == ".." { let _ = stack.pop() ?? { return "" } }
+        else { stack.push(part.clone()) }
+    }
+    stack.get(0) ?? ""
+}
+
+priv fn impact_path_refs(path:str,source:str,names:Vec<str>,mut found:Vec<str>) {
+    let parts = path.split("/")
+    for i in 0..parts.len()-1 {
+        if parts[i+1] != "SKILL.md" && (i == 0 || parts[i-1] != "skills") { continue }
+        let name = parts[i]
+        if names.contains(name) && !found.contains(name) { found.push(name.clone()) }
+    }
+    if source.is_empty() { return }
+    let root = impact_relative_skill(source,parts)
+    if names.contains(root) && !found.contains(root) { found.push(root) }
+}
+
+priv fn impact_uri_ref(body:str,first:u64,names:Vec<str>,mut found:Vec<str>) -> u64 {
+    let i = first
+    while i < body.len() && impact_ref_char(body.byte(i)) { i += 1 }
+    let end = i
+    while end > first && body.byte(end-1) == 46 { end -= 1 }
+    let name = body[first..end]
+    if end > first && std.text.is_ascii_alnum(body.byte(first)) && names.contains(name) && !found.contains(name) {
+        found.push(name.clone())
+    }
+    i
+}
+
+priv fn impact_path_end(bytes:[u8],slash:u64) -> u64 {
+    let i = slash
+    while i+1 < bytes.len() && bytes[i] == 47 && impact_ref_char(bytes[i+1]) {
+        i += 1
+        while i < bytes.len() && impact_ref_char(bytes[i]) { i += 1 }
+    }
+    i
+}
+
+// Scan maximal path components separately from skill:// URIs. Unknown targets
+// are external to the pinned tree and cannot be retired by this experiment.
+priv fn impact_find_refs(body:str,source:str,names:Vec<str>,mut found:Vec<str>) {
+    let bytes = std.bytes.of_str(body)
+    let i:u64 = 0
+    while i < bytes.len() {
+        if !impact_ref_char(bytes[i]) { i += 1; continue }
+        let start = i
+        while i < bytes.len() && impact_ref_char(bytes[i]) { i += 1 }
+        if body[start..i].ends_with("skill") && (i-start == 5 || bytes[i-6] == 46) && body[i..body.len()].starts_with("://") {
+            i = impact_uri_ref(body,i+3,names,mut found)
+            continue
+        }
+        let slash = i
+        i = impact_path_end(bytes,slash)
+        if i > slash { impact_path_refs(body[start..i].clone(),source,names,mut found) }
+    }
+}
+
+priv fn impact_dependencies(source:OutcomeSkills) -> Map<str,Vec<str>> fails { UsageError } {
+    let entries = outcome_skill_index(source.archive.view_of(),source.prefix)?
+    let inventory = Map.new<str,str>()
+    for (file,_) in entries { inventory.insert(file.clone(),"") }
+    let names = outcome_setup_names(inventory)
+    let graph = Map.new<str,Vec<str>>()
+    let command:Vec<str> = []
+    impact_find_refs(source.command,"",names,mut command)
+    command.sort()
+    graph.insert("<command>",command)
+    for name in names { graph.insert(name.clone(),[]) }
+    for (file,entry) in entries {
+        let owner = std.text.splitn(file,"/",2)[0]
+        if !names.contains(owner) { continue }
+        // outcome_snapshot requests uncompressed Git ZIPs (-0).
+        let data = source.archive.view_of()[entry.start..entry.start+entry.compressed]
+        if entry.method != 0 || data.len() != entry.size || std.hash.crc32(data) != entry.crc { fail zip_invalid() }
+        let body = std.text.from_utf8_slice(data) ?? { continue }
+        let found:Vec<str> = []
+        impact_find_refs(body,file,names,mut found)
+        let targets = graph.get(owner) ?? []
+        for target in found {
+            if target != owner && !targets.contains(target) { targets.push(target.clone()) }
+        }
+        targets.sort()
+        graph.insert(owner.clone(),targets)
+    }
+    graph
+}
+
+priv fn impact_retirement(graph:Map<str,Vec<str>>,name:str) fails { UsageError } {
+    if name == "<command>" || !graph.contains(name) { fail UsageError { message:"unknown skill: $name" } }
+    if name == "deepmodebot" { fail UsageError { message:"deepmodebot is required and cannot be retired" } }
+    let sources = graph.keys()
+    sources.sort()
+    for source in sources {
+        if source == name { continue }
+        let queue:Vec<str> = [source.clone()]
+        let paths = Map.new<str,str>()
+        paths.insert(source.clone(),source.clone())
+        let i:u64 = 0
+        while i < queue.len() {
+            let node = queue[i].clone()
+            i += 1
+            let path = paths.get(node) ?? ""
+            for target in graph.get(node) ?? [] {
+                if target == name { fail UsageError { message:"skill is required: $path -> $name" } }
+                if paths.contains(target) { continue }
+                paths.insert(target.clone(),"$path -> $target")
+                queue.push(target.clone())
+            }
+        }
+    }
+}
+
+priv fn impact_inspect(root:str,args:Vec<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { UsageError } {
+    let options = impact_options(args.slice(1,args.len()))?
+    let reference = options.get("--ref") ?? ""
+    if args[1] == "preview" { return impact_compression(outcome_snapshot(root,reference,true)?,options.get("--skill") ?? "")? }
+    let snapshot = outcome_snapshot(root,reference)?
+    let graph = impact_dependencies(snapshot)?
+    let dependencies = Map.new<str,std.json.Value>()
+    for key in graph.keys_view() { dependencies.insert(key.clone(),outcome_model_list(graph.get(key) ?? [])) }
+    let result = cockpit_object([("ref",cockpit_str(snapshot.commit)),("dependencies",rules_obj(dependencies))])
+    if (try options.get("--skill")) is .Ok(name) {
+        let check = match try impact_retirement(graph,name) {
+            .Ok(_) => cockpit_object([("allowed",.Bool { value:true })])
+            .Err(UsageError { message }) => cockpit_object([("allowed",.Bool { value:false }),("reason",cockpit_str(message))])
+        }
+        result = tour_put(result,"retirement",check)
+    }
+    result
+}
+
+test "impact skill references resolve relative paths and reject transitive retirement through cycles" {
+    let names:Vec<str> = ["first","next","last","unused"]
+    let found:Vec<str> = []
+    impact_find_refs("skill://next. ../../last/a.md skills/first/doc.md not-skill://unused","first/docs/file.md",names,mut found)
+    assert found.len() == 3 && found.contains("first") && found.contains("next") && found.contains("last")
+    let graph = Map.new<str,Vec<str>>()
+    graph.insert("<command>",["first"])
+    graph.insert("first",["next"])
+    graph.insert("next",["first","last"])
+    graph.insert("last",[])
+    graph.insert("unused",[])
+    impact_retirement(graph,"unused")?
+    let .Err(UsageError { message }) = try impact_retirement(graph,"last") else { assert false; return }
+    assert message == "skill is required: <command> -> first -> next -> last"
+    assert (try impact_retirement(graph,"missing")).is_err()
+}

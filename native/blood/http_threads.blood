@@ -1,0 +1,214 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct HttpCreateThread {
+    assistant_id: str = "",
+    harness: str = "",
+    model: str = "",
+    repo_root: str = "",
+    sandbox_tier: str = "",
+    metadata: std.json.Value = .Null,
+}
+
+@derive(std.Json)
+priv struct HttpCopyThread {
+    checkpoint_id: str = "",
+    harness: str = "",
+    model: str = "",
+}
+
+priv fn http_thread_list(db: u64, columns: str, id: str) -> HttpResponse needs { Sqlite, std.Unsafe } fails { DbError } {
+    let params: Vec<Param> = []
+    if columns != THREAD_COLUMNS { params.push(.Text(id.clone())) }
+    let sql = if columns == THREAD_COLUMNS {
+        "SELECT $THREAD_COLUMNS FROM threads ORDER BY updated_at DESC LIMIT 100"
+    } else if columns == CHECKPOINT_COLUMNS {
+        "SELECT $CHECKPOINT_COLUMNS FROM checkpoints WHERE thread_id=?1 ORDER BY turn_index DESC,created_at DESC"
+    } else {
+        "SELECT $RUN_COLUMNS FROM runs WHERE thread_id=?1 AND parent_run_id='' ORDER BY start_time DESC LIMIT 100"
+    }
+    let stmt = prepare_bound(db,sql,params)?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let rows: Vec<str> = []
+    while next_row(db,stmt)? { rows.push(studio_row(stmt,columns,false)) }
+    http_json(200,"[${std.text.join(rows,",")}]")
+}
+
+priv fn http_get_thread(db: u64, id: str, state: bool) -> HttpResponse needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db,"SELECT $THREAD_COLUMNS FROM threads WHERE thread_id=?1",[.Text(id.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { return http_error(404,"thread not found") }
+    if !state { return http_json(200,studio_row(stmt,THREAD_COLUMNS,false)) }
+    let cp = prepare_bound(db,"SELECT checkpoint_id FROM checkpoints WHERE thread_id=?1 ORDER BY turn_index DESC,created_at DESC LIMIT 1",[.Text(id.clone())])?
+    defer { let _ = Sqlite.finalize(cp) }
+    let latest = if next_row(db,cp)? { column_text(cp,0) } else { "" }
+    let metadata = std.json.Value.parse(column_text(stmt,9)) ?? std.json.Value.parse("{}") ?? .Null
+    let values = std.json.Value.parse(column_text(stmt,10)) ?? std.json.Value.parse("{\"messages\":[]}") ?? .Null
+    let checkpoint = "{\"checkpoint_id\":${std.json.encode(latest)},\"thread_id\":${std.json.encode(id)}}"
+    let stamp = std.json.encode(column_text(stmt,12))
+    http_json(200,"{\"checkpoint\":$checkpoint,\"created_at\":$stamp,\"metadata\":${ordered_json(metadata)},\"next\":[],\"values\":${ordered_json(values)}}")
+}
+
+priv fn http_thread_repo(cfg: StudioConfig, requested: str) -> str needs { std.sys.Fs } fails { DbError } {
+    let base = cfg.repo_root.trim()
+    if requested.trim().is_empty() { return base.clone() }
+    if requested.trim().starts_with("-") { fail DbError { message: "invalid repo path" } }
+    if base.is_empty() { fail DbError { message: "no repo_root configured on server" } }
+    sandbox_repo(base,requested)?
+}
+
+priv fn http_store_thread(server: StudioMcp, opts: HttpCreateThread, values: str) -> HttpResponse needs { Sqlite, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { DbError } {
+    let tier = if opts.sandbox_tier.is_empty() { server.cfg.default_sandbox.clone() } else { opts.sandbox_tier.clone() }
+    if tier == "ssh" && !ssh_allowed() { fail DbError { message: "ssh sandbox tier is disabled; set DEEPMODE_STUDIO_ALLOW_SSH=1 or allow_ssh_sandbox=true to opt in" } }
+    if !ci_in(["none","local","worktree","docker","ssh"],tier) {
+        fail DbError { message: "unsupported sandbox tier \"$tier\"" }
+    }
+    let assistant = if opts.assistant_id.is_empty() { "deepmode-worker" } else { opts.assistant_id.clone() }
+    let harness = if opts.harness.is_empty() { server.cfg.default_harness.clone() } else { opts.harness.clone() }
+    if harness.is_empty() { harness = "auto" }
+    let repo = if tier == "ssh" { opts.repo_root.trim().clone() } else { http_thread_repo(server.cfg,opts.repo_root)? }
+    let id = live_id(server.db)?
+    let sb = if tier == "none" || (repo.is_empty() && tier != "ssh") {
+        LiveSandbox { root_path: repo.clone(), base_commit: "" }
+    } else {
+        create_sandbox(repo,tier,id) catch {
+            DbError { message } => { fail DbError { message: "create $tier sandbox: $message" } }
+        }
+    }
+    let stamp = live_stamp()
+    let metadata = if opts.metadata == .Null { "{}" } else { ordered_json(opts.metadata) }
+    execute_bound(server.db,"INSERT INTO threads(thread_id,assistant_id,harness,model,repo_root,worktree_path,base_commit,metadata_json,values_json,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",[
+        .Text(id.clone()),.Text(assistant),.Text(harness),.Text(opts.model.clone()),.Text(repo),
+        .Text(sb.root_path.clone()),.Text(sb.base_commit.clone()),.Text(metadata),.Text(values.clone()),.Text(stamp),
+    ]) catch { err => { box_docker_remove(sb.container_id); fail err } }
+    let response = http_get_thread(server.db,id,false) catch { err => { box_docker_remove(sb.container_id); fail err } }
+    response.sandbox = .Some(sb)
+    response
+}
+
+priv fn http_copy_thread(server: StudioMcp, id: str, body: str) -> HttpResponse needs { Sqlite, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { DbError } {
+    let args = if body.len() > 2097152 { HttpCopyThread {} } else { std.json.decode<HttpCopyThread>(body) ?? HttpCopyThread {} }
+    let row = fork_source(server.db,id,args.checkpoint_id)?
+    let origin = ForkOrigin { forked_from_checkpoint: args.checkpoint_id, forked_from_thread: id.clone() }
+    let opts = HttpCreateThread {
+        assistant_id: row.assistant, repo_root: row.repo,
+        harness: if args.harness.is_empty() { row.harness } else { args.harness },
+        model: if args.model.is_empty() { row.model } else { args.model },
+        metadata: std.json.Value.parse(std.json.encode(origin)) ?? .Null,
+    }
+    http_store_thread(server,opts,row.values)?
+}
+
+priv fn http_create_thread(server:StudioMcp,req:HttpRequest) -> Option<HttpResponse> needs { Sqlite,std.Unsafe,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    if req.method != "POST" { return .Some(http_error(405,"GET or POST required")) }
+    if req.body.len() > 4194304 { return .Some(http_error(400,"length limit exceeded")) }
+    let opts = if req.body.is_empty() { HttpCreateThread {} } else {
+        std.json.decode<HttpCreateThread>(req.body) catch {
+            bad => { return .Some(http_error(400,guard_json_error(req.body,bad))) }
+        }
+    }
+    if opts.sandbox_tier != "ssh" && !opts.repo_root.is_empty() {
+        opts.repo_root = http_thread_repo(server.cfg,opts.repo_root) catch {
+            DbError { message } => { return .Some(http_error(403,message)) }
+        }
+    }
+    return .Some(http_store_thread(server,opts,"{\"messages\":[]}")?)
+}
+
+priv fn http_threads(server: StudioMcp, req: HttpRequest) -> Option<HttpResponse> needs { Sqlite, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { DbError } {
+    if req.path == "/threads/search" || (req.path == "/threads" && req.method == "GET") {
+        return .Some(http_thread_list(server.db,THREAD_COLUMNS,"")?)
+    }
+    if req.path == "/threads" {
+        return http_create_thread(server,req)?
+    }
+    if !req.path.starts_with("/threads/") { return .None }
+    let parts = req.path.split("/")
+    if parts.len() < 3 || parts.len() > 4 || parts[2].is_empty() { return .None }
+    let id = parts[2].clone()
+    if parts.len() == 3 {
+        if req.method == "GET" { return .Some(http_get_thread(server.db,id,false)?) }
+        if req.method != "DELETE" { return .Some(http_error(405,"GET or DELETE required")) }
+        execute_bound(server.db,"DELETE FROM threads WHERE thread_id=?1",[.Text(id.clone())])?
+        return .Some(http_json(200,"{\"deleted\":${std.json.encode(id)}}"))
+    }
+    match parts[3] {
+        "state" => .Some(http_get_thread(server.db,id,true)?)
+        "history" => .Some(http_thread_list(server.db,CHECKPOINT_COLUMNS,id)?)
+        "copy" => {
+            if req.method != "POST" { return .Some(HttpResponse { status: 405, content_type: "" }) }
+            let response = http_copy_thread(server,id,req.body) catch {
+                DbError { message } => http_error(400,message)
+            }
+            .Some(response)
+        }
+        "runs" => {
+            if req.method == "POST" { return .None }
+            if req.method != "GET" { return .Some(http_error(405,"GET or POST required")) }
+            .Some(http_thread_list(server.db,RUN_COLUMNS,id) ?? http_json(200,"[]"))
+        }
+        _ => .None
+    }
+}
+
+test "HTTP threads create, search, inspect, fork and delete with SQLite" {
+    provide { Sqlite, std.Unsafe, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.SystemProcess } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        migrate_studio_db(db)?
+        let server = StudioMcp { db: db, cfg: StudioConfig { default_sandbox: "none" } }
+        let created = http_threads(server,HttpRequest { method: "POST", path: "/threads", body: r#"{"model":"chosen","metadata":{"k":1}}"# })? ?? HttpResponse {}
+        let record = std.json.Value.parse(created.body)?
+        let id = stream_string(record,["thread_id"])
+        assert !id.is_empty() && stream_string(record,["assistant_id"]) == "deepmode-worker"
+        let list = http_threads(server,HttpRequest { path: "/threads/search", method: "POST" })? ?? HttpResponse {}
+        assert list.body == "[${created.body}]"
+        execute_bound(db,"INSERT INTO checkpoints(checkpoint_id,thread_id,values_json,created_at) VALUES ('early',?1,'[5]','ts')",[.Text(id.clone())])?
+        let state = http_threads(server,HttpRequest { path: "/threads/$id/state" })? ?? HttpResponse {}
+        assert state.body.contains("\"checkpoint_id\":\"early\"") && state.body.contains("\"metadata\":{\"k\":1}")
+        let history = http_threads(server,HttpRequest { path: "/threads/$id/history" })? ?? HttpResponse {}
+        assert history.body.contains("\"values\":[5]")
+        let copy = http_threads(server,HttpRequest { path: "/threads/$id/copy", method: "POST", body: r#"{"checkpoint_id":"early","harness":"omp"}"# })? ?? HttpResponse {}
+        assert copy.body.contains("\"values\":[5]") && copy.body.contains("\"model\":\"chosen\"") && copy.body.contains("\"harness\":\"omp\"")
+        let runs = http_threads(server,HttpRequest { path: "/threads/$id/runs" })? ?? HttpResponse {}
+        assert runs.body == "[]"
+        assert http_threads(server,HttpRequest { path: "/threads/$id/runs", method: "POST" })?.is_none()
+        let removed = http_threads(server,HttpRequest { path: "/threads/$id", method: "DELETE" })? ?? HttpResponse {}
+        assert removed.body == "{\"deleted\":\"$id\"}"
+        let gone = http_threads(server,HttpRequest { path: "/threads/$id" })? ?? HttpResponse {}
+        assert gone.status == 404
+        let denied = http_threads(server,HttpRequest { path: "/threads", method: "POST", body: r#"{"repo_root":"../outside"}"# })? ?? HttpResponse {}
+        assert denied.status == 403
+    }
+}
+
+test "HTTP threads restrict run lists to the latest 100 root runs on this thread" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        migrate_studio_db(db)?
+        execute(db,"WITH RECURSIVE ids(i) AS (VALUES(100) UNION ALL SELECT i+1 FROM ids WHERE i<200) INSERT INTO runs(id,trace_id,name,start_time,thread_id) SELECT i,'trace','root',i,'one' FROM ids")?
+        execute(db,"INSERT INTO runs(id,trace_id,name,start_time,thread_id,parent_run_id) VALUES ('nested','trace','step','901','one','200'),('unrelated','trace','root','902','two','')")?
+        let response = http_thread_list(db,RUN_COLUMNS,"one")?
+        let rows = std.json.decode<Vec<std.json.Value>>(response.body)?
+        assert rows.len() == 100 && stream_string(rows[0],["id"]) == "200" && stream_string(rows[99],["id"]) == "101"
+    }
+}
+
+test "HTTP threads reject invalid create bodies and unknown copies without writing rows" {
+    provide { Sqlite, std.Unsafe, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.SystemProcess } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        migrate_studio_db(db)?
+        let server = StudioMcp { db: db, cfg: StudioConfig {} }
+        for body in ["{bad","{\"model\":1}","null"] {
+            let bad = http_threads(server,HttpRequest { path: "/threads", method: "POST", body: body.clone() })? ?? HttpResponse {}
+            assert bad.status == 400
+        }
+        let copy = http_threads(server,HttpRequest { path: "/threads/no/copy", method: "POST" })? ?? HttpResponse {}
+        assert copy.status == 400 && copy.body.contains("source thread")
+        let method = http_threads(server,HttpRequest { path: "/threads/no", method: "POST" })? ?? HttpResponse {}
+        assert method.status == 405 && method.body == "{\"error\":\"GET or DELETE required\"}"
+        assert scalar(db,"SELECT count(*) FROM threads")? == 0
+    }
+}

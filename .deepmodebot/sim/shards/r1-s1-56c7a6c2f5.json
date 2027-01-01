@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Impact recovery requires Python orchestration",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_recovery.blood",
+      "native/blood/impact_recovery_files.blood",
+      "native/blood/impact_recovery_run.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_operator.blood"
+    ],
+    "fixed": [
+      "recovery"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "runtime",
+    "predicted": [
+      "recovery"
+    ],
+    "proposal_sha256": "56c7a6c2f5f3faadd248ec8edf0a1d46bba9a5fb9dac87824a414158c00a12dd",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Implement single-use local deployment and monitored rollback in Blood with digest-compatible recovery approvals and receipts"
+  },
+  "name": "Impact recovery requires Python orchestration",
+  "opened_round": 1,
+  "problem_id": "P-aaf28719",
+  "proposal_id": "r1-s1-56c7a6c2f5",
+  "schema_version": 1
+}

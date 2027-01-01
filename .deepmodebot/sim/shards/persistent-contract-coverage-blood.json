@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Planner requires a fixed cap and examples explicitly pass five.",
+    "domain": "cli",
+    "files": [
+      "native/blood/loop_plan.blood",
+      "native/blood/board_recovery.blood",
+      "test/cli/loop_plan.blood",
+      "test/cli/loop_run.blood",
+      "test/cli/research_http.blood",
+      "plugins/deepmodebot/skills/deepmodebot/references/research-sources.md",
+      ".omp/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "plan",
+      "coverage"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "plan",
+      "coverage"
+    ],
+    "proposal_sha256": "190b219efd679998e864334f4acdb9d3b5aacec50fa90ea4156448176461b1b6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Propagate optional budgets through plan compilation, recovery, CLI fixtures and research instructions."
+  },
+  "name": "Planner requires a fixed cap and examples explicitly pass five.",
+  "opened_round": 1,
+  "problem_id": "P-f6c48631",
+  "proposal_id": "persistent-contract-coverage-blood",
+  "schema_version": 1
+}

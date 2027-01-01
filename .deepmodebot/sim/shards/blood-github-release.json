@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Inline Node snippets parse release metadata in GitHub Actions",
+    "domain": "runtime",
+    "files": [
+      "native/blood/prebuilt.blood",
+      ".github/workflows/test.yml",
+      ".github/workflows/publish-npm.yml"
+    ],
+    "fixed": [
+      "metadata"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "metadata"
+    ],
+    "proposal_sha256": "1544fc3233e5c27332555e72fe4539614fda3473dffc17074efbeee4f142b2c0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Use the Blood CLI to decide whether a version needs publishing and check package versions on all hosts"
+  },
+  "name": "Inline Node snippets parse release metadata in GitHub Actions",
+  "opened_round": 1,
+  "problem_id": "P-2e51809f",
+  "proposal_id": "blood-github-release",
+  "schema_version": 1
+}

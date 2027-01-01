@@ -1,0 +1,308 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct SlopFinding {
+    severity: str,
+    rule: str,
+    guardrail_id: str = "",
+    file: str,
+    line: u64,
+    message: str,
+    fix: str,
+    @std.Json(omit_empty)
+    guardrail_prompt: str = "",
+}
+
+priv struct SlopLine { number: u64, text: str }
+@derive(Copy)
+priv struct SlopRange { start: u64, end: u64 }
+priv const SLOP_JS_EXTS: Vec<str> = ["js","mjs","cjs","jsx","ts","tsx"]
+priv const SLOP_CONFIGS: Vec<str> = [
+    ".deepmodebot/ci.yml",
+    ".deepmodebot/policy.xml",
+    ".github/dependabot.yml",
+    "ruff.toml",
+    ".ruff.toml",
+    "pyproject.toml",
+    "tsconfig.json",
+    "biome.json",
+    "eslint.config.js",
+    "eslint.config.mjs",
+    ".eslintrc.json",
+    ".prettierrc",
+    ".pre-commit-config.yaml",
+    "lefthook.yml",
+]
+
+priv struct GateScan {
+    root: str = ".",
+    staged: bool = false,
+    base: str = "",
+    files: Vec<str> = [],
+    no_linters: bool = false,
+    allow_config: bool = false,
+    allow_workflow_change: bool = false,
+    allow_untested: bool = false,
+    json: bool = false,
+    prompt: bool = false,
+    command: str = "scan",
+    all_files: bool = false,
+    category: str = "",
+    surface: str = "",
+    out: str = "",
+    target: str = "",
+}
+
+priv fn gate_scan_value(flag: str, guard: bool, args: Vec<str>, mut i: u64, mut opts: GateScan) fails { UsageError } {
+    if !guard && flag != "--root" && flag != "--base" { return }
+    if flag == "--base" && !guard && (i == args.len() || args[i].starts_with("--")) {
+        fail UsageError { message: "--base requires a ref" }
+    }
+    if i == args.len() { return }
+    match flag {
+        "--root" => opts.root = args[i].clone()
+        "--base" => opts.base = args[i].clone()
+        "--category" => opts.category = args[i].clone()
+        "--surface" => opts.surface = args[i].clone()
+        _ => opts.out = args[i].clone()
+    }
+    i += 1
+}
+
+priv fn gate_scan_args(args: Vec<str>, guard: bool) -> GateScan fails { UsageError } {
+    let opts = GateScan {}
+    let i: u64 = 0
+    if guard && !args.is_empty() {
+        match args[0] {
+            "list" | "explain" | "scan" | "prompt" | "render-md" => {
+                opts.command = args[0].clone()
+                opts.prompt = opts.command == "prompt"
+                i += 1
+            }
+            _ => {}
+        }
+    }
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        match flag {
+            "--files" => {
+                while i < args.len() && !args[i].starts_with("--") { opts.files.push(args[i].clone()); i += 1 }
+            }
+            "--staged" => opts.staged = true
+            "--allow-config-change" => opts.allow_config = true
+            "--allow-workflow-change" => opts.allow_workflow_change = true
+            "--allow-untested" => opts.allow_untested = true
+            "--all-files" => opts.all_files = true
+            "--json" => opts.json = true
+            "--no-linters" => opts.no_linters = true
+            "--prompt" => opts.prompt = true
+            "--root" | "--base" | "--category" | "--surface" | "--out" => {
+                gate_scan_value(flag,guard,args,mut i,mut opts)?
+            }
+            _ => {
+                if opts.command == "explain" && opts.target.is_empty() && !flag.starts_with("-") { opts.target = flag.clone() }
+            }
+        }
+    }
+    opts
+}
+
+priv fn slop_order(a: SlopFinding, b: SlopFinding) -> Ordering {
+    if a.severity < b.severity { return .Less }
+    if a.severity > b.severity { return .Greater }
+    if a.file < b.file { return .Less }
+    if a.file > b.file { return .Greater }
+    if a.line < b.line { return .Less }
+    if a.line > b.line { return .Greater }
+    guard_priority(a,b)
+}
+
+priv fn slop_collect(mut out: Vec<SlopFinding>, rows: Vec<SlopFinding>) {
+    for item in rows { out.push(item.clone()) }
+}
+
+priv fn slop_file_stubs(changes: SlopChanges, rel: str, ext: str, text: str, mut result: SlopTestResult) needs { std.sys.Process } {
+    if !slop_test_file(rel) && ((ext == "py" && text.contains("NotImplementedError")) ||
+        (ext == "rs" && (text.contains("todo!") || text.contains("unimplemented!")))) {
+        let base = if changes.staged && changes.baseline.is_empty() { "HEAD" } else { changes.baseline.clone() }
+        let old = if base.is_empty() { "" } else { quota_git(changes.root,["show","$base:$rel"]) ?? "" }
+        slop_collect(mut result.findings,slop_stubs(rel,old,text))
+    }
+}
+
+priv fn slop_file_perf(rel: str, ext: str, text: str, mut result: SlopTestResult) {
+    let other: Vec<str> = ["py","rs","go","sh","css","html","svelte"]
+    if SLOP_JS_EXTS.contains(ext) || other.contains(ext) {
+        for f in perf_scan(rel,text,ext) {
+            if f.severity != "high" { continue }
+            result.findings.push(SlopFinding { severity: "P1", rule: f.rule.clone(), file: f.file.clone(),
+                line: f.line, message: f.message.clone(), fix: "Batch DB/async calls or move sync I/O off the hot loop." })
+        }
+    }
+    if MOTION_EXTS.contains(ext) {
+        let (_,rows) = motion_scan_file(rel,text)
+        for f in rows { if f.severity == "P0" || f.severity == "P1" { result.findings.push(f.clone()) } }
+    }
+}
+
+priv fn slop_file(changes: SlopChanges, change: MovedFile, opts: GateScan, count: bool, exempt: Vec<str>, glossary: Option<Glossary>) -> SlopTestResult needs { std.sys.Fs, std.sys.Process } {
+    let rel = change.rel
+    let result = SlopTestResult {}
+    let approved = opts.allow_config || (opts.allow_workflow_change && rel == ".deepmodebot/ci.yml")
+    if !approved && (SLOP_CONFIGS.contains(rel) || rel.starts_with(".deepmodebot/guardrails/")) {
+        result.findings.push(SlopFinding { severity: "P1", rule: "config-tamper", file: rel.clone(), line: 1,
+            message: "Guardrail config `${rel}` modified without opt-in.",
+            fix: "Fix code instead of loosening guardrails, or pass --allow-config-change." })
+    }
+    let ext = std.text.ascii_lower_str(std.path.extension(rel) ?? "")
+    let .Some(text) = slop_source(changes.root,rel,changes.staged,1048576) else { return result }
+    let added = slop_added(changes,rel,text)
+    if added.is_empty() && !opts.files.is_empty() {
+        for line in text.lines() { added.push(SlopLine { number: added.len()+1, text: line.clone() }) }
+    }
+    slop_collect(mut result.findings,slop_added_rules(rel,ext,text,added,exempt.contains(rel)))
+    slop_file_stubs(changes,rel,ext,text,mut result)
+    if changes.staged || !opts.files.is_empty() || !rel.starts_with(".scratch/") {
+        slop_collect(mut result.findings,reward_scan(rel,added,change.hunks,text,false))
+    }
+    if glossary is .Some(names) { glossary_types(names,rel,added,mut result.findings) }
+    if !slop_test_file(rel) {
+        slop_file_perf(rel,ext,text,mut result)
+    }
+    let skip: Vec<str> = [".deepmodebot","scripts","docs","evals"]
+    let count_file = count && !skip.contains(rel.split("/")[0])
+    let tests = slop_test_scan(rel,ext,text,added,count_file,changes.staged)
+    result.production = tests.production
+    result.test_touched = tests.test_touched
+    slop_collect(mut result.findings,tests.findings)
+    result
+}
+
+priv fn slop_has_tests(files: Vec<str>) -> bool {
+    for file in files { if slop_test_file(file) { return true } }
+    false
+}
+
+priv fn slop_scratch_file(root: str, rel: str) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(text) = slop_source(root,rel,false,16777216) else { return [] }
+    let (added,_) = reward_new_file(text)
+    reward_scan(rel,added,[],text,false)
+}
+
+priv fn slop_files(changes: SlopChanges, opts: GateScan) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let count = !opts.allow_untested && opts.files.is_empty() && !slop_has_tests(changes.changed)
+    let exempt = slop_allowed_suppressions(changes.root,changes.staged)
+    let glossary = required_glossary(changes.root)
+    let moved = moved_files(changes,changes.changed)
+    let scans = std.tasks.par_map(moved,|change| slop_file(changes,change,opts,count,exempt,glossary))
+    let rows: Vec<SlopFinding> = []
+    let total: u64 = 0
+    let peak: u64 = 0
+    let file = ""
+    let tested = false
+    for i in 0..scans.len() {
+        let scan = scans[i]
+        total += scan.production
+        if scan.production > peak { peak = scan.production; file = changes.changed[i].clone() }
+        if scan.test_touched { tested = true }
+        slop_collect(mut rows,scan.findings)
+    }
+    rows = moved_drop(changes,moved,rows)
+    if total >= 30 && !tested && slop_has_tests(changes.tracked) {
+        rows.push(SlopFinding { severity: "P1", rule: "untested-code-diff", file, line: 1,
+            message: "At least 30 production lines were added without changing any tests.",
+            fix: "Add behavioral regression tests or pass --allow-untested for an approved exception." })
+    }
+    if !changes.staged && opts.files.is_empty() {
+        let (scripts,warnings) = reward_scratch(changes.root,false)
+        slop_collect(mut rows,warnings)
+        for found in std.tasks.par_map(scripts,|rel| slop_scratch_file(changes.root,rel)) { slop_collect(mut rows,found) }
+    }
+    slop_collect(mut rows,reward_contracts(changes.root))
+    slop_collect(mut rows,structure_required(changes.root,changes.staged,changes.changed))
+    slop_collect(mut rows,slop_policy(changes.root,changes.changed,changes.staged))
+    rows
+}
+
+@derive(std.Json, Copy)
+priv struct GateCounts { P0: u64 = 0, P1: u64 = 0, P2: u64 = 0 }
+
+priv fn gate_counts(rows: Vec<SlopFinding>) -> GateCounts {
+    let counts = GateCounts {}
+    for f in rows {
+        match f.severity {
+            "P0" => counts.P0 += 1
+            "P1" => counts.P1 += 1
+            "P2" => counts.P2 += 1
+            _ => {}
+        }
+    }
+    counts
+}
+
+@derive(std.Json)
+priv struct SlopReport {
+    ok: bool,
+    engine: str = "rust-parallel",
+    files_checked: u64,
+    linters: Vec<str>,
+    counts: GateCounts,
+    findings: Vec<SlopFinding>,
+    guardrail_prompt: str,
+}
+
+priv fn slop_report(opts: GateScan, catalog: Vec<GuardRule>) -> (SlopReport,u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { UsageError } {
+    let changes = slop_changes(opts.root,opts.staged,opts.files,opts.base)?
+    let findings = slop_files(changes,opts)
+    let explicit: Option<Vec<str>> = if opts.files.is_empty() { .None } else { .Some(changes.changed.clone()) }
+    let base: Option<str> = if opts.staged || !opts.files.is_empty() || changes.baseline.is_empty() { .None } else { .Some(changes.baseline.clone()) }
+    slop_collect(mut findings,sim_check(changes.root,explicit,opts.staged,base).findings)
+    slop_collect(mut findings,slop_quality(changes,opts)?)
+    let linters: Vec<str> = []
+    if !opts.no_linters {
+        let results = slop_linters(opts.root,changes.changed)
+        linters = results.names
+        slop_collect(mut findings,results.findings)
+    }
+    findings.sort_by(slop_order)
+    let hints = guard_hints()
+    for i in 0..findings.len() {
+        if guard_match(catalog,findings[i].rule,findings[i].message,hints) is .Some(k) {
+            findings[i].guardrail_id = catalog[k].id.clone()
+        }
+    }
+    let standard = findings.len()
+    let seen = Set.new<str>()
+    for f in findings { let _ = seen.insert("${f.file}\u{0}${f.line}\u{0}${f.rule}") }
+    let extra = guard_files(changes,!opts.files.is_empty(),catalog,false)
+    extra.sort_by(slop_order)
+    for f in extra {
+        let key = "${f.file}\u{0}${f.line}\u{0}${f.rule}"
+        if seen.contains(key) { continue }
+        let _ = seen.insert(key)
+        findings.push(f.clone())
+    }
+    let counts = gate_counts(findings)
+    let ok = counts.P0 == 0 && counts.P1 == 0
+    let prompt = if ok { "" } else { guard_prompt(catalog,findings,8) }
+    (SlopReport { ok, files_checked: changes.changed.len(), linters, counts, findings, guardrail_prompt: prompt },standard)
+}
+
+priv fn slop_output(opts: GateScan, r: SlopReport, standard: u64) -> str {
+    if opts.json { return "${std.json.encode(r)}\n" }
+    if opts.prompt {
+        if r.guardrail_prompt.is_empty() { return "slop-gate [OK]: 0 blocking guardrail violations.\n" }
+        return r.guardrail_prompt.clone()
+    }
+    let status = if r.ok { "OK" } else { "BLOCKED" }
+    let output = "dmb-gate slop [$status]: ${r.files_checked} file(s), linters=[${std.text.join(r.linters,", ")}] — P0:${r.counts.P0} P1:${r.counts.P1} P2:${r.counts.P2}\n"
+    for i in 0..r.findings.len() {
+        let f = r.findings[i]
+        let id = if i < standard { "" } else { "${f.guardrail_id}:" }
+        output.push("  ${f.file}:${f.line} [${f.severity}:$id${f.rule}] ${f.message} -> ${f.fix}\n")
+    }
+    if !r.guardrail_prompt.is_empty() { output.push("\n${r.guardrail_prompt}") }
+    output
+}
+

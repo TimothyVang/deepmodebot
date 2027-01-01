@@ -1,0 +1,211 @@
+namespace dmb
+
+@derive(Copy)
+priv struct EvalExit { code: i64, seconds: u64 }
+
+priv linear struct EvalRunning {
+    name: str,
+    directory: str,
+    child: std.sys.IoChild,
+    files: Vec<std.os.Fd>,
+    start: u64,
+    stdout_done: bool = false,
+    stderr_done: bool = false,
+}
+
+priv fn eval_close_file(move file: std.os.Fd) needs { std.sys.Fs } {
+    std.sys.Fs.close(move file) ?? ()
+}
+
+priv fn eval_stop(move running: EvalRunning) needs { std.sys.Fs,std.sys.Process } {
+    let EvalRunning {child,files,..} = move running
+    std.sys.IoChild.abort(move child)
+    files.drain_with(eval_close_file)
+}
+
+priv fn eval_new_file(dir: str,name: str) -> std.os.Fd needs { std.sys.Fs } fails { UsageError } {
+    let path = workflow_inside(dir,name)?
+    std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384) catch {
+        std.sys.IoError {kind,..} => { fail UsageError {message:"$path: ${gate_map_error(kind)}"} }
+    }
+}
+
+priv fn eval_environment(workspace: str,env: Map<str,str>) -> Vec<str> needs { std.sys.Fs } fails { UsageError } {
+    let temp = workflow_inside(workspace,".scratch/tmp")?
+    std.sys.Fs.make_dir_all(temp) catch {
+        std.sys.IoError {kind,..} => { fail UsageError {message:"$temp: ${gate_map_error(kind)}"} }
+    }
+    let entries: Vec<str> = ["TEMP=$temp","TMP=$temp","TMPDIR=$temp"]
+    let keys = env.keys()
+    keys.sort()
+    for key in keys {
+        let check = if std.os.target() == .Windows { std.text.ascii_upper_str(key) } else { key.clone() }
+        if ci_in(["TMP","TEMP","TMPDIR"],check) { continue }
+        entries.push("$key=${env.get(key) ?? ""}")
+    }
+    entries
+}
+
+priv fn eval_start(attempt: EvalAttempt,env: Map<str,str>,delivery: bool) -> EvalRunning
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    if attempt.argv.is_empty() { fail UsageError {message:"starting ${attempt.name}: missing executable"} }
+    let cmd = std.sys.command(attempt.argv[0])
+    cmd.args = attempt.argv.slice(1,attempt.argv.len())
+    cmd.cwd = attempt.workspace.clone()
+    let files: Vec<std.os.Fd> = []
+    errdefer { files.drain_with(eval_close_file) }
+    if delivery {
+        files.push(eval_new_file(attempt.directory,"delivery.json")?)
+        cmd.env = .Some(eval_environment(attempt.directory,env)?)
+    } else {
+        cmd.env = .Some(eval_environment(attempt.workspace,env)?)
+        files.push(eval_new_file(attempt.directory,"events.jsonl")?)
+        files.push(eval_new_file(attempt.directory,"stderr.txt")?)
+    }
+    let options = std.sys.SpawnOptions {stdin:.Null,stdout:.Capture,stderr:if delivery { .Inherit } else { .Capture },
+        own_group:true,reset_sigpipe:true}
+    let start = std.sys.Clock.now()
+    let child = std.sys.spawn_io(cmd,options) catch {
+        std.sys.IoError {kind,..} => { fail UsageError {message:"starting ${attempt.name}: ${gate_map_error(kind)}"} }
+    }
+    EvalRunning {name:attempt.name.clone(),directory:attempt.directory.clone(),child:move child,files:move files,start,stderr_done:delivery}
+}
+
+// Keep the exclusive handles open throughout capture. Never reopen a validated
+// path for truncation, and always poll both pipes to avoid starving stderr.
+priv fn eval_read_pipes(mut proc:EvalRunning,mut chunk:std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let read = false
+    if !proc.stdout_done {
+        chunk.clear()
+        match try std.sys.IoChild.read_stdout_within(mut proc.child,mut chunk,0) {
+            .Ok(0) => proc.stdout_done = true
+            .Ok(_) => {
+                std.sys.Fs.write_all(proc.files.view_of()[0],chunk.view_of())?
+                read = true
+            }
+            .Err(error) => { if error.kind != .TimedOut { fail error.clone() } }
+        }
+    }
+    if !proc.stderr_done {
+        chunk.clear()
+        match try std.sys.IoChild.read_stderr_within(mut proc.child,mut chunk,0) {
+            .Ok(0) => proc.stderr_done = true
+            .Ok(_) => {
+                std.sys.Fs.write_all(proc.files.view_of()[1],chunk.view_of())?
+                read = true
+            }
+            .Err(error) => { if error.kind != .TimedOut { fail error.clone() } }
+        }
+    }
+    read
+}
+
+priv fn eval_capture(mut proc: EvalRunning) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let chunk = std.bytes.Bytes.new()
+    let progress = false
+    for _ in 0..64 {
+        if eval_read_pipes(mut proc,mut chunk)? { progress = true } else { break }
+    }
+    progress
+}
+
+priv fn eval_seconds(ns: u64) -> u64 {
+    let whole = ns / 1000000000
+    let rest = ns % 1000000000
+    if rest > 500000000 || (rest == 500000000 && whole % 2 == 1) { whole+1 } else { whole }
+}
+
+priv fn eval_poll(mut proc: EvalRunning,timeout: Option<u64>,mut busy: bool) -> Option<EvalExit>
+    needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    let label = proc.name.clone()
+    let read = eval_capture(mut proc) catch {
+        std.sys.IoError {kind,..} => { fail UsageError {message:"capturing $label: ${gate_map_error(kind)}"} }
+    }
+    busy = busy || read
+    let status = std.sys.IoChild.try_wait(mut proc.child) catch {
+        std.sys.IoError {kind,..} => { fail UsageError {message:"waiting for $label: ${gate_map_error(kind)}"} }
+    }
+    if status is .Some(exit) {
+        // Process exit can race the last pipe write. Drain the buffered tail.
+        let _ = eval_capture(mut proc) catch {
+            std.sys.IoError {kind,..} => { fail UsageError {message:"capturing $label: ${gate_map_error(kind)}"} }
+        }
+        let code: i64 = match exit {
+            .Code {code:value} => value.to_i64()
+            .Signal {number} => -number.to_i64()
+            .Unknown => if std.os.target() == .Windows { 1 } else { -1 }
+        }
+        return .Some(EvalExit {code,seconds:eval_seconds(std.sys.Clock.now()-proc.start)})
+    }
+    if timeout is .Some(seconds) {
+        if (std.sys.Clock.now()-proc.start)/1000000000 >= seconds {
+            fail UsageError {message:"$label timed out; retained partial attempt evidence"}
+        }
+    }
+    .None
+}
+
+priv fn outcome_batch(runtime: EvalRuntime,attempts: Vec<EvalAttempt>,timeout: Option<u64>,
+    mut output: str,mut results: Map<str,EvalExit>,save_judges: bool = false)
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let running: Vec<EvalRunning> = []
+    defer { running.drain_with(eval_stop) }
+    for attempt in attempts {
+        running.push(eval_start(attempt,runtime.env,false)?)
+        output.push("started ${attempt.name}\n")
+    }
+    while !running.is_empty() {
+        let i: u64 = 0
+        let busy = false
+        while i < running.len() {
+            let .Some(result) = eval_poll(mut running[i],timeout,mut busy)? else { i += 1; continue }
+            let name = running[i].name.clone()
+            let directory = running[i].directory.clone()
+            let proc = running.remove(i) ?? { fail UsageError {message:"missing process $name"} }
+            eval_stop(move proc)
+            output.push("finished $name exit ${result.code} after ${result.seconds}s\n")
+            results.insert(name,result)
+            if save_judges { eval_save_judge(directory,result)? }
+        }
+        if !busy && !running.is_empty() { std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+}
+
+priv fn eval_delivery_process(root: str,directory: str,exe: str,argv: Vec<str>,env: Map<str,str>) -> i64
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let args: Vec<str> = [exe.clone()]
+    for arg in argv { args.push(arg.clone()) }
+    let attempt = EvalAttempt {name:"impact delivery",directory:directory.clone(),workspace:root.clone(),argv:args}
+    let proc = eval_start(attempt,env,true)?
+    defer { eval_stop(move proc) }
+    loop {
+        let busy = false
+        if eval_poll(mut proc,.Some(1500),mut busy)? is .Some(exit) { return exit.code }
+        if !busy { std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+}
+
+test "outcome batch rounds elapsed seconds to nearest even" {
+    assert eval_seconds(500000000) == 0
+    assert eval_seconds(1500000000) == 2
+    assert eval_seconds(2500000000) == 2
+    assert eval_seconds(2500000001) == 3
+}
+
+test "outcome batch keeps supplied environment and refuses to reopen evidence" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sandbox")?
+        let env = Map.new<str,str>()
+        env.insert("TMP","elsewhere")
+        env.insert("CUSTOM","kept")
+        let values = eval_environment("/sandbox",env)?
+        assert values.len() == 4 && values.contains("CUSTOM=kept") && !values.contains("TMP=elsewhere")
+        let fd = eval_new_file("/sandbox","events.jsonl")?
+        std.sys.Fs.close(move fd)?
+        let rejected = match try eval_new_file("/sandbox","events.jsonl") {
+            .Err(_) => true
+            .Ok(second) => { eval_close_file(move second); false }
+        }
+        assert rejected
+    }
+}

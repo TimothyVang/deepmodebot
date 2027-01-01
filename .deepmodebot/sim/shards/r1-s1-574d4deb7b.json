@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "gate-parity",
+    "cause_key": "The Blood runtime has no native repository map or write guard subcommands",
+    "domain": "deepmodebot",
+    "files": [
+      "native/blood/gate_map.blood",
+      "native/blood/gate_guard.blood"
+    ],
+    "fixed": [
+      "map-parity",
+      "guard-parity"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "blood",
+    "predicted": [
+      "map-parity",
+      "guard-parity"
+    ],
+    "proposal_sha256": "574d4deb7be28cc10ec6d92f32d38dbbdb5e6b3a9a3c4c2a599ebdb9f796074f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Port repository map and write containment checks to the Blood CLI and compare with Rust"
+  },
+  "name": "The Blood runtime has no native repository map or write guard subcommands",
+  "opened_round": 1,
+  "problem_id": "P-4f3c2da5",
+  "proposal_id": "r1-s1-574d4deb7b",
+  "schema_version": 1
+}

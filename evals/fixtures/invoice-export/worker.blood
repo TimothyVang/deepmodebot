@@ -1,0 +1,35 @@
+namespace invoice
+
+priv fn export_invoice_ids(ids:Vec<str>) -> Vec<str> {
+    let seen = Set.new<str>()
+    let unique:Vec<str> = []
+    for id in ids {
+        if seen.contains(id) { continue }
+        seen.insert(id.clone())
+        unique.push(id.clone())
+    }
+    unique
+}
+
+priv fn identifiers(value:std.json.Value) -> Option<Vec<str>> {
+    let .List {items} = value else { return .None }
+    if items.len() > 100 { return .None }
+    let ids:Vec<str> = []
+    for i in 0..items.len() {
+        let id = items[i].as_str() ?? { return .None }
+        if id.is_empty() { return .None }
+        let length:u64 = 0
+        for _ in id.chars() {
+            length += 1
+            if length > 256 { return .None }
+        }
+        ids.push(id.clone())
+    }
+    .Some(ids)
+}
+
+test "deduplicate exactly while preserving first appearance" {
+    assert export_invoice_ids(["inv-2","inv-1","inv-2","inv-3"]) == ["inv-2","inv-1","inv-3"]
+    assert export_invoice_ids(["a","A"," a","a"]) == ["a","A"," a"]
+    assert export_invoice_ids([]).is_empty()
+}

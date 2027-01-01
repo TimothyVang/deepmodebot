@@ -1,5 +1,5 @@
 {
-  "description": "Claude Code worker guards (100% pure Rust via `dmb hook claude`): active deepmodebot sessions fence file writes, check Bash for reward hacking, enforce Spec-to-100 and Rust-only policy, check exclusive worker slices and nested spawns, and enforce owner rule approval.",
+  "description": "Claude Code worker guards (via `dmb hook claude`): active deepmodebot sessions fence file writes, check Bash for reward hacking, enforce Spec-to-100 and the runtime policy, check exclusive worker slices and nested spawns, and enforce owner rule approval.",
   "hooks": {
     "SessionStart": [
       {
@@ -36,7 +36,7 @@
       {
         "hooks": [{
           "type": "command",
-          "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; exec dmb hook claude post \"$d\""
+          "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; set -- \"$d\"/active-sessions/investigations/*.json; [ -e \"$1\" ] || exit 0; exec dmb hook claude post \"$d\""
         }]
       }
     ],
@@ -44,7 +44,7 @@
       {
         "hooks": [{
           "type": "command",
-          "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; exec dmb hook claude post \"$d\""
+          "command": "d=\"${CLAUDE_PLUGIN_DATA:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/deepmodebot-guard}\"; set -- \"$d\"/active-sessions/investigations/*.json; [ -e \"$1\" ] || exit 0; exec dmb hook claude post \"$d\""
         }]
       }
     ],

@@ -1,0 +1,70 @@
+namespace dmb
+
+// A compiler-built executable publishes itself. Copy before replacing the
+// cache so concurrent launches can only see complete, tested executables.
+priv fn cache_candidate(dir:str) -> str needs {std.sys.Fs} fails {UsageError} {
+    let file = native_join(dir,"dmb${std.os.EXE_SUFFIX}")
+    if !install_plain(file) { fail UsageError {message:"refusing linked cache entry $file"} }
+    if std.sys.Fs.exists(file) ?? false { prebuilt_marker(file,"dmb")? }
+    file
+}
+
+priv fn cache_publish(stage:str,dir:str) -> str needs {std.sys.Fs} fails {UsageError} {
+    let primary = cache_candidate(dir)?
+    std.sys.Fs.rename(stage,primary) catch {
+        std.sys.IoError {kind,..} => {
+            if std.os.target() != .Windows || !file_exists(primary) {
+                fail UsageError {message:"cannot publish $primary: ${gate_map_error(kind)}"}
+            }
+            let next = native_join(dir,"next")
+            let alternate = cache_candidate(next)?
+            std.sys.Fs.make_dir_all(next) ?? { fail UsageError {message:"cannot create $next"} }
+            std.sys.Fs.rename(stage,alternate) ?? { fail UsageError {message:"cannot publish $alternate"} }
+            return alternate
+        }
+    }
+    primary
+}
+
+// Linux blood run can expose its output as /proc/<pid>/fd/<n>. Read
+// the current process image through a new file instead of copying a symlink or its metadata.
+priv fn cache_stage(source:str,stage:str) -> str needs {std.sys.Fs} fails {UsageError} {
+    let image = std.sys.Fs.read(source) ?? { fail UsageError {message:"cannot read $source"} }
+    let fd = std.sys.Fs.open(stage,.CreateNew) ?? { fail UsageError {message:"cannot create $stage"} }
+    errdefer { std.sys.Fs.remove(stage) ?? () }
+    defer { std.sys.Fs.close(fd) ?? () }
+    std.sys.Fs.write_all(fd,image.view_of()) ?? { fail UsageError {message:"cannot write $stage"} }
+    std.enc.hex_32(std.crypto.sha256(image.view_of()))
+}
+
+priv fn cache_source(target:str) -> str needs {std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Random} fails {UsageError} {
+    let dir = native_join(ws_absolute(target),"release")
+    if !install_plain(dir) { fail UsageError {message:"refusing linked cache directory $dir"} }
+    let source = if std.os.target() == .Linux { "/proc/self/exe" } else {
+        studio_executable() ?? { fail UsageError {message:"cannot resolve the running Blood executable"} }
+    }
+    std.sys.Fs.make_dir_all(dir) ?? { fail UsageError {message:"cannot create $dir"} }
+    let stage = native_join(dir,".dmb-build-${install_nonce()?}${std.os.EXE_SUFFIX}")
+    let digest = cache_stage(source,stage)?
+    defer { std.sys.Fs.remove(stage) ?? () }
+    if digest != install_executable_fingerprint(stage)? {
+        fail UsageError {message:"cached binary differs from compiler output"}
+    }
+    install_probe_blood(stage,DMB_VERSION)?
+    strip_win_namespace(cache_publish(stage,dir)?)
+}
+
+test "cache publication rejects links and unrelated files without replacing them" {
+    provide {std.sys.MemFs} {
+        std.sys.Fs.make_dir_all("/cache")?
+        let path = cache_candidate("/cache")?
+        std.sys.write_text(path,"keep")?
+        assert (try cache_publish("/stage","/cache")) is .Err(_)
+        assert std.sys.Fs.read_text(path)? == "keep"
+        std.sys.Fs.remove(path)?
+        std.sys.write_text("/real","deepmodebot-runtime:blood")?
+        std.sys.Fs.symlink("/real",path)?
+        assert (try cache_candidate("/cache")) is .Err(_)
+        assert std.sys.Fs.read_text("/real")? == "deepmodebot-runtime:blood"
+    }
+}

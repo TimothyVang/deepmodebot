@@ -4,35 +4,37 @@ Use this to compare two pinned Deepmodebot skill snapshots with the same explici
 
 ## Check the apparatus without model calls
 
-Use Python 3.12+, Docker with a local Linux `node:24-slim` image and Git. The image tag is resolved to a local immutable ID at planning time; the verifier never pulls a replacement. From the repo root:
+Use the Blood CLI, Docker with a local Linux `node:24-slim` image and Git. The image tag is resolved to a local immutable ID at planning time; the verifier never pulls a replacement. From the repo root:
 
 ```sh
-python -B evals/impact/run.py plan --id dry-one --controls
-python -B evals/impact/run.py preflight --id dry-one
-python -B evals/impact/run.py run --id dry-one --limit 2
-python -B evals/impact/run.py report --id dry-one
+dmb verify-control run --id dry-one-plan impact -- plan --id dry-one --controls
+dmb verify-control run --id dry-one-preflight impact -- preflight --id dry-one
+dmb verify-control run --id dry-one-run impact -- run --id dry-one --limit 2
+dmb verify-control run --id dry-one-report impact -- report --id dry-one
 ```
 
 `preflight` runs the original and reference for every scheduled task in separate offline containers without calling a model. It requires complete, unique, executed matching test identities, passing maintenance and failing repair on the original, and all checks passing on the reference. Timeouts, skipped or malformed checks, and inconsistent exit codes fail closed. Evidence, TAP output and elapsed times are retained under `.scratch/impact/<id>/preflight/`. Live `run` repeats this preflight before any agent call, including resumed or limited runs; a failed preflight dispatches nothing. `--controls` remains a diagnostic run, independent of this gate.
 
 The original should fail and the reference should pass. Reporting a partial plan deliberately exits 1. `run` without a limit takes the remaining assignments; started attempts are never overwritten. A blocked verifier or model mismatch stops dispatch with exit 2. Interrupted attempts remain abandoned. Keep the `.scratch/impact/<id>/` directory. To capture a command separately use `dmb verify-control run --id <fresh-evidence-id> impact -- report --id dry-one`.
 
+Run `blood test` in `native/blood` for the evaluation suite. For the live Docker checks, have a local `node:24-slim` image ready, set `DMB_IMPACT_DOCKER=1` and `DMB_SCHEDULER_BIN` to the absolute path of the Blood CLI, and run `blood test --timeout 150`. The scheduler test launches two real control jobs.
+
 ## Freeze and run a live comparison
 
 The bundled 30 public tasks are controls. Six each cover repair, feature, code review, UI state and multi-step workflows. The model sees only the prompt and starter files. For an unseen evaluation supply a **private** `--corpus` in the same format and every development corpus with `--exclude`. Public control overlap is rejected for private agent runs. IDs, normalized prompts and oracle hashes detect exact reuse, not semantic duplication or pretraining exposure. Keep the corpus outside the candidate folders, never use it for tuning, and retire exposed tasks. Live omp workers are not OS-sandboxed; use a dedicated host, review outside-path flags, and never expose sensitive data. Only the independent Node verifier runs inside the restricted container.
 
 ```sh
-python -B evals/impact/run.py plan --id trial-one --baseline <old-sha> --candidate <new-sha> --model <provider/model> --max-cost 1 --max-time 5m --corpus <holdout.json> --exclude <development.json>
-python -B evals/impact/run.py run --id trial-one --allow-model-runs --limit 2
-python -B evals/impact/run.py effort --id trial-one --attempt a001 --active-seconds 14 --review-seconds 45 --rework-seconds 9 --correction-turns 1 --interventions 1
-python -B evals/impact/run.py report --id trial-one
+dmb verify-control run --id trial-one-plan impact -- plan --id trial-one --baseline <old-sha> --candidate <new-sha> --model <provider/model> --max-cost 1 --max-time 5m --corpus <holdout.json> --exclude <development.json>
+dmb verify-control run --id trial-one-run impact -- run --id trial-one --allow-model-runs --limit 2
+dmb verify-control run --id trial-one-effort impact -- effort --id trial-one --attempt a001 --active-seconds 14 --review-seconds 45 --rework-seconds 9 --correction-turns 1 --interventions 1
+dmb verify-control run --id trial-one-report impact -- report --id trial-one
 ```
 
 Confirm subscription access and the total allowance first. A full live run dispatches 180 attempts: 30 tasks × 3 repetitions × 2 arms. `--max-cost` is a per-process accounting cap, not an invoice guarantee. The seed determines shuffled pairs and order within each pair. Distinct task IDs and uniquely named top-level literal `test('name', ...)` cases are required. Name at least one maintenance test with the suffix ` preserves existing behavior` and one independent repair test with the suffix ` meets requested behavior`; all maintenance tests must pass and at least one repair test must fail on the original. Hidden checks import the candidate's files from `../`.
 
 ## Run a private campaign
 
-Use the checkout for the Python evaluation tools. All commands below are subcommands of `python -B evals/impact/run.py`; `dmb verify-control run --id <fresh-id> impact -- <command>` captures finite commands. Use an explicitly authorized subscription, private input and a dedicated worker host. Nothing runs on a schedule unless you start it.
+Run each command below with `dmb verify-control run --id <fresh-id> impact -- <command>`. The outer ID identifies the evidence directory for that invocation. Use an explicitly authorized subscription, private input and a dedicated worker host. Nothing runs on a schedule unless you start it.
 
 ```sh
 campaign --id trial --baseline <sha> --candidate <sha> --model <provider/model> --max-cost 1 --max-time 5m --cycles 2 --interval 3600 --pool <private-inbox> --history <private.db> --exclude <development.json> --plan-only
@@ -61,7 +63,7 @@ A transferable regression must assert `/engineering/lane` and its matching metri
 
 ## Schedule bounded experiments
 
-Use a JSON request such as `{"mode":"controls","limit":2}` for offline execution. Run these through `python -B evals/impact/run.py`:
+Use a JSON request such as `{"mode":"controls","limit":2}` for offline execution. Run these through `dmb verify-control run --id <fresh-id> impact --`:
 
 ```sh
 scheduler prepare --id nightly --request controls.json --count 2 --interval 30 --max-attempts 4 --budget 0 --wall-seconds 300
@@ -85,9 +87,10 @@ Model requests use keys `model` (array of exact provider/model names), `baseline
 
 ## Reproduce and contain regressions
 
-- `failures --store <shared.db> ingest --authorize --project <dir> --event <file>` accepts a data-only event such as `{"source":"failed_build","source_id":"build-70","component":"cli","error_code":"E_CHECK","artifact":{"accepted":false}}`. Save the task ID. Use the same store across approved projects. `confirm` takes an independent JSON oracle such as `[{"pointer":"/accepted","op":"equals","expected":true}]`. Use `register-runner` with a separate trusted argv file and pinned harness, then `confirm --live` and `replay --live` to check real output. `export` writes a runnable regression. `link-escape` binds a confirmed task to a commit on a local merged ref. Add `--store` to the dashboard for summary counts. Keep the database private.
-- `fuzz --target browser --seed 17 --steps 100 --allow-disposable-targets --output .scratch/browser.json` runs real Playwright actions. Install the pinned browser dependency locally with `py -3 -m pip install --target .scratch/fuzz-python -r evals/impact/requirements-browser.txt`; fuzz workers automatically discover and prepend that directory to `PYTHONPATH` while preserving inherited paths. Use `desktop` for Tk, `--subject-format` for custom disposable apps and `--replay` for a saved sequence. Use a trusted local target, never a borrowed session.
-- `recovery approve --help` describes the local file deployment adapter. The approval binds target, replacement, known-good rollback bytes, trusted Python health probe, expiry and monitoring window. Higher measurements are worse. Run once via `recovery run --approval <file> --digest <approved-hash>`. Inspect the receipt before any recovery action after interruption. No remote deployment credentials or services are implied.
+- `failures --store <shared.db> ingest --authorize --project <dir> --event <file>` accepts a data-only event such as `{"source":"failed_build","source_id":"build-70","component":"cli","error_code":"E_CHECK","artifact":{"accepted":false}}`. Save the task ID. Use the same store across approved projects. `confirm` takes an independent JSON oracle such as `[{"pointer":"/accepted","op":"equals","expected":true}]`. Use `register-runner` with a separate trusted argv file and pinned harness, then `confirm --live` and `replay --live` to check real output.
+  `export` writes a standalone Blood package. In its directory, run `blood run -- baseline.json` or supply a fresh artifact path. `link-escape` binds a confirmed task to a commit on a local merged ref. Add `--store` to the dashboard for summary counts. Keep the database private.
+- `fuzz --target browser --seed 17 --steps 100 --allow-disposable-targets --output .scratch/browser.json` runs real Playwright actions. Set `DMB_PLAYWRIGHT_DRIVER` to a local Playwright driver directory with a Node binary and `package/cli.js`. See the [Blood runtime guide](../../native/blood/README.md) for desktop entrypoints and driver setup. Use `desktop` for Tk, `--subject-format` for custom disposable apps and `--replay` for a saved sequence. Use a trusted local target, never a borrowed session.
+- `recovery approve --help` describes the local file deployment adapter. The approval binds target, replacement, known-good rollback bytes, trusted compiled health probe, expiry and monitoring window. Higher measurements are worse. Run once via `recovery run --approval <file> --digest <approved-hash>`. Inspect the receipt before any recovery action after interruption. No remote deployment credentials or services are implied.
 
 Inspect an existing failure store without Python using `dmb verify-control impact-failures --store FILE summary` or `dmb verify-control impact-failures --store FILE task --task ID`. These commands return counts and identities, not feedback text or producer data. They do not create a missing database or migrate its schema. A live SQLite database in WAL mode still uses SQLite's normal sidecar coordination. To retain a command receipt, use `dmb verify-control run --id ID impact -- failures --store FILE summary`.
 

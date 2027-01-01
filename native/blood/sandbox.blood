@@ -1,0 +1,141 @@
+namespace dmb
+
+priv struct LiveSandbox {
+    root_path: str,
+    base_commit: str,
+    container_id: str = "",
+    ssh_host: str = "",
+}
+
+@derive(std.Json)
+priv struct SandboxPaths {
+    repo_root: str = "",
+    worktrees_dir: str = "",
+}
+
+priv fn sandbox_name(tid: str) -> str fails { DbError } {
+    let id = ""
+    for c in tid.chars() {
+        if id.len() == 8 { break }
+        if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95) {
+            fail DbError { message: "invalid sandbox thread ID" }
+        }
+        std.text.push_char(mut id,c)
+    }
+    if id.is_empty() { fail DbError { message: "invalid sandbox thread ID" } }
+    "th-$id"
+}
+
+priv fn sandbox_repo(base: str, requested: str) -> str needs { std.sys.Fs } fails { DbError } {
+    let raw = requested.trim()
+    if raw.starts_with("-") || raw.is_empty() { fail DbError { message: "invalid repo path" } }
+    let path = if base.is_empty() { raw.clone() } else { native_join(base,raw) }
+    let resolved = std.sys.Fs.resolve(path) ?? { fail DbError { message: "cannot resolve repo path $path" } }
+    let root = strip_win_namespace(resolved)
+    let info = std.sys.Fs.stat(root) ?? { fail DbError { message: "cannot inspect repo path $root" } }
+    if info.kind != .Dir { fail DbError { message: "not a directory: $root" } }
+    if !base.is_empty() && !(inside(root,base) ?? false) {
+        fail DbError { message: "repo path outside configured workspace root" }
+    }
+    root
+}
+
+priv fn sandbox_destination(base: str, parent: str, name: str) -> str needs { std.sys.Fs } fails { DbError } {
+    if !(inside(parent,base) ?? false) { fail DbError { message: "worktrees dir outside configured root" } }
+    std.sys.Fs.make_dir_all(parent) ?? { fail DbError { message: "mkdir worktrees dir: $parent" } }
+    let dir = sandbox_repo(base,parent)?
+    let target = native_join(dir,name)
+    // lstat also detects dangling links. Do not adopt an existing checkout.
+    let occupied = try { let _ = std.sys.Fs.lstat(target)?; true } catch {
+        std.sys.IoError { kind: .NotFound, .. } => false
+        std.sys.IoError { .. } => true
+    }
+    if occupied || !(inside(target,dir) ?? false) { fail DbError { message: "unsafe or occupied sandbox path: $target" } }
+    target
+}
+
+priv fn create_sandbox(repo: str, tier: str, tid: str) -> LiveSandbox needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { DbError } {
+    let name = if tier == "none" || tier == "local" { "" } else { sandbox_name(tid)? }
+    named_sandbox(repo,tier,name)?
+}
+
+priv fn named_sandbox(repo: str, tier: str, name: str) -> LiveSandbox needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { DbError } {
+    if tier == "ssh" { return ssh_sandbox(repo,name)? }
+    if !tier.is_empty() && tier != "none" && tier != "local" && tier != "worktree" && tier != "docker" {
+        fail DbError { message: "unsupported sandbox tier \"$tier\"" }
+    }
+    let home = deepmodebot_home()
+    let runtime = native_join(home,"runtime.json")
+    let raw = std.sys.Fs.read_text(runtime) catch {
+        std.sys.IoError { kind: .NotFound, .. } => "{}"
+        _ => { fail DbError { message: "cannot read $runtime" } }
+    }
+    let cfg = std.json.decode<SandboxPaths>(raw) ?? { fail DbError { message: "invalid sandbox paths in $runtime" } }
+    let root = sandbox_repo(cfg.repo_root,repo)?
+    if tier == "none" { return LiveSandbox { root_path: root, base_commit: "" } }
+    let marker = std.sys.Fs.exists(native_join(root,".git")) ?? true
+    if tier == "docker" {
+        if !box_valid_name(name) { fail DbError { message:"invalid sandbox name \"$name\"" } }
+        let (base,parent) = sandbox_parent(root,home,cfg,marker)?
+        return box_docker_create(parent,sandbox_destination(base,parent,name)?,name)?
+    }
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"] {
+        if std.sys.Env.var(key).is_some() { fail DbError { message: "cannot select sandbox repository while $key is set" } }
+    }
+    let head = git_text(root,["rev-parse","--verify","HEAD"]) ?? ""
+    if tier == "local" { return LiveSandbox { root_path: root, base_commit: head } }
+    if !box_valid_name(name) { fail DbError { message:"invalid sandbox name \"$name\"" } }
+    let git = (git_text(root,["rev-parse","--is-inside-work-tree"]) ?? "") == "true"
+    if (marker && !git) || (git && head.is_empty()) {
+        fail DbError { message: "git worktree add failed: no usable repository HEAD" }
+    }
+    let (base,parent) = sandbox_parent(root,home,cfg,marker)?
+    let target = sandbox_destination(base,parent,name)?
+    if git {
+        let cmd = std.sys.command("git")
+        cmd.cwd = root.clone()
+        // Pin the checkout to the base recorded for this run.
+        cmd.args = ["worktree","add","--detach",target.clone(),head.clone()]
+        let _ = std.sys.Process.run(cmd) catch {
+            std.sys.Nonzero { output } => {
+                let msg = output.stderr.trim()
+                fail DbError { message: "git worktree add failed: $msg" }
+            }
+            std.sys.IoError { .. } => { fail DbError { message: "git worktree add failed: cannot launch git" } }
+        }
+    } else {
+        std.sys.Fs.make_dir_all(target) ?? { fail DbError { message: "mkdir sandbox dir: $target" } }
+    }
+    let path = sandbox_repo(parent,target)?
+    LiveSandbox { root_path: path, base_commit: if git { head } else { "" } }
+}
+
+priv fn sandbox_parent(root: str, home: str, cfg: SandboxPaths, marker: bool) -> (str,str) needs { std.sys.Fs } fails { DbError } {
+    if !cfg.worktrees_dir.is_empty() {
+        let dir = real_path(cfg.worktrees_dir) ?? { fail DbError { message: "invalid configured worktrees directory" } }
+        return (dir.clone(),dir)
+    }
+    let base = if marker { root.clone() } else { real_path(home) ?? home.clone() }
+    let parent = native_join(if marker { native_join(root,".deepmodebot") } else { base }, "worktrees")
+    (base,parent)
+}
+
+test "sandbox IDs reject traversal and match Studio names" {
+    assert sandbox_name("ab12cd34-1234")? == "th-ab12cd34"
+    assert (sandbox_name("../escape") ?? "") == ""
+    assert (sandbox_name("") ?? "") == ""
+}
+
+test "sandbox destinations reject links outside the root and previous worktrees" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.symlink("/outside","/repo/link")?
+        assert (sandbox_repo("/repo","/repo/link") ?? "") == ""
+        assert (sandbox_destination("/repo","/repo/link/worktrees","th-one") ?? "") == ""
+        assert !std.sys.Fs.exists("/outside/worktrees")?
+        let target = sandbox_destination("/repo","/repo/worktrees","th-one")?
+        std.sys.Fs.make_dir_all(target)?
+        assert (sandbox_destination("/repo","/repo/worktrees","th-one") ?? "") == ""
+    }
+}

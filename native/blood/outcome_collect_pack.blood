@@ -1,0 +1,121 @@
+namespace dmb
+
+priv struct CollectionPaths {
+    source: str,
+    runs: str,
+    stage: str,
+    pack: str,
+    display: str,
+}
+
+priv fn outcome_collect_paths(root: str,stage: str,task: str,id: Option<str>) -> CollectionPaths needs { std.sys.Fs } fails { UsageError } {
+    let invalid = UsageError { message:"expected a collection staging directory name" }
+    if !stage.starts_with("collect-") || stage.len() == 8 { fail invalid }
+    for i in 8..stage.len() {
+        let b = stage.byte(i)
+        if !(b >= 97 && b <= 122) && !(b >= 48 && b <= 57) && b != 95 { fail invalid }
+    }
+    let (_,prefix) = outcome_judge_task(task,id)?
+    let scratch = workflow_inside(root,".scratch")?
+    CollectionPaths { source:workflow_inside(root,"evals/outcome/tasks/$task/project")?,
+        runs:workflow_inside(scratch,"$prefix-runs")?,stage:workflow_inside(scratch,stage)?,
+        pack:workflow_inside(scratch,"$prefix-review")?,display:native_join(".scratch","$prefix-review") }
+}
+
+priv fn outcome_collect_args(root: str,args: Vec<str>) -> CollectionPaths needs { std.sys.Fs } fails { UsageError } {
+    if args.len() != 2 && args.len() != 3 { fail UsageError { message:"expected STAGE TASK [RUN_ID]" } }
+    let id: Option<str> = if args.len() == 3 { .Some(args[2].clone()) } else { .None }
+    outcome_collect_paths(root,args[0],args[1],id)?
+}
+
+priv fn outcome_prepare_pack(paths: CollectionPaths) -> (std.json.Value,std.json.Value) needs { std.sys.Fs } fails { UsageError } {
+    let path = workflow_inside(paths.runs,"key.json")?
+    let raw = outcome_event_text(path,false)? ?? ""
+    let key = std.json.Value.parse(raw) catch { bad => { fail UsageError { message:guard_json_error(raw,bad) } } }
+    let oracle = key.get("oracle") ?? { fail UsageError { message:"run has no frozen oracle; create a fresh setup" } }
+    if board_display(oracle,"digest") != outcome_digest(oracle)? { fail UsageError { message:"frozen oracle digest mismatch" } }
+    let seed = (key.get("seed") ?? .Null).as_i64() ?? { fail UsageError { message:"missing or invalid seed" } }
+    let candidates = key.get("candidates") ?? .Null
+    if !candidates.is_object() { fail UsageError { message:"invalid candidate assignments" } }
+    let assignments = outcome_blind(seed,omp_keys(candidates))?
+    let next = workflow_inside(paths.stage,"pack")?
+    freeze_new_dir(next)?
+    outcome_copy_tree(paths.source,native_join(next,"base"))?
+    (key,assignments)
+}
+
+priv fn outcome_prepare_collection(root: str,args: Vec<str>) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let (key,assignments) = outcome_prepare_pack(outcome_collect_args(root,args)?)?
+    cockpit_object([("key",key),("assignments",assignments)])
+}
+
+priv fn outcome_finalize_collection(root: str,args: Vec<str>) -> str needs { std.sys.Fs,std.sys.Stdio } fails { UsageError } {
+    let paths = outcome_collect_args(root,args)?
+    if !ws_is_dir(workflow_inside(paths.stage,"pack")?) { fail UsageError { message:"missing staged pack" } }
+    outcome_judge_finalize_collection_from_stdin(paths.stage,paths.display)?
+}
+
+priv fn outcome_restore_pack(pack: str,backup: str,replacing: bool,error: str) -> str needs { std.sys.Fs } {
+    if replacing {
+        std.sys.Fs.rename(backup,pack) catch {
+            std.sys.IoError { kind,.. } => { return "$error; could not restore previous pack: ${gate_map_error(kind)}; retained at $backup" }
+        }
+    }
+    error.clone()
+}
+
+// Keep the old pack next to the private staging directory until both renames
+// have succeeded. If restoration fails it survives staging cleanup.
+priv fn outcome_swap_pack(paths: CollectionPaths) -> str needs { std.sys.Fs } fails { UsageError } {
+    let next = workflow_inside(paths.stage,"pack")?
+    let staged = workflow_inside(paths.stage,"measurements.json")?
+    let measurements = workflow_inside(paths.runs,"measurements.json")?
+    if !ws_is_dir(next) || !file_exists(staged) { fail UsageError { message:"missing staged pack or measurements" } }
+    let backup = "${paths.stage}.previous"
+    let replacing = (try std.sys.Fs.lstat(paths.pack)).is_ok()
+    if replacing {
+        if !ws_is_dir(paths.pack) || (try std.sys.Fs.lstat(backup)).is_ok() {
+            fail UsageError { message:"cannot archive the previous review pack" }
+        }
+        std.sys.Fs.rename(paths.pack,backup) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+        }
+    }
+    std.sys.Fs.rename(next,paths.pack) catch {
+        std.sys.IoError { kind,.. } => {
+            fail UsageError { message:outcome_restore_pack(paths.pack,backup,replacing,gate_map_error(kind)) }
+        }
+    }
+    std.sys.Fs.rename(staged,measurements) catch {
+        std.sys.IoError { kind,.. } => {
+            let error = gate_map_error(kind)
+            std.sys.Fs.rename(paths.pack,next) catch {
+                std.sys.IoError { kind:rollback,.. } => { fail UsageError { message:"$error; could not roll back pack: ${gate_map_error(rollback)}" } }
+            }
+            fail UsageError { message:outcome_restore_pack(paths.pack,backup,replacing,error) }
+        }
+    }
+    if replacing {
+        std.sys.Fs.remove_tree(backup) catch {
+            std.sys.IoError { kind,.. } => { return "warning: published pack; could not clean $backup: ${gate_map_error(kind)}\n" }
+        }
+    }
+    ""
+}
+
+priv fn outcome_publish_pack(paths: CollectionPaths) -> str needs { std.sys.Fs } fails { UsageError } {
+    let path = workflow_inside(paths.runs,"collection-publish.lock")?
+    let fd = std.sys.Fs.open(path,.ReadWriteCreateNoFollow) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"opening collection publication lock: ${gate_map_error(kind)}" } }
+    }
+    defer { std.sys.Fs.close(fd) ?? () }
+    std.sys.Fs.lock(fd,.ExclusiveNonBlocking) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"collection publication lock unavailable: ${gate_map_error(kind)}" } }
+    }
+    outcome_swap_pack(paths)?
+}
+
+priv fn outcome_publish_collection(root: str,args: Vec<str>) -> str needs { std.sys.Fs } fails { UsageError } {
+    outcome_publish_pack(outcome_collect_args(root,args)?)?
+}
+

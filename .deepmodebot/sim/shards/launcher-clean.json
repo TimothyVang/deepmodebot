@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Temporary POSIX launcher fixtures outlive the suite and leave symlinks in the repository scratch directory.",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/test/cli.test.ts"
+    ],
+    "fixed": [
+      "cleanup"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "blood",
+    "predicted": [
+      "cleanup"
+    ],
+    "proposal_sha256": "061f2c3b3e269e9d1e3356ab76258d043c469a1b65d09f18f798b34cad7ddb28",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Dispose each launcher fixture directory after the suite to avoid leaving external utility links in scratch."
+  },
+  "name": "Temporary POSIX launcher fixtures outlive the suite and leave symlinks in the repository scratch directory.",
+  "opened_round": 1,
+  "problem_id": "P-dd998fd5",
+  "proposal_id": "launcher-clean",
+  "schema_version": 1
+}

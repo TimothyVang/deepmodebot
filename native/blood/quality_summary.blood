@@ -1,0 +1,129 @@
+namespace dmb
+
+priv fn cq_test_path(rel: str) -> bool {
+    let parts = std.text.ascii_lower_str(rel.replace("\\","/")).split("/")
+    let name = parts.pop() ?? ""
+    if name.ends_with(".blood") && setup_test_stem(name) { return true }
+    for dir in parts {
+        match dir {
+            "test" | "tests" | "spec" | "specs" | "__tests__" | "fixture" | "fixtures" => { return true }
+            _ => {}
+        }
+    }
+    for i in 1..name.len() {
+        if name.byte(i) != 46 || i+1 == name.len() { continue }
+        let stem = name[0..i]
+        if stem.len() > 5 && (stem.starts_with("test_") || stem.ends_with("_test") || stem.ends_with(".test") || stem.ends_with(".spec")) { return true }
+    }
+    false
+}
+
+priv fn cq_file_summary(rel: str, is_test: bool, lines: u64, functions: Vec<CqFunction>) -> CqFileSummary {
+    let row = CqFileSummary { file: rel.clone(), is_test, lines, functions: functions.len(),
+        cognitive_total: 0, cognitive_max: 0, cyclomatic_total: 0, cyclomatic_max: 0,
+        nesting_max: 0, npath_max: 0, exits_total: 0, trivial_wrappers: 0 }
+    for f in functions {
+        row.cognitive_total += f.cognitive
+        row.cognitive_max = std.num.max(f.cognitive,row.cognitive_max)
+        row.cyclomatic_total += f.cyclomatic
+        row.cyclomatic_max = std.num.max(f.cyclomatic,row.cyclomatic_max)
+        row.nesting_max = std.num.max(f.nesting,row.nesting_max)
+        row.npath_max = std.num.max(f.npath,row.npath_max)
+        row.exits_total += f.exits
+        if f.trivial_wrapper { row.trivial_wrappers += 1 }
+    }
+    row
+}
+
+priv fn cq_pct(part: f64, total: f64) -> f64 {
+    if total > 0.0 { std.f64.round(part/total*100.0*10.0)/10.0 } else { 0.0 }
+}
+
+priv fn cq_erosion(functions: Vec<CqFunction>) -> CqErosionMetrics {
+    let total = 0.0
+    let high = 0.0
+    let tiny: u64 = 0
+    let count: u64 = 0
+    let wrappers: Vec<str> = []
+    let positive: Vec<u64> = []
+    let sum: u64 = 0
+    for f in functions {
+        let mass = f.cyclomatic.to_f64()*std.f64.sqrt(std.num.max<u64>(1,f.lines).to_f64())
+        total += mass
+        if f.cyclomatic > 10 { high += mass }
+        if f.lines <= 3 { tiny += 1 }
+        if f.cognitive > 0 { positive.push(f.cognitive); sum += f.cognitive }
+        if f.trivial_wrapper {
+            count += 1
+            if count <= 10 { wrappers.push("${f.name} (${f.file}:${f.line})") }
+        }
+    }
+    let top: u64 = 0
+    if positive.len() > 1 {
+        positive.sort()
+        let n = (positive.len()+4)/5
+        for i in 0..n { top += positive[positive.len()-1-i] }
+    }
+    CqErosionMetrics { mass_cc: std.f64.round(total*100.0)/100.0, high_cc_mass_pct: cq_pct(high,total),
+        top20_cognitive_share_pct: cq_pct(top.to_f64(),sum.to_f64()), trivial_wrappers_count: count,
+        trivial_wrappers: wrappers, tiny_functions_pct: cq_pct(tiny.to_f64(),functions.len().to_f64()) }
+}
+
+priv fn cq_worst_tie(a: CqFunction, b: CqFunction) -> bool {
+    if a.cognitive != b.cognitive { return a.cognitive > b.cognitive }
+    if a.lines != b.lines { return a.lines > b.lines }
+    gate_path_order("${a.file}::${a.name}","${b.file}::${b.name}") != .Less
+}
+
+priv fn cq_summarize(functions: Vec<CqFunction>, keys: Vec<str>) -> Map<str,CqMetricSummary> {
+    let result = Map.new<str,CqMetricSummary>()
+    for m in keys {
+        let peak: u64 = 0
+        let worst: u64 = 0
+        // Accumulate NPath in base 10^18 so a series of saturated functions cannot overflow.
+        let carry: u64 = 0
+        let sum: u64 = 0
+        for i in 0..functions.len() {
+            let value = cq_metric(functions[i],m)
+            sum += value
+            if sum >= CQ_CAP { carry += 1; sum -= CQ_CAP }
+            if value > peak || (value == peak && cq_worst_tie(functions[i],functions[worst])) {
+                worst = i
+                peak = value
+            }
+        }
+        let avg = 0.0
+        let location: Option<CqWorstLocation> = .None
+        if !functions.is_empty() {
+            let f = functions[worst]
+            location = .Some(CqWorstLocation { name: f.name.clone(), file: f.file.clone(), line: f.line })
+            avg = (carry.to_f64()*CQ_CAP.to_f64()+sum.to_f64())/functions.len().to_f64()
+            if avg < 1000000000000000.0 { avg = std.f64.round(avg*10.0)/10.0 }
+        }
+        result.insert(m.clone(),CqMetricSummary {
+            total: if m == "nesting" || m == "npath" { .None } else { .Some(sum) }, avg, max: peak, worst: location })
+    }
+    result
+}
+
+priv fn cq_defaults() -> Vec<str> { ["cognitive","cyclomatic","nesting","npath","exits","lines"] }
+
+priv fn cq_summary(root: str, files: Vec<CqFileSummary>, functions: Vec<CqFunction>) -> CqScanReport {
+    let lines: u64 = 0
+    for file in files { lines += file.lines }
+    let overview = CqOverviewSummary { functions: functions.len(), files: files.len(), lines, test_files: 0, test_lines: 0 }
+    CqScanReport { root: root.replace("\\","/"), overview, complexity: cq_summarize(functions,cq_defaults()),
+        erosion: cq_erosion(functions), files: files.clone(), functions: functions.clone() }
+}
+
+test "quality keeps tests separate and ranks ties by qualified name" {
+    assert cq_test_path("lib/FIXTURE/source.rs") && cq_test_path("a.spec.ts")
+    assert !cq_test_path("test.ts") && !cq_test_path("lib/contest/code.js")
+    let a = cq_function("lib.rs","a",1,1,0,1,CqMeasure { cognitive: 5 })
+    let b = cq_function("lib.rs","b",2,2,0,1,CqMeasure { cognitive: 5 })
+    let report = cq_summary(".",[],[a,b])
+    assert report.erosion.top20_cognitive_share_pct == 50.0
+    let row = report.complexity.get("cognitive")?
+    let .Some(worst) = row.worst else { assert false; return }
+    assert worst.name == "b"
+}

@@ -1,0 +1,201 @@
+namespace dmb
+
+priv const RESEARCH_HELP: str = "Usage: dmb research <subcommand> [options]\n\nDiscovery (dmb-net):\n  search                Concurrent multi-source search (--query, --preset, --sources, --university, --peer-reviewed, --since, --limit,\n                        --auto-route, --no-cache, --cache-ttl, --cache-dir, --no-guard, --api-base)\n  sources               Browse the curated source catalog (--query, --domain, --university-only, --live-only, --peer-reviewed-only)\n  route                 Map a query to source domains and adapters (--query)\n  guard                 Scan fetched text for prompt-injection payloads (--path FILE | --text TEXT, --strict)\n  cache-stats           Inspect or maintain the research cache (--cache-dir, --prune, --clear)\n\nLedger (dmb-gate gap; address a ledger with --dir DIR or --root ROOT --slug SLUG):\n  init-research         Create .scratch/research/<slug>/ledger.json + repo gap baseline (--question, --sources, --scope-entities)\n  add-question          Add a question-bank entry (--question, --id, --priority high|medium|low, --discovered-by, --force)\n  update-question       Update a question (--id, --status pending|in_progress|resolved|failed|discarded, --priority, --error)\n  record-claim          Record a receipt-backed claim (--id, --claim, --evidence-tier, --primary-receipt, --disconfirmation-probe,\n                        --disconfirmation-result, --caveat, --question-id, --curation, --tags, --counterfactual, --specific-to-source)\n  curate-claim          Set curation status/tags (--id, --status raw|curated|discarded, --tags)\n  record-contradiction  Record a claim conflict (--claim-a, --claim-b, --summary, --id, --status open|resolved, --resolution, --resolution-question)\n  record-gap            Record a SOTA-vs-repo gap row (--id, --capability, --source-ref, --repo-state, --repo-evidence, --priority, --leverage)\n  status                Readiness digest: questions, claims, contradictions, gaps, uncovered scope, blockers\n  check-citations       Audit a report's [n] citations against canonical receipts (--file, --repair, --strict)\n  verify-research       Gate the ledger (--strict, --require-gap-matrix, --min-support, --render [OUT.md])\n\nAll subcommands accept --json."
+
+priv struct GapOptions {
+    sub:str, args:Map<str,str> = Map.new<str,str>(), flags:Set<str> = Set.new<str>(),
+    specific:Option<bool> = .None, threshold:Option<f64> = .None, render:Option<str> = .None,
+}
+
+priv fn gap_validate_options(sub: str, mut opts: GapOptions) fails { UsageError } {
+    if (try opts.args.get("--specific-to-source")) is .Ok(value) {
+        opts.specific = match std.text.ascii_lower_str(value.trim()) {
+            "true" | "yes" | "1" => .Some(true)
+            "false" | "no" | "0" => .Some(false)
+            _ => { fail UsageError { message:"--specific-to-source expects true|false" } }
+        }
+    }
+    if (try opts.args.get("--min-support")) is .Ok(value) {
+        let n = std.num.parse_f64(value) ?? -1.0
+        if !(n >= 0.0 && n <= 1.0) { fail UsageError { message:"--min-support expects a number in 0..=1" } }
+        opts.threshold = .Some(n)
+    }
+    if sub == "check-citations" && (opts.args.get("--file") ?? "").is_empty() {
+        fail UsageError { message:"--file <report.md> is required" }
+    }
+}
+
+priv fn gap_options(sub:str,args:Vec<str>) -> GapOptions fails { UsageError } {
+    let opts = GapOptions { sub:sub.clone() }
+    let values: Vec<str> = match sub {
+        "init-research" => ["--question","--scope-entities","--sources"]
+        "add-question" => ["--id","--question","--priority","--discovered-by"]
+        "update-question" => ["--id","--status","--priority","--error"]
+        "record-claim" => ["--id","--claim","--evidence-tier","--primary-receipt","--disconfirmation-probe","--disconfirmation-result","--caveat","--question-id","--curation","--tags","--counterfactual","--specific-to-source"]
+        "curate-claim" => ["--id","--status","--tags"]
+        "record-contradiction" => ["--id","--claim-a","--claim-b","--summary","--status","--resolution","--resolution-question"]
+        "record-gap" => ["--id","--capability","--source-ref","--repo-state","--repo-evidence","--priority","--leverage"]
+        "check-citations" => ["--file"]
+        "verify-research" => ["--min-support"]
+        _ => []
+    }
+    values.push("--root")
+    values.push("--slug")
+    if sub != "init-research" { values.push("--dir") }
+    let switches:Vec<str> = ["--json"]
+    if sub == "add-question" || sub == "init-research" { switches.push("--force") }
+    if sub == "verify-research" || sub == "check-citations" { switches.push("--strict") }
+    if sub == "verify-research" { switches.push("--require-gap-matrix") }
+    if sub == "check-citations" { switches.push("--repair") }
+    let i:u64 = 0
+    while i < args.len() {
+        let key = args[i]
+        i += 1
+        if values.contains(key) && i < args.len() {
+            opts.args.insert(key.clone(),args[i].clone())
+            i += 1
+        } else if switches.contains(key) { opts.flags.insert(key.clone()) }
+        else if sub == "verify-research" && key == "--render" {
+            opts.render = .Some("")
+            if i < args.len() && !args[i].starts_with("-") { opts.render = .Some(args[i].clone()); i += 1 }
+        } else { fail UsageError { message:"unknown argument `$key`" } }
+    }
+    gap_validate_options(sub,mut opts)?
+    opts
+}
+
+priv fn gap_action(opts:GapOptions) -> std.json.Value needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } fails { UsageError } {
+    let a = opts.args
+    let target = LedgerTarget { dir:a.get("--dir") ?? "",root:a.get("--root") ?? "",slug:a.get("--slug") ?? "" }
+    let id = a.get("--id") ?? ""
+    let status = a.get("--status") ?? ""
+    let priority = a.get("--priority") ?? ""
+    let question = a.get("--question") ?? ""
+    let force = opts.flags.contains("--force")
+    match opts.sub {
+        "init-research" => {
+            let sources:Vec<str> = []
+            for part in (a.get("--sources") ?? "").split(",") { if !part.trim().is_empty() { sources.push(part.trim().clone()) } }
+            gap_init(a.get("--root") ?? ".",target.slug,question,sources,gap_normalize_csv(a.get("--scope-entities") ?? ""),force)?
+        }
+        "add-question" => gap_add_question(target,ResearchQuestion { id,question,priority,discovered_by:a.get("--discovered-by") ?? "" },force)?
+        "update-question" => gap_update_question(target,id,status,priority,try a.get("--error"))?
+        "record-claim" => {
+            let input = ClaimInput { id,claim:a.get("--claim") ?? "",evidence_tier:a.get("--evidence-tier") ?? "",
+                primary_receipt:a.get("--primary-receipt") ?? "",disconfirmation_probe:a.get("--disconfirmation-probe") ?? "",
+                disconfirmation_result:a.get("--disconfirmation-result") ?? "",caveat:a.get("--caveat") ?? "" }
+            let annotations = ClaimAnnotations { question_id:a.get("--question-id") ?? "",curation_status:a.get("--curation") ?? "",
+                tags:gap_normalize_csv(a.get("--tags") ?? ""),counterfactual_check:a.get("--counterfactual") ?? "",specific_to_reference:opts.specific }
+            gap_record_claim(target,input,annotations)?
+        }
+        "curate-claim" => {
+            let tags:Option<Vec<str>> = if (try a.get("--tags")) is .Ok(raw) { .Some(gap_normalize_csv(raw)) } else { .None }
+            gap_curate_claim(target,id,status,tags)?
+        }
+        "record-contradiction" => gap_record_contradiction(target,ResearchContradiction { id,status,
+            claim_a:a.get("--claim-a") ?? "",claim_b:a.get("--claim-b") ?? "",summary:a.get("--summary") ?? "",
+            resolution:a.get("--resolution") ?? "",resolution_question:a.get("--resolution-question") ?? "" })?
+        "record-gap" => gap_record_gap(target,ResearchGap { id,priority,capability:a.get("--capability") ?? "",
+            source_ref:a.get("--source-ref") ?? "",repo_state:a.get("--repo-state") ?? "",
+            repo_evidence:a.get("--repo-evidence") ?? "",leverage:a.get("--leverage") ?? "" })?
+        "check-citations" => gap_check_citations(target,a.get("--file") ?? "",opts.flags.contains("--repair"))?
+        "verify-research" => gap_verify(target,opts.flags.contains("--strict"),opts.flags.contains("--require-gap-matrix"),opts.render,opts.threshold)?
+        _ => gap_research_status(target)?
+    }
+}
+
+priv fn gap_summary_lines(v:std.json.Value,key:str,label:str) -> str {
+    let lines = ""
+    if (v.get(key) ?? .Null) is .List { items } {
+        for i in 0..items.len() {
+            let item = items[i]
+            let line = item.as_str() ?? { continue }
+            lines.push("\n  $label: $line")
+        }
+    }
+    lines
+}
+
+priv fn gap_summary(opts:GapOptions,v:std.json.Value) -> str needs { std.sys.Stdio } {
+    let id = opts.args.get("--id") ?? ""
+    match opts.sub {
+        "init-research" => "initialized: ${board_display(v,"ledger_path")}"
+        "add-question" => "recorded question ${board_display(v.get("recorded_question") ?? .Null,"id")} (${board_render_score(v,"total_questions")} total)"
+        "update-question" => {
+            let q = v.get("updated_question") ?? .Null
+            "updated question ${board_display(q,"id")} -> ${board_display(q,"status")} (${board_display(q,"priority")})"
+        }
+        "record-claim" => {
+            let out = "recorded claim $id (${board_render_score(v,"total_claims")} total)"
+            let data = v.get("support") ?? .Null
+            if (data.get("score") ?? .Null).as_f64() is .Some(score) { out.push("\n  local lexical support: ${gap_support_fixed(score)}") }
+            if (v.get("duplicate_warning") ?? .Null).as_str() is .Some(warning) { std.sys.Stdio.eprintln("  warning: $warning") }
+            out
+        }
+        "curate-claim" => {
+            let c = v.get("curated_claim") ?? .Null
+            "curated claim ${board_display(c,"id")} -> ${board_display(c,"curation_status")}"
+        }
+        "record-contradiction" => {
+            let x = v.get("recorded_contradiction") ?? .Null
+            "recorded contradiction ${board_display(x,"id")} [${board_display(x,"status")}] (${board_render_score(v,"total_contradictions")} total)"
+        }
+        "record-gap" => "recorded gap $id (${board_render_score(v,"total_gaps")} total)"
+        "check-citations" => {
+            let state = if (v.get("ok") ?? .Null).as_bool() ?? false { "OK" } else { "CITATION_DRIFT" }
+            let count = (v.get("inline_refs") ?? .Null).len()
+            let uncited = (v.get("uncited_canonical") ?? .Null).len()
+            "check-citations [$state]: canonical=${board_render_score(v,"canonical_count")}, inline=$count, invalid_inline=${(v.get("invalid_inline") ?? .Null).encode()}, unmatched_refs=${(v.get("unmatched_refs") ?? .Null).encode()}, uncited=$uncited"
+        }
+        "verify-research" => {
+            let out = "research-verify [${board_display(v,"status","NEEDS_WORK")}]: claims=${board_render_score(v,"claims_count")}, gaps=${board_render_score(v,"gaps_count")}"
+            out.push(gap_summary_lines(v,"violations","VIOLATION"))
+            out.push(gap_summary_lines(v,"warnings","WARNING"))
+            if (v.get("rendered_path") ?? .Null).as_str() is .Some(path) { out.push("\n  rendered: $path") }
+            out
+        }
+        _ => {
+            let state = if (v.get("ready") ?? .Null).as_bool() ?? false { "READY" } else { "NOT_READY" }
+            let q = v.get("questions") ?? .Null
+            let c = v.get("claims") ?? .Null
+            let x = v.get("contradictions") ?? .Null
+            "research-status [$state]: questions ${board_render_score(q,"resolved")}/${board_render_score(q,"total")} resolved, claims=${board_render_score(c,"total")}, open contradictions=${board_render_score(x,"open")}${gap_summary_lines(v,"blockers","BLOCKER")}"
+        }
+    }
+}
+
+priv fn gap_cli(argv:Vec<str>, research:bool) -> u8 needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } fails { std.sys.IoError } {
+    let sub = argv.get(0) ?? ""
+    if ci_in(["help","--help","-h"],sub) || (research && argv.is_empty()) {
+        rules_print(if research { RESEARCH_HELP } else { GAP_USAGE })
+        return 0
+    }
+    if argv.is_empty() || sub.starts_with("-") { return gap_scan_cli(argv)? }
+    let args = argv.slice(1,argv.len())
+    if sub == "scan" { return gap_scan_cli(args)? }
+    if !ci_in(["init-research","add-question","update-question","record-claim","curate-claim","record-contradiction","record-gap","verify-research","check-citations","status"],sub) {
+        std.sys.Stdio.eprintln("dmb-gate gap error: unknown subcommand `$sub`\n$GAP_USAGE")
+        return 2
+    }
+    if args.contains("--help") || args.contains("-h") {
+        rules_print("Usage: dmb research $sub [options]\n\n$GAP_USAGE")
+        return 0
+    }
+    let opts = gap_options(sub,args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate gap $sub error: $message"); return 2 }
+    }
+    let v = gap_action(opts) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate gap $sub error: $message"); return 1 }
+    }
+    if opts.flags.contains("--json") { rules_print(pretty_json(ordered_json(v))) } else { rules_print(gap_summary(opts,v)) }
+    let enforce = sub == "verify-research" || (sub == "check-citations" && opts.flags.contains("--strict"))
+    if enforce && (v.get("ok") ?? .Null).as_bool() != .Some(true) { 1 } else { 0 }
+}
+
+test "ledger CLI keeps absent annotations distinct from false and optional render paths" {
+    let a = gap_options("record-claim",["--specific-to-source","no"])?
+    assert a.specific == .Some(false)
+    let b = gap_options("verify-research",["--render","--strict","--min-support","1"])?
+    assert b.render == .Some("") && b.flags.contains("--strict") && b.threshold == .Some(1.0)
+    assert (try gap_options("verify-research",["--min-support","1.1"])) is .Err(_)
+}

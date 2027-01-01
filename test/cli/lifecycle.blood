@@ -1,0 +1,244 @@
+namespace parity
+
+priv struct Lifecycle { local:GitFixture, exe:str, reader:str, records:Vec<std.json.Value>, trees:Vec<str> }
+
+priv fn lifecycle_db(local:GitFixture,slug:str) -> str {
+    join(local.repo,".scratch/spec-rubric/$slug.db")
+}
+
+priv fn lifecycle_snapshot(local:GitFixture) -> std.json.Value
+    needs {FixtureDb,std.Unsafe,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let dir = join(local.repo,".scratch/spec-rubric")
+    if !(std.sys.Fs.exists(dir)?) { return parse("{}")? }
+    let entries = std.sys.Fs.list(dir)?
+    let text = "{"
+    let first = true
+    for entry in entries {
+        let name = entry.name
+        let path = join(dir,name)
+        let value = if name.ends_with(".db") {
+            let boards = snapshot_query(path,"SELECT json_group_array(json_object('slug',slug,'session_id',session_id,'title',title,'size',size,'spec_lock_sha256',spec_lock_sha256,'baseline_tree_sha',baseline_tree_sha,'max_rounds',max_rounds,'paused',paused,'pause_reason',pause_reason,'paused_at',paused_at,'created_at',created_at,'updated_at',updated_at)) FROM (SELECT * FROM boards ORDER BY slug)")?
+            let specs = snapshot_query(path,"SELECT json_group_array(json_object('id',id,'title',title,'proof_kind',proof_kind,'proof_cmd',proof_cmd,'subchecks_json',subchecks_json,'score',score,'status',status,'gap_to_100',gap_to_100,'next_action',next_action,'proof_receipt',proof_receipt,'receipt_sha256',receipt_sha256,'verified_tree_sha',verified_tree_sha,'rounds',rounds,'block_evidence',block_evidence,'block_unblock',block_unblock,'updated_at',updated_at)) FROM (SELECT * FROM specs ORDER BY id)")?
+            let notes = snapshot_query(path,"SELECT json_group_array(json_object('id',id,'spec_id',spec_id,'kind',kind,'body',body,'created_at',created_at)) FROM (SELECT * FROM notes ORDER BY id)")?
+            let events = event_rows(path)?
+            parse("{\"boards\":${boards.encode()},\"specs\":${specs.encode()},\"notes\":${notes.encode()},\"events\":${events.encode()}}")?
+        } else if name.ends_with(".md") || name == "latest.json" {
+            let raw = std.sys.Fs.read_text(path) ?? { fail Failure {message:"missing snapshot $path"} }
+            if name == "latest.json" { parse(raw)? } else { parse(std.json.encode(raw))? }
+        } else if name == "sessions" {
+            let nested = std.sys.Fs.list(path)?
+            for child in nested {
+                let file = "sessions/${child.name}"
+                let raw = std.sys.Fs.read_text(join(dir,file)) ?? { fail Failure {message:"missing session $file"} }
+                if !first { text.push(",") }
+                first = false
+                text.push("${std.json.encode(file)}:$raw")
+            }
+            continue
+        } else { continue }
+        if !first { text.push(",") }
+        first = false
+        text.push("${std.json.encode(name)}:${value.encode()}")
+    }
+    text.push("}")
+    parse(text)?
+}
+
+priv fn lifecycle_run(mut h:Lifecycle,args:Vec<str>,status:u8 = 0,input:str = "") -> Result
+    needs {std.sys.Process,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let r = input_run(h.local,h.exe,args,input,30000000000)?
+    require(r.status == status,"${std.json.encode(args)} expected $status, got ${r.status}: ${r.err} ${r.out}")?
+    h.records.push(parse(std.json.encode(r.err))?)
+    h.records.push(if status == 0 && args.contains("--json") { board_json(r.out)? } else { parse(std.json.encode(r.out))? })
+    r
+}
+
+priv fn lifecycle_reject(mut h:Lifecycle,args:Vec<str>,reason:str,input:str = "")
+    needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let before = lifecycle_snapshot(h.local)?
+    let r = lifecycle_run(mut h,extended(["spec"],args),2,input)?
+    require(r.err.contains(reason),"missing rejection text $reason: ${r.err}")?
+    require(equivalent(lifecycle_snapshot(h.local)?,before),"rejected operation changed the board")?
+}
+
+priv fn lifecycle_mutate(mut h:Lifecycle,command:str,args:Vec<str> = [],plain:bool = false,alias:str = "spec",input:str = "")
+    -> std.json.Value needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let argv:Vec<str> = [alias.clone(),command.clone(),"--root",h.local.repo.clone()]
+    for arg in args { argv.push(arg.clone()) }
+    if !plain { argv.push("--json") }
+    let r = lifecycle_run(mut h,argv,0,input)?
+    let state = if plain { parse("null")? } else { board_json(r.out)? }
+    let files = lifecycle_snapshot(h.local)?
+    h.records.push(files.clone())
+    let pointer = if std.sys.Fs.exists(join(h.local.repo,".scratch/spec-rubric/latest.json"))? {
+        field(files,"latest.json")?
+    } else { parse("{}")? }
+    let slug = if plain { field(pointer,"slug")?.as_str() ?? "" } else {
+        let selected = state.get("board") ?? state.clone()
+        field(selected,"slug")?.as_str() ?? (field(pointer,"slug")?.as_str() ?? "")
+    }
+    let stored = field(files,"$slug.db")?
+    let board = first_board(stored)?
+    let reference = board_json(board_run(h.local,h.reader,["spec","status","--slug",slug.clone(),"--json"])?.out)?
+    require(field(reference,"lock_ok")?.as_bool() == .Some(true),"board lock failed")?
+    require(field(reference,"current_tree_sha")? == field(board,"baseline_tree_sha")?,"tree mismatch")?
+    require(digest_text(field(reference,"current_tree_sha")?.as_str() ?? ""),"invalid tree digest")?
+    h.trees.push(field(reference,"current_tree_sha")?.as_str() ?? "")
+    let markdown = field(files,"$slug.md")?.as_str() ?? ""
+    require(board_run(h.local,h.reader,["spec","status","--slug",slug.clone()])?.out == "$markdown\n","markdown mismatch")?
+    if plain && command != "resume" { require(r.out == "$markdown\n","plain output mismatch")? }
+    if !plain {
+        let selected = state.get("board") ?? state.clone()
+        require(equivalent(selected,reference),"state mismatch after $command: ${json_difference(selected,reference)}")?
+    }
+    if command == "init" || command == "attach" {
+        require(field(pointer,"slug")?.as_str() == .Some(slug.clone()),"pointer slug mismatch")?
+        require(field(pointer,"session_id")? == field(reference,"session_id")?,"pointer session mismatch")?
+        let session = field(pointer,"session_id")?.as_str() ?? ""
+        if !session.is_empty() { require(equivalent(field(files,"sessions/$session.json")?,pointer),"session pointer mismatch")? }
+    }
+    reference
+}
+
+priv fn first_board(snapshot:std.json.Value,key:str = "boards") -> std.json.Value fails {Failure} {
+    let .List {items} = field(snapshot,key)? else { fail Failure {message:"missing board rows"} }
+    require(items.len() > 0,"empty board rows")?
+    items[0].clone()
+}
+
+priv fn lifecycle_equal(a:std.json.Value,b:std.json.Value,trees_a:Vec<str>,trees_b:Vec<str>,key:str = "") -> bool {
+    if key == "created_at" || key == "updated_at" || key == "paused_at" {
+        let x = a.as_f64() ?? -1.0
+        let y = b.as_f64() ?? -1.0
+        return (x == 0.0 && y == 0.0) || (x > 0.0 && y > 0.0)
+    }
+    if a is .Object {keys,values} {
+        let .Object {keys:other,..} = b else { return false }
+        if keys.len() != other.len() { return false }
+        for i in 0..keys.len() {
+            let value = b.get(keys[i]) ?? { return false }
+            if !lifecycle_equal(values[i],value,trees_a,trees_b,keys[i]) { return false }
+        }
+        return true
+    }
+    if a is .List {items} {
+        let .List {items:other} = b else { return false }
+        if items.len() != other.len() { return false }
+        for i in 0..items.len() { if !lifecycle_equal(items[i],other[i],trees_a,trees_b) { return false } }
+        return true
+    }
+    if a.as_str() is .Some(left) {
+        let right = b.as_str() ?? { return false }
+        if left == right { return true }
+        for tree in trees_a { if left == tree { for other in trees_b { if right == other { return true } } } }
+        if !left.contains(" | Tree: ") || !right.contains(" | Tree: ") { return false }
+        let l = left.clone()
+        let r = right.clone()
+        for tree in trees_a { l = l.replace(tree[0..12],"<short-tree>") }
+        for tree in trees_b { r = r.replace(tree[0..12],"<short-tree>") }
+        return l == r
+    }
+    a == b
+}
+
+priv fn lifecycle_case(pair:Pair,base:str,label:str) -> (Lifecycle,Lifecycle)
+    needs {std.sys.Fs,std.sys.Env,std.sys.Process} fails {Failure,std.sys.IoError} {
+    (Lifecycle {local:board_fixture(base,"$label-reference")?,exe:pair.reference.clone(),reader:pair.reference.clone(),records:[],trees:[]},
+     Lifecycle {local:board_fixture(base,"$label-candidate")?,exe:pair.candidate.clone(),reader:pair.reference.clone(),records:[],trees:[]})
+}
+
+priv fn lifecycle_first() -> Vec<str> {
+    ["--slug","Local Board","--title","Local proof board","--session","session-one",
+     "--spec","S1|Inspect the tracked file|cmd:git grep -q fixture README.md"]
+}
+
+priv fn lifecycle_progress() -> Vec<str> { ["--gap","Review remaining work | details","--next","Inspect the fixture"] }
+
+priv fn lifecycle_mutations(mut h:Lifecycle) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let first = lifecycle_first()
+    let progress = lifecycle_progress()
+    let board = lifecycle_mutate(mut h,"init",extended(first,["--size=l","--max-rounds","7","--subcheck","S1|tracked|Track README|cmd:git ls-files --error-unmatch README.md","--subcheck=S1|read|Review file"]))?
+    require(field(board,"slug")?.as_str() == .Some("local-board") && field(board,"size")?.as_str() == .Some("L") && field(board,"max_rounds")?.as_f64() == .Some(7.0),"wrong initial board")?
+    let addition:Vec<str> = ["--session=session-one","--spec","S2|Review the report|artifact:README.md"]
+    let _ = lifecycle_mutate(mut h,"add-spec",addition,true,"spec-rubric")?
+    lifecycle_reject(mut h,extended(["add-spec"],addition),"already exists")?
+    let update = extended(["--id","S1"],progress)
+    lifecycle_reject(mut h,extended(["update"],extended(update,["--score","99"])),"forbidden")?
+    lifecycle_reject(mut h,extended(["update"],extended(update,["--score","35"])),"anchored")?
+    lifecycle_reject(mut h,extended(["update"],extended(update,["--check","bad=pass"])),"unknown subcheck")?
+    lifecycle_reject(mut h,extended(["update","--id","S2"],extended(progress,["--score","50","--artifact","other.md"])),"artifact override")?
+    let partial = lifecycle_mutate(mut h,"update",extended(update,["--check","tracked=pass","--check=read=0"]))?
+    require(field(first_board(partial,"specs"),"score")?.as_f64() == .Some(40.0),"partial score mismatch")?
+    let changed = lifecycle_mutate(mut h,"update",extended(update,["--score=75","--check","read=true"]),true)?
+    require(field(first_board(changed,"specs"),"score")?.as_f64() == .Some(75.0),"changed score mismatch")?
+    lifecycle_reject(mut h,["block","--id","S2","--evidence","brief"],"evidence")?
+    let blocked = lifecycle_mutate(mut h,"block",["--id","S2","--evidence","Missing review","--unblock","Review the file"])?
+    require(field(blocked,"blocked_ids")? == parse("[\"S2\"]")?,"blocked IDs mismatch")?
+    let pause = lifecycle_mutate(mut h,"pause",["--session","session-one","--reason","  Review tomorrow  "])?
+    require(field(pause,"pause_reason")?.as_str() == .Some("Review tomorrow"),"pause reason mismatch")?
+    require(field(lifecycle_mutate(mut h,"resume",["--slug=local-board"])?,"paused")?.as_bool() == .Some(false),"resume mismatch")?
+    lifecycle_reject(mut h,["attach","--session","!"],"session")?
+    let attached = lifecycle_mutate(mut h,"attach",["--slug","local-board","--session","session:two"])?
+    require(field(attached,"session_id")?.as_str() == .Some("sessiontwo"),"attach session mismatch")?
+    require(field(field(lifecycle_snapshot(h.local)?,"sessions/session-one.json")?,"slug")?.as_str() == .Some("local-board"),"old session mismatch")?
+    let _ = lifecycle_mutate(mut h,"pause",[],true)?
+    let _ = lifecycle_mutate(mut h,"resume",["--session=sessiontwo"],true)?
+    lifecycle_actions(h,"local-board",["init","add-spec","update","update","block","pause","resume","attach","pause","resume"])?
+}
+
+priv fn lifecycle_actions(h:Lifecycle,slug:str,expected:Vec<str>) needs {FixtureDb,std.Unsafe} fails {Failure} {
+    let .List {items} = event_rows(lifecycle_db(h.local,slug))? else { fail Failure {message:"missing event rows"} }
+    require(items.len() == expected.len(),"event count mismatch")?
+    for i in 0..items.len() { require(field(items[i],"action")?.as_str() == .Some(expected[i].clone()),"event $i mismatch")? }
+}
+
+priv fn lifecycle_inputs(mut h:Lifecycle) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let base:Vec<str> = ["--slug","inputs","--title","Multiple sources"]
+    let spec = r#"{"id":"S1","title":"Read local file","proof":"git grep -q fixture README.md","gap_to_100":"Check fixture","next_action":"Review the text","subchecks":["Read file",{"id":"found","label":"Find the entry","proof_kind":"cmd","proof_cmd":"git ls-files README.md"}]}"#
+    std.sys.write_text(join(h.local.repo,"cases.json"),"{\"specs\":[$spec]}")?
+    let init = extended(["init"],base)
+    lifecycle_reject(mut h,extended(init,["--stdin"]),"duplicate spec id","[$spec,$spec]")?
+    lifecycle_reject(mut h,extended(init,["--specs-json","cases.json","--subcheck","S1|found|Duplicate"]),"duplicate subcheck")?
+    let input = r#"[{"id":"S2","title":"Review README","proof_kind":"artifact","proof_cmd":"README.md"}]"#
+    let board = lifecycle_mutate(mut h,"init",extended(base,["--stdin","--specs-json=cases.json","--spec","S3|Inspect index|cmd:git ls-files README.md"]),false,"spec",input)?
+    require(field(board,"total")?.as_f64() == .Some(3.0),"wrong spec count")?
+    let .List {items} = field(first_board(board,"specs")?,"subchecks")? else { fail Failure {message:"missing subchecks"} }
+    require(items.len() == 2 && field(items[0],"id")?.as_str() == .Some("c1") && field(items[1],"id")?.as_str() == .Some("found"),"wrong subchecks")?
+    let update = extended(["--id","S1"],lifecycle_progress())
+    let updated = lifecycle_mutate(mut h,"update",extended(update,["--check","c1=pass","--check","found=1"]))?
+    require(field(first_board(updated,"specs")?,"score")?.as_f64() == .Some(80.0),"wrong input score")?
+}
+
+priv fn lifecycle_refusals(mut h:Lifecycle) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let second:Vec<str> = ["--slug","other","--session","session-one","--title","Second board","--spec","S2|Inspect repository|cmd:git status --short"]
+    let _ = lifecycle_mutate(mut h,"init",lifecycle_first(),true)?
+    let init = extended(["init"],lifecycle_first())
+    lifecycle_reject(mut h,init,"already exists")?
+    lifecycle_reject(mut h,extended(init,["--force"]),"refusing")?
+    require((h.records[h.records.len()-2].as_str() ?? "").contains("--force"),"missing force refusal")?
+    lifecycle_reject(mut h,extended(["init"],second),"refusing to rebind")?
+    let _ = lifecycle_mutate(mut h,"pause",["--reason","Hand off session"])?
+    let _ = lifecycle_mutate(mut h,"init",second)?
+    require(field(field(lifecycle_snapshot(h.local)?,"sessions/session-one.json")?,"slug")?.as_str() == .Some("other"),"wrong rebound session")?
+    let _ = lifecycle_mutate(mut h,"init",extended(second,["--force","--confirm-reset"]))?
+    lifecycle_actions(h,"other",["init"])?
+}
+
+priv fn lifecycle_exercise(mut h:Lifecycle,label:str) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    if label == "inputs" { lifecycle_inputs(mut h)? }
+    else if label == "refusals" { lifecycle_refusals(mut h)? }
+    else { lifecycle_mutations(mut h)? }
+}
+
+priv fn lifecycle_suite(pair:Pair,base:str) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    for label in ["mutations","inputs","refusals"] {
+        let (a,b) = lifecycle_case(pair,base,label)?
+        lifecycle_exercise(mut a,label)?
+        lifecycle_exercise(mut b,label)?
+        require(!a.records.is_empty() && a.records.len() == b.records.len(),"lifecycle record count mismatch")?
+        for i in 0..a.records.len() {
+            require(lifecycle_equal(a.records[i],b.records[i],a.trees,b.trees),"lifecycle $label record $i mismatch")?
+        }
+        std.sys.Stdio.write_out("ok: lifecycle $label\n")?
+    }
+}

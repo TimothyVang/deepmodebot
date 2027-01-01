@@ -1,0 +1,113 @@
+namespace parity
+
+// The fixture handles one length-delimited request per connection. No external
+// service or system proxy participates in the comparisons.
+priv struct LocalRequest { method:str, target:str, headers:Vec<str>, body:str }
+priv struct LocalReply { status:str = "200 OK", mime:str = "application/json", headers:str = "", body:str }
+priv struct LocalServer { api:str, second:bool, requests:Vec<LocalRequest> = [] }
+
+priv fn local_listener() -> std.os.Fd needs {std.sys.Net} fails {Failure,std.sys.IoError} {
+    let addr = std.sys.SocketAddr.parse("127.0.0.1:0") ?? { fail Failure {message:"invalid loopback address"} }
+    let fd = std.sys.Net.listen(addr,std.sys.ListenOptions {})?
+    std.sys.Net.set_nonblocking(fd,true) catch {
+        std.sys.IoError {kind,path} => { std.sys.Net.close_quiet(move fd); fail std.sys.IoError {kind,path} }
+    }
+    move fd
+}
+
+priv fn local_header(req:LocalRequest,key:str) -> Option<str> {
+    for line in req.headers {
+        let parts = std.text.splitn(line,":",2)
+        if parts.len() == 2 && std.text.ascii_lower_str(parts[0]) == key { return .Some(parts[1].trim()) }
+    }
+    .None
+}
+
+priv fn local_parse(raw:str) -> Option<LocalRequest> fails {Failure} {
+    let end = raw.find("\r\n\r\n") ?? { return .None }
+    let head = raw[0..end].clone()
+    let lines = head.split("\r\n")
+    let parts = lines[0].split(" ")
+    require(parts.len() == 3,"malformed HTTP request line")?
+    let req = LocalRequest {method:parts[0].clone(),target:parts[1].clone(),headers:[],body:""}
+    for i in 1..lines.len() { req.headers.push(lines[i].clone()) }
+    require(local_header(req,"transfer-encoding").is_none(),"fixture requires Content-Length")?
+    let len = std.num.parse_u64(local_header(req,"content-length") ?? "0") ?? { fail Failure {message:"invalid request length"} }
+    let size = raw.len()-end-4
+    if size < len { return .None }
+    require(size == len,"unexpected data after request")?
+    req.body = raw[end+4..].clone()
+    .Some(req)
+}
+
+test "loopback waits for a full body and matches header names without case" {
+    let head = "POST /fixture HTTP/1.1\r\nContent-Length: 2\r\nX-Tag: a:b\r\n\r\n"
+    assert local_parse("$head{")?.is_none()
+    let req = local_parse("$head{}")? ?? { fail Failure {message:"missing test request"} }
+    assert req.method == "POST" && req.body == "{}" && local_header(req,"x-tag") == .Some("a:b")
+    assert (try local_parse("$head{}x")) is .Err(_)
+}
+
+priv fn local_exchange(fd:std.os.Fd,mut server:LocalServer,deadline:u64)
+    needs {std.sys.Net,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        require(std.sys.Clock.now() < deadline && bytes.len() <= 8388608,"incomplete or oversized loopback request")?
+        let n = std.sys.Net.recv_upto(fd,mut bytes,65536) catch {
+            std.sys.IoError {kind:.WouldBlock,..} => { std.sys.Clock.sleep(std.time.millis(1)); continue }
+            std.sys.IoError {kind,path} => { fail std.sys.IoError {kind,path} }
+        }
+        require(n > 0,"closed loopback request")?
+        let text = std.text.from_utf8_slice(bytes.view_of()) ?? { continue }
+        let req = local_parse(text)? ?? { continue }
+        let reply = match server.api {
+            "research" => research_reply(req,server.requests.is_empty())?
+            "media" => media_reply(req)
+            "trending" => {
+                let (status,body) = trending_reply(req,server.second)?
+                LocalReply {status,body}
+            }
+            _ => LocalReply {body:direct_reply(server.api,server.second && server.requests.is_empty())}
+        }
+        server.requests.push(req)
+        let wire = "HTTP/1.1 ${reply.status}\r\n${reply.headers}Content-Type: ${reply.mime}\r\nContent-Length: ${reply.body.len()}\r\nConnection: close\r\n\r\n${reply.body}"
+        std.sys.Net.send(fd,std.bytes.of_str(wire))?
+        return
+    }
+}
+
+priv fn local_run(listener:std.os.Fd,mut server:LocalServer,local:GitFixture,exe:str,args:Vec<str>,timeout:u64)
+    -> Result needs {std.sys.Net,std.sys.Clock,std.sys.Process} fails {Failure,std.sys.IoError} {
+    let cmd = std.sys.command(exe)
+    cmd.args = args.clone()
+    cmd.cwd = local.repo.clone()
+    cmd.env = .Some(local.env.clone())
+    let opts = std.sys.SpawnOptions {stdin:.Pipe,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true}
+    let deadline = std.sys.Clock.now()+timeout
+    let child = std.sys.spawn_io(cmd,opts)?
+    std.sys.IoChild.close_stdin(mut child)
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let done = false
+    let errors_done = false
+    try {
+        while !done || !errors_done {
+            require(std.sys.Clock.now() < deadline,"loopback ${args[0]} timed out")?
+            if !done { done = read_pipe(mut child,mut out,false,1000000)? }
+            if !errors_done { errors_done = read_pipe(mut child,mut err,true,if done { 1000000 } else { 0 })? }
+            let fd = std.sys.Net.accept_nonblocking(listener) catch {
+                std.sys.IoError {kind:.WouldBlock,..} => { continue }
+                std.sys.IoError {kind,path} => { fail std.sys.IoError {kind,path} }
+            }
+            defer { std.sys.Net.close_quiet(move fd) }
+            local_exchange(fd,mut server,deadline)?
+        }
+        let now = std.sys.Clock.now()
+        require(now < deadline && std.sys.IoChild.wait_within(mut child,deadline-now)?.is_some(),"loopback child timed out")?
+    } catch {
+        std.sys.IoError {kind,path} => { std.sys.IoChild.abort(move child); fail std.sys.IoError {kind,path} }
+        Failure {message} => { std.sys.IoChild.abort(move child); fail Failure {message} }
+    }
+    let .Code {code} = std.sys.IoChild.close_exit(move child)? else { fail Failure {message:"loopback child terminated"} }
+    Result {status:code,out:std.text.from_utf8_lossy(out.view_of()),err:std.text.from_utf8_lossy(err.view_of())}
+}

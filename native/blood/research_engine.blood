@@ -1,0 +1,132 @@
+namespace dmb
+
+priv fn rh_sources(cat:ResearchCatalog,preset:str,csv:str,university:bool) -> Vec<str> fails { UsageError } {
+    if !csv.trim().is_empty() {
+        let valid:Vec<str> = []
+        for row in cat.sources {
+            if row.adapter is .Some(name) && !valid.contains(name) { valid.push(name.clone()) }
+        }
+        valid.sort()
+        let names:Vec<str> = []
+        for raw in csv.split(",") {
+            let name = std.text.ascii_lower_str(raw.trim())
+            if name.is_empty() { continue }
+            if !valid.contains(name) { fail UsageError { message:"unknown adapter `$name` (valid live adapters: ${std.text.join(valid,", ")})" } }
+            names.push(move name)
+        }
+        return names
+    }
+    let selected = if !preset.trim().is_empty() { preset.trim() } else if university { "university" } else { "academic" }
+    cat.presets.get(std.text.ascii_lower_str(selected)) ?? {
+        fail UsageError { message:"unknown preset `$selected` (run `dmb net sources --json` to list presets)" }
+    }
+}
+
+priv fn rh_output(ctx:RhContext,batch:RhBatches,sources:Vec<str>,cache:Option<str>,guard:bool,preset:str,reason:str,start:u64,ranked:bool) -> std.json.Value needs { std.sys.Clock } {
+    let empty:Vec<std.json.Value> = []
+    let (safe,quarantined) = if guard { rh_quarantine(batch.hits) } else { (batch.hits.clone(),empty) }
+    let hits = rh_merge(safe,ctx.peer_reviewed,ctx.since,if ranked { ctx.query.clone() } else { "" })
+    let peer:u64 = 0
+    let retracted:u64 = 0
+    for hit in hits {
+        if mcp_bool(hit,"peer_reviewed") { peer += 1 }
+        if mcp_bool(hit,"retracted") { retracted += 1 }
+    }
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("engine",cockpit_str("blood"))
+    fields.insert("query",cockpit_str(ctx.query))
+    fields.insert("sources_requested",model_list(sources))
+    fields.insert("sources_succeeded",model_list(batch.succeeded))
+    fields.insert("hits",tour_rows(hits))
+    if ranked { fields.insert("ranking",cockpit_str("coverage-title-rrf-diversity")) }
+    fields.insert("total_hits",cockpit_num(hits.len()))
+    fields.insert("peer_reviewed_hits",cockpit_num(peer))
+    fields.insert("retracted_hits",cockpit_num(retracted))
+    rh_optional(mut fields,"preset",preset)
+    rh_optional(mut fields,"route_reason",reason)
+    rh_optional(mut fields,"university",ctx.university_query)
+    if !batch.resolved.is_empty() { fields.insert("resolved_universities",tour_rows(batch.resolved)) }
+    if !batch.errors.is_empty() { fields.insert("source_errors",tour_rows(batch.errors)) }
+    if !batch.warnings.is_empty() { fields.insert("warnings",model_list(batch.warnings)) }
+    if cache is .Some(path) {
+        fields.insert("cache_enabled",.Bool { value:true })
+        fields.insert("cache_path",cockpit_str(path))
+    }
+    if !batch.cached.is_empty() {
+        fields.insert("cache_hits",cockpit_num(batch.cached.len()))
+        fields.insert("cached_sources",model_list(batch.cached))
+    }
+    if batch.misses > 0 { fields.insert("cache_misses",cockpit_num(batch.misses)) }
+    if guard {
+        fields.insert("guard_enabled",.Bool { value:true })
+        if !batch.hits.is_empty() { fields.insert("guard_scanned",cockpit_num(batch.hits.len())) }
+        if !quarantined.is_empty() {
+            fields.insert("guard_quarantined",cockpit_num(quarantined.len()))
+            fields.insert("quarantined_hits",tour_rows(quarantined))
+        }
+    }
+    let elapsed = (std.sys.Clock.now()-start)/1000000
+    if elapsed > 0 { fields.insert("elapsed_ms",cockpit_num(elapsed)) }
+    rules_obj(fields)
+}
+
+priv fn rh_usage(ranked:bool) -> str {
+    let command = if ranked { "dmb research search" } else { "dmb-net research" }
+    let reading = if ranked { " [--read]" } else { "" }
+    "Usage: $command --query \"terms\" [--preset PRESET] [--sources LIST] [--university NAME] [--peer-reviewed] [--since YEAR] [--limit N] [--auto-route] [--no-cache] [--cache-ttl SECONDS] [--cache-dir PATH] [--no-guard] [--json] [--api-base URL]$reading\n"
+}
+
+priv fn rh_read_mode(opts:Map<str,str>,ranked:bool) -> bool fails { UsageError } {
+    if option_value(opts,"read") != "true" { return false }
+    if !ranked || option_value(opts,"no-guard") == "true" || !option_value(opts,"api-base").is_empty() {
+        fail UsageError { message:"--read requires guarded dmb research search with standard providers" }
+    }
+    true
+}
+
+priv fn rh_since(opts:Map<str,str>) -> Option<u32> fails { UsageError } {
+    let year = option_value(opts,"since").trim()
+    if year.is_empty() { return .None }
+    .Some(std.num.parse_u32(year) ?? { fail UsageError { message:"invalid --since year: ${sim_debug(year)}" } })
+}
+
+priv fn research_execute(args:Vec<str>,ranked:bool = false) -> str
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env,std.sys.Dns,std.tasks.Tasks,Sqlite,std.Unsafe } fails { UsageError } {
+    let opts = net_flags(args,["query","preset","sources","university","since","limit","api-base","cache-ttl","cache-dir"],
+        ["json","peer-reviewed","auto-route","no-cache","no-guard","read"])?
+    if option_value(opts,"help") == "true" { return rh_usage(ranked) }
+    let reading = rh_read_mode(opts,ranked)?
+    let query = option_value(opts,"query").trim()
+    let university = option_value(opts,"university").trim()
+    if query.is_empty() { query = university.clone() }
+    if query.is_empty() { fail UsageError { message:"provide --query (and/or --university)" } }
+    let preset = option_value(opts,"preset")
+    let csv = option_value(opts,"sources")
+    let cat = load_catalog()?
+    let reason = ""
+    let sources = if option_value(opts,"auto-route") == "true" && csv.is_empty() && preset.is_empty() {
+        let route = route_query(query,cat)
+        reason = route.reason
+        route.sources
+    } else { rh_sources(cat,preset,csv,!university.is_empty())? }
+    let no_cache = option_value(opts,"no-cache") == "true"
+    let ttl = std.num.parse_u64(opts.get("cache-ttl") ?? "86400") ?? { fail UsageError { message:"invalid --cache-ttl" } }
+    if !no_cache && ttl == 0 { fail UsageError { message:"--cache-ttl must be greater than zero" } }
+    let since = rh_since(opts)?
+    let raw = opts.get("limit") ?? "125"
+    let limit = std.num.parse_u64(raw) ?? { fail UsageError { message:"invalid integer value ${sim_debug(raw)} for flag --limit" } }
+    let base = option_value(opts,"api-base")
+    if !base.is_empty() { net_validate_egress_url(base)? }
+    let start = std.sys.Clock.now()
+    let cache:Option<str> = .None
+    if !no_cache {
+        let dir:Option<str> = try opts.get("cache-dir")
+        cache = .Some(net_cache_path(dir))
+    }
+    let ctx = RhContext { query,limit:std.num.max<u64>(1,limit),
+        peer_reviewed:option_value(opts,"peer-reviewed") == "true",since,api_base:base,university_query:university,institution_ids:[] }
+    let batch = rh_batches(ctx,sources,cache,ttl)
+    let out = rh_output(ctx,batch,sources,cache,option_value(opts,"no-guard") != "true",preset,reason,start,ranked)
+    if reading { return "${std.json.encode(rh_investigate(out))}\n" }
+    if option_value(opts,"json") == "true" { "${pretty_json(ordered_json(out))}\n" } else { rh_text(out) }
+}

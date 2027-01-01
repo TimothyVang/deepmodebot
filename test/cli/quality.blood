@@ -1,0 +1,183 @@
+namespace parity
+
+priv const PRICE_SIMPLE:str = "def price(item):\n    return 0\n"
+priv const PRICE_GUARDED:str = "def price(item):\n    if item.paid: return 1\n    return 0\n"
+priv const PRICE_NESTED:str = "def price(item):\n    if item.paid:\n        if item.ready:\n            if item.express:\n                return 20\n    return 0\n"
+
+priv struct Quality {
+    local:GitFixture, writer:str, reader:str, reference:str,
+    records:Vec<std.json.Value> = []
+}
+
+priv fn quality_path(c:Quality,name:str) -> str {
+    join(c.local.repo,".scratch/code-quality/$name.json")
+}
+
+priv fn quality_record(value:std.json.Value,key:str = "") -> std.json.Value fails {Failure} {
+    if key == "observed_utc" || key == "acked_utc" {
+        let _ = std.time.parse_rfc3339(value.as_str() ?? "") ?? { fail Failure {message:"invalid $key"} }
+        return parse(r#""<time>""#)?
+    }
+    let rows:Vec<str> = []
+    if value is .Object {keys,values} {
+        for i in 0..keys.len() {
+            let v = quality_record(values[i],keys[i])?
+            rows.push("${std.json.encode(keys[i])}:${v.encode()}")
+        }
+        return parse("{${std.text.join(rows,",")}}")?
+    }
+    if value is .List {items} {
+        for i in 0..items.len() { rows.push(quality_record(items[i])?.encode()) }
+        return parse("[${std.text.join(rows,",")}]")?
+    }
+    value.clone()
+}
+
+test "quality comparisons retain metrics and validate nested acknowledgement dates" {
+    let ack = parse(r#"{"acks":[{"acked_utc":"2026-01-02T03:04:05Z","nesting":5}]}"#)?
+    assert equivalent(quality_record(ack)?,parse(r#"{"acks":[{"acked_utc":"<time>","nesting":5}]}"#)?)
+    assert (try quality_record(parse(r#"{"observed_utc":"invalid"}"#)?)) is .Err(_)
+}
+
+priv fn quality_invoke(mut c:Quality,exe:str,command:Vec<str>,status:u8,json:bool,normalize_lines:bool = false)
+    -> std.json.Value needs {std.sys.Process} fails {Failure} {
+    let r = isolated_run(exe,command,c.local.repo,c.local.env,30000000000)?
+    if r.status != status || (status == 2 && !r.out.is_empty()) || (status != 2 && !r.err.is_empty()) {
+        fail Failure {message:"${std.json.encode(command)} expected $status got ${r.status}: ${r.err} ${r.out}"}
+    }
+    let raw = if status == 2 { r.err.clone() } else if normalize_lines { r.out.replace("\r\n","\n") } else { r.out.clone() }
+    let output = if json { parse(raw)? } else { parse(std.json.encode(raw))? }
+    c.records.push(parse(std.json.encode(command))?)
+    c.records.push(output.clone())
+    output
+}
+
+priv fn quality_absent(c:Quality) needs {std.sys.Fs} fails {Failure,std.sys.IoError} {
+    require(!std.sys.Fs.exists(quality_path(c,"receipt"))?,"unexpected quality receipt")?
+}
+
+priv fn quality_scan(mut c:Quality,args:Vec<str>,status:u8 = 0,alias:bool = false)
+    -> std.json.Value needs {std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    let cmd:Vec<str> = ["gate"]
+    if alias { cmd.push("codequality") } else { cmd.push("quality"); cmd.push("scan") }
+    let argv = extended(extended(cmd,["--root",c.local.repo.clone(),"--no-receipt"]),args)
+    let exe = c.writer.clone()
+    let result = quality_invoke(mut c,exe,argv,status,status == 0 && args.contains("--json"))?
+    quality_absent(c)?
+    result
+}
+
+priv fn quality_diff(mut c:Quality,args:Vec<str>,cmd:str = "diff",status:u8 = 0)
+    -> std.json.Value needs {std.sys.Process} fails {Failure} {
+    let exe = if cmd == "verdict" { c.reference.clone() } else { c.writer.clone() }
+    let argv = extended(["gate","quality",cmd.clone(),"--root",c.local.repo.clone()],args)
+    quality_invoke(mut c,exe,argv,status,args.contains("--json"),true)?
+}
+
+priv fn quality_bool(doc:std.json.Value,key:str,want:bool) fails {Failure} {
+    require(field(doc,key)?.as_bool() == .Some(want),"wrong $key in ${doc.encode()}")?
+}
+
+priv fn quality_readback(mut c:Quality,mode:str,staged:bool,status:u8 = 0)
+    needs {std.sys.Fs,std.sys.Process} fails {Failure} {
+    let receipt = read_snapshot(quality_path(c,"receipt"))?
+    let stamp = field(receipt,"observed_utc")?.as_str() ?? ""
+    let _ = std.time.parse_rfc3339(stamp) ?? { fail Failure {message:"invalid receipt timestamp"} }
+    require(field(receipt,"mode")?.as_str() == .Some(mode.clone()),"wrong receipt mode")?
+    quality_bool(receipt,"staged",staged)?
+    quality_bool(receipt,"has_function_delta",true)?
+    require(field(receipt,"files_compared")? == parse(r#"["src/price.py"]"#)?,"wrong receipt files")?
+    c.records.push(json_without(receipt,["observed_utc"])?)
+    let args:Vec<str> = ["--json","--require-receipt"]
+    if staged { args.push("--staged") }
+    let verdict = quality_diff(mut c,args,"verdict",status)?
+    quality_bool(verdict,"receipt_fresh",true)?
+    require(field(verdict,"code_tree_sha")? == field(receipt,"code_tree_sha")?,"receipt tree mismatch")?
+    quality_bool(verdict,"staged_checked",staged)?
+    quality_bool(verdict,"passed",status == 0)?
+}
+
+priv fn quality_diff_cases(mut c:Quality,label:str)
+    needs {std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    let repo = c.local.repo.clone()
+    write_json(repo,"src/price.py",PRICE_NESTED)?
+    let _ = git_output(c.local,["add","src/price.py"])?
+    write_json(repo,"src/price.py",PRICE_GUARDED)?
+    if label == "receipts" {
+        let _ = quality_diff(mut c,["--json","--no-receipt"],"scan")?
+        let _ = quality_diff(mut c,["--json","src/discount.py"],"scan")?
+        let _ = quality_diff(mut c,["--json","--files","src/price.py"])?
+        quality_absent(c)?
+        let _ = quality_diff(mut c,["--json"],"scan")?
+        quality_readback(mut c,"scan",false)?
+        let _ = quality_diff(mut c,["--staged","--json"])?
+        quality_readback(mut c,"diff",true,1)?
+        let _ = quality_diff(mut c,["--json"])?
+        quality_readback(mut c,"diff",false)?
+        return
+    }
+    write_json(repo,"src/discount.py",PRICE_SIMPLE.replace("price","discount"))?
+    write_json(repo,"src/price.spec.ts","function example() { if (paid) return 1; return 0; }\n")?
+    write_json(repo,"src/new code.py","def proxy(item): return fetch(item)\n")?
+    let staged = quality_diff(mut c,["--json","--staged","--no-receipt"])?
+    require(field(staged,"files_compared")? == parse(r#"["src/price.py"]"#)?,"wrong staged files")?
+    require(field(first_of(staged,"blocking_worse")?,"name")?.as_str() == .Some("price"),"missing price regression")?
+    let work = quality_diff(mut c,["--json","--no-receipt"])?
+    require(field(work,"files_compared")? == parse(r#"["src/discount.py","src/new code.py","src/price.py"]"#)?,"wrong worktree files")?
+    require(array_of(field(work,"blocking_worse")?)?.len() == 0,"unexpected worktree regression")?
+    require(field(first_of(work,"significant_better")?,"name")?.as_str() == .Some("discount"),"missing improvement")?
+    require(field(first_of(work,"new_trivial_wrappers")?,"name")?.as_str() == .Some("proxy"),"missing proxy")?
+    let all = quality_diff(mut c,["--json","--include-tests","--no-receipt"])?
+    let files = array_of(field(all,"files_compared")?)?
+    let found = false
+    for i in 0..files.len() { if files[i].as_str() == .Some("src/price.spec.ts") { found = true } }
+    require(found,"missing tests in diff")?
+    require((quality_diff(mut c,["--staged","--markdown","--no-receipt"])?.as_str() ?? "").contains("**Worse**"),"missing regression summary")?
+    require((quality_diff(mut c,["--brief","--no-receipt"])?.as_str() ?? "").contains("**Better**"),"missing improvement summary")?
+    let brief = quality_diff(mut c,["--brief","--base","HEAD","--files","./src/price.py,src/price.py"])?
+    require((brief.as_str() ?? "").starts_with("Code Quality Delta:"),"missing delta")?
+    quality_absent(c)?
+}
+
+priv fn quality_suite(pair:Pair,base:str)
+    needs {std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    for label in ["languages","selection","text","arguments","views","receipts","freshness","acks","wrappers"] {
+        let local = git_fixture(fixture(base,label)?)?
+        let diff = label == "views" || label == "receipts"
+        let gate = label == "freshness" || label == "acks" || label == "wrappers"
+        if diff || gate {
+            write_json(local.repo,".gitignore","/.scratch/\n")?
+            if gate {
+                write_json(local.repo,HANDLER_PATH,HANDLER_BASE)?
+                let _ = commit_fixture(local,"Initial handler")?
+            } else {
+                write_json(local.repo,"src/price.py",PRICE_SIMPLE)?
+                write_json(local.repo,"src/discount.py",PRICE_NESTED.replace("price","discount"))?
+                write_json(local.repo,"src/price.spec.ts","function example() { return 1; }\n")?
+                let _ = commit_fixture(local,"Pricing functions")?
+            }
+        } else {
+            quality_sources(local.repo)?
+            let _ = commit_fixture(local,"Polyglot inputs")?
+        }
+        let expected:Vec<std.json.Value> = []
+        for second in [false,true] {
+            if second {
+                if gate {
+                    write_json(local.repo,HANDLER_PATH,HANDLER_BASE)?
+                    let _ = git_output(local,["add",HANDLER_PATH])?
+                }
+                let scratch = join(local.repo,".scratch")
+                if std.sys.Fs.exists(scratch)? { std.sys.Fs.rename(scratch,join(local.home,"reference-scratch"))? }
+            }
+            let writer = if second { pair.candidate.clone() } else { pair.reference.clone() }
+            let reader = if second { pair.reference.clone() } else { pair.candidate.clone() }
+            let c = Quality {local:local.clone(),writer,reader,reference:pair.reference.clone()}
+            if gate { quality_gate_cases(mut c,label)? }
+            else if diff { quality_diff_cases(mut c,label)? }
+            else { scan_cases(mut c,label)? }
+            if second { compare_records(label,expected,c.records)? } else { expected = c.records.clone() }
+        }
+        std.sys.Stdio.write_out("ok: quality $label\n")?
+    }
+}

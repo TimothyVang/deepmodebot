@@ -4,7 +4,7 @@
 
 Decomposing work into explicit specs, scoring each 0-100 with an actionable delta (*what is left to reach 100*), and requiring external proof for `100` combines **Rubric-Guided Iterative Self-Refinement** (Self-Refine, Reflexion, CRITIC, RefineBench, RubricRefine) with fail-closed hook enforcement.
 
-Tools: native Rust `dmb start` / `dmb prove` / `dmb checkpoint` / `dmb resume` (zero-friction deepwork facade) and `dmb spec` / `dmb gate spec` (low-level rubric commands).
+Tools: native Blood `dmb start` / `dmb prove` / `dmb checkpoint` / `dmb resume` (zero-friction deepwork facade) and `dmb spec` / `dmb gate spec` (low-level rubric commands).
 
 ## Anchored scale (no uncalibrated vibes)
 
@@ -32,6 +32,6 @@ Use `test:` for a Cargo test, Node TAP or Python unittest summary. Empty, ignore
 - **Spec-First write gate:** `PreToolUse` / `tool_call` blocks non-`.scratch` repo edits until `dmb start` or `dmb spec init` locks the board.
 - **Anti-tamper:** direct edits or shell mutations targeting `.scratch/spec-rubric/*.db` are denied; SQLite score edits without valid receipts fail `dmb spec verdict`.
 - **No ship under 100:** `git commit`, `git push`, `gh pr create`, and `gh pr merge` are blocked until `dmb spec verdict` passes (except `wip:` / `test(repro):` commits on non-default branches with an active `dmb checkpoint --pause`).
-- **Stop gate:** `Stop` (`agy`/`claude`) and `session_stop` (`omp`) report incomplete or stale evidence on the target worktree. An unchanged failure pauses automated continuation without granting approval. Correct the named issue and reverify there. Genuinely blocked items require `dmb spec block --evidence ... --unblock ...`.
+- **Stop gate:** `Stop` (`agy`/`claude`) and `session_stop` (`omp`) ask the session to keep going while a board it owns is unfinished. They never halt a session, and a session without its own board stops freely. To stop early, run `dmb checkpoint --pause --reason "..."`. Genuinely blocked items require `dmb spec block --evidence ... --unblock ...`.
 
 **Done when** every spec is `100/100` with fresh proof (`dmb gate spec` exits 0) and reported in the reply scoreboard.

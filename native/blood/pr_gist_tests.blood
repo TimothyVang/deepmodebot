@@ -1,0 +1,46 @@
+namespace dmb
+
+test "PR thread author replies retain ordered list, table and inline decisions" {
+    let body = "**deepmodebot author** · head `ed506edb`\n\nAnswers to round 1:\n\n1. **P1 clipped text: fixed.** Show more toggles.\n| security P2: install source | **fixed**: the URL comes from the identity. |\n| build P2: shared checkout | **fixed in `47d46cf1`**. Only fresh installs get the fork. |\nThe one new P2 is **dismissed**: it is intended. Done.\n"
+    assert pt_gist(body,"author",.Some(140),[]) == [
+        "Answers to round 1:",
+        "fixed P1 clipped text — Show more toggles.",
+        "fixed security P2: install source — the URL comes from the identity.",
+        "fixed build P2: shared checkout — Only fresh installs get the fork.",
+        "dismissed — The one new P2 is dismissed: it is intended."
+    ]
+    assert pt_gist("head\nIntro. **fixed** here. End.","author",.None,[]) == ["Intro.","fixed — fixed here."]
+}
+
+test "PR gist filters JSON fences and indexes findings before severity filtering" {
+    let body = r#"```json
+[]
+```
+```text
+{"vote":false}
+```
+```JSON
+{"findings":[null,{"severity":"P3"},{"severity":"p1","file":"x","line":3,"claim":"detail"}],"responses":[{"action":"fixed","id":"F2","sha":"abcdef1234","reason":"updated"}]}
+```
+```
+{"findings":[{"id":"F2","severity":"p1","file":"x","line":"3","claim":"details"}],"vote":true,"evidence":"ok"}
+```
+```json
+{"vote":0}"#
+    let objects = pt_json_objects(body)
+    assert objects.len() == 2
+    assert pt_gist(body,"reviewer",.Some(3),objects) == ["P3: : — ","p1: x:3 — det","fixed F2 in abcdef12 — upd","vote: true — ok"]
+    let texts = pt_finding_texts(objects)
+    assert omp_keys(texts) == ["F2"]
+    assert board_display(texts,"F2") == "x detail"
+    assert pt_json_gist([std.json.Value.parse(r#"{"findings":[]}"#)?],.None) == ["no findings"]
+}
+
+test "PR gist prioritizes verdicts and preserves escaped table pipes" {
+    assert pt_gist("head\n- **P2** issue — **update** docs\nVERDICT: NOT DONE","reviewer",.None,[]) == ["VERDICT: NOT DONE","P2: update docs"]
+    assert pt_gist("head\n| file | note |\n| --- | :---: |\n| abc | x\\|y |","reviewer",.None,[]) == ["abc · x|y"]
+    let guide = "PR Reviewer Guide Recommended focus areas<strong>Build</strong><strong>Build</strong><strong>Docs</strong></table><strong>Tail</strong>"
+    assert pt_gist(guide,"pr-agent",.None,[]) == ["focus: Build; Docs"]
+    assert pt_gist("PR Reviewer Guide No major issues detected here<br>","pr-agent",.None,[]) == ["No major issues detected here"]
+}
+

@@ -1,0 +1,89 @@
+namespace parity
+
+@derive(std.Json)
+priv struct Diagnostic {
+    auth:str,
+    engine:str,
+    missing_required:Vec<str>,
+    ready:bool,
+    root:str,
+    tools:Map<str,Option<str>>,
+}
+
+priv fn discover(tool:str) -> Option<str> needs {std.sys.Fs,std.sys.Env} {
+    if std.os.target() != .Windows { return std.sys.which(tool,.AllowScripts) }
+    for directory in (std.sys.Env.var("PATH") ?? "").split(";") {
+        if directory.is_empty() { continue }
+        for suffix in [".exe",".cmd",".bat",".com",""] {
+            let path = join(directory.replace("\"",""),"$tool$suffix")
+            if (try std.sys.Fs.stat(path)) is .Ok(info) && info.kind == .File { return .Some(path) }
+        }
+    }
+    .None
+}
+
+priv fn doctor_run(exe:str,args:Vec<str>,empty:bool) -> Result needs {std.sys.Process,std.sys.Env} fails {Failure} {
+    if !empty { return run(exe,args)? }
+    let env:Vec<str> = ["PATH="]
+    for pair in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+        if std.text.ascii_lower_str(key) == "path" { continue }
+        let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { continue }
+        env.push("$key=$value")
+    }
+    let cmd = std.sys.command(exe)
+    cmd.args = args.clone()
+    cmd.env = .Some(env)
+    cmd.timeout_ns = 10000000000
+    execute(cmd)?
+}
+
+priv fn doctor(pair:Pair,label:str,args:Vec<str>,blood:bool,empty:bool)
+    needs {std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    let expected = doctor_run(pair.reference,args,empty)?
+    let report = std.json.decode<Diagnostic>(expected.out) ?? { fail Failure {message:"invalid reference doctor report"} }
+    require(expected.status == (if report.ready { 0 } else { 1 }),"reference doctor status")?
+    let file = std.text.ascii_lower_str(std.path.file_name_in(std.path.host_flavor(),pair.candidate) ?? "")
+    let named_cli = file == "dmb${std.os.EXE_SUFFIX}" || file == "deepmodebot${std.os.EXE_SUFFIX}"
+    let compiler:Option<str> = if empty { .None } else { discover("blood") }
+    if compiler.is_none() && std.os.target() == .Windows {
+        let local = join(report.root,".scratch/bin/blood.exe")
+        if (try std.sys.Fs.stat(join(report.root,"blood.cmd"))) is .Ok(launcher) && launcher.kind == .File &&
+            (try std.sys.Fs.stat(local)) is .Ok(binary) && binary.kind == .File {
+            compiler = .Some(local)
+        }
+    }
+    let tools = Map.new<str,Option<str>>()
+    tools.insert("blood",compiler)
+    for key in ["cargo","dmb","gh","git","node","omp"] {
+        tools.insert(key.clone(),report.tools.get(key) ?? .None)
+    }
+    report.tools = move tools
+    if empty || discover("dmb").is_none() {
+        let own:Option<str> = if named_cli { .Some(pair.candidate.clone()) } else { .None }
+        report.tools.insert("dmb",own)
+    }
+    let required:Vec<str> = ["dmb","git","node"]
+    if blood { required.push("blood") }
+    report.missing_required = []
+    for tool in required {
+        if (report.tools.get(tool) ?? .None).is_none() { report.missing_required.push(tool.clone()) }
+    }
+    report.ready = report.missing_required.is_empty()
+    if empty {
+        let missing:Vec<str> = if named_cli { ["git","node"] } else { ["dmb","git","node"] }
+        if (report.tools.get("blood") ?? .None).is_none() { missing.push("blood") }
+        require(report.missing_required == missing && !report.ready,"unexpected missing-tool order")?
+    }
+    expected.status = if report.ready { 0 } else { 1 }
+    let formatted = std.json.format_pretty(std.json.encode(report)) ?? { fail Failure {message:"doctor JSON formatting"} }
+    expected.out = "$formatted\n"
+    same(label,doctor_run(pair.candidate,args,empty)?,expected)?
+    std.sys.Stdio.write_out("ok: $label\n")?
+}
+
+priv fn doctors(pair:Pair) needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    doctor(pair,"doctor",["verify-control","doctor"],true,false)?
+    doctor(pair,"explicit doctor root",["dev","verify-control","doctor","--root","native"],false,false)?
+    doctor(pair,"doctor reports missing tools in requirement order",["verify-control","doctor"],true,true)?
+}

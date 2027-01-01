@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The plugin remains the only way to write model check artifacts",
+    "domain": "statechart",
+    "files": [
+      "native/blood/chart_publish.blood",
+      "native/blood/chart_check.blood",
+      "native/blood/chart_cli.blood",
+      "native/blood/statechart.native.mjs",
+      "plugins/deepmodebot/skills/statechart/SKILL.md"
+    ],
+    "fixed": [
+      "chart-publish"
+    ],
+    "missed": [],
+    "passed": 9,
+    "policy": "blood",
+    "predicted": [
+      "chart-publish"
+    ],
+    "proposal_sha256": "baa839afcb2307ba70ca2950ef4846237669e4d0d0690adc41b31ebf75166465",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 9,
+    "what": "Publish checked report files atomically from Blood without a JavaScript driver"
+  },
+  "name": "The plugin remains the only way to write model check artifacts",
+  "opened_round": 1,
+  "problem_id": "P-31019e38",
+  "proposal_id": "r1-s1-baa839afcb",
+  "schema_version": 1
+}

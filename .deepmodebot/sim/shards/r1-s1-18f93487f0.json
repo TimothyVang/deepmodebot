@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Forced Studio termination could leave proxy listening on loopback",
+    "domain": "cli",
+    "files": [
+      "native/blood/proxy_http.blood",
+      "native/blood/http_pump.blood"
+    ],
+    "fixed": [
+      "orphan"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [
+      "orphan"
+    ],
+    "proposal_sha256": "18f93487f01d1f2f6f54fef004a890873461903a280612c7ef83e1a0d8a4baee",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Close orphaned proxy listeners when their parent output pipe is gone"
+  },
+  "name": "Forced Studio termination could leave proxy listening on loopback",
+  "opened_round": 1,
+  "problem_id": "P-f39a9413",
+  "proposal_id": "r1-s1-18f93487f0",
+  "schema_version": 1
+}

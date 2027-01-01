@@ -1,0 +1,50 @@
+namespace dmb
+
+priv fn isum_notes(packet: std.json.Value) -> Map<str,std.json.Value> fails { UsageError } {
+    let notes = packet.get("notes") ?? .Null
+    if !notes.is_object() { fail UsageError { message:"expected effort notes" } }
+    decision_fields(notes)
+}
+
+priv fn isum_packet(packet: std.json.Value) -> std.json.Value fails { UsageError } {
+    let rows = impact_summary_array(packet.get("rows") ?? .Null,"expected impact rows")?
+    isum_arm(rows,isum_notes(packet)?)?
+}
+
+priv fn impact_summary(root: str,packet: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    if (try packet.get("effort_note")) is .Ok(note) {
+        isum_write_effort(ws_real(root),packet,note)?
+        return .Null
+    }
+    if (try packet.get("evidence_source")) is .Ok(source) { return isum_disk(ws_real(root),packet,source)? }
+    let seed = packet.get("seed") ?? .Null
+    if (try packet.get("manifest_cases")) is .Ok(cases) {
+        if (try packet.get("expected_plan_json")) is .Ok(plan) {
+            let _ = isum_validate(plan,cases,packet.get("pinned") ?? .Null)?
+            return .Null
+        }
+        return isum_manifest(cases,seed)?
+    }
+    if (try packet.get("plan")) is .Ok(plan) {
+        let records = impact_summary_array(packet.get("records") ?? .Null,"expected impact attempts")?
+        let binding = review_score_digest(plan)
+        if (try packet.get("notes")).is_ok() { return isum_report(plan,records,isum_notes(packet)?,binding)? }
+        let indexes = isum_indexes(plan,records,binding)?
+        return std.json.Value.parse(std.json.encode(indexes)) ?? .Null
+    }
+    if (try packet.get("assignment_tasks")) is .Ok(tasks) {
+        return impact_assignments(impact_summary_array(tasks,"expected assignment tasks")?,seed)?
+    }
+    let results: Vec<std.json.Value> = []
+    if (try packet.get("token_groups")) is .Ok(groups) {
+        for group in impact_summary_array(groups,"expected token groups")? { results.push(isum_tokens(group)?) }
+        return tour_rows(results)
+    }
+    if (try packet.get("batch")) is .Ok(batch) {
+        for item in impact_summary_array(batch,"expected summary batch")? { results.push(isum_packet(item)?) }
+        return tour_rows(results)
+    }
+    isum_packet(packet)?
+}
+

@@ -1,0 +1,177 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct BoardDeclaration {
+    command: str, depends_on: Vec<str> = [], resources: Vec<str> = [], effect: str = "exclusive",
+}
+
+priv struct BoardOptions {
+    jobs: u64 = 1, timeout: u64 = 1800, include_pending: bool, stale: bool, declarations: Vec<BoardDeclaration> = [],
+}
+
+priv struct BoardCache {
+    results: Map<str,(i32,str)> = Map.new<str,(i32,str)>(), requested: u64 = 0, cached: bool = true,
+}
+
+priv fn board_declarations(path: str) -> Vec<BoardDeclaration> needs { std.sys.Fs } fails { DbError } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => { fail DbError { message: "read execution plan: ${gate_map_error(kind)}" } }
+        _ => { fail DbError { message:"read execution plan: invalid UTF-8" } }
+    }
+    let rows = std.json.decode<Vec<BoardDeclaration>>(text) catch {
+        bad => { fail DbError { message:"invalid execution plan: ${guard_json_error(text,bad)}" } }
+    }
+    let known: Vec<str> = ["command","effect","resources","depends_on"]
+    if (std.json.Value.parse(text) ?? .Null) is .List { items } {
+        for i in 0..items.len() {
+            if items[i] is .Object { keys, .. } {
+                for j in 0..keys.len() {
+                    let key = keys[j]
+                    if !known.contains(key) { fail DbError { message:"invalid execution plan: unknown field `$key`" } }
+                }
+            }
+        }
+    }
+    for row in rows {
+        if row.effect != "exclusive" && row.effect != "read-only" {
+            fail DbError { message:"invalid execution plan: unknown variant `${row.effect}`" }
+        }
+    }
+    rows
+}
+
+priv fn board_option_value(flag: str, value: str, mut opts: BoardOptions) needs { std.sys.Fs } fails { DbError } {
+    if flag == "--jobs" || flag == "--timeout" {
+        let limit: u64 = if flag == "--jobs" { 32 } else { 86400 }
+        let n = std.num.parse_u64(value) ?? 0
+        if n == 0 || n > limit { fail DbError { message:"$flag must be 1..=$limit" } }
+        if flag == "--jobs" { opts.jobs = n } else { opts.timeout = n }
+    } else if flag == "--execution-plan" {
+        if opts.stale { fail DbError { message:"an explicit execution plan requires the full dependency set; omit --stale-only" } }
+        opts.declarations = board_declarations(value)?
+    }
+}
+
+priv fn board_options(args: Vec<str>) -> BoardOptions needs { std.sys.Fs } fails { DbError } {
+    let opts = BoardOptions { include_pending:args.contains("--include-pending"),stale:args.contains("--stale-only") }
+    let flags: Vec<str> = ["--root","--slug","--session","--jobs","--timeout","--execution-plan"]
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--json" || flag == "--stale-only" || flag == "--include-pending" { continue }
+        if !flags.contains(flag) { fail DbError { message:"unknown reverify-all option ${std.json.encode(flag)}" } }
+        let value = args.get(i) ?? ""
+        if value.starts_with("--") || value.is_empty() { fail DbError { message:"$flag requires a value" } }
+        board_option_value(flag,value,mut opts)?
+        i += 1
+    }
+    opts
+}
+
+priv struct RecheckRow {
+    spec: BoardSpec, receipt: str, invalid: bool,
+}
+
+priv fn board_failed_before(db: u64, row: BoardSpec, start: f64) -> bool needs { Sqlite, std.Unsafe } fails { DbError } {
+    let sql = "SELECT 1 FROM events WHERE spec_id=?1 AND action='verify-fail' AND detail=?2 AND created_at<=?3 AND id=(SELECT MAX(id) FROM events WHERE spec_id=?1)"
+    let stmt = prepare_bound(db,sql,[.Text(row.id.clone()),.Text(row.gap_to_100.clone()),.Real(start)])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    next_row(db,stmt)?
+}
+
+priv fn board_scope(db: u64, state: BoardState, opts: BoardOptions, requested: f64) -> Vec<RecheckRow>
+    needs { Sqlite, std.Unsafe } fails { DbError } {
+    if opts.stale || opts.include_pending {
+        if state.paused { fail DbError { message:"board paused; resume explicitly before recovering proofs" } }
+        if !state.lock_ok || !state.tampered_ids.is_empty() {
+            fail DbError { message:"spec lock or receipt mismatch; inspect the board before recovery" }
+        }
+    }
+    let selected: Vec<RecheckRow> = []
+    for row in state.specs {
+        let stmt = prepare_bound(db,"SELECT proof_receipt,receipt_sha256 FROM specs WHERE id=?1",[.Text(row.id.clone())])?
+        defer { let _ = Sqlite.finalize(stmt) }
+        if !next_row(db,stmt)? { fail DbError { message:"spec changed during proof execution" } }
+        let receipt = column_text(stmt,0)
+        let executable = row.status == "open" && receipt.is_empty() && (row.proof_kind == "cmd" || row.proof_kind == "test")
+        let pending = opts.include_pending && executable && row.rounds == 0
+        let retry = executable && row.rounds > 0 && (row.gap_to_100.starts_with("proof command failed (exit ") || row.gap_to_100.starts_with("subcheck "))
+        if opts.stale {
+            if !row.stale && !pending && !(retry && board_failed_before(db,row,requested)?) { continue }
+        } else if row.status != "verified" && !(opts.include_pending && (pending || retry)) { continue }
+        let invalid = !pending && !retry && !board_receipt_matches(state.slug,row,receipt,column_text(stmt,1))
+        selected.push(RecheckRow { spec:row.clone(),receipt,invalid })
+    }
+    selected
+}
+
+priv fn board_replay(root: str, item: RecheckRow, row: BoardSpec, mut checks: Vec<BoardCheck>, cache: BoardCache) -> BoardProof
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError } {
+    for i in 0..checks.len() { checks[i].passed = false }
+    if item.invalid { return board_demote(row,"receipt tampered; fresh verification required") }
+    let args: Vec<str> = []
+    if row.proof_kind == "artifact" || row.proof_kind == "critic" {
+        let doc = std.json.Value.parse(item.receipt) ?? { fail DbError { message:"invalid proof receipt" } }
+        let target = (doc.get("artifact") ?? .Null).as_str() ?? row.proof_cmd.clone()
+        let hash = (doc.get("artifact_sha256") ?? .Null).as_str() ?? ""
+        let path = board_contained(root,target)?
+        if !file_exists(path) || board_digest(path) != hash { return board_demote(row,"artifact changed; fresh critic approval required") }
+        if row.proof_kind == "critic" { args.push("--artifact"); args.push(target.clone()) }
+        args.push("--critic-verdict")
+        args.push((doc.get("critic_verdict") ?? .Null).as_str() ?? "")
+        args.push("--critic-notes")
+        args.push((doc.get("critic_notes") ?? .Null).as_str() ?? "")
+    }
+    board_prove_row(root,row,args,mut checks,cache)?
+}
+
+priv fn board_recheck(root: str, args: Vec<str>) -> (u8,str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe, std.tasks.Tasks } fails { DbError } {
+    let slug = board_target(root,args)?
+    let opts = board_options(args)?
+    let start = std.sys.Clock.now()
+    let requested = board_now()
+    let fd = board_lock(root,if opts.stale { opts.timeout } else { 0 })?
+    defer { std.sys.Fs.close(fd) ?? () }
+    let waited = (std.sys.Clock.now()-start)/1000000
+    let state = board_evaluate(root,slug,false)?
+    let db = board_open(root,slug)?
+    defer { let _ = Sqlite.close(db) }
+    let selected = board_scope(db,state,opts,requested)?
+    let consumers: Vec<BoardSpec> = []
+    for item in selected {
+        if !item.invalid { consumers.push(item.spec.clone()) }
+    }
+    let cache = board_schedule(root,consumers,opts,state.current_tree_sha)?
+    let results: Vec<str> = []
+    let passed = true
+    if !selected.is_empty() || (!opts.include_pending && !opts.stale) {
+        for item in selected {
+            let row = item.spec.clone()
+            row.verified_tree_sha = state.current_tree_sha.clone()
+            let checks = std.json.decode<Vec<BoardCheck>>(row.subchecks.encode()) ?? { fail DbError { message:"invalid subchecks" } }
+            let proof = board_replay(root,item,row,mut checks,cache)?
+            board_store_proof(db,slug,row,checks,proof)?
+            if !proof.passed { passed = false }
+            results.push(proof.result.clone())
+        }
+        board_check_tree(root,state.current_tree_sha,consumers)?
+        execute_bound(db,"UPDATE boards SET updated_at=?1 WHERE slug=?2",[.Real(board_now()),.Text(slug.clone())])?
+        state = board_sync(root,slug)?
+    }
+    passed = passed && state.passed
+    let elapsed = (std.sys.Clock.now()-start)/1000000
+    let value = board_json(state)?
+    let count = cache.results.len()
+    let code: u8 = if passed { 0 } else { 1 }
+    if args.contains("--json") {
+        let stats = "{\"elapsed_ms\":$elapsed,\"jobs\":${opts.jobs},\"requested_commands\":${cache.requested},\"stale_only\":${opts.stale},\"unique_commands\":$count,\"wait_ms\":$waited}"
+        return (code,pretty_json("{\"board\":${ordered_json(value)},\"execution\":$stats,\"ok\":$passed,\"reverified\":[${std.text.join(results,",")}]}"))
+    }
+    if !opts.stale { return (code,board_markdown(value)) }
+    let line = "$slug: ${state.verified_fresh}/${state.total} fresh, ${selected.len()} rechecked, $count unique commands, $elapsed ms"
+    if !passed { line.push("\n${board_gap(value)}") }
+    (code,line)
+}
+

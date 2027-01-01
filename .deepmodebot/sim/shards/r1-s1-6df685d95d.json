@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Mixed parsing stages in the port exceed the complexity gate",
+    "domain": "blood",
+    "files": [
+      "native/blood/gap_receipt.blood",
+      "native/blood/seo_html.blood",
+      "native/blood/fetch_papers_xml.blood",
+      "native/blood/ci_reports.blood",
+      "native/blood/ci_cache.blood"
+    ],
+    "fixed": [
+      "parsers"
+    ],
+    "missed": [],
+    "passed": 1312,
+    "policy": "runtime",
+    "predicted": [
+      "parsers"
+    ],
+    "proposal_sha256": "6df685d95de5facad1eb43ba4308b3b734b728025916400202a6f44052a178bc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1312,
+    "what": "Separate token and attribute parsing, CI report recognition and cache input processing without changing results"
+  },
+  "name": "Mixed parsing stages in the port exceed the complexity gate",
+  "opened_round": 1,
+  "problem_id": "P-fe16eaed",
+  "proposal_id": "r1-s1-6df685d95d",
+  "schema_version": 1
+}

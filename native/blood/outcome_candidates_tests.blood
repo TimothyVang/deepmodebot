@@ -1,0 +1,81 @@
+namespace dmb
+
+test "live evaluator candidate admission validates numeric order and prepared folders" {
+    provide { std.sys.MemFs } {
+        let scratch = "/repo/.scratch"
+        let runs = native_join(scratch,"task-runs")
+        let entries = Map.new<str,std.json.Value>()
+        for number in ["10","2"] {
+            let dir = native_join(runs,number)
+            let workspace = native_join(scratch,"task-$number")
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.make_dir_all(workspace)?
+            std.sys.write_text(native_join(dir,"prompt.txt"),"\u{1c}hello\r\nline\rend ")?
+            entries.insert(number.clone(),cockpit_object([("folder",cockpit_str(workspace)),("skills",model_list(["one","two"]))]))
+        }
+        let key = cockpit_object([("candidates",rules_obj(entries))])
+        let candidates = eval_prepared_candidates(scratch,runs,"task",key)?
+        assert candidates.len() == 2 && candidates[0].number == 2 && candidates[1].number == 10
+        assert outcome_trim(candidates[0].prompt) == "hello\nline\nend"
+        assert candidates[1].skills == ["one","two"]
+        let bad = std.json.Value.parse(r#"{"candidates":{"02":{}}}"#)?
+        assert (try eval_prepared_candidates(scratch,runs,"task",bad)) is .Err(UsageError { message:"invalid candidate number: 02" })
+        let mismatch = std.json.Value.parse(r#"{"candidates":{"2":{"folder":"/elsewhere"}}}"#)?
+        assert (try eval_prepared_candidates(scratch,runs,"task",mismatch)) is .Err(UsageError { message:"candidate 2 does not match its prepared workspace" })
+        std.sys.write_text(native_join(runs,"2/events.jsonl"),"preserve")?
+        assert (try eval_prepared_candidates(scratch,runs,"task",key)).is_err()
+        assert std.sys.Fs.read_text(native_join(runs,"2/events.jsonl"))? == "preserve"
+    }
+}
+
+test "interrupted candidate batch records only completed attempts and their original limits" {
+    provide { std.sys.MemFs } {
+        let key = std.json.Value.parse(r#"{"runtime":{"model":"fixture","max_time":"10m","max_cost":2.5,"omp":"v"},"candidates":{"1":{"variant":"a"},"2":{"variant":"b"}}}"#)?
+        let results = Map.new<str,EvalExit>()
+        results.insert("2",EvalExit { code:-1,seconds:9 })
+        std.sys.Fs.make_dir_all("/run")?
+        eval_save_candidates("/run/key.json",key,results)?
+        let rows = eval_read_json("/run/key.json")?.get("candidates")?
+        assert rows.get("1")? == key.get("candidates")?.get("1")?
+        let row = rows.get("2")?
+        assert board_display(row,"variant") == "b" && board_display(row,"model") == "fixture"
+        assert board_display(row,"max_time") == "10m" && row.get("max_cost")?.as_f64() == .Some(2.5)
+        assert row.get("exit")?.as_i64() == .Some(-1) && row.get("wall_seconds")?.as_u64() == .Some(9)
+        assert (try row.get("omp")).is_err()
+    }
+}
+
+test "judge evidence is never reused and each exit updates its own metadata" {
+    provide { std.sys.MemFs } {
+        let runs = "/run"
+        std.sys.Fs.make_dir_all(runs)?
+        let dirs = eval_judge_dirs(runs)?
+        assert dirs.len() == 2
+        std.sys.Fs.make_dir_all(dirs[0])?
+        assert (try eval_judge_dirs(runs)).is_err()
+        let path = native_join(dirs[0],"meta.json")
+        std.sys.write_text(path,r#"{"model":"fixture","pack":"/private/pack"}"#)?
+        eval_save_judge(dirs[0],EvalExit { code:3,seconds:42 })?
+        let saved = eval_read_json(path)?
+        assert board_display(saved,"pack") == "/private/pack"
+        assert saved.get("exit")?.as_i64() == .Some(3) && saved.get("wall_seconds")?.as_u64() == .Some(42)
+        assert !ws_is_dir(dirs[1])
+    }
+}
+
+test "evaluator lock rejects a redirected file and does not truncate existing content" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/run")?
+        std.sys.write_text("/run/guard","unchanged")?
+        std.sys.Fs.symlink("/run/guard","/run/alias")?
+        let rejected = match try eval_run_lock("/run","alias") {
+            .Ok(fd) => { std.sys.Fs.close(fd)?; false }
+            .Err(_) => true
+        }
+        assert rejected
+        let lock = eval_run_lock("/run","guard")?
+        std.sys.Fs.close(lock)?
+        assert std.sys.Fs.read_text("/run/guard")? == "unchanged"
+    }
+}
+

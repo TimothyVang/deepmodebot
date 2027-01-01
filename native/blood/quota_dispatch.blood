@@ -1,0 +1,131 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct QuotaCheckpoint {
+    slug: str = "",
+    head_sha: Option<str> = .None,
+    tree_digest: str = "",
+    updated_at: str = "",
+    done_steps: Vec<str> = [],
+    open_findings: Vec<str> = [],
+    hotspot_anchors: Vec<str> = [],
+    verified_commands: Vec<str> = [],
+}
+
+priv struct QuotaSaveArgs {
+    action: str, root: str, checkpoint: QuotaCheckpoint, json: bool,
+}
+
+priv fn quota_save_args(args: Vec<str>) -> QuotaSaveArgs fails { UsageError } {
+    if args.is_empty() {
+        fail UsageError { message:"usage: quota checkpoint <save|load> --root <repo> --slug <slug> ..." }
+    }
+    let root: Option<str> = .None
+    let slug: Option<str> = .None
+    let item = QuotaCheckpoint {}
+    let json = false
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        match flag {
+            "--root" | "--slug" => {
+                if i == args.len() { fail UsageError { message:"missing value for $flag" } }
+                if flag == "--root" { root = .Some(args[i].clone()) } else { slug = .Some(args[i].clone()) }
+                i += 1
+            }
+            "--done" | "--finding" | "--anchor" | "--cmd-ok" => {
+                while i < args.len() && !args[i].starts_with("--") {
+                    match flag {
+                        "--done" => item.done_steps.push(args[i].clone())
+                        "--finding" => item.open_findings.push(args[i].clone())
+                        "--anchor" => item.hotspot_anchors.push(args[i].clone())
+                        _ => item.verified_commands.push(args[i].clone())
+                    }
+                    i += 1
+                }
+            }
+            "--json" => json = true
+            _ => { fail UsageError { message:"quota checkpoint: unknown arg ${std.json.encode(flag)}" } }
+        }
+    }
+    if root.is_none() || slug.is_none() { fail UsageError { message:"quota checkpoint requires --root and --slug" } }
+    item.slug = slug ?? ""
+    QuotaSaveArgs { action:args[0].clone(), root:root ?? "", checkpoint:item, json }
+}
+
+priv fn quota_checkpoint(opts: QuotaSaveArgs) -> str
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
+    let save = opts.action == "save"
+    if !save && opts.action != "load" { fail DbError { message:"unknown checkpoint action ${std.json.encode(opts.action)}" } }
+    let root = proof_root(opts.root)?
+    let slug = opts.checkpoint.slug
+    if !gap_slug(slug) { fail DbError { message:"invalid slug ${std.json.encode(slug)}: use lowercase kebab-case" } }
+    let path = proof_contained(native_join(root,".scratch/quota-guard/$slug-checkpoint.json"),root)?
+    let data: std.json.Value = .Null
+    if save {
+        let item = opts.checkpoint.clone()
+        if proof_git_root(root) {
+            let (ok,head) = proof_git_output(root,["rev-parse","--short","HEAD"])
+            if ok && !head.trim().is_empty() { item.head_sha = .Some(head.trim()) }
+        }
+        item.tree_digest = proof_tree_digest(root)
+        item.updated_at = cq_iso()
+        data = std.json.Value.parse(std.json.encode(item)) ?? { fail DbError { message:"invalid checkpoint payload" } }
+        proof_write(path,root,"${pretty_json(ordered_json(data))}\n")?
+    } else {
+        if !file_exists(path) { fail DbError { message:"checkpoint not found: $path" } }
+        let raw = std.sys.Fs.read_text(path) ?? { fail DbError { message:"cannot read checkpoint: $path" } }
+        data = std.json.Value.parse(raw) ?? { fail DbError { message:"invalid checkpoint JSON: $path" } }
+        if !data.is_object() { fail DbError { message:"expected checkpoint object: $path" } }
+    }
+    let digest = board_display(data,"tree_digest")
+    let fields = decision_fields(data)
+    if !save {
+        let live = proof_tree_digest(root)
+        fields.insert("stale_tree",.Bool { value:live != digest })
+        fields.insert("live_tree_digest",.Str { value:live })
+    }
+    if !opts.json { return "checkpoint: $path (digest=$digest)" }
+    fields.insert("checkpoint_path",.Str { value:path.clone() })
+    pretty_json(ordered_json(std.json.Value.parse(std.json.encode(fields)) ?? .Null))
+}
+
+priv fn quota_dispatch(args: Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let usage = "quota <plan|checkpoint|audit-transcripts|status|check|record|failover>"
+    if args.is_empty() { std.sys.Stdio.eprintln("usage: $usage ..."); return 2 }
+    let rest = args.slice(1,args.len())
+    match args[0] {
+        "help" | "--help" | "-h" => { std.sys.Stdio.write_out("$usage\n")?; 0 }
+        "plan" => quota_plan_cli(rest)?
+        "audit-transcripts" => quota_audit_cli(rest)?
+        "record" | "status" | "check" | "failover" => quota_ledger_cli(args[0],rest)?
+        "checkpoint" => {
+            let opts = quota_save_args(rest) catch {
+                UsageError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+            }
+            let text = quota_checkpoint(opts) catch {
+                DbError { message } => { std.sys.Stdio.eprintln("quota checkpoint: $message"); return 2 }
+            }
+            std.sys.Stdio.write_out("$text\n")?
+            0
+        }
+        _ => { std.sys.Stdio.eprintln("quota: unknown subcommand ${std.json.encode(args[0])}"); 2 }
+    }
+}
+
+test "quota checkpoint records lists separately and detects changes to project files" {
+    provide { std.sys.MemFs,std.sys.Process.Test,std.sys.Env.Test,std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/project")?
+        let save = quota_save_args(["save","--root","/project","--slug","work","--done","a","b","--finding","x","--done","c","--json"])?
+        assert save.checkpoint.done_steps.len() == 3 && save.checkpoint.open_findings.len() == 1
+        let _ = quota_checkpoint(save)?
+        let load = quota_save_args(["load","--root","/project","--slug","work","--json"])?
+        assert std.json.Value.parse(quota_checkpoint(load)?)?.get("stale_tree")?.as_bool() == .Some(false)
+        std.sys.write_text("/project/change.md","changed")?
+        assert std.json.Value.parse(quota_checkpoint(load)?)?.get("stale_tree")?.as_bool() == .Some(true)
+        assert (try quota_save_args(["load","--slug","work"])) is .Err(_)
+    }
+}
+

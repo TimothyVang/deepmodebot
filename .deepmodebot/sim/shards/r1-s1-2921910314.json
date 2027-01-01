@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Research command has no citation guard or research cache management",
+    "domain": "cli",
+    "files": [
+      "native/blood/net_guard.blood",
+      "native/blood/net_cache.blood"
+    ],
+    "fixed": [
+      "net-guard"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [
+      "net-guard"
+    ],
+    "proposal_sha256": "29219103141d66fa4f1798ac4a8c9504ea834801d7e7ec0c4d806a028739b09c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Support citation guard and local research cache statistics under the net CLI"
+  },
+  "name": "Research command has no citation guard or research cache management",
+  "opened_round": 1,
+  "problem_id": "P-764aa958",
+  "proposal_id": "r1-s1-2921910314",
+  "schema_version": 1
+}

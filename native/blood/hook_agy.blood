@@ -1,0 +1,247 @@
+namespace dmb
+
+priv fn agy_allow() -> std.json.Value { cockpit_object([("decision",cockpit_str("allow"))]) }
+
+priv fn agy_deny(reason: str) -> std.json.Value {
+    cockpit_object([("decision",cockpit_str("deny")),("reason",cockpit_str(reason))])
+}
+
+priv fn agy_spawn(args: std.json.Value,swarm: bool) -> std.json.Value needs { std.sys.Fs,std.sys.Env } {
+    let upper = (try args.get("Prompt")) is .Ok(_) || !((try args.get("prompt")) is .Ok(_))
+    let key = if upper { "Prompt" } else { "prompt" }
+    let prompt = if swarm { agy_first(args,["brief","Brief","prompt","Prompt"]) } else { board_display(args,key) }
+    if hook_is_nested_env(true) && !hook_allow_nested_subagents(prompt) { return agy_deny(HOOK_AGY_NESTED_REASON) }
+    if swarm { return agy_allow() }
+    let fields: Vec<(str,std.json.Value)> = []
+    let agent = board_display(args,"TypeName")
+    let model = board_display(args,"Model")
+    if HOOK_OVERHEAD_AGENTS.contains(agent) && (model.is_empty() || model == "inherit") {
+        fields.push(("Model",cockpit_str(if agent == "scout" { "flash_lite" } else { "flash" })))
+    }
+    if !prompt.contains("worker.md") {
+        fields.push((key,cockpit_str("Read ${hook_worker_brief_path()} before anything else.\n$prompt")))
+    }
+    if fields.is_empty() { return agy_allow() }
+    cockpit_object([("decision",cockpit_str("allow")),("overwrite",cockpit_object(fields))])
+}
+
+priv fn agy_normalized(call: AgyCall) -> str {
+    if call.kind == .Shell { return call.command.clone() }
+    call.command.replace("`"," ").replace("}"," ").replace("]"," ")
+}
+
+priv fn agy_rules(session: AgySession,call: AgyCall) -> Option<str>
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } {
+    if call.kind == .Shell || call.kind == .Eval || call.kind == .Workflow {
+        let shell: Option<str> = if call.kind == .Shell { .Some(call.command.clone()) } else { .None }
+        let fence = hook_session_shell_deny_reason(session.cwd,session.roots,shell)
+        if fence.is_some() { return fence }
+        if call.kind == .Shell { return hook_rule_deny_reason(call.cwd,[],call.command) }
+        return hook_eval_rule_deny_reason(call.cwd,call.command)
+    }
+    let paths: Vec<str> = []
+    for target in call.targets { if !hook_is_any_url(target) { paths.push(target.clone()) } }
+    if paths.is_empty() { return .None }
+    hook_rule_deny_reason(session.cwd,paths,"")
+}
+
+priv fn agy_holdout(call: AgyCall) -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    if call.kind == .Shell { return hook_holdout_command_hit(call.command,call.cwd,false) }
+    if call.kind == .Eval || call.kind == .Workflow {
+        let hit = hook_holdout_command_hit(agy_normalized(call),call.cwd,true)
+        if hit.is_some() || call.script.is_empty() { return hit }
+        return hook_holdout_tool_hit("read_file",cockpit_object([("Path",cockpit_str(call.script))]),call.cwd)
+    }
+    hook_holdout_tool_hit(call.name,call.args,call.cwd)
+}
+
+priv fn agy_inactive(session: AgySession,call: AgyCall) -> std.json.Value needs { std.sys.Fs,std.sys.Env } {
+    let root = session.roots[0]
+    if session.worker {
+        if call.kind == .Shell || call.kind == .Eval {
+            if hook_worker_slice_shell_deny_reason(call.command) is .Some(msg) { return agy_deny(msg) }
+        }
+        for target in call.targets {
+            if hook_is_any_url(target) { continue }
+            if hook_slice_deny_reason(root,hook_absolute(target,session.cwd)) is .Some(msg) { return agy_deny(msg) }
+        }
+    }
+    for target in call.targets {
+        if hook_is_any_url(target) { continue }
+        let abs = hook_absolute(target,session.cwd)
+        let resolved = ws_real(abs)
+        if hook_anti_tamper_write_deny_reason(target,abs,resolved) is .Some(msg) { return agy_deny(msg) }
+        if hook_rust_only_no_python_deny_reason(root,resolved,target) is .Some(msg) { return agy_deny(msg) }
+    }
+    agy_allow()
+}
+
+priv fn agy_record(mut session: AgySession,signal: HookThrashSignal) -> std.json.Value needs { std.sys.Fs,std.sys.Clock } {
+    if session.mark.is_empty() { return agy_allow() }
+    let note = hook_record_thrash_signal(mut session.state.thrash,signal)
+    agy_save(session.mark,session.state)
+    if note is .Some(msg) { return cockpit_object([("decision",cockpit_str("allow")),("systemMessage",cockpit_str(msg))]) }
+    agy_allow()
+}
+
+priv fn agy_command(mut session: AgySession,call: AgyCall) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe,CiVolumes } {
+    if call.kind == .Workflow {
+        let desc = agy_first(call.args,["Description","description"])
+        if hook_is_nested_env(true) && !hook_allow_nested_subagents("$desc\n${call.command}") { return agy_deny(HOOK_AGY_NESTED_REASON) }
+        if call.command.is_empty() { return agy_allow() }
+    }
+    let text = agy_normalized(call)
+    if hook_find_shell_reward_hack(text) is .Some(hit) {
+        return agy_deny("deepmodebot anti-reward-hacking guard blocked \"$hit\": $HOOK_REWARD_HACK_SUFFIX_AGY_CLAUDE")
+    }
+    if hook_worker_slice_shell_deny_reason(text) is .Some(msg) { return agy_deny(msg) }
+    if hook_is_ship_command(text) {
+        let roots = hook_resolve_project_roots(call.cwd)
+        let state = agy_read_mark(session.mark) ?? AgyMark {}
+        let enforced = state.specEnforced || session.enforced
+        let edited = session.state.editedRepo || state.editedRepo
+        if hook_target_ship(state.gates,roots[0],session.sid,enforced,edited,text) is .Some(msg) { return agy_deny(msg) }
+    }
+    if call.kind != .Shell { return agy_allow() }
+    if !session.marked { session.state.active = session.active; session.state.specEnforced = session.enforced }
+    agy_record(mut session,.Shell(text))
+}
+
+priv fn agy_write_target(mut session: AgySession,target: str,allowed: Vec<str>,lines: u64,text: str) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,Sqlite,std.Unsafe } {
+    let root = session.roots[0]
+    if hook_is_any_url(target) {
+        if session.active { return .Some(hook_containment_deny_reason(root,target)) }
+        return .None
+    }
+    let abs = hook_absolute(target,session.cwd)
+    let slice = hook_slice_deny_reason(root,abs)
+    if slice.is_some() { return slice }
+    let resolved = ws_real(abs)
+    let inside_roots = hook_path_inside_any(resolved,allowed)
+    if session.active && !inside_roots { return .Some(hook_containment_deny_reason(root,target)) }
+    if inside_roots {
+        let ui = hook_ui_or_motion_contract_deny_reason(root,resolved,target,lines,text)
+        if ui.is_some() { return ui }
+        let policy = hook_rust_only_no_python_deny_reason(root,resolved,target)
+        if policy.is_some() { return policy }
+    }
+    let tamper = hook_anti_tamper_write_deny_reason(target,abs,resolved)
+    if tamper.is_some() { return tamper }
+    let .Some(repo) = hook_target_capture(mut session.state.gates,resolved,session.roots) else {
+        if inside_roots && !hook_path_inside_any(resolved,session.roots) && !hook_path_inside_any(resolved,hook_extra_write_roots_for(session.roots)) { return .None }
+        return .Some(hook_containment_deny_reason(root,target))
+    }
+    agy_save(session.mark,session.state)
+    if session.worker || !hook_is_non_scratch_repo_write(repo,abs) { return .None }
+    if session.enforced {
+        let check = hook_spec_hook_check(repo,"pre-write",session.sid,false,true,abs)
+        if check.block { return .Some(check.reason) }
+    }
+    if !session.state.editedRepo && !session.mark.is_empty() {
+        session.state.editedRepo = true
+        agy_save(session.mark,session.state)
+    }
+    .None
+}
+
+priv fn agy_write(mut session: AgySession,event: std.json.Value,call: AgyCall) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,Sqlite,std.Unsafe } {
+    if call.targets.is_empty() { return agy_allow() }
+    session.roots = agy_roots(session,event)
+    let allowed = agy_allowed(session.roots,event)
+    let (lines,text) = agy_written(call.args,call.kind == .OmpEdit)
+    let first = ""
+    for target in call.targets {
+        if agy_write_target(mut session,target,allowed,lines,text) is .Some(msg) { return agy_deny(msg) }
+        if first.is_empty() && !hook_is_any_url(target) { first = hook_absolute(target,session.cwd) }
+    }
+    if first.is_empty() { return agy_allow() }
+    agy_record(mut session,.Edit(first))
+}
+
+priv fn agy_tool(mut session: AgySession,event: std.json.Value,tool: std.json.Value,enforce: bool) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe,CiVolumes } {
+    let call = agy_call(tool,session.cwd)
+    if call.kind == .OmpEdit && call.raw_count == 0 && !board_display(call.args,"input").trim().is_empty() {
+        return agy_deny("deepmodebot: omp edit payload had non-empty input with no parseable [PATH#TAG] or MV targets; blocking fail-closed.")
+    }
+    if call.kind == .Workflow {
+        let allowed = agy_allowed(agy_roots(session,event),event)
+        if agy_workflow(mut call,allowed) is .Some(msg) { return agy_deny(msg) }
+    }
+    if agy_rules(session,call) is .Some(msg) { return agy_deny(msg) }
+    let parent = agy_mark(std.sys.Env.var("AGY_PARENT_CONVERSATION_ID") ?? "")
+    session.active = enforce || session.state.active || (agy_read_mark(parent) ?? AgyMark {}).active
+    let mode = hook_spec_rubric_mode(session.roots[0])
+    session.enforced = mode != .Off && (session.state.specEnforced || mode == .Always)
+    session.worker = !(std.sys.Env.var("DEEPMODEBOT_WORKER_ID") ?? "").is_empty()
+    if session.active || session.worker {
+        if agy_holdout(call) is .Some(hit) { return agy_deny(hook_holdout_reason_quoted(hit)) }
+    }
+    if !session.active && !session.enforced { return agy_inactive(session,call) }
+    match call.kind {
+        .Spawn | .Swarm => agy_spawn(call.args,call.kind == .Swarm)
+        .Shell | .Eval | .Workflow => agy_command(mut session,call)
+        .Write | .OmpEdit => agy_write(mut session,event,call)
+        .Read | .Other => agy_allow()
+    }
+}
+
+priv fn agy_event(event: std.json.Value,enforce: bool) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    if !event.is_object() { return cockpit_object([]) }
+    let hook = hook_string(event,"hookEventName")
+    if hook == .Some("Stop") {
+        let reason = board_display(event,"terminationReason")
+        if !reason.is_empty() && reason != "NO_TOOL_CALL" { return cockpit_object([]) }
+        return agy_stop(agy_session(event))
+    }
+    let tool = event.get("toolCall") ?? .Null
+    let session = agy_session(event)
+    if hook == .Some("PreToolUse") || (hook.is_none() && !(tool is .Null)) { return agy_tool(mut session,event,tool,enforce) }
+    agy_invocation(event,session)
+}
+
+priv fn hook_agy_cli(args: Vec<str>,raw: str) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
+    let start: u64 = 0
+    while raw[start..raw.len()].starts_with("\u{feff}") { start += 3 }
+    let event = std.json.Value.parse(raw[start..raw.len()]) ?? {
+        std.sys.Stdio.eprintln("deepmodebot contain guard: unreadable hook input; not blocking")
+        std.sys.Stdio.write_out("{}\n")?
+        return 0
+    }
+    let response = agy_hook(event,(args.get(0) ?? "") == "enforce")
+    std.sys.Stdio.write_out("${sim_json(response)}\n")?
+    0
+}
+
+test "AGY spawn honors explicit models and preserves native prompt spelling" {
+    provide { std.sys.Env.Test,std.sys.MemFs } {
+        std.sys.Env.Test.set("DEEPMODEBOT_WORKER_BRIEF","docs/worker.md")
+        let args = std.json.Value.parse(r#"{"TypeName":"scout","prompt":"Inspect"}"#)?
+        let overwrite = agy_spawn(args,false).get("overwrite")?
+        assert board_display(overwrite,"Model") == "flash_lite"
+        assert board_display(overwrite,"prompt") == "Read docs/worker.md before anything else.\nInspect"
+        let explicit = std.json.Value.parse(r#"{"TypeName":"reviewer","Model":"custom","Prompt":"Read worker.md"}"#)?
+        assert agy_spawn(explicit,false).encode() == agy_allow().encode()
+        std.sys.Env.Test.set("AGY_PARENT_CONVERSATION_ID","parent")
+        assert board_display(agy_spawn(args,false),"reason") == HOOK_AGY_NESTED_REASON
+        assert board_display(agy_spawn(args,true),"decision") == "deny"
+    }
+}
+
+test "AGY routes wrapped edits without a hook name and preserves zero exits" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Random.Fixed,std.sys.Clock.Fixed,std.sys.Process.Test,std.sys.Stdio.Capture,
+              std.tasks.Tasks.Deterministic,Sqlite,std.Unsafe,CiVolumes } {
+        std.sys.Env.Test.set("PLUGIN_DATA","/fixture")
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        let edit = std.json.Value.parse(r#"{"cwd":"/repo","toolCall":{"name":"call_mcp_tool","args":{"ToolName":"edit","Arguments":{"input":"+line"}}}}"#)?
+        let denied = agy_event(edit,false)
+        assert board_display(denied,"decision") == "deny"
+        assert board_display(denied,"reason").contains("no parseable")
+        let stop = std.json.Value.parse(r#"{"hookEventName":"Stop","terminationReason":"CANCELLED"}"#)?
+        assert agy_event(stop,true).encode() == "{}"
+        assert hook_agy_cli([],"{")? == 0
+        assert hook_agy_cli(["enforce"],"\u{feff}${edit.encode()}")? == 0
+    }
+}

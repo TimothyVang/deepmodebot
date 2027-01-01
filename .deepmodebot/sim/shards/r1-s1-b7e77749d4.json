@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Built-in desktop task workflow still requires the Python checkout worker",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_tk.blood",
+      "native/blood/impact_tk_widgets.blood",
+      "native/blood/impact_workflow_run.blood",
+      "native/blood/impact_workflow_cli.blood",
+      "native/blood/workflow_apps.test.mjs"
+    ],
+    "fixed": [
+      "tk"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "runtime",
+    "predicted": [
+      "tk"
+    ],
+    "proposal_sha256": "b7e77749d456e62996acf818a07acfb4c952791725a99cbf2f5e510c1de71f1b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Drive withdrawn Tk controls directly from Blood with observable widget state and deadline-bounded application-local operations"
+  },
+  "name": "Built-in desktop task workflow still requires the Python checkout worker",
+  "opened_round": 1,
+  "problem_id": "P-34e27839",
+  "proposal_id": "r1-s1-b7e77749d4",
+  "schema_version": 1
+}

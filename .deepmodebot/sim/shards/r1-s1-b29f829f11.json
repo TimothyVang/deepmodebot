@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Java adapter still determines rule order and outcomes",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/run.ts",
+      "plugins/deepmodebot/skills/statechart/scripts/blood.ts"
+    ],
+    "fixed": [
+      "chart-judge"
+    ],
+    "missed": [],
+    "passed": 33,
+    "policy": "blood",
+    "predicted": [
+      "chart-judge"
+    ],
+    "proposal_sha256": "b29f829f11df0b6972a28e4c8c668db23491c50ddc757b9adedc6c377b707540",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 33,
+    "what": "Use Blood to schedule TLC verdicts and classify errors across repeated checks"
+  },
+  "name": "The Java adapter still determines rule order and outcomes",
+  "opened_round": 1,
+  "problem_id": "P-6a78ced7",
+  "proposal_id": "r1-s1-b29f829f11",
+  "schema_version": 1
+}

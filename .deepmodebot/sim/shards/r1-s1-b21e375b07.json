@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Doctor only searches inherited PATH for a compiler, not the active Windows workspace launcher",
+    "domain": "toolchain",
+    "files": [
+      "native/blood/doctor.blood"
+    ],
+    "fixed": [
+      "detection"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "detection"
+    ],
+    "proposal_sha256": "b21e375b07af41a4eaba1ea4f4a3ba5db669295c2193972f5cb34419f4deec66",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Require launcher and actual local compiler in the selected root, while preferring existing PATH tools"
+  },
+  "name": "Doctor only searches inherited PATH for a compiler, not the active Windows workspace launcher",
+  "opened_round": 1,
+  "problem_id": "P-df11bfb4",
+  "proposal_id": "r1-s1-b21e375b07",
+  "schema_version": 1
+}

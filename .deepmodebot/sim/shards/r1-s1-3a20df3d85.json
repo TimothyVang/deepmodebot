@@ -1,0 +1,59 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Orchestration and workspace functions combine state transitions and input processing above the quality thresholds",
+    "domain": "blood",
+    "files": [
+      "native/blood/board_evidence.blood",
+      "native/blood/board_guard.blood",
+      "native/blood/board_process.blood",
+      "native/blood/board_recheck.blood",
+      "native/blood/board_schedule.blood",
+      "native/blood/board_status.blood",
+      "native/blood/direct.blood",
+      "native/blood/direct_workspace.blood",
+      "native/blood/loop_baseline.blood",
+      "native/blood/loop_cli.blood",
+      "native/blood/loop_execute.blood",
+      "native/blood/loop_goal.blood",
+      "native/blood/loop_manifest_cli.blood",
+      "native/blood/loop_plan.blood",
+      "native/blood/loop_scans.blood",
+      "native/blood/loop_validation.blood",
+      "native/blood/loop_workspace.blood",
+      "native/blood/outcome_audit.blood",
+      "native/blood/outcome_batch.blood",
+      "native/blood/outcome_diff.blood",
+      "native/blood/outcome_events.blood",
+      "native/blood/outcome_live.blood",
+      "native/blood/worker_gate.blood",
+      "native/blood/ws_cli.blood",
+      "native/blood/ws_index.blood",
+      "native/blood/ws_lists.blood",
+      "native/blood/ws_state.blood",
+      "native/blood/ws_worktrees.blood"
+    ],
+    "fixed": [
+      "orchestration"
+    ],
+    "missed": [],
+    "passed": 1313,
+    "policy": "runtime",
+    "predicted": [
+      "orchestration"
+    ],
+    "proposal_sha256": "3a20df3d85ecf9175bdbd0ed8bdae0c324ff5913334b8c86282511f1014bfd08",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1313,
+    "what": "Separate workspace preparation, board and loop transitions, outcomes and validation with stable command results"
+  },
+  "name": "Orchestration and workspace functions combine state transitions and input processing above the quality thresholds",
+  "opened_round": 1,
+  "problem_id": "P-64e804ba",
+  "proposal_id": "r1-s1-3a20df3d85",
+  "schema_version": 1
+}

@@ -1,0 +1,115 @@
+namespace dmb
+
+const WORLD_USAGE: str = "Usage: dmb world <command> [--root DIR]\n\nLends running copies of the app to tests. A copy stays up between tests, is reset before each one and\nbelongs to one test at a time, so many tests can run at once without disturbing each other.\n\n  run [--world NAME] -- COMMAND  Wait for a free copy, put it into this world and run the test\n  show [--json]                  The copies, which run and which are lent\n  stop                           End the copies that no test uses\n\nThe test gets DMB_WORLD_PORT, DMB_WORLD_URL, DMB_WORLD_SLOT and DMB_WORLD_NAME.\n\nSettings are in .deepmodebot/world.json, for example:\n  { \"slots\": 4, \"port\": 4100,\n    \"start\": \"node server.js --port {port}\",\n    \"ready\": \"http://127.0.0.1:{port}/health\",\n    \"reset\": \"node e2e/reset.js {port} {world}\" }\n\nWithout \"reset\" a copy is started anew for each test. A copy is also started anew when the sources\nchanged, unless \"live\" is true because the app picks up changes by itself."
+
+@derive(std.Json,Copy)
+struct WorldRow { lent: bool, port: u16, runs: bool, slot: u16 }
+
+// The name goes into a shell command.
+priv fn world_name_fits(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.starts_with("-") || name.starts_with(".") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter = c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122
+        if !letter && c != 45 && c != 46 && c != 95 { return false }
+    }
+    true
+}
+
+priv fn world_run(root: str, args: Vec<str>) -> u8 needs { LeaseHost,WorldHost,CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } fails { UsageError } {
+    let pool = world_open(root)?
+    let split = args.len()
+    for i in 0..args.len() { if args[i] == "--" { split = i; break } }
+    if split == args.len() { fail UsageError { message:"put -- before the test to run" } }
+    let world = "default"
+    if split > 0 {
+        if split != 2 || args[0] != "--world" { fail UsageError { message:"unexpected argument ${args[0]}" } }
+        world = args[1].clone()
+        if !world_name_fits(world) {
+            fail UsageError { message:"a world name has letters, digits, dots, dashes and underscores, unlike ${std.json.encode(world)}" }
+        }
+    }
+    let test_command = args.slice(split + 1,args.len())
+    if test_command.is_empty() { fail UsageError { message:"name a test to run after --" } }
+    let WorldLease { copy,lock } = world_lend(pool,world)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    let extra: Vec<str> = ["DMB_WORLD_PORT=${copy.port}","DMB_WORLD_URL=http://127.0.0.1:${copy.port}","DMB_WORLD_SLOT=${copy.slot}","DMB_WORLD_NAME=$world"]
+    load_bind_children()
+    let cmd = load_command(test_command)
+    cmd.env = .Some(load_env(extra))
+    let opts = std.sys.SpawnOptions { stdin:.Inherit,stdout:.Inherit,stderr:.Inherit,own_group:true,reset_sigpipe:true }
+    let child = leased_spawn(lock,cmd,opts) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"cannot start ${test_command[0]}: ${gate_map_error(kind)}" } }
+    }
+    let status = leased_wait(move child) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"cannot wait for ${test_command[0]}: ${gate_map_error(kind)}" } }
+    }
+    let code: u8 = match status { .Code { code } => code, _ => 1 }
+    if code != 0 { std.sys.Stdio.eprintln("world: the log of the app is in ${world_file(copy,"log")}") }
+    code
+}
+
+priv fn world_show(root: str, as_json: bool) needs { std.sys.Fs,std.sys.Net,std.sys.Stdio } fails { UsageError } {
+    for row in world_slots(world_open(root)?)? {
+        if as_json {
+            rules_print(std.json.encode(WorldRow { lent:row.lent,port:row.port,runs:row.runs,slot:row.slot }))
+            continue
+        }
+        let state = if row.lent { "lent to a test" } else if row.runs { "free and running" } else { "free, not started" }
+        rules_print("${row.slot}  port ${row.port}  $state")
+    }
+}
+
+priv fn world_execute(given: Vec<str>) -> u8 needs { LeaseHost,WorldHost,CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } fails { UsageError } {
+    let args: Vec<str> = []
+    let root = "."
+    let own = true
+    let rooted = false
+    let i: u64 = 0
+    while i < given.len() {
+        if given[i] == "--" { own = false }
+        if own && !rooted && given[i] == "--root" {
+            if i + 1 >= given.len() || given[i + 1] == "--" { fail UsageError { message:"--root needs a folder" } }
+            root = given[i + 1].clone()
+            rooted = true
+            i += 2
+            continue
+        }
+        args.push(given[i].clone())
+        i += 1
+    }
+    if args.is_empty() { fail UsageError { message:"name a command" } }
+    let rest = args.slice(1,args.len())
+    if args[0] == "run" { return world_run(root,rest)? }
+    if args[0] == "show" && (rest.is_empty() || rest.len() == 1 && rest[0] == "--json") {
+        world_show(root,!rest.is_empty())?
+        return 0
+    }
+    if args[0] == "stop" && rest.is_empty() {
+        let (ended,lent) = world_stop_all(world_open(root)?)?
+        rules_print("$ended ended, $lent still lent to a test")
+        return 0
+    }
+    fail UsageError { message:"unexpected ${std.text.join(args," ")}" }
+}
+
+priv fn world_cli(args: Vec<str>) -> u8 needs { LeaseHost,WorldHost,CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Net,std.sys.Process,std.sys.Stdio } {
+    let help: Vec<str> = ["--help","-h","help"]
+    let asked = args.is_empty()
+    for arg in args {
+        if arg == "--" { break }
+        if ci_in(help,arg) { asked = true }
+    }
+    if asked { rules_print(WORLD_USAGE); return 0 }
+    match try world_execute(args) {
+        .Ok(code) => code
+        .Err(error) => { std.sys.Stdio.eprintln("world: ${error.message}"); 2 }
+    }
+}
+
+test "a world name cannot carry shell text" {
+    let fine: Vec<str> = ["default","cart-3","a.b_c"]
+    let wrong: Vec<str> = ["","-x",".x","a b","a;b","a$$b","${"x".repeat(65)}"]
+    for name in fine { assert world_name_fits(name) }
+    for name in wrong { assert !world_name_fits(name) }
+}

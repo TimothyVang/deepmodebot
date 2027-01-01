@@ -1,0 +1,226 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct GenSurface {
+    valid: bool = true, protocol: str = "A2UI", version: str = "1.0", surface_id: str, slug: str,
+    component_count: i64, a2ui_path: str, html_path: str, html_uri: str, opened_browser: bool,
+}
+
+priv fn gen_uri(path: str) -> str {
+    let raw = path.replace("\\","/")
+    let uri = if raw.starts_with("//") { "file:" } else if raw.starts_with("/") { "file://" } else { "file:///" }
+    let digits = "0123456789ABCDEF"
+    for i in 0..raw.len() {
+        let n = raw.byte(i).to_u64()
+        if n <= 32 || n >= 127 || n == 34 || n == 35 || n == 37 || n == 60 || n == 62 || n == 63 || n == 96 || n == 123 || n == 125 {
+            let a = n/16
+            let b = n%16
+            uri.push("%${digits[a..a+1]}${digits[b..b+1]}")
+        } else { uri.push(raw[i..i+1]) }
+    }
+    uri
+}
+
+priv fn gen_open(path: str,uri: str) -> bool needs { std.sys.Process } {
+    let win = std.os.target() == .Windows
+    let cmd = std.sys.command(if win { "rundll32.exe" } else if std.os.target() == .MacOs { "open" } else { "xdg-open" })
+    if win { cmd.args = ["url.dll,FileProtocolHandler",path.clone()] } else { cmd.args = [uri.clone()] }
+    let output = std.sys.Process.run(cmd) ?? { return false }
+    output.status == (.Code { code:0 })
+}
+
+priv fn gen_html(template: str,title: str,json: str) -> str fails { DbError } {
+    let safe = title.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;")
+    let data = json.replace("<","\\u003c").replace("\u{2028}","\\u2028").replace("\u{2029}","\\u2029")
+    let parts = template.split("__A2UI_JSON__")
+    if parts.len() != 2 { fail DbError { message:"invalid A2UI HTML template" } }
+    let head = parts[0].replace("__PAGE_TITLE__",safe)
+    "$head$data${parts[1]}"
+}
+
+priv fn gen_check(path: str,root: str) needs { std.sys.Fs } fails { DbError } {
+    if cq_symlink(path) { fail DbError { message:"refusing symlink path: $path" } }
+    if !(inside(path,root) ?? false) { fail DbError { message:"path $path escapes project root $root" } }
+}
+
+// Only prune generated pairs. Keep unrelated files and linked directories intact.
+priv fn gen_prune(base: str,active: str) needs { std.sys.Fs } {
+    let dirs: Vec<WsGoalFile> = []
+    for entry in std.sys.Fs.list(base) ?? [] {
+        if entry.kind != .Dir { continue }
+        let path = native_join(base,entry.name)
+        if path == active || cq_symlink(path) || !(inside(path,base) ?? false) { continue }
+        let entries = std.sys.Fs.list(path) ?? { continue }
+        if entries.len() != 2 || !file_exists(native_join(path,"surface.a2ui.json")) || !file_exists(native_join(path,"index.html")) { continue }
+        let meta = std.sys.Fs.stat(path) ?? { continue }
+        dirs.push(WsGoalFile { path,modified:meta.modified.ns })
+    }
+    if dirs.len() < 8 { return }
+    dirs.sort_by(ws_goal_order)
+    for i in 0..(dirs.len()-7) {
+        let path = dirs[i].path
+        if !cq_symlink(path) && (inside(path,base) ?? false) { std.sys.Fs.remove_tree(path) ?? () }
+    }
+}
+
+priv fn gen_write(root: str,slug: str,spec: std.json.Value,open: bool) -> GenSurface
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
+    let clean = a2ui_slug(slug)
+    let scratch = native_join(root,".scratch")
+    let base = native_join(scratch,"gen-ui")
+    let dir = native_join(base,clean)
+    for path in [scratch,base.clone(),dir.clone()] { gen_check(path,root)? }
+    let id = "deepmodebot-$clean-surface"
+    let bundle = a2ui_compile(spec,id)
+    let check = a2ui_validate(bundle)
+    if !mcp_bool(check,"valid") {
+        let errors = ordered_json(check.get("errors") ?? .Null)
+        fail DbError { message:"generated A2UI bundle failed validation: $errors" }
+    }
+    let a2ui = native_join(dir,"surface.a2ui.json")
+    let html = native_join(dir,"index.html")
+    gen_check(a2ui,dir)?
+    gen_check(html,dir)?
+    let json = pretty_json(ordered_json(bundle))
+    let title = board_display(spec,"title")
+    if title.is_empty() { title = "Deepmodebot Visual Cockpit" }
+    let template = package_asset("native/data/gen_ui_template.html")?
+    let page = gen_html(template,title,json)?
+    setup_write(a2ui,"$json\n")?
+    setup_write(html,page)?
+    gen_prune(base,dir)
+    let uri = gen_uri(html)
+    let opened = open && gen_open(html,uri)
+    GenSurface { surface_id:id,slug:clean,component_count:board_render_score(check,"component_count"),
+        a2ui_path:a2ui,html_path:html,html_uri:uri,opened_browser:opened }
+}
+
+priv struct GenOptions {
+    cmd: str,root: Option<str> = .None,slug: Option<str> = .None,file: Option<str> = .None,
+    base: Option<str> = .None,limit: u64 = 0,open: bool = false,json: bool = false,stdin: bool = false,
+}
+
+priv fn gen_required(opts:GenOptions,cmd:str,validate:bool) fails { DbError } {
+    if validate && opts.file.is_none() { fail DbError { message:"gen-ui $cmd requires --file" } }
+    if cmd == "render" && (opts.root.is_none() || opts.slug.is_none()) { fail DbError { message:"gen-ui render requires --root and --slug" } }
+    if !validate && opts.root.is_none() { fail DbError { message:"gen-ui $cmd requires --root" } }
+}
+
+priv fn gen_check_flag(cmd:str,flag:str,validate:bool,grill:bool) fails { DbError } {
+    if !((!validate && ci_in(["--root","--slug"],flag)) || ((validate || cmd == "render") && flag == "--file") ||
+        (grill && ci_in(["--spec-file","--base"],flag)) || (cmd == "from-suggest" && flag == "--limit")) {
+        fail DbError { message:"gen-ui $cmd: unknown arg ${sim_debug(flag)}" }
+    }
+}
+
+priv fn gen_options(args: Vec<str>) -> GenOptions fails { DbError } {
+    let first = args.get(0) ?? { fail DbError { message:"usage: $GEN_HELP ..." } }
+    let cmd = if first == "validate" { "validate-a2ui" } else { first.clone() }
+    let validate = cmd == "validate-a2ui"
+    let grill = cmd == "from-grill"
+    if !validate && !grill && cmd != "render" && cmd != "from-suggest" {
+        fail DbError { message:"gen-ui: unknown subcommand ${sim_debug(cmd)}" }
+    }
+    let opts = GenOptions { cmd:cmd.clone() }
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--json" { opts.json = true; continue }
+        if !validate && flag == "--open" { opts.open = true; continue }
+        if (grill && flag == "--spec-stdin") || (cmd == "render" && flag == "--stdin") { opts.stdin = true; continue }
+        if validate && !flag.starts_with("--") && opts.file.is_none() { opts.file = .Some(flag.clone()); continue }
+        gen_check_flag(cmd,flag,validate,grill)?
+        let value = args.get(i) ?? { fail DbError { message:"missing value for $flag" } }
+        i += 1
+        match flag {
+            "--root" => opts.root = .Some(value)
+            "--slug" => opts.slug = .Some(value)
+            "--base" => opts.base = .Some(value)
+            "--limit" => opts.limit = std.num.parse_u64(value) ?? { fail DbError { message:"invalid --limit" } }
+            _ => opts.file = .Some(value)
+        }
+    }
+    gen_required(opts,cmd,validate)?
+    opts
+}
+
+priv fn gen_input(opts: GenOptions) -> std.json.Value needs { std.sys.Fs,std.sys.Stdio } fails { DbError } {
+    let grill = opts.cmd == "from-grill"
+    let stdin = opts.file.is_none() || (grill && opts.stdin)
+    let raw = ""
+    if stdin {
+        let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? { fail DbError { message:"failed to read stdin" } }
+        raw = bytes.to_str() ?? { fail DbError { message:"failed to read stdin: stream did not contain valid UTF-8" } }
+    } else {
+        let path = opts.file ?? ""
+        raw = dev_read(path) catch {
+            DbError { message } => {
+                if opts.cmd == "render" { fail DbError { message:"failed to read $message" } }
+                let why = message.replace("$path: ","")
+                if grill { fail DbError { message:"invalid spec file: $why" } }
+                fail DbError { message:why }
+            }
+        }
+    }
+    std.json.Value.parse(raw) catch {
+        bad => {
+            let label = if grill { if stdin { "spec stdin" } else { "spec file" } }
+                else if opts.cmd == "render" { "JSON spec" } else { "JSON" }
+            fail DbError { message:"invalid $label: ${guard_json_error(raw,bad)}" }
+        }
+    }
+}
+
+priv fn gen_build(opts: GenOptions) -> GenSurface
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } fails { DbError } {
+    let path = opts.root ?? "."
+    if opts.cmd == "from-suggest" {
+        let report = suggest_prompts(path,opts.limit)?
+        let spec = a2ui_suggest_spec(std.json.Value.parse(std.json.encode(report)) ?? .Null)
+        return gen_write(report.root,opts.slug ?? "suggest",spec,opts.open)?
+    }
+    let custom: Option<std.json.Value> = .None
+    if opts.cmd == "render" || opts.file.is_some() || opts.stdin { custom = .Some(gen_input(opts)?) }
+    let root = quota_root(path) catch { UsageError { message } => { fail DbError { message } } }
+    let spec = if opts.cmd == "render" { custom ?? .Null } else { a2ui_grill_spec(root,opts.base,custom)? }
+    gen_write(root,opts.slug ?? "grill",spec,opts.open)?
+}
+
+priv const GEN_HELP: str = "gen-ui <from-suggest|from-grill|render|validate-a2ui>"
+
+priv fn gen_cli(args: Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } fails { std.sys.IoError } {
+    if ci_in(["help","-h","--help"],args.get(0) ?? "") { std.sys.Stdio.write_out("$GEN_HELP\n")?; return 0 }
+    let opts = gen_options(args) catch { DbError { message } => { std.sys.Stdio.eprintln(message); return 2 } }
+    if opts.cmd == "validate-a2ui" {
+        let bundle = gen_input(opts) catch {
+            DbError { message } => { std.sys.Stdio.eprintln("gen-ui validate-a2ui: $message"); return 2 }
+        }
+        let report = a2ui_validate(bundle)
+        let ok = mcp_bool(report,"valid")
+        if opts.json { std.sys.Stdio.write_out("${pretty_json(ordered_json(report))}\n")? }
+        else if ok {
+            let id = board_display(report,"surface_id")
+            let n = board_render_score(report,"component_count")
+            std.sys.Stdio.write_out("OK ($n components on $id)\n")?
+        } else {
+            for error in visual_strings(report,"errors") { std.sys.Stdio.eprintln("ERROR: $error") }
+        }
+        return if ok { 0 } else { 2 }
+    }
+    let surface = gen_build(opts) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("gen-ui ${opts.cmd}: $message"); return 2 }
+    }
+    let out = if opts.json { pretty_json(ordered_json(std.json.Value.parse(std.json.encode(surface)) ?? .Null)) }
+        else { "A2UI 1.0 surface: ${surface.a2ui_path}\nInteractive HTML: ${surface.html_path}" }
+    std.sys.Stdio.write_out("$out\n")?
+    0
+}
+
+test "surface escapes data separately from title and preserves literal template tokens" {
+    let html = gen_html("<title>__PAGE_TITLE__</title>__A2UI_JSON__","__A2UI_JSON__<&","</script>__PAGE_TITLE__")?
+    assert html == "<title>__A2UI_JSON__&lt;&amp;</title>\\u003c/script>__PAGE_TITLE__"
+    assert gen_uri("C:\\a b\\c#d") == "file:///C:/a%20b/c%23d"
+}
+

@@ -1,0 +1,118 @@
+namespace dmb
+
+priv fn claude_mark_path(dir: str,sid: str) -> str {
+    if dir.is_empty() || sid.is_empty() { return "" }
+    native_join(native_join(dir,"active-sessions"),sid)
+}
+
+priv fn claude_read_mark(path: str) -> Option<HookSessionMark> needs { std.sys.Fs } {
+    if path.is_empty() || cq_symlink(path) || !file_exists(path) { return .None }
+    let raw = std.sys.Fs.read_text(path) ?? { return .None }
+    // An empty file is the legacy active-session marker. Decode fields independently.
+    let obj = std.json.Value.parse(raw.trim()) ?? .Null
+    let thrash = std.json.decode<HookThrashState>(std.json.encode(obj.get("thrash") ?? .Null)) ?? HookThrashState {}
+    let gates = std.json.decode<HookTargetGates>(std.json.encode(obj.get("gates") ?? .Null)) ?? HookTargetGates {}
+    .Some(HookSessionMark {
+        active:(obj.get("active") ?? .Null).as_bool() ?? true,
+        spec_enforced:mcp_bool(obj,"spec_enforced"),spec_injected:mcp_bool(obj,"spec_injected"),
+        resume_injected:mcp_bool(obj,"resume_injected"),edited_repo:mcp_bool(obj,"edited_repo"),thrash,gates,
+    })
+}
+
+priv fn claude_deny(reason: str) -> Option<str> {
+    .Some("{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": ${std.json.encode(reason)}}}")
+}
+
+priv fn claude_context(event: str,body: str) -> Option<str> {
+    .Some("{\"hookSpecificOutput\":{\"additionalContext\":${std.json.encode(body)},\"hookEventName\":${std.json.encode(event)}}}")
+}
+
+priv fn claude_stop_output(reason: str) -> str {
+    "{\"decision\":\"block\",\"reason\":${std.json.encode(reason)}}"
+}
+
+priv fn claude_stop(root: str,sid: str,mark: str) -> Option<str>
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    let state = claude_read_mark(mark) ?? HookSessionMark {}
+    let verdict = hook_target_stop(mut state.gates,root,sid)
+    hook_write_mark(mark,state)
+    let .Some(reason) = verdict else { return .None }
+    .Some(claude_stop_output(reason))
+}
+
+priv fn claude_activation(prompt: str) -> (bool,bool) {
+    let activate = compile_rule(r"^\s*/(?:deepmodebot:|(?:deep|deepmodebot|suggest|research|tournament|review-pr|land-pr|pr-thread|contribute|project-brief)\b)")
+    let read_only = compile_rule(r"(?i)^\s*/(?:deepmodebot:)?(?:review-pr|pr-thread)\b")
+    (find_rule(activate,prompt,0).is_some(),find_rule(read_only,prompt,0).is_some())
+}
+
+priv fn claude_activate(root: str,sid: str,mark: str,event: std.json.Value) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,Sqlite,std.Unsafe } {
+    if mark.is_empty() { return .None }
+    let spec = hook_spec_rubric_mode(root)
+    let prompt = board_display(event,"prompt")
+    let (activate,read_only) = claude_activation(prompt)
+    let quiet = hook_quiet_context(read_only,spec,prompt)
+    let state = claude_read_mark(mark) ?? HookSessionMark {}
+    if !activate && !(spec is .Always) && !state.active {
+        if spec is .Off || quiet || state.resume_injected { return .None }
+        let .Some(msg) = hook_unfinished_board_resume_message(root,sid) else { return .None }
+        state.resume_injected = true
+        hook_write_mark(mark,state,true)
+        return claude_context("UserPromptSubmit",msg)
+    }
+    let enforced = !(spec is .Off) && !read_only
+    state.active = activate || state.active
+    state.spec_enforced = enforced || state.spec_enforced
+    state.thrash = HookThrashState {}
+    let parts: Vec<str> = []
+    if !quiet {
+        if !(spec is .Off) && !state.resume_injected {
+            if hook_unfinished_board_resume_message(root,sid) is .Some(msg) {
+                state.resume_injected = true
+                parts.push(msg)
+            }
+        }
+        if enforced && !state.spec_injected {
+            state.spec_injected = true
+            parts.push(hook_spec_rubric_directive(sid,.Claude))
+        }
+        if activate && cq_enabled(root) { parts.push(hook_code_quality_directive()) }
+    }
+    hook_write_mark(mark,state,true)
+    if parts.is_empty() { return .None }
+    claude_context("UserPromptSubmit",std.text.join(parts,"\n\n"))
+}
+
+test "Claude legacy session files retain active defaults while preserving individual valid fields" {
+    provide { std.sys.MemFs,std.sys.Clock.Fixed } {
+        let path = ws_display(claude_mark_path("/.scratch/fixture",hook_sanitize_id("ab/c")))
+        assert path == "/.scratch/fixture/active-sessions/abc"
+        assert claude_read_mark(path).is_none()
+        let state = HookSessionMark { spec_enforced:true,edited_repo:true }
+        state.gates.roots.push("repo")
+        hook_write_mark(path,state)
+        let saved = claude_read_mark(path) ?? HookSessionMark {}
+        assert !saved.active && saved.edited_repo && saved.spec_enforced && saved.gates.roots.len() == 1
+        std.sys.write_text(path,r#"{"active":false,"edited_repo":true,"thrash":false}"#)?
+        let partial = claude_read_mark(path) ?? HookSessionMark {}
+        assert !partial.active && partial.edited_repo
+        for raw in ["","invalid",r#"{"active":null,"thrash":false}"#] {
+            std.sys.write_text(path,raw)?
+            assert (claude_read_mark(path) ?? HookSessionMark {}).active
+        }
+    }
+}
+
+test "Claude slash command and context responses preserve hook wire format" {
+    assert claude_activation(" /deepmodebot:review-pr 1") == (true,true)
+    assert claude_activation("/deep prompt") == (true,false)
+    assert claude_activation("/deeper") == (false,false)
+    assert claude_activation("/PR-THREAD") == (false,true)
+    let output = claude_deny("quoted \"text\"") ?? ""
+    assert output.contains("\"permissionDecision\": \"deny\"")
+    let obj = std.json.Value.parse(output)?
+    assert board_display(obj.get("hookSpecificOutput")?,"permissionDecisionReason") == "quoted \"text\""
+    assert claude_stop_output("stop") == "{\"decision\":\"block\",\"reason\":\"stop\"}"
+}
+

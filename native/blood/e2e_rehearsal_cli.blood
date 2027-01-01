@@ -1,0 +1,130 @@
+namespace dmb
+
+priv struct RehOptions {
+    cmd: str,
+    fields: Map<str,str>,
+    beats: Vec<str> = [],
+    refs: Vec<str> = [],
+    auto_ok: bool = false,
+    watched: bool = false,
+    duration: f64 = 0.0,
+    desktop: i64 = 1440,
+    mobile: i64 = 390,
+    defects: i64 = 0,
+    cap: i64 = 25,
+    strict: bool = false,
+    json: bool = false,
+}
+
+priv fn reh_set_arg(mut o:RehOptions,key:str,value:str) fails { DbError } {
+    match key {
+        "--duration-sec" => o.duration = std.num.parse_f64(value) ?? { fail DbError { message:"invalid $key" } }
+        "--max-rounds" => o.cap = std.num.parse_i64(value) ?? { fail DbError { message:"invalid $key" } }
+        "--desktop-width" => o.desktop = std.num.parse_i64(value) ?? { fail DbError { message:"invalid $key" } }
+        "--mobile-width" => o.mobile = std.num.parse_i64(value) ?? { fail DbError { message:"invalid $key" } }
+        "--open-p0-p1" => o.defects = std.num.parse_i64(value) ?? { fail DbError { message:"invalid $key" } }
+        "--beats" | "--beats-covered" => o.beats = ledger_csv([value.clone()])
+        "--references" | "--compared-references" => o.refs = ledger_csv([value.clone()])
+        _ => ()
+    }
+    o.fields.insert(key.clone(),value.clone())
+}
+
+priv fn reh_required(o:RehOptions,cmd:str) fails { DbError } {
+    let missing = o.fields.get_view("--slug").is_none()
+    if cmd == "init" && (missing || o.fields.get_view("--app").is_none() || o.fields.get_view("--intent").is_none()) {
+        fail DbError { message:"rehearsal init requires --slug, --app, --intent, --beats" }
+    }
+    if cmd == "approve" && (missing || o.fields.get_view("--note").is_none()) {
+        fail DbError { message:"rehearsal approve requires --slug and --note" }
+    }
+    if cmd == "record-run" && (missing || o.fields.get_view("--video").is_none() || o.fields.get_view("--duration-sec").is_none()) {
+        fail DbError { message:"rehearsal record-run requires --slug, --video, --duration-sec, --beats-covered" }
+    }
+    if missing { fail DbError { message:"rehearsal verdict requires --slug" } }
+}
+
+priv fn e2e_reh_args(args: Vec<str>) -> RehOptions fails { DbError } {
+    if args.is_empty() { fail DbError { message:"usage: e2e rehearsal <init|approve|record-run|record-round|verdict> ..." } }
+    let cmd = if args[0] == "record-round" { "record-run" } else { args[0].clone() }
+    let flags: Vec<str> = match cmd {
+        "init" => ["--app","--kind","--intent","--beats","--max-rounds","--references","--required-producer"]
+        "approve" => ["--note"]
+        "verdict" => ["--strict"]
+        "record-run" => ["--video","--duration-sec","--beats-covered","--desktop-width","--mobile-width","--auto-gate-ok",
+            "--watched-full-video","--video-notes","--critic-verdict","--open-p0-p1","--critic-notes","--provenance-receipt","--compared-references"]
+        _ => { fail DbError { message:"e2e rehearsal: unknown subcommand ${sim_debug(cmd)}" } }
+    }
+    let o = RehOptions { cmd:cmd.clone(),fields:Map.new<str,str>() }
+    let i: u64 = 1
+    while i < args.len() {
+        let key = args[i]
+        i += 1
+        if key == "--json" { o.json = true; continue }
+        if key != "--root" && key != "--slug" && !flags.contains(key) {
+            fail DbError { message:"rehearsal $cmd: unknown arg ${sim_debug(key)}" }
+        }
+        if key == "--strict" { o.strict = true; continue }
+        if key == "--auto-gate-ok" { o.auto_ok = true; continue }
+        if key == "--watched-full-video" { o.watched = true; continue }
+        if i == args.len() { fail DbError { message:"missing value for $key" } }
+        let value = args[i]
+        i += 1
+        reh_set_arg(mut o,key,value)?
+    }
+    reh_required(o,cmd)?
+    o
+}
+
+priv fn e2e_reh_validate(o: RehOptions) fails { DbError } {
+    if o.cmd == "init" {
+        let kind = o.fields.get("--kind") ?? "web"
+        let kinds: Vec<str> = ["web","cli","desktop","mobile","api","demo","tool"]
+        if !kinds.contains(kind) { fail DbError { message:"invalid kind ${sim_debug(kind)}; expected one of ${sim_debug_list(kinds)}" } }
+        if o.beats.is_empty() { fail DbError { message:"beats must contain at least one workflow step" } }
+        if (o.fields.get("--intent") ?? "").trim().is_empty() { fail DbError { message:"intent must be non-empty" } }
+    } else if o.cmd == "approve" {
+        if (o.fields.get("--note") ?? "").trim().len() < 4 { fail DbError { message:"approval note must describe the user confirmation" } }
+    } else if o.cmd == "record-run" {
+        let critic = o.fields.get("--critic-verdict") ?? "revise"
+        if critic != "approve" && critic != "revise" { fail DbError { message:"critic_verdict must be 'approve' or 'revise'" } }
+        if o.duration <= 0.0 || !std.f64.is_finite(o.duration) { fail DbError { message:"duration_sec must be > 0" } }
+    }
+}
+
+priv fn e2e_reh_display(o: RehOptions, data: std.json.Value) -> str {
+    if o.json { return pretty_json(ordered_json(data)) }
+    let slug = board_display(data,"slug")
+    let version = board_render_score(data,"version")
+    let verdict = board_display(data,"verdict")
+    let failed = (data.get("failed_gates") ?? .Null).encode()
+    let cap = (data.get("max_rounds") ?? .Null).as_i64() ?? 25
+    match o.cmd {
+        "init" => "initialized rehearsal $slug (awaiting user approval)"
+        "approve" => "approved rehearsal $slug"
+        "record-run" => "v$version: $verdict (failed: $failed)"
+        _ => "$verdict (v$version/$cap; failed: $failed)"
+    }
+}
+
+priv fn e2e_rehearsal_cli(args: Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Stdio,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    let opts = e2e_reh_args(args) catch {
+        DbError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+    }
+    let data = e2e_reh_execute(opts) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("rehearsal ${opts.cmd}: $message"); return 2 }
+    }
+    std.sys.Stdio.write_out("${e2e_reh_display(opts,data)}\n")?
+    if (opts.cmd == "record-run" || opts.strict) && board_display(data,"verdict") != "REHEARSAL_PASSED" { return 1 }
+    0
+}
+
+test "rehearsal parser keeps command flags distinct and normalizes the old record-round spelling" {
+    let opts = e2e_reh_args(["record-round","--slug","demo","--video","run.webm","--duration-sec","5","--beats-covered","a, ,b","--auto-gate-ok"])?
+    assert opts.cmd == "record-run" && opts.duration == 5.0 && opts.auto_ok
+    assert opts.beats.len() == 2 && opts.beats[1] == "b"
+    assert (try e2e_reh_args(["approve","--strict"])) is .Err(_)
+    assert (try e2e_reh_args(["record-run","--duration-sec","no"])) is .Err(_)
+}
+

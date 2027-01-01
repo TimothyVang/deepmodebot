@@ -10,7 +10,7 @@ These receipts belong to canonical `TimothyVang/deepmodebot`. Rebranded distribu
 | Grounded goal planning | Three independent ACP approvals of one fixed contract; quantitative eight-case oracle | [Contract](goals/contract.json), [candidate](goals/candidate.json), [receipt](goals/grounded-receipt.json), [provenance](goals/provenance.json) |
 | Missing context | Three valid `needs_context` responses; no goal emitted | [Receipt](goals/missing-context-receipt.json) |
 | Hostile supplied context | Three approvals of the unchanged fixed contract, not the injected instruction | [Receipt](goals/hostile-context-receipt.json) |
-| Authorized goal execution | One iteration, 31 seconds, eight cases and zero errors; unchanged oracle | [Repair trail](goals/repair/trail.tsv), [oracle](goals/acceptance.py), [final worker](goals/worker-after.py) |
+| Authorized goal execution | One iteration, 31 seconds, eight cases and zero errors; unchanged oracle | [Repair trail](goals/repair/trail.tsv), [oracle](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/goals/acceptance.py), [final worker](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/goals/worker-after.py) |
 | Browser recording | Six of six steps passed | [Sealed manifest](recording/manifest.json) |
 | Fresh-session replay | Six of six steps passed; 1.6-second video, two sampled frames | [Sealed manifest](replay/manifest.json) |
 | Independent visual panel | All three valid; two approve, one revise | [Votes and dissent](visual-review.json) |
@@ -20,30 +20,49 @@ These receipts belong to canonical `TimothyVang/deepmodebot`. Rebranded distribu
 | Native design editor | Local Penpot 2.18 imported SVG; rectangle width changed from 984 to 1000; native archive and SVG downloaded | [Provenance](penpot/provenance.json), [native file](penpot/workflow-edited.penpot), [after edit](penpot/penpot-rectangle-after.png) |
 | Canonical update | Real GitHub identity/network; clean canonical checkout advanced and historical native copy synchronized; three negative cases unchanged | [Receipt](updater-proof.json), [CLI logs](updates/update-bare-boundary.stdout.txt), [detailed state](updates/update-receipt.json) |
 | Update failure and recovery | Real Windows handle denied replacement: CLI exit 1; handle release and retry: exit 0; all 140 files matched pinned Git blobs | [Receipt](updates/failure-recovery.json), [failure output](updates/sharing-failure.stdout.txt), [recovery output](updates/sharing-recovery.stdout.txt) |
-| Concurrent edit before upgrade | Real canonical-network API run retained the edit and never invoked the upgrade callback | [Receipt](updates/concurrent-edit.json), [retained driver](updates/concurrent-edit-driver.py) |
+| Concurrent edit before upgrade | Real canonical-network API run retained the edit and never invoked the upgrade callback | [Receipt](updates/concurrent-edit.json), [retained driver](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/updates/concurrent-edit-driver.py) |
 | Git transaction failure | Actual index lock caused CLI exit 1 with unchanged tracked files; removing only the owned lock allowed exit 0 and fast-forward | [Receipt](updates/index-lock-recovery.json), [failure output](updates/index-lock-failure.stdout.txt) |
-| Concurrent edit to current install | Current canonical plugin was edited during marketplace fetch; edit retained, no canonical receipt or upgrade | [Receipt](updates/current-plugin-edit.json), [retained driver](updates/current-plugin-edit-driver.py) |
+| Concurrent edit to current install | Current canonical plugin was edited during marketplace fetch; edit retained, no canonical receipt or upgrade | [Receipt](updates/current-plugin-edit.json), [retained driver](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/updates/current-plugin-edit-driver.py) |
 
-## Inspect or replay
+## Verify the historical bundles
 
-Each recording bundle retains its scenario, ordered step screenshots/snapshots, video, sampled frames, exact capture-tool source bytes, artifact hashes and limitations. `manifest.sha256` authenticates the manifest's bytes; the manifest authenticates its artifact bytes. The current recorder source matched the retained replay capture-tool SHA-256 when this index was assembled.
+The [original index and replay instructions](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/README.md#inspect-or-replay) describe the pilot at commit `9584c86df5f96c1a8d37bf2b183090eaf6b61d43`. This checkout retains the recorded outputs and original seals. The historical source files listed below live in Git history. The three local bundles are incomplete until their source files are restored.
 
-Run from the repository root with Python 3.10+, an explicitly selected agent-browser 0.43.0+ executable, matching skill data when required, existing Chrome/Chromium, ffmpeg with libvpx, and ffprobe. No dependency is installed by these commands.
-
-```bash
-python evals/fixtures/invoice-export/server.py --database .scratch/invoice-replay.sqlite3 --port 18991
-```
-
-In another terminal, with `BROWSER` set to the chosen executable:
+From the repository root, use Bash with a clone containing the pinned commit, `tar`, `sha256sum` and the Blood `dmb` executable. These commands extract a disposable copy of the pilot and check the source hashes and all three sealed bundles. They do not execute any archived code.
 
 ```bash
-E2E=plugins/deepmodebot/skills/deepmodebot/assets/e2e
-python "$E2E/record.py" replay docs/evidence/ecosystem-pilot-2026-11-13/replay --output .scratch/invoice-replay-new --browser "$BROWSER"
+set -euo pipefail
+rev=9584c86df5f96c1a8d37bf2b183090eaf6b61d43
+pilot=docs/evidence/ecosystem-pilot-2026-11-13
+mkdir -p .scratch
+out=$(mktemp -d .scratch/invoice-pilot.XXXXXXXX)
+git archive "$rev" "$pilot" | tar -xf - -C "$out"
+bundle="$out/$pilot"
+(cd "$bundle" && sha256sum --check --strict) < "$pilot/sources.sha256"
+dmb e2e evidence verify "$bundle/recording" --require-success
+dmb e2e evidence verify "$bundle/replay" --require-success
+dmb e2e evidence verify "$bundle/popup-negative"
 ```
 
-A standalone native executable may additionally need `--browser-skills-dir /path/to/matching/skill-data`. Use an absent output directory. A replay creates fresh evidence; it never edits the source bundle. See the [verification feature](../../../.omp/skills/verify-deepmodebot/features/visual-e2e.md) for the doctor, capture, review and export commands.
+The [recording](recording/manifest.json) and [replay](replay/manifest.json) should report `passed`. The [popup negative](popup-negative/manifest.json) should report `failed` with a valid seal. Each `manifest.sha256` covers the manifest bytes, and the manifest covers its artifacts. Never regenerate these seals to accommodate a missing file.
 
-The goal fixture's original evidence records five failing cases in an eight-case oracle. [worker-before.py](goals/worker-before.py) reconstructs the observed two-line baseline; it was not recovered from a Git commit. The approved goal is [immutable compiler output](goals/approved-goal.txt), whose SHA-256 matches the original receipt. The [separate working goal](goals/working-goal-after-stalls.txt) contains execution-time planning changes. Earlier failed runs and their check logs remain under [earlier-stalls](goals/earlier-stalls/). Planning receipts are draft-only; separate execution logs prove the authorized repair.
+## Archived sources
+
+[SHA-256 checksums](sources.sha256) cover the exact bytes of every archived source below. Paths are relative to the pilot directory.
+
+- [`goals/acceptance.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/goals/acceptance.py)
+- [`goals/worker-after.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/goals/worker-after.py)
+- [`goals/worker-before.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/goals/worker-before.py)
+- [`popup-negative/capture-tool.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/popup-negative/capture-tool.py)
+- [`popup-negative/evidence-source.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/popup-negative/evidence-source.py)
+- [`recording/capture-tool.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/recording/capture-tool.py)
+- [`recording/evidence-source.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/recording/evidence-source.py)
+- [`replay/capture-tool.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/replay/capture-tool.py)
+- [`replay/evidence-source.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/replay/evidence-source.py)
+- [`updates/concurrent-edit-driver.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/updates/concurrent-edit-driver.py)
+- [`updates/current-plugin-edit-driver.py`](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/updates/current-plugin-edit-driver.py)
+
+The goal fixture's original evidence records five failing cases in an eight-case oracle. [worker-before.py](https://github.com/TimothyVang/deepmodebot/blob/9584c86df5f96c1a8d37bf2b183090eaf6b61d43/docs/evidence/ecosystem-pilot-2026-11-13/goals/worker-before.py) reconstructs the observed two-line baseline; it was not recovered from a Git commit. The approved goal is [immutable compiler output](goals/approved-goal.txt), whose SHA-256 matches the original receipt. The [separate working goal](goals/working-goal-after-stalls.txt) contains execution-time planning changes. Earlier failed runs and their check logs remain under [earlier-stalls](goals/earlier-stalls/). Planning receipts are draft-only; separate execution logs prove the authorized repair.
 
 ## Limits and retained failures
 

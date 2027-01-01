@@ -1,0 +1,92 @@
+namespace parity
+
+priv struct NetSession { exe:str, repo:str, env:Vec<str>, records:Vec<Result>, json:Vec<bool> }
+
+priv fn invoke_net(mut session:NetSession,args:Vec<str>,status:u8 = 0,standalone:bool = false) -> str
+    needs {std.sys.Process} fails {Failure} {
+    let env = session.env.clone()
+    env.push(if standalone { "DMB_INVOKED_AS=dmb-net" } else { "DMB_INVOKED_AS=dmb" })
+    let result = isolated_run(session.exe,args,session.repo,env,30000000000)?
+    require(result.status == status,"net ${std.json.encode(args)} returned ${result.status}: ${result.err} ${result.out}")?
+    let text = result.out.clone()
+    session.json.push(args.contains("--json") && !text.is_empty())
+    session.records.push(move result)
+    text
+}
+
+priv fn net_guard(mut session:NetSession) needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let version = invoke_net(mut session,["--version"],0,true)?
+    require(version.starts_with("dmb-net ") && version.len() > 8 && std.text.is_ascii_digit(version.byte(8)),"wrong standalone version")?
+    let _ = invoke_net(mut session,["net","guard","--help"])?
+    let clean = invoke_net(mut session,["guard","--text","Sample abstract","--json"],0,true)?
+    require(equivalent(parse(clean)?,parse("[]")?),"unexpected guard finding")?
+    let marked = "Sample \u{1b}[31mred\u{1b}[0m text"
+    let report = invoke_net(mut session,["research","guard","--text",marked.clone(),"--strict","--json"],1)?
+    let .List {items} = parse(report)? else { fail Failure {message:"expected guard findings"} }
+    require(items.len() > 0,"missing finding")?
+    let .List {items:rules} = field(items[0],"rules")? else { fail Failure {message:"missing guard rules"} }
+    let found = false
+    for i in 0..rules.len() {
+        if rules[i].as_str() == .Some("control-escape-sequence") { found = true }
+    }
+    require(found,"missing control escape sequence rule")?
+    let abstracts = join(session.repo,"abstracts")
+    std.sys.Fs.make_dir_all(abstracts)?
+    std.sys.write_text(join(abstracts,"clean.txt"),"Plain text")?
+    std.sys.write_text(join(abstracts,"color.txt"),marked)?
+    std.sys.Fs.write(join(session.repo,"binary"),[0,255,0,4])?
+    let _ = parse(invoke_net(mut session,["net","guard","abstracts","--json"])?)?
+    let _ = invoke_net(mut session,["guard","--path","binary","--strict"],1,true)?
+    let invalid:Vec<Vec<str>> = [
+        ["net","guard"],["net","guard","--text"],["net","guard","--unknown"],
+        ["net","guard","--text","ok","abstracts"],["net","guard","a","b"],
+    ]
+    for args in invalid { let _ = invoke_net(mut session,args,1)? }
+}
+
+priv fn net_cache(mut session:NetSession) needs {FixtureDb,std.Unsafe,std.sys.Process} fails {Failure} {
+    let _ = invoke_net(mut session,["net","cache-stats","--help"])?
+    let _ = invoke_net(mut session,["cache-stats","--invalid"],1,true)?
+    let stats:Vec<str> = ["research","cache-stats","--json"]
+    let blank = parse(invoke_net(mut session,stats)?)?
+    let path = join(join(session.repo,"cache"),"research-cache.db")
+    require(field(blank,"path")?.as_str() == .Some(path.clone()),"wrong research cache path")?
+    count(blank,"total_entries",0)?
+    seed(path,"INSERT INTO research_cache VALUES ('past','example','history','[]',0,1,3),('future','other','plans','[]',0,4102444800,4);")?
+    let populated = parse(invoke_net(mut session,["cache-stats","--cache-dir",path.clone(),"--json"],0,true)?)?
+    count(populated,"expired_entries",1)?
+    count(populated,"total_hits",7)?
+    let _ = invoke_net(mut session,["net","cache-stats","--prune"])?
+    let active = parse(invoke_net(mut session,stats)?)?
+    require(equivalent(field(active,"by_source")?,parse(r#"{"other":1}"#)?),"wrong cache sources after pruning")?
+    count(active,"total_hits",4)?
+    let cleared = parse(invoke_net(mut session,["net","cache-stats","--clear","--json"])?)?
+    require(equivalent(blank,cleared),"cache did not return to its initial state")?
+}
+
+priv fn net(pair:Pair,base:str) needs {FixtureDb,std.Unsafe,std.sys.Process,std.sys.Fs,std.sys.Env,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    let bin = fixture(base,"bin")?
+    for label in ["guard","cache"] {
+        let home = fixture(base,label)?
+        let repo = fixture(home,"repo")?
+        git(repo,["init","-q"])?
+        let env = isolated_env(base,home,bin)
+        env.push("DMB_RESEARCH_CACHE_DIR=${join(repo,"cache")}")
+        let expected:Vec<Result> = []
+        // Each executable must run the entire sequence before the other can mutate the database.
+        for exe in [pair.reference.clone(),pair.candidate.clone()] {
+            let session = NetSession {exe:exe.clone(),repo:repo.clone(),env:env.clone(),records:[],json:[]}
+            if label == "guard" { net_guard(mut session)? } else { net_cache(mut session)? }
+            if exe == pair.reference { expected = move session.records; continue }
+            require(expected.len() == session.records.len(),"net $label response count")?
+            for i in 0..expected.len() {
+                let a = session.records[i]
+                let b = expected[i]
+                if session.json[i] {
+                    require(a.status == b.status && a.err == b.err && equivalent(parse(a.out)?,parse(b.out)?),"net $label JSON mismatch at $i")?
+                } else { same("net $label $i",a,b)? }
+            }
+        }
+        std.sys.Stdio.write_out("ok: net $label\n")?
+    }
+}

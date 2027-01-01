@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "A terminal passed event does not prove each disposable app observation matched the action model",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_workflow_oracle.blood",
+      "native/blood/impact_workflow_run.blood"
+    ],
+    "fixed": [
+      "oracle"
+    ],
+    "missed": [],
+    "passed": 1307,
+    "policy": "runtime",
+    "predicted": [
+      "oracle"
+    ],
+    "proposal_sha256": "cab323e19b09c68d3d254b2619357fbb84ff8b73b92fbecf94e2de160c5b1425",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1307,
+    "what": "Verify every dispatched action, observed widget state and named invariant in Blood before accepting a successful journal"
+  },
+  "name": "A terminal passed event does not prove each disposable app observation matched the action model",
+  "opened_round": 1,
+  "problem_id": "P-7ee1bf9e",
+  "proposal_id": "r1-s1-cab323e19b",
+  "schema_version": 1
+}

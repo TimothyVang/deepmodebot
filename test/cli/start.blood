@@ -1,0 +1,109 @@
+namespace parity
+
+priv const START_PROOF:str = "S1|Answer returns 42|cmd:git grep -q 42 -- app.ts"
+
+priv fn start_text(mut h:History,args:Vec<str>,status:u8 = 0) -> str needs {std.sys.Process} fails {Failure} {
+    let argv = extended(["start"],args)
+    if status != 0 { argv.push("--json") }
+    let r = recorded(mut h,argv,status)?
+    if status != 0 { return r.err.clone() }
+    require(r.err.is_empty(),"start stderr: ${r.err}")?
+    r.out.clone()
+}
+
+priv fn start_json(mut h:History,args:Vec<str> = [],env:Vec<str> = []) -> std.json.Value
+    needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process} fails {Failure} {
+    let argv = extended(["start"],args)
+    argv.push("--json")
+    let r = recorded(mut h,argv,0,env)?
+    require(r.err.is_empty(),"start stderr: ${r.err}")?
+    let doc = parse(r.out)?
+    require(field(doc,"ok")?.as_bool() == .Some(true) && field(doc,"root")?.as_str() == .Some(h.local.repo.clone()),"wrong start root or status")?
+    let board = field(doc,"board")?
+    if board != .Null {
+        let slug = readback(h,board)?
+        require(field(board,"lock_ok")?.as_bool() == .Some(true),"start lock missing")?
+        let events = event_rows(journal_db(h.local,slug))?
+        h.records.push(events)
+        let _ = pointer(mut h,"latest.json")?
+    }
+    doc
+}
+
+priv fn start_idle(mut h:History) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process} fails {Failure} {
+    require(start_text(mut h,["-h"])?.contains("Usage: dmb start"),"start help")?
+    require(start_text(mut h,[])?.contains("no active spec board"),"idle output")?
+    let idle = start_json(mut h)?
+    require(field(idle,"mode")?.as_str() == .Some("idle"),"wrong idle mode")?
+    for key in ["board","workspace_intelligence","workspace_map"] {
+        require(field(idle,key)? == .Null,"unexpected idle $key")?
+    }
+    let fact = "The answer lives in app.ts."
+    let _ = board_run(h.local,h.reference,["memory","put","--root",h.local.repo.clone(),"--key","answer","--kind","fact","--priority","0","--content",fact.clone()])?
+    let args:Vec<str> = ["--map","--title","Inspect answer in app.ts"]
+    let context = start_json(mut h,args)?
+    let map = field(context,"workspace_map")?
+    require((map.as_str() ?? "").contains("README.md") && field(start_json(mut h)?,"workspace_map")? == map,"missing cached workspace map")?
+    let item = first_of(field(context,"memory")?,"items")?
+    require(field(item,"key")?.as_str() == .Some("answer") && field(context,"workspace_intelligence")? != .Null,"missing workspace context")?
+    require(start_text(mut h,args)?.contains(fact),"missing memory in text output")?
+}
+
+priv fn start_explicit(mut h:History) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process} fails {Failure} {
+    let args:Vec<str> = ["--root",h.local.repo.clone(),"--slug","dw-test","--title","Return 42","--session","sess-1","--spec",START_PROOF]
+    let init = start_json(mut h,args)?
+    let board = field(init,"board")?
+    require(field(init,"mode")?.as_str() == .Some("init") && field(board,"slug")?.as_str() == .Some("dw-test") &&
+        field(board,"session_id")?.as_str() == .Some("sess-1"),"explicit start failed")?
+    let error = start_text(mut h,args,2)?
+    require(error.contains("exists") || error.contains("reset") || error.contains("already"),"missing board conflict")?
+    let _ = board_run(h.local,h.reference,["spec","pause","--slug","dw-test","--reason","Await review"])?
+    let resumed = start_json(mut h,["--session=sess-2","--slug=dw-test"])?
+    require(field(resumed,"mode")?.as_str() == .Some("resumed") &&
+        field(field(resumed,"board")?,"session_id")?.as_str() == .Some("sess-2"),"session transfer failed")?
+    require(!(field(resumed,"banner")?.as_str() ?? "").is_empty() && start_text(mut h,[])?.contains("dw-test"),"missing resume banner")?
+}
+
+priv fn start_case(mut h:History,label:str) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    match label {
+        "idle" => start_idle(mut h)?
+        "explicit" => start_explicit(mut h)?
+        "derived" => {
+            std.sys.write_text(join(h.local.repo,"cases.json"),r#"{"specs":[{"id":"S0","title":"Read file","proof":"git ls-files app.ts","subchecks":["Find answer"]}]}"#)?
+            let env:Vec<str> = ["CODEX_THREAD_ID=fixture-session"]
+            let doc = start_json(mut h,["--title=  Return... 42!!","--size=M","--specs-json=cases.json",
+                "--spec=$START_PROOF","--spec","S2|Inspect docs|cmd:git ls-files README.md"],env)?
+            let board = field(doc,"board")?
+            count(board,"total",3)?
+            require(field(board,"slug")?.as_str() == .Some("return-42") && field(board,"session_id")?.as_str() == .Some("fixture-session"),"derived slug or implicit session")?
+            require(field(start_json(mut h,[],env)?,"mode")?.as_str() == .Some("resumed"),"implicit resume failed")?
+        }
+        "invalid" => {
+            require(start_text(mut h,["--spec",START_PROOF,"--spec",START_PROOF],2)?.contains("duplicate spec id"),"missing duplicate spec error")?
+            require(!std.sys.Fs.exists(journal_db(h.local,"deepwork"))?,"invalid start created database")?
+            let board = field(start_json(mut h,["--spec",START_PROOF])?,"board")?
+            require(field(board,"slug")?.as_str() == .Some("deepwork") && field(board,"title")?.as_str() == .Some("deepwork"),"default board name")?
+        }
+        _ => { fail Failure {message:"unknown start case $label"} }
+    }
+}
+
+priv fn startup_suite(pair:Pair,base:str) needs {FixtureDb,std.Unsafe,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    for label in ["idle","explicit","derived","invalid"] {
+        let local = board_fixture(base,label)?
+        std.sys.write_text(join(local.repo,".gitignore"),"/.scratch/\n")?
+        std.sys.write_text(join(local.repo,"app.ts"),"export function answer() { return 42; }\n")?
+        let _ = commit_fixture(local,"Track the answer")?
+        let expected = History {local:local.clone(),exe:pair.reference.clone(),reference:pair.reference.clone(),records:[]}
+        start_case(mut expected,label)?
+        let scratch = join(local.repo,".scratch")
+        if std.sys.Fs.exists(scratch)? { std.sys.Fs.rename(scratch,join(local.home,"reference-scratch"))? }
+        let exe = join(local.home,"dmb${std.os.EXE_SUFFIX}")
+        let _ = std.sys.Fs.copy_file(pair.candidate,exe)?
+        if std.os.target() != .Windows { let _ = success(run("/bin/chmod",["700",exe.clone()])?)? }
+        let actual = History {local:local.clone(),exe,reference:pair.reference.clone(),records:[]}
+        start_case(mut actual,label)?
+        compare_history(label,actual,expected,false)?
+        std.sys.Stdio.write_out("ok: start $label board scenario\n")?
+    }
+}

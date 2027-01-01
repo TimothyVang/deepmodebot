@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Node required for black box CLI comparisons",
+    "domain": "testing",
+    "files": [
+      "native/blood/scanners.test.mjs",
+      "native/blood/media.test.mjs",
+      "test/cli/scanners.blood",
+      "test/cli/render.blood",
+      "test/cli/main.blood",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "scanners",
+      "render"
+    ],
+    "missed": [],
+    "passed": 11,
+    "policy": "parity",
+    "predicted": [
+      "scanners",
+      "render"
+    ],
+    "proposal_sha256": "2e36a90de7ac4dd774f59491693bb39e654da28ae57192a6253e3d627ded0149",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 11,
+    "what": "Move scanner gate and image output comparisons to Blood"
+  },
+  "name": "Node required for black box CLI comparisons",
+  "opened_round": 1,
+  "problem_id": "P-c15135f4",
+  "proposal_id": "blood-scan-tests",
+  "schema_version": 1
+}

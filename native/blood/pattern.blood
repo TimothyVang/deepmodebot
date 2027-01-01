@@ -1,0 +1,404 @@
+namespace dmb
+
+// The memory policy uses a fixed subset of regular expressions. Parse only
+// trusted rule literals, never project text. Compile to a Thompson machine.
+@derive(Copy)
+priv enum Op {
+    Consume,
+    Start,
+    End,
+    Boundary,
+    Choice,
+    Mark,
+    Accept,
+}
+
+@derive(Copy)
+priv struct Range {
+    low: u32,
+    high: u32,
+}
+
+priv struct Atom {
+    ranges: Vec<Range> = [],
+    negate: bool = false,
+    word: bool = false,
+    space: bool = false,
+    nonspace: bool = false,
+}
+
+priv struct Node {
+    op: Op,
+    value: u64 = 0,
+    children: Vec<u64> = [],
+    min: u64 = 1,
+    max: u64 = 1,
+    lazy: bool = false,
+}
+
+priv struct Parser {
+    source: str,
+    pos: u64 = 0,
+    groups: u64 = 0,
+    nodes: Vec<Node> = [],
+    atoms: Vec<Atom> = [],
+}
+
+priv fn peek(p: Parser) -> u8 {
+    if p.pos == p.source.len() { return 0 }
+    p.source.byte(p.pos)
+}
+
+priv fn eat(mut p: Parser, token: u8) -> bool {
+    if peek(p) != token { return false }
+    p.pos += 1
+    true
+}
+
+priv fn decimal(mut p: Parser) -> u64 {
+    let value: u64 = 0
+    let first = p.pos
+    while peek(p) >= 48 && peek(p) <= 57 {
+        value = value * 10 + peek(p).to_u64() - 48
+        p.pos += 1
+    }
+    assert p.pos > first
+    value
+}
+
+priv fn class_item(mut p: Parser, mut atom: Atom) -> Option<u32> {
+    if eat(mut p, 92) {
+        let escaped = peek(p)
+        p.pos += 1
+        match escaped {
+            119 => { atom.word = true; .None }
+            115 => { atom.space = true; .None }
+            83 => { atom.nonspace = true; .None }
+            100 => { atom.ranges.push(Range { low: 48, high: 57 }); .None }
+            110 => .Some(10)
+            114 => .Some(13)
+            116 => .Some(9)
+            117 => {
+                assert eat(mut p, 123)
+                let code: u32 = 0
+                while !eat(mut p, 125) {
+                    let .Some(n) = std.enc.hex_nibble(peek(p)) else { assert false; return .None }
+                    code = code * 16 + n.to_u32()
+                    p.pos += 1
+                }
+                .Some(code)
+            }
+            _ => .Some(escaped.to_u32())
+        }
+    } else {
+        let d = std.text.decode_char(p.source, p.pos)
+        p.pos += d.len
+        .Some(d.c)
+    }
+}
+
+priv fn parse_class(mut p:Parser,mut atom:Atom) {
+    let bracket = eat(mut p, 91)
+    atom.negate = bracket && eat(mut p, 94)
+    loop {
+        if class_item(mut p, mut atom) is .Some(low) {
+            let high = low
+            if bracket && peek(p) == 45 && p.source.byte(p.pos + 1) != 93 {
+                p.pos += 1
+                high = class_item(mut p, mut atom) ?? low
+            }
+            atom.ranges.push(Range { low: low, high: high })
+        }
+        if !bracket || eat(mut p, 93) { break }
+    }
+}
+
+priv fn parse_atom(mut p: Parser) -> Node {
+    if eat(mut p, 40) {
+        let group: u64 = 0
+        if eat(mut p, 63) { assert eat(mut p, 58) } else {
+            p.groups += 1
+            group = p.groups
+        }
+        let inner = parse_expression(mut p)
+        assert eat(mut p, 41)
+        return Node { op: .Mark, value: group, children: [inner] }
+    }
+    if eat(mut p, 94) { return Node { op: .Start } }
+    if eat(mut p, 36) { return Node { op: .End } }
+    if peek(p) == 92 && p.source.byte(p.pos + 1) == 98 {
+        p.pos += 2
+        return Node { op: .Boundary }
+    }
+    let atom = Atom {}
+    if eat(mut p, 46) {
+        atom.negate = true
+        atom.ranges.push(Range { low: 10, high: 10 })
+    } else {
+        parse_class(mut p,mut atom)
+    }
+    p.atoms.push(atom)
+    Node { op: .Consume, value: p.atoms.len() - 1 }
+}
+
+priv fn add_node(mut p: Parser, node: Node) -> u64 {
+    p.nodes.push(node.clone())
+    p.nodes.len() - 1
+}
+
+priv fn parse_repetition(mut p:Parser) -> Node {
+    let node = parse_atom(mut p)
+    if eat(mut p, 42) { node.min = 0; node.max = std.u64.MAX }
+    else if eat(mut p, 43) { node.max = std.u64.MAX }
+    else if eat(mut p, 63) { node.min = 0 }
+    else if eat(mut p, 123) {
+        node.min = decimal(mut p)
+        node.max = node.min
+        if eat(mut p, 44) {
+            node.max = if peek(p) == 125 { std.u64.MAX } else { decimal(mut p) }
+        }
+        assert eat(mut p, 125)
+    }
+    node.lazy = eat(mut p, 63)
+    node
+}
+
+priv fn parse_expression(mut p: Parser) -> u64 {
+    let alternatives: Vec<u64> = []
+    loop {
+        let sequence: Vec<u64> = []
+        while peek(p) != 0 && peek(p) != 41 && peek(p) != 124 {
+            let node = parse_repetition(mut p)
+            sequence.push(add_node(mut p, node))
+        }
+        alternatives.push(add_node(mut p, Node { op: .Mark, children: sequence }))
+        if !eat(mut p, 124) { break }
+    }
+    add_node(mut p, Node { op: .Choice, children: alternatives })
+}
+
+@derive(Copy)
+priv struct Instruction {
+    op: Op,
+    next: u64,
+    value: u64,
+}
+
+priv struct Pattern {
+    insensitive: bool,
+    atoms: Vec<Atom>,
+    groups: u64,
+    code: Vec<Instruction> = [],
+    entry: u64 = 0,
+}
+
+priv fn emit(mut pat: Pattern, op: Op, next: u64, value: u64) -> u64 {
+    pat.code.push(Instruction { op: op, next: next, value: value })
+    pat.code.len() - 1
+}
+
+priv fn emit_one(mut pat: Pattern, nodes: Vec<Node>, node: Node, next: u64) -> u64 {
+    let pc = next
+    match node.op {
+        .Choice => {
+            for i in 0..node.children.len() {
+                let branch = emit_node(mut pat, nodes, node.children[node.children.len() - 1 - i], next)
+                pc = if i == 0 { branch } else { emit(mut pat, .Choice, branch, pc) }
+            }
+        }
+        .Mark => {
+            if node.value > 0 { pc = emit(mut pat, .Mark, pc, node.value * 2 + 1) }
+            for i in 0..node.children.len() {
+                pc = emit_node(mut pat, nodes, node.children[node.children.len() - 1 - i], pc)
+            }
+            if node.value > 0 { pc = emit(mut pat, .Mark, pc, node.value * 2) }
+        }
+        _ => { pc = emit(mut pat, node.op, pc, node.value) }
+    }
+    pc
+}
+
+priv fn emit_node(mut pat: Pattern, nodes: Vec<Node>, index: u64, next: u64) -> u64 {
+    let node = nodes[index]
+    let pc = next
+    if node.max == std.u64.MAX {
+        pc = emit(mut pat, .Choice, next, next)
+        let body = emit_one(mut pat, nodes, node, pc)
+        if node.lazy { pat.code[pc].value = body } else { pat.code[pc].next = body }
+    } else {
+        for _ in node.min..node.max {
+            let body = emit_one(mut pat, nodes, node, pc)
+            pc = if node.lazy { emit(mut pat, .Choice, pc, body) } else { emit(mut pat, .Choice, body, pc) }
+        }
+    }
+    for _ in 0..node.min { pc = emit_one(mut pat, nodes, node, pc) }
+    pc
+}
+
+priv fn compile_rule(source: str) -> Pattern {
+    let insensitive = source.starts_with("(?i)")
+    let p = Parser { source: source.clone(), pos: if insensitive { 4 } else { 0 } }
+    let root = parse_expression(mut p)
+    assert p.pos == source.len()
+    assert p.groups <= 4
+    let pattern = Pattern { insensitive: insensitive, atoms: p.atoms, groups: p.groups }
+    let end = emit(mut pattern, .Accept, 0, 0)
+    let entry = emit_node(mut pattern, p.nodes, root, end)
+    pattern.entry = entry
+    pattern
+}
+
+priv fn word_char(c: std.text.Char) -> bool {
+    c == 95 || std.text.is_alphanumeric(c)
+}
+
+priv fn accepts(atom: Atom, c: std.text.Char, insensitive: bool) -> bool {
+    if (atom.word && word_char(c)) || (atom.space && std.text.is_whitespace(c)) ||
+        (atom.nonspace && !std.text.is_whitespace(c)) { return !atom.negate }
+    let lo = if insensitive { std.text.lower_char(c) } else { c }
+    let hi = if insensitive { std.text.upper_char(c) } else { c }
+    for r in atom.ranges {
+        if (lo >= r.low && lo <= r.high) || (hi >= r.low && hi <= r.high) { return !atom.negate }
+    }
+    atom.negate
+}
+
+priv struct ThreadState {
+    pc: u64,
+    positions: [u64; 10] = [std.u64.MAX; 10],
+}
+
+priv struct Hit {
+    start: u64,
+    end: u64,
+    groups: Vec<str>,
+    offsets: Vec<u64>,
+}
+
+priv fn make_hit(state: ThreadState, text: str, count: u64) -> Hit {
+    let groups: Vec<str> = []
+    let offsets: Vec<u64> = []
+    for i in 0..(count + 1) {
+        let a = state.positions[2 * i]
+        let b = state.positions[2 * i + 1]
+        offsets.push(a)
+        groups.push(if a <= b && b <= text.len() { text[a..b].clone() } else { "" })
+    }
+    Hit { start: offsets[0], end: state.positions[1], groups: groups, offsets: offsets }
+}
+
+// Keep the earliest, highest priority path reaching each instruction per
+// character. No recursive backtracking over user-controlled note contents.
+priv fn advance_threads(pat:Pattern,pos:u64,length:u64,ch:std.text.Decoded,boundary:bool,
+    mut stack:Vec<ThreadState>,mut active:Vec<ThreadState>,mut seen:Vec<u64>,mut best:Option<ThreadState>) {
+    while !stack.is_empty() {
+        let thread = stack.pop() ?? { break }
+        let pc = thread.pc
+        if seen[pc] == pos { continue }
+        seen[pc] = pos
+        let op = pat.code[pc]
+        thread.pc = op.next
+        match op.op {
+            .Consume => {
+                if pos < length && accepts(pat.atoms[op.value], ch.c, pat.insensitive) {
+                    active.push(thread)
+                }
+                continue
+            }
+            .Choice => {
+                let second = thread.clone()
+                second.pc = op.value
+                stack.push(second)
+            }
+            .Start => { if pos != 0 { continue } }
+            .End => { if pos != length { continue } }
+            .Boundary => { if !boundary { continue } }
+            .Mark => { thread.positions[op.value] = pos }
+            .Accept => {
+                thread.positions[1] = pos
+                best = .Some(thread)
+                stack.clear()
+                break
+            }
+        }
+        stack.push(thread)
+    }
+}
+
+priv fn find_rule(pat: Pattern, text: str, from: u64) -> Option<Hit> {
+    // A mandatory start assertion cannot begin a new match after byte zero.
+    let anchored = match pat.code[pat.entry].op { .Start => true, _ => false }
+    let seen = Vec.filled<u64>(pat.code.len(), std.u64.MAX)
+    let active: Vec<ThreadState> = []
+    let stack: Vec<ThreadState> = []
+    let best: Option<ThreadState> = .None
+    let pos = from
+    let previous = false
+    if from > 0 {
+        let prev = text.floor_char_boundary(from - 1)
+        previous = word_char(std.text.decode_char(text, prev).c)
+    }
+    loop {
+        let ch = if pos == text.len() { std.text.Decoded { c: std.text.Char(0), len: 1 } } else { std.text.decode_char(text, pos) }
+        let current = pos < text.len() && word_char(ch.c)
+        if anchored && pos > 0 && active.is_empty() { break }
+        if best.is_none() && (!anchored || pos == 0) {
+            let first = ThreadState { pc: pat.entry }
+            first.positions[0] = pos
+            stack.push(first)
+        }
+        while !active.is_empty() { stack.push(active.pop() ?? { break }) }
+        advance_threads(pat,pos,text.len(),ch,previous != current,mut stack,mut active,mut seen,mut best)
+        if pos == text.len() || (best.is_some() && active.is_empty()) { break }
+        previous = current
+        pos += ch.len
+    }
+    let .Some(found) = best else { return .None }
+    .Some(make_hit(found, text, pat.groups))
+}
+
+priv fn matches(rules: Map<str, Pattern>, name: str, text: str) -> bool {
+    let .Some(pattern) = rules.get_view(name) else { assert false; return false }
+    find_rule(pattern, text, 0).is_some()
+}
+
+priv fn captures(rules: Map<str, Pattern>, name: str, text: str) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
+    let .Some(pattern) = rules.get_view(name) else { assert false; return hits }
+    let at: u64 = 0
+    while at <= text.len() {
+        let .Some(hit) = find_rule(pattern, text, at) else { break }
+        at = hit.end
+        if hit.end == hit.start {
+            if at == text.len() { break }
+            at += std.text.decode_char(text, at).len
+        }
+        hits.push(hit)
+    }
+    hits
+}
+
+priv fn replace_matches(rules: Map<str, Pattern>, name: str, text: str, replacement: str) -> str {
+    let result = ""
+    let pos: u64 = 0
+    for hit in captures(rules, name, text) {
+        result.push(text[pos..hit.start])
+        result.push(replacement)
+        pos = hit.end
+    }
+    result.push(text[pos..text.len()])
+    result
+}
+
+test "ordered matching honors boundaries, grouping, greedy and lazy repetitions" {
+    let rules = Map.new<str, Pattern>()
+    rules.insert("case", compile_rule(r"(?i)\b(?:hello|hi)\s+([a-z]{2,4})(\d+)?\b"))
+    let hits = captures(rules, "case", "this HI you123 HELLO mary")
+    assert hits.len() == 2
+    assert hits[0].groups[1] == "you" && hits[0].groups[2] == "123"
+    assert hits[1].groups[1] == "mary" && hits[1].groups[2] == ""
+    rules.insert("lazy", compile_rule(r"a.*?b"))
+    assert replace_matches(rules, "lazy", "ab abb", "X") == "X Xb"
+    rules.insert("long", compile_rule(r"^(?:a|aa)*b$"))
+    assert !matches(rules, "long", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+}

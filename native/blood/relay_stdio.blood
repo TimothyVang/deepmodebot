@@ -1,0 +1,114 @@
+namespace dmb
+
+priv struct RelayWait {
+    frame:std.json.Value,
+    deadline:u64,
+    retry:u64,
+}
+
+priv struct RelayBridge {
+    app:RelayDemo,
+    port:u16,
+    token:str,
+    waits:Vec<RelayWait> = [],
+}
+
+priv fn relay_emit(reply:std.json.Value) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !(reply is .Null) { std.sys.Stdio.write_out("${reply.encode()}\n")? }
+}
+
+priv fn relay_call(mut bridge:RelayBridge,frame:std.json.Value,deadline:u64) -> bool
+    needs { std.sys.Stdio,std.sys.Clock,std.sys.Process,std.sys.Env,std.sys.Fs } fails { std.sys.IoError } {
+    let op = board_display(frame,"op")
+    let args = frame.get("args") ?? .Null
+    let outcome = if bridge.port == 0 {
+        try relay_dispatch(mut bridge.app,op,args)
+    } else {
+        // A blocking remote wait would prevent this same bridge from issuing the matching action.
+        if op == "waitFor" {
+            let _ = relay_dispatch(mut bridge.app,op,args) catch {
+                UsageError {message} => { relay_emit(relay_reply(frame,.Null,message))?; return true }
+            }
+            args = tour_put(args,"timeoutMs",cockpit_num(0))
+        }
+        try relay_remote(bridge.port,bridge.token,op,args)
+    }
+    match outcome {
+        .Err(UsageError {message}) => { relay_emit(relay_reply(frame,.Null,message))? }
+        .Ok(result) => {
+            if op == "waitFor" && !mcp_bool(result,"matched") && std.sys.Clock.now() < deadline { return false }
+            relay_emit(relay_reply(frame,result,""))?
+        }
+    }
+    true
+}
+
+priv fn relay_tick(mut bridge:RelayBridge) needs { std.sys.Stdio,std.sys.Clock,std.sys.Process,std.sys.Env,std.sys.Fs } fails { std.sys.IoError } {
+    let i:u64 = 0
+    while i < bridge.waits.len() {
+        let now = std.sys.Clock.now()
+        if now < bridge.waits[i].retry && now < bridge.waits[i].deadline { i += 1; continue }
+        let frame = bridge.waits[i].frame.clone()
+        let deadline = bridge.waits[i].deadline
+        if relay_call(mut bridge,frame,deadline)? {
+            let _ = bridge.waits.swap_remove(i) ?? { break }
+        } else {
+            bridge.waits[i].retry = if bridge.port == 0 { now } else { now+50000000 }
+            i += 1
+        }
+    }
+}
+
+priv fn relay_route(mut bridge:RelayBridge,line:str) needs { std.sys.Stdio,std.sys.Clock,std.sys.Process,std.sys.Env,std.sys.Fs } fails { std.sys.IoError } {
+    let frame = relay_frame(line)
+    if frame.get_view("op").is_none() { relay_emit(frame)?; return }
+    let args = frame.get("args") ?? .Null
+    let now = std.sys.Clock.now()
+    let deadline = relay_deadline(args,now)
+    if !relay_call(mut bridge,frame,deadline)? {
+        if bridge.waits.len() >= 256 { relay_emit(relay_reply(frame,.Null,"Too many pending waits"))?; return }
+        bridge.waits.push(RelayWait {frame:move frame,deadline,retry:now})
+    }
+}
+
+priv fn relay_reader(queue:std.sync.Channel<str>) needs { std.sys.Stdio } {
+    let reader = FrameReader {}
+    loop {
+        let next = next_frame(mut reader) ?? { break }
+        let .Some(frame) = next else { break }
+        let _ = queue.send(frame.raw.clone())
+    }
+    let _ = queue.send("")
+}
+
+priv fn relay_consume(mut bridge:RelayBridge,queue:std.sync.Channel<str>)
+    needs { std.sys.Stdio,std.sys.Clock,std.sys.Process,std.sys.Env,std.sys.Fs } fails { std.sys.IoError } {
+    let eof = false
+    while !eof || !bridge.waits.is_empty() {
+        relay_tick(mut bridge)?
+        if eof { std.sys.Clock.sleep(std.time.millis(5)); continue }
+        let line = if bridge.waits.is_empty() {
+            queue.recv() ?? { break }
+        } else {
+            let .Ok(value) = queue.try_recv() else { std.sys.Clock.sleep(std.time.millis(5)); continue }
+            value
+        }
+        if line.is_empty() { eof = true; continue }
+        relay_route(mut bridge,line)?
+    }
+}
+
+priv fn relay_stdio(port:u16,token:str) -> u8 needs { std.tasks.Tasks,std.sys.Stdio,std.sys.Clock,std.sys.Process,std.sys.Env,std.sys.Fs } fails { std.sys.IoError } {
+    let bridge = RelayBridge {app:RelayDemo {},port,token:token.clone()}
+    let queue = std.sync.Channel.new<str>(32)
+    defer { std.sync.Channel.release(move queue) }
+    let result = scope {
+        let reader = fork { relay_reader(queue) }
+        let status = try relay_consume(mut bridge,queue)
+        std.sync.Channel.close(queue)
+        let _ = std.tasks.Task.join_ok(move reader)
+        status
+    }
+    if result is .Err(error) { fail error.clone() }
+    0
+}

@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "PR thread comparison driver uses Node for HTTP, fixture setup and CLI assertions",
+    "domain": "testing",
+    "files": [
+      "test/cli/main.blood",
+      "test/cli/pr_thread.blood",
+      "test/cli/thread_http.blood",
+      "test/fixtures/main.blood",
+      "test/fixtures/gh.blood",
+      "native/blood/pr_thread.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "thread",
+      "arena"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "thread",
+      "arena"
+    ],
+    "proposal_sha256": "a0071cacba5bce6b16da36c1f64fab8abeca35ad1ae8ae597a67eb24a0a93e3f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Exercise PR thread voices, rendering and local arena refresh in Blood"
+  },
+  "name": "PR thread comparison driver uses Node for HTTP, fixture setup and CLI assertions",
+  "opened_round": 1,
+  "problem_id": "P-01e15278",
+  "proposal_id": "blood-thread-tests",
+  "schema_version": 1
+}

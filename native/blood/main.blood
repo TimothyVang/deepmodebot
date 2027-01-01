@@ -1,0 +1,37 @@
+namespace dmb
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--runtime" {
+        std.sys.Stdio.write_out("deepmodebot-runtime:blood\n")?
+        return 0
+    }
+    if std.os.target() != .Windows && !args.is_empty() && args[0] == "__leased" {
+        return provide { LeaseHost } { leased_supervise(args) }
+    }
+    if args.len() == 1 && args[0] == "__studio-box-proxy" { return proxy_child() }
+    if args.len() == 1 && args[0] == "__studio-run" {
+        return provide { Sqlite,std.Unsafe } { http_job_cli() }
+    }
+    let stem = invoked_stem()
+    if stem == "deepmode" {
+        match frontdoor(args) {
+            .Help => { std.sys.Stdio.write_out(deepmode_help())?; return 0 }
+            .Unknown => {
+                let token = args[0]
+                std.sys.Stdio.eprintln("Unknown command: $token\nHint: to run a single-word prompt use `deepmode run \"$token\"` or `deepmode -- \"$token\"`.\n")
+                std.sys.Stdio.write_out(deepmode_help())?
+                return 2
+            }
+            .Run => { return provide { Sqlite, std.Unsafe } { run_cli(args, false)? } }
+            .Command => {}
+        }
+    }
+    let command = entry_command(stem,args)
+    if stem == "dmb-net" { return provide { Sqlite,std.Unsafe,std.tasks.PoolTasks } { net_cli(args)? } }
+    if stem == "dmb-gate" { return provide { Sqlite, std.Unsafe, std.tasks.PoolTasks,CiMemory,LoadCpu,std.sys.Random.Live,CiVolumes,HostCalendar,BenchHost } { gate_cli(args,true)? } }
+    provide { Sqlite,std.Unsafe,CiMemory,LoadCpu,LeaseHost,WorldHost,CiVolumes,HostCalendar,BenchHost,LoopPid,std.sys.Random.Live,std.tasks.PoolTasks } {
+        if stem == "dmb-studio" { studio_entry(command,args)? }
+        else { dispatch_cli(command,args,false)? }
+    }
+}

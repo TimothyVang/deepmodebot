@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The task CLI needs Rust to create and change the boards it reads",
+    "domain": "cli",
+    "files": [
+      "native/blood/board_init.blood",
+      "native/blood/board_input.blood",
+      "native/blood/board_guard.blood",
+      "native/blood/board_change.blood",
+      "native/blood/board_session.blood",
+      "native/blood/board_status.blood",
+      "native/blood/board_sync.blood",
+      "native/blood/main.blood",
+      "native/blood/lifecycle.test.mjs"
+    ],
+    "fixed": [
+      "board-lifecycle"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "parity",
+    "predicted": [
+      "board-lifecycle"
+    ],
+    "proposal_sha256": "b4903e9d4acca8f865d5022517351d78545d1ec65b0fa97b766ea9b91fa984ca",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Implement native board lifecycle and session changes in Blood"
+  },
+  "name": "The task CLI needs Rust to create and change the boards it reads",
+  "opened_round": 1,
+  "problem_id": "P-4f15fc67",
+  "proposal_id": "r1-s1-b4903e9d4a",
+  "schema_version": 1
+}

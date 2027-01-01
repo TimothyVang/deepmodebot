@@ -1,0 +1,189 @@
+namespace dmb
+
+priv struct ChartJudge {
+    distinct:u64 = 0,
+    initial:u64 = 0,
+    complete:bool = false,
+    cut:bool = false,
+    stopped:bool = false,
+    unmatched:bool = false,
+    verdicts:Vec<std.json.Value> = [],
+    decided:Set<str> = Set.new<str>(),
+    groups:Vec<Vec<std.json.Value>> = [],
+}
+
+priv fn chart_judge_names(group:Vec<std.json.Value>,kind:str) -> Vec<str> {
+    let names:Vec<str> = []
+    for rule in group {
+        if board_display(rule,"kind") == kind { names.push(board_display(rule,"name")) }
+    }
+    names
+}
+
+priv fn chart_broken_rule(group:Vec<std.json.Value>,broke:std.json.Value) -> Option<std.json.Value> {
+    let kind = board_display(broke,"kind")
+    if kind.is_empty() || kind == "temporal" { return .None }
+    let name = board_display(broke,"name")
+    for rule in group {
+        if board_display(rule,"kind") == kind && (kind == "deadlock" || board_display(rule,"name") == name) {
+            return .Some(rule.clone())
+        }
+    }
+    // TLC may report a property that only checks a state as an invariant.
+    if kind == "invariant" {
+        for rule in group {
+            if board_display(rule,"kind") == "property" && board_display(rule,"name") == name {
+                return .Some(rule.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn chart_judge_next(group:Vec<std.json.Value>,bounded:bool) -> std.json.Value {
+    let extra:Vec<std.json.Value> = []
+    let invariants = chart_judge_names(group,"invariant")
+    let properties = chart_judge_names(group,"property")
+    if !invariants.is_empty() { extra.push(cockpit_str("INVARIANT ${std.text.join(invariants," ")}")) }
+    if !properties.is_empty() { extra.push(cockpit_str("PROPERTY ${std.text.join(properties," ")}")) }
+    if bounded { extra.push(cockpit_str("CONSTRAINT ChartBound")) }
+    let deadlock = !chart_judge_names(group,"deadlock").is_empty()
+    cockpit_object([("extra",tour_rows(extra)),("deadlock",.Bool { value:deadlock }),("bounded",.Bool { value:bounded })])
+}
+
+priv fn chart_decide(mut judge:ChartJudge,rule:std.json.Value,outcome:str,run:u64 = 0) {
+    let key = chart_rule_key(rule)
+    if judge.decided.contains(key) { return }
+    let _ = judge.decided.insert(key)
+    let verdict = cockpit_object([("rule",rule.clone()),("outcome",cockpit_str(outcome))])
+    if outcome == "broken" { verdict = tour_put(verdict,"run",cockpit_num(run)) }
+    judge.verdicts.push(verdict)
+}
+
+priv fn chart_judge_properties(mut judge:ChartJudge,group:Vec<std.json.Value>,temporal:bool,run:u64) {
+    let pending:Vec<std.json.Value> = []
+    let rest:Vec<std.json.Value> = []
+    if temporal { judge.complete = true }
+    for rule in group {
+        if board_display(rule,"kind") == "property" { pending.push(rule.clone()) }
+        else if temporal { chart_decide(mut judge,rule,"holds") }
+        else { rest.push(rule.clone()) }
+    }
+    if pending.len() == 1 {
+        chart_decide(mut judge,pending[0],"broken",run)
+        return
+    }
+    // The next group is the top of the stack. Retry non-properties first,
+    // then check each property alone in its original configuration order.
+    let _ = judge.groups.pop() ?? { return }
+    pending.reverse()
+    for rule in pending { judge.groups.push([rule.clone()]) }
+    judge.groups.push(rest)
+}
+
+priv fn chart_judge_run(mut judge:ChartJudge,group:Vec<std.json.Value>,result:std.json.Value,index:u64,bounded:bool) {
+    let distinct = (result.get("distinct") ?? .Null).as_u64() ?? 0
+    let initial = (result.get("initial") ?? .Null).as_u64() ?? 0
+    judge.distinct = std.num.max<u64>(judge.distinct,distinct)
+    judge.initial = std.num.max<u64>(judge.initial,initial)
+    let status = (result.get("status") ?? .Null).as_i64() ?? -1
+    if status != 0 && status != 11 && status != 12 && status != 13 {
+        judge.stopped = true
+        return
+    }
+    let broke = result.get("broke") ?? .Null
+    let temporal = board_display(broke,"kind") == "temporal"
+    if chart_broken_rule(group,broke) is .Some(rule) {
+        chart_decide(mut judge,rule,"broken",index)
+    } else if bounded && distinct >= 100000 && (status == 0 || temporal) {
+        judge.cut = true
+        for rule in group { chart_decide(mut judge,rule,"not checked") }
+    } else if status == 0 {
+        judge.complete = true
+        for rule in group { chart_decide(mut judge,rule,"holds") }
+    } else if !(broke is .Null) && !chart_judge_names(group,"property").is_empty() {
+        chart_judge_properties(mut judge,group,temporal,index)
+    } else { judge.unmatched = true }
+}
+
+priv fn chart_judge_output(judge:ChartJudge,next:std.json.Value) -> std.json.Value {
+    let states = cockpit_object([("distinct",cockpit_num(judge.distinct)),("initial",cockpit_num(judge.initial)),
+        ("complete",.Bool { value:judge.complete }),("cut",.Bool { value:judge.cut })])
+    let result = cockpit_object([("states",states),("verdicts",tour_rows(judge.verdicts))])
+    if !(next is .Null) { return tour_put(result,"next",next) }
+    if judge.stopped { return tour_put(result,"stopped",.Bool { value:true }) }
+    if judge.unmatched { return tour_put(result,"unmatched",.Bool { value:true }) }
+    result
+}
+
+priv fn chart_judge(input:std.json.Value) -> std.json.Value fails { UsageError } {
+    let all = rules_rows(input,"all")
+    let runs = rules_rows(input,"runs")
+    let judge = ChartJudge {}
+    judge.groups.push(all.clone())
+    let index:u64 = 0
+    while !judge.groups.is_empty() {
+        let group:Vec<std.json.Value> = []
+        for rule in judge.groups[judge.groups.len()-1] {
+            if !judge.decided.contains(chart_rule_key(rule)) { group.push(rule.clone()) }
+        }
+        // The original config always gets one run, even without checks.
+        if index > 0 && group.is_empty() {
+            let _ = judge.groups.pop() ?? { break }
+            continue
+        }
+        let bounded = index > 0 && !judge.complete
+        if index == runs.len() { return chart_judge_output(judge,chart_judge_next(group,bounded)) }
+        chart_judge_run(mut judge,group,runs[index],index,bounded)
+        index += 1
+        if judge.stopped || judge.unmatched { break }
+    }
+    if index != runs.len() { fail UsageError { message:"TLC history contains runs after the final verdict." } }
+    for rule in all { chart_decide(mut judge,rule,"not checked") }
+    chart_judge_output(judge,.Null)
+}
+
+test "chart judge checks the original config even without rules" {
+    let plan = chart_judge(std.json.Value.parse(r#"{"all":[],"runs":[]}"#)?)?
+    assert !mcp_bool(plan.get("next")?,"bounded")
+    assert rules_rows(plan.get("next")?,"extra").is_empty()
+    let result = chart_judge(std.json.Value.parse(r#"{"all":[],"runs":[{"status":0,"distinct":2}]}"#)?)?
+    assert result.get_view("next").is_none() && mcp_bool(result.get("states")?,"complete")
+}
+
+test "chart judge reruns with ChartBound and keeps unchecked states at the limit" {
+    let input = std.json.Value.parse(r#"{"all":[{"kind":"deadlock","name":"Dead"},{"kind":"invariant","name":"Safe"},{"kind":"property","name":"Valid"}],"runs":[{"status":11,"distinct":45,"initial":5,"broke":{"kind":"invariant","name":"Valid"}}]}"#)?
+    let plan = chart_judge(input)?
+    let next = plan.get("next")?
+    assert mcp_bool(next,"bounded") && mcp_bool(next,"deadlock")
+    assert std.text.join(cockpit_strings(next,"extra"),";") == "INVARIANT Safe;CONSTRAINT ChartBound"
+    let runs = rules_rows(input,"runs")
+    runs.push(std.json.Value.parse(r#"{"status":0,"distinct":100000,"initial":1}"#)?)
+    let result = chart_judge(tour_put(input,"runs",tour_rows(runs)))?
+    let states = result.get("states")?
+    assert mcp_bool(states,"cut") && !mcp_bool(states,"complete") && board_render_score(states,"initial") == 5
+    let verdicts = rules_rows(result,"verdicts")
+    assert verdicts.len() == 3 && board_render_score(verdicts[0],"run") == 0
+    assert board_display(verdicts[1],"outcome") == "not checked"
+}
+
+test "chart judge splits temporal properties in order after a full exploration" {
+    let input = std.json.Value.parse(r#"{"all":[{"kind":"property","name":"A"},{"kind":"deadlock","name":"Dead"},{"kind":"property","name":"B"}],"runs":[{"status":13,"broke":{"kind":"temporal"}},{"status":0}]}"#)?
+    let plan = chart_judge(input)?
+    let next = plan.get("next")?
+    assert !mcp_bool(next,"bounded") && !mcp_bool(next,"deadlock")
+    assert std.text.join(cockpit_strings(next,"extra"),";") == "PROPERTY B"
+    let runs = rules_rows(input,"runs")
+    runs.push(std.json.Value.parse(r#"{"status":13,"broke":{"kind":"temporal"}}"#)?)
+    let result = chart_judge(tour_put(input,"runs",tour_rows(runs)))?
+    let verdicts = rules_rows(result,"verdicts")
+    assert verdicts.len() == 3 && board_render_score(verdicts[2],"run") == 2
+    assert board_display(verdicts[2],"outcome") == "broken"
+}
+
+test "chart judge distinguishes stopped and unmatched runs" {
+    let stopped = chart_judge(std.json.Value.parse(r#"{"all":[{"kind":"invariant","name":"I"}],"runs":[{"status":null}]}"#)?)?
+    assert mcp_bool(stopped,"stopped") && board_display(rules_rows(stopped,"verdicts")[0],"outcome") == "not checked"
+    let result = chart_judge(std.json.Value.parse(r#"{"all":[],"runs":[{"status":12}]}"#)?)?
+    assert mcp_bool(result,"unmatched")
+}

@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Blood port lacks local SEO report checks.",
+    "domain": "gate",
+    "files": [
+      "native/blood/gate_cli.blood",
+      "native/blood/seo.blood",
+      "native/blood/seo_html.blood",
+      "native/blood/seo_audit.blood",
+      "native/blood/seo.test.mjs"
+    ],
+    "fixed": [
+      "seo-parity"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "blood-port",
+    "predicted": [
+      "seo-parity"
+    ],
+    "proposal_sha256": "67a249a184cbe8a0aca5d26267bc2e7a69e921aa632a9f53c5300a402462ecac",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Implement offline HTML and metadata quality checks and site report parity in Blood"
+  },
+  "name": "The Blood port lacks local SEO report checks.",
+  "opened_round": 1,
+  "problem_id": "P-6c42111e",
+  "proposal_id": "r1-s1-67a249a184",
+  "schema_version": 1
+}

@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "goals",
+    "cause_key": "Partial sprint success and blocked inventory can falsely close a whole goal",
+    "domain": "delivery",
+    "files": [
+      "native/blood/loop_manifest.blood",
+      "native/blood/loop_gates.blood",
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md"
+    ],
+    "fixed": [
+      "Blocked or deferred work stays open; proven full goals pass"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "full-goal",
+    "predicted": [
+      "Blocked or deferred work stays open; proven full goals pass"
+    ],
+    "proposal_sha256": "e79aada558ed28ccd81d7fc91324d80422fc494fe7b51275602737ce348fc49d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Use full-goal acceptance by default, require coverage and preserve incomplete checkpoints until proven"
+  },
+  "name": "Partial sprint success and blocked inventory can falsely close a whole goal",
+  "opened_round": 1,
+  "problem_id": "P-b26d4b4b",
+  "proposal_id": "r1-s1-e79aada558",
+  "schema_version": 1
+}

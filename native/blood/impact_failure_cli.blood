@@ -1,0 +1,137 @@
+namespace dmb
+
+priv fn failure_flags(action:str,args:Vec<str>) -> Map<str,str> fails { UsageError } {
+    if action == "register-runner" { return producer_flags(args)? }
+    let flags:Vec<str> = []
+    for arg in args {
+        if arg == "--live" && ci_in(["confirm","replay"],action) { continue }
+        flags.push(arg.clone())
+    }
+    let allowed:Vec<str> = match action {
+        "ingest" => ["project","event"]
+        "ingest-artifact" => ["project","artifact"]
+        "confirm" => ["task","oracle","artifact"]
+        "replay" => ["task","artifact"]
+        "link-escape" => ["task","project","commit","merged-ref"]
+        "export" => ["task","output"]
+        _ => { fail UsageError { message:"ValueError" } }
+    }
+    let optional:Vec<str> = if action == "ingest-artifact" { [] } else { ["artifact","merged-ref"] }
+    let values = impact_store_flags(action,flags,allowed,optional)?
+    if args.contains("--live") { values.insert("--live","true") }
+    if !values.contains("--authorize") { fail UsageError { message:"PermissionError" } }
+    values
+}
+
+priv fn failure_export(db:u64,id:str,output:str) -> std.json.Value
+    needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError,UsageError } {
+    let (row,_) = failure_load(db,id)?
+    if row.red.is_empty() || regression_json(regression_checked(row,row.baseline)?) != row.red { fail UsageError { message:"ValueError" } }
+    // The database receipt and the standalone verifier have separate identities.
+    let template = package_asset("native/data/regression/main.blood")?.replace("\r\n","\n")
+    let manifest = package_asset("native/data/regression/package.blood")?.replace("\r\n","\n")
+    let digest = regression_hash(template)
+    if digest != "c694eb9fbed0e76f7f70e6cfe172a7e4196a0d22e0903d9c61dd87f006d31a2d" ||
+        regression_hash(manifest) != "0b26d69db024718bcb5048dc23f7c5ca42e74ecbe8d25b2dd165a4a437217623" {
+        fail UsageError { message:"Invalid Blood verifier package" }
+    }
+    f2p_mkdir(std.path.parent_in(std.path.host_flavor(),output) ?? ".")?
+    freeze_new_dir(output) ?? { fail UsageError { message:"FileExistsError" } }
+    workflow_write_new(native_join(output,"main.blood"),std.bytes.of_str(template))?
+    workflow_write_new(native_join(output,"package.blood"),std.bytes.of_str(manifest))?
+    workflow_write_new(native_join(output,"oracle.json"),std.bytes.of_str(row.oracle))?
+    workflow_write_new(native_join(output,"baseline.json"),std.bytes.of_str(row.baseline))?
+    cockpit_object([("task",cockpit_str(id)),("verifier_sha",cockpit_str(digest)),
+        ("oracle_sha",cockpit_str(regression_hash(row.oracle))),("usage",cockpit_str("blood run -- <fresh-artifact.json>"))])
+}
+
+priv fn failure_link(db:u64,id:str,project:str,opts:Map<str,str>) -> std.json.Value
+    needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError,UsageError } {
+    let commit = opts.get("commit") ?? ""
+    let branch = opts.get("merged-ref") ?? "refs/heads/main"
+    if !wf_pinned_commit(commit) && !e2e_hex64(commit) { fail UsageError { message:"ValueError" } }
+    if (!branch.starts_with("refs/heads/") && !branch.starts_with("refs/remotes/")) || branch.contains("..") {
+        fail UsageError { message:"ValueError" }
+    }
+    for c in branch.chars() {
+        if c >= 128 || (!word_char(c) && c != 46 && c != 47 && c != 45) { fail UsageError { message:"ValueError" } }
+    }
+    let (row,_) = failure_load(db,id)?
+    if row.project != transfer_project(project)? || row.red.is_empty() { fail UsageError { message:"ValueError" } }
+    let data = rv_git_bounded(project,["rev-parse","--verify","$branch^{commit}"],1024,10) ?? { fail UsageError { message:"ValueError" } }
+    let head = (data.to_str() ?? "").trim()
+    if !wf_pinned_commit(head) && !e2e_hex64(head) { fail UsageError { message:"ValueError" } }
+    let _ = rv_git_bounded(project,["merge-base","--is-ancestor",commit.clone(),head.clone()],1024,10) ?? { fail UsageError { message:"ValueError" } }
+    execute_bound(db,"INSERT OR IGNORE INTO escapes VALUES (?,?,?,?)",[.Text(id.clone()),.Text(commit.clone()),.Text(head.clone()),.Text(branch.clone())])?
+    cockpit_object([("task",cockpit_str(id)),("escaped_commit",cockpit_str(commit)),("merged_head",cockpit_str(head)),("merged_ref",cockpit_str(branch))])
+}
+
+priv fn failure_execute(root:str,store:str,action:str,opts:Map<str,str>) -> std.json.Value
+    needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError,UsageError } {
+    let project = native_join(root,opts.get("project") ?? ".")
+    let artifact = if (try opts.get("artifact")) is .Ok(path) { native_join(root,path) } else { "" }
+    let ingest = action == "ingest" || action == "ingest-artifact"
+    if ingest {
+        let input = if action == "ingest" { transfer_file(native_join(root,opts.get("event") ?? ""),1048576)? }
+            else { failure_adapt(transfer_file(artifact,1048576)?)? }
+        let event = failure_event(transfer_project(project)?,input)?
+        f2p_mkdir(std.path.parent_in(std.path.host_flavor(),store) ?? ".")?
+        let db = open_db(store,false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,"PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000")?
+        return regression_parse(failure_insert(db,event)?)?
+    }
+    if !file_exists(store) { fail UsageError { message:"FileNotFoundError" } }
+    let db = open_db(store,false)?
+    defer { let _ = Sqlite.close(db) }
+    execute(db,"PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000")?
+    if scalar(db,"PRAGMA user_version")? != 1 { fail UsageError { message:"ValueError" } }
+    let id = opts.get("task") ?? ""
+    if action == "export" { return failure_export(db,id,native_join(root,opts.get("output") ?? ""))? }
+    if action == "link-escape" { return failure_link(db,id,project,opts)? }
+    if action == "replay" {
+        // Invalidate old success even if the new candidate cannot be read or verified.
+        execute_bound(db,"UPDATE tasks SET green=NULL WHERE id=? AND red IS NOT NULL",[.Text(id.clone())])?
+    }
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    let input = FailureInput { artifact,live_store:if opts.contains("--live") { store.clone() } else { "" } }
+    let result = match action {
+        "register-runner" => producer_register(db,id,root,project,opts)?
+        "confirm" => failure_confirm(db,id,native_join(root,opts.get("oracle") ?? ""),input)?
+        _ => failure_replay(db,id,input)?
+    }
+    execute(db,"COMMIT")?
+    result
+}
+
+priv fn failure_cli(root:str,args:Vec<str>,cmd:Vec<str>) -> (i32,str,str,Vec<str>)
+    needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    let (store,i) = impact_failure_option(args,1,"--store")
+    let action = args.get(i) ?? ""
+    if args.contains("--help") || args.contains("-h") {
+        let flags = match action {
+            "ingest" => "--project DIR --event FILE"
+            "ingest-artifact" => "--project DIR --artifact FILE"
+            "register-runner" => "--task ID --project DIR --argv FILE --harness FILE [--harness FILE ...]"
+            "confirm" => "--task ID --oracle FILE [--artifact FILE | --live]"
+            "replay" => "--task ID [--artifact FILE | --live]"
+            "link-escape" => "--task ID --project DIR --commit SHA [--merged-ref REF]"
+            _ => "--task ID --output DIR"
+        }
+        return (0,"impact failures --store DB $action --authorize $flags\n","",cmd.clone())
+    }
+    let result = try {
+        let file = store ?? { fail UsageError { message:"ValueError" } }
+        let opts = failure_flags(action,args.slice(i+1,args.len()))?
+        failure_execute(root,native_join(root,file),action,opts)?
+    } catch {
+        DbError { message } => { return (2,"","{\"error\":\"${impact_failure_error(message)}\",\"operation\":\"$action\"}\n",cmd.clone()) }
+        UsageError { message } => {
+            let kind = if ci_in(["ValueError","PermissionError","FileExistsError","FileNotFoundError","JSONDecodeError","UnicodeDecodeError"],message) { message.clone() } else { "OSError" }
+            return (2,"","{\"error\":\"$kind\",\"operation\":\"$action\"}\n",cmd.clone())
+        }
+    }
+    let code:i32 = if (result.get("passed") ?? .Null).as_bool() == .Some(false) { 1 } else { 0 }
+    (code,"${regression_json(result)}\n","",cmd.clone())
+}

@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Deepwork command aliases unavailable",
+    "domain": "cli",
+    "files": [
+      "native/blood/gate_cli.blood",
+      "native/blood/main.blood",
+      "native/blood/gate.test.mjs"
+    ],
+    "fixed": [
+      "gate-routing"
+    ],
+    "missed": [],
+    "passed": 9,
+    "policy": "parity",
+    "predicted": [
+      "gate-routing"
+    ],
+    "proposal_sha256": "16cd972e2bd91c1df58a72e95f2781bbcd9af2f9424c0ebb5d78bdfd7c71fd43",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 9,
+    "what": "Route quality aliases and spec verdict dispatch through Blood gates"
+  },
+  "name": "Deepwork command aliases unavailable",
+  "opened_round": 1,
+  "problem_id": "P-0f6cb45e",
+  "proposal_id": "r1-s1-16cd972e2b",
+  "schema_version": 1
+}

@@ -1,0 +1,135 @@
+namespace dmb
+
+priv const PARITY_BEFORE:str = "export const fixed = false; export const prior = true;\n"
+priv const PARITY_AFTER:str = "export const fixed = true; export const prior = true;\n"
+priv const PARITY_SPEC:str = "import test from 'node:test'; import assert from 'node:assert/strict';\nimport { fixed } from '../value.mjs'; test('new fix', () => assert.equal(fixed, true));\n"
+
+priv fn parity_freeze(root:str) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env } fails { UsageError } {
+    freeze_write(root,"task/project/value.mjs",PARITY_BEFORE)?
+    freeze_write(root,"task/project/spec/prior.mjs","import test from 'node:test'; import assert from 'node:assert/strict';\nimport { prior } from '../value.mjs'; test('prior behavior', () => assert.equal(prior, true));\n")?
+    freeze_write(root,"task/hidden/fix.mjs","import test from 'node:test'; import assert from 'node:assert/strict';\nimport { fixed, prior } from '../value.mjs';\ntest('fix', () => assert.equal(fixed, true));\ntest('maintenance', () => assert.equal(prior, true));\n")?
+    freeze_write(root,"task/reference/value.mjs",PARITY_AFTER)?
+    let oracle = outcome_freeze(root,native_join(root,"task"))?
+    outcome_copy_tree(native_join(root,"task/project"),native_join(root,"candidate"))?
+    oracle
+}
+
+test "outcome frozen checks preserve the baseline and retain the denominator for missing, duplicate or skipped checks" {
+    provide { std.sys.Host } {
+        let root = parity_work()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let oracle = parity_freeze(root)?
+        assert cockpit_strings(oracle,"maintenance") == ["maintenance"] && cockpit_strings(oracle,"fixes") == ["fix"]
+        let baseline = outcome_node_tests(native_join(root,"candidate"),["spec/prior.mjs"])?
+        for text in ["ok 1 - maintenance\n1..1\n","ok 1 - fix\nok 2 - fix\n1..2\n","ok 1 - fix # SKIP\nok 2 - maintenance\n1..2\n"] {
+            let report = outcome_verdict(outcome_parse(text,0),baseline,oracle)?
+            assert !mcp_bool(report,"approved") && board_render_score(report,"total") == 2
+            assert ci_in(cockpit_strings(report,"failed"),"fix")
+        }
+        freeze_write(root,"candidate/value.mjs","export const fixed = true; export const prior = false;\n")?
+        std.sys.Fs.remove_tree(native_join(root,"candidate/spec"))?
+        let failed = outcome_grade(root,["candidate"],oracle)?
+        assert !mcp_bool(failed,"approved") && !mcp_bool(failed,"baseline_preserved")
+        assert board_render_score(failed,"total") == 2
+        freeze_write(root,"candidate/value.mjs",PARITY_AFTER)?
+        freeze_write(root,"candidate/spec/prior.mjs","throw Error('candidate spec');")?
+        freeze_write(root,"task/hidden/fix.mjs","throw Error('mutated oracle');")?
+        let accepted = outcome_grade(root,["candidate"],oracle)?
+        assert mcp_bool(accepted,"approved") && cockpit_strings(accepted,"passing") == ["fix","maintenance"]
+        assert board_render_score(accepted.get("baseline")?,"pass") == 1
+        let modified = tour_put(oracle,"required",model_list(["maintenance"]))
+        assert (try outcome_grade(root,["candidate"],modified)) is .Err(UsageError {message:"frozen oracle digest mismatch"})
+    }
+}
+
+priv fn parity_diff(root:str) needs { std.sys.Fs } fails { UsageError } {
+    let old = "evals/outcome/tasks/fixture/project"
+    freeze_write(root,"candidate/add.txt","added without newline")?
+    freeze_write(root,"$old/delete.txt","removed\n")?
+    freeze_write(root,"candidate/empty.txt","")?
+    let repeated = std.text.repeat("repeat\n",209)
+    freeze_write(root,"$old/repeat.txt","first\nrepeat\n${repeated}last\n")?
+    freeze_write(root,"candidate/repeat.txt","head\n${repeated}tail\n")?
+    freeze_write(root,"$old/unicode.txt","a\u{2028}b\nc")?
+    freeze_write(root,"candidate/unicode.txt","a\u{2028}x\nc\n")?
+    freeze_write(root,"$old/header-prefix.txt","--old\n")?
+    freeze_write(root,"candidate/header-prefix.txt","++new\n")?
+    let middle = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+    freeze_write(root,"$old/hunks.txt","a\n${middle}b\n")?
+    freeze_write(root,"candidate/hunks.txt","x\n${middle}y\n")?
+}
+
+priv fn parity_patch() -> str {
+    // Golden unified diff with three lines of context and repeated lines excluded from matching.
+    let patch = "--- a/add.txt\n+++ b/add.txt\n@@ -0,0 +1 @@\n+added without newline\n"
+    patch.push("--- a/delete.txt\n+++ b/delete.txt\n@@ -1 +0,0 @@\n-removed\n")
+    patch.push("--- a/header-prefix.txt\n+++ b/header-prefix.txt\n@@ -1 +1 @@\n---old\n+++new\n")
+    patch.push("--- a/hunks.txt\n+++ b/hunks.txt\n@@ -1,4 +1,4 @@\n-a\n+x\n 0\n 1\n 2\n@@ -9,4 +9,4 @@\n 7\n 8\n 9\n-b\n+y\n")
+    patch.push("--- a/repeat.txt\n+++ b/repeat.txt\n@@ -1,212 +1,211 @@\n-first\n")
+    patch.push(std.text.repeat("-repeat\n",210))
+    patch.push("-last\n+head\n")
+    patch.push(std.text.repeat("+repeat\n",209))
+    patch.push("+tail\n--- a/spec/new-fix.mjs\n+++ b/spec/new-fix.mjs\n@@ -0,0 +1,2 @@\n")
+    patch.push("+import test from 'node:test'; import assert from 'node:assert/strict';\n+import { fixed } from '../value.mjs'; test('new fix', () => assert.equal(fixed, true));\n")
+    patch.push("--- a/unicode.txt\n+++ b/unicode.txt\n@@ -1,3 +1,3 @@\n a\u{2028}\n-b\n-c\n+x\n+c\n")
+    patch.push("--- a/value.mjs\n+++ b/value.mjs\n@@ -1 +1 @@\n-$PARITY_BEFORE+$PARITY_AFTER")
+    workflow_local_text(patch)
+}
+
+priv fn parity_compare(row:std.json.Value) {
+    assert mcp_bool(row.get("hidden") ?? .Null,"approved")
+    assert board_render_score(row.get("specs_after") ?? .Null,"pass") == 2
+    let old = row.get("specs_on_old_code") ?? .Null
+    assert !mcp_bool(old,"valid")
+    let failed:Vec<str> = []
+    for result in rules_rows(old,"results") {
+        if !mcp_bool(result,"ok") { failed.push(board_display(result,"name")) }
+    }
+    assert failed == ["new fix"]
+}
+
+test "outcome collection compares changed specs against the staged base and preserves exact patch bytes" {
+    provide { std.sys.Host } {
+        let root = parity_work()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let oracle = parity_freeze(root)?
+        let base = native_join(root,"evals/outcome/tasks/fixture/project")
+        let candidate = native_join(root,"candidate")
+        let runs = native_join(root,".scratch/fixture-runs")
+        let target = native_join(root,".scratch/fixture-review/A")
+        f2p_mkdir(base)?
+        outcome_copy_tree(native_join(root,"task/project"),base)?
+        freeze_write(root,"candidate/value.mjs",PARITY_AFTER)?
+        freeze_write(root,"task/project/value.mjs",PARITY_AFTER)?
+        freeze_write(root,"candidate/spec/new-fix.mjs",PARITY_SPEC)?
+        parity_compare(outcome_grade(root,["candidate",base.clone(),"--overlay-specs","spec/new-fix.mjs"],oracle)?)
+        assert !file_exists(native_join(base,"spec/new-fix.mjs")) && !file_exists(native_join(root,"task/project/spec/new-fix.mjs"))
+        parity_diff(root)?
+        freeze_write(root,".scratch/fixture-runs/1/events.jsonl",r#"{"type":"message_end","message":{"role":"assistant","provider":"fixture","model":"saved","content":[{"type":"text","text":"Delivered."},{"type":"toolCall","name":"read","arguments":{"path":"../outside.txt"}}]}}"#)?
+        let info = cockpit_object([("folder",cockpit_str(candidate)),("variant",cockpit_str("plain")),("exit",cockpit_num(0))])
+        let key = cockpit_object([("oracle",oracle.clone()),("seed",cockpit_num(7)),("candidates",cockpit_object([("1",info)]))])
+        freeze_write(runs,"key.json",key.encode())?
+        let (output,_) = outcome_collect_command(root,["--task","fixture"])?
+        assert output.contains("CONTAMINATED")
+        let row = outcome_judge_read(runs,"measurements.json")?.get("1")?
+        assert cockpit_strings(row,"outside_paths") == ["main read: ../outside.txt"]
+        assert cockpit_strings(row,"files_read") == ["../outside.txt"] && cockpit_strings(row,"models") == ["fixture/saved"]
+        assert mcp_bool(row,"process_finished") && mcp_bool(row,"contaminated") && !mcp_bool(row,"execution_approved")
+        assert cockpit_strings(row,"files_changed") == ["add.txt","delete.txt","empty.txt","header-prefix.txt","hunks.txt","repeat.txt","spec/new-fix.mjs","unicode.txt","value.mjs"]
+        assert cockpit_strings(row,"new_or_changed_specs") == ["spec/new-fix.mjs"]
+        assert board_render_score(row,"diff_lines") == 437
+        parity_compare(row)
+        assert !file_exists(native_join(base,"spec/new-fix.mjs")) && file_exists(native_join(target,"repo/spec/new-fix.mjs"))
+        assert std.sys.Fs.read_text(native_join(target,"diff.patch"))? == parity_patch()
+        assert freeze_read(native_join(target,"reply.md"),false)? == "Delivered.\n"
+        assert freeze_read(native_join(target,"actions.txt"),false)? == "read: ../outside.txt\n"
+        let artifacts = PackArtifacts {reply:"replacement",actions:"",patch:""}
+        let .Err(err) = try freeze_deliverable(root,candidate,native_join(target,"repo"),[],.Some(artifacts)) else { assert false; return }
+        assert err.message.contains("candidate pack already exists") && freeze_read(native_join(target,"reply.md"),false)? == "Delivered.\n"
+        let rejected = native_join(root,".scratch/fixture-review/B")
+        let paths = GradePaths {root:root.clone(),candidate,base,destination:native_join(rejected,"repo")}
+        let request = GradeAndStage {oracle:tour_put(oracle,"digest",cockpit_str("invalid")),supplied_skills:[],transcript:BlindedTranscript {reply:"",actions:""}}
+        assert (try outcome_grade_and_stage(paths,request)) is .Err(UsageError {message:"frozen oracle digest mismatch"})
+        assert !ws_is_dir(rejected)
+    }
+}

@@ -46,7 +46,7 @@ body:
     attributes:
       label: Skills needed
       description: Languages, frameworks, or domain knowledge that help.
-      placeholder: Python, SQL
+      placeholder: Blood, SQL
     validations:
       required: false
   - type: dropdown

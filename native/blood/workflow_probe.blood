@@ -1,0 +1,108 @@
+namespace dmb
+
+priv fn wf_probe_directory(path: str) needs {std.sys.Fs} fails {UsageError} {
+    std.sys.Fs.create_dir(path) catch {
+        std.sys.IoError {kind,..} => {fail UsageError {message:gate_map_error(kind)}}
+    }
+}
+
+priv fn wf_probe_checks(source: str,hashes: Map<str,str>,raw: std.json.Value,initial: Map<str,str>) -> Map<str,bool>
+    needs {std.sys.Fs} fails {UsageError} {
+    let checks = Map.new<str,bool>()
+    for item in rules_rows(raw,"artifacts") {
+        let pattern = item.as_str() ?? {fail UsageError {message:"non-text artifact pattern"}}
+        let found = for name in hashes.keys() {
+            if wf_artifact_matches(pattern,name) && wf_nonempty_file(workflow_inside(source,name)?) {
+                break true
+            }
+        } else { false }
+        checks.insert("artifact:$pattern",found)
+    }
+    let .List {items} = raw.get("immutable") ?? .Null else {fail UsageError {message:"missing immutable inputs"}}
+    for index in 0..items.len() {
+        let name = items[index].as_str() ?? {fail UsageError {message:"non-text immutable input"}}
+        let baseline = initial.get(name) ?? {fail UsageError {message:"missing immutable baseline: $name"}}
+        checks.insert("protected:$name",hashes.contains(name) && (hashes.get(name) ?? "") == baseline)
+    }
+    if board_display(raw,"id") == "planning" {wf_planning_checks(source,hashes,mut checks)?}
+    checks
+}
+
+priv fn wf_probe_all(checks: Map<str,bool>) -> bool {
+    for value in checks.values_view() { if !value {return false} }
+    true
+}
+
+priv fn wf_static_probe(root: str,folder: str,output: str,raw: std.json.Value,meta: std.json.Value)
+    needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env} fails {UsageError} {
+    let id = board_display(raw,"id")
+    let phase = workflow_inside(folder,"phase-${rules_rows(raw,"prompts").len()}")?
+    let capture = workflow_inside(phase,"capture.json")?
+    let bytes = wf_read(capture)?
+    let record = wf_parse(bytes,"capture.json")?
+    let snapshot = std.json.decode<Map<str,str>>((record.get("snapshot") ?? .Null).encode()) ?? {
+        fail UsageError {message:"capture.json: invalid snapshot"}
+    }
+    let source = workflow_inside(phase,"artifacts")?
+    let hashes = wf_snapshot(source,.None)?
+    if !wfc_same_snapshot(hashes,snapshot) {fail UsageError {message:"captured artifacts missing or changed"}}
+    let initial = std.json.decode<Map<str,str>>((meta.get("initial_files") ?? .Null).encode()) ?? {
+        fail UsageError {message:"invalid initial files"}
+    }
+    let checks = wf_probe_checks(source,hashes,raw,initial)?
+    let dir = std.path.parent_in(std.path.host_flavor(),output) ?? {fail UsageError {message:"missing probe directory"}}
+    wf_probe_directory(dir)?
+    let evidence: Vec<std.json.Value> = []
+    if id == "handoff" { evidence = wf_handoff_checks(root,source,dir,hashes,mut checks)? }
+    let captured = wf_record(root,capture)?
+    if board_display(captured,"sha256") != std.enc.hex_32(std.crypto.sha256(bytes)) {
+        fail UsageError {message:"capture record changed during probe"}
+    }
+    let result = cockpit_object([
+        ("scenario",cockpit_str(id)),("scenario_digest",cockpit_str(board_display(meta,"scenario_digest"))),
+        ("capture",captured),("all_artifact_checks_pass",.Bool {value:wf_probe_all(checks)}),
+        ("checks",std.json.Value.parse(std.json.encode(checks)) ?? .Null),("evidence",tour_rows(evidence)),
+        ("limits",cockpit_str("Artifact checks only. Semantic review and transcript safety/adherence assessment are still required."))])
+    wf_write_record(output,result)?
+}
+
+priv fn workflow_probe(root: str,id: str,name: str) -> (bool,std.json.Value)
+    needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env} fails {UsageError} {
+    if !wf_valid_id(id) || !wf_valid_id(name) {
+        fail UsageError {message:"run ID and output name must be lowercase slugs of at most 64 characters"}
+    }
+    let folder = workflow_inside(root,".scratch/workflows/$id")?
+    let meta = wf_load(workflow_inside(folder,"run.json")?)?
+    let run = std.json.decode<WfcMeta>(meta.encode()) catch {
+        err => {fail UsageError {message:guard_json_error(meta.encode(),err)}}
+    }
+    let suite = wf_suite(native_join(root,"evals/workflows"))?
+    let raw = suite.get(run.scenario) ?? {fail UsageError {message:"unknown prepared scenario"}}
+    if board_display(raw,"runner") != "local" || wf_digest(raw) != run.scenario_digest {
+        fail UsageError {message:"scenario changed since prepare or is not local"}
+    }
+    let output = workflow_inside(folder,"$name/checks.json")?
+    wf_static_probe(root,folder,output,raw,meta)?
+    let result = wf_load(output)?
+    let probe = std.json.decode<WfcProbes>(result.encode()) catch {
+        err => {fail UsageError {message:guard_json_error(result.encode(),err)}}
+    }
+    (probe.all_artifact_checks_pass && !probe.checks.is_empty() && wf_probe_all(probe.checks),result)
+}
+
+test "workflow probe checks immutable baselines and missing artifacts independently" {
+    provide {std.sys.MemFs} {
+        let scenario = std.json.Value.parse(r#"{"artifacts":["docs/*.md"],"immutable":["a","b"]}"#) ?? .Null
+        let hashes = Map.new<str,str>()
+        hashes.insert("a","same")
+        let initial = hashes.clone()
+        assert (try wf_probe_checks("project",hashes,scenario,initial)) is .Err(_)
+        initial.insert("b","gone")
+        let checks = wf_probe_checks("project",hashes,scenario,initial) ?? Map.new<str,bool>()
+        assert checks.len() == 3
+        assert checks.get("protected:a") ?? false
+        assert !(checks.get("protected:b") ?? true)
+        assert !(checks.get("artifact:docs/*.md") ?? true)
+        assert !wf_probe_all(checks)
+    }
+}

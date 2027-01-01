@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "CI with four Windows workers still exceeds the 30s per-case deadline for different three-job Git scenarios when other processes are active.",
+    "domain": "quality",
+    "files": [
+      "blood.cmd",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "default-workers"
+    ],
+    "missed": [
+      "override",
+      "workspace",
+      "ci-runtime"
+    ],
+    "passed": 1,
+    "policy": "behavior",
+    "predicted": [
+      "default-workers",
+      "override",
+      "workspace",
+      "ci-runtime"
+    ],
+    "proposal_sha256": "aa92e28dfb235001e3938e9ee20d8ec48e133e48ba4c20bbf15b26d259ca7068",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Default to two Blood workers for Windows test runs only. Preserve BLOOD_JOBS and deadlines, trace both paths, prove standalone and in CI."
+  },
+  "name": "CI with four Windows workers still exceeds the 30s per-case deadline for different three-job Git scenarios when other processes are active.",
+  "opened_round": 1,
+  "problem_id": "P-705d24fb",
+  "proposal_id": "r1-s1-aa92e28dfb",
+  "schema_version": 1
+}

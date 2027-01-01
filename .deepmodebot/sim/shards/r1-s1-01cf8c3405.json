@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The rolling capture buffer was only verified in isolation",
+    "domain": "cli",
+    "files": [
+      "native/blood/workflow.test.mjs"
+    ],
+    "fixed": [
+      "bounded-proof"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "parity",
+    "predicted": [
+      "bounded-proof"
+    ],
+    "proposal_sha256": "01cf8c34052cbff0ab8baa70d0583db3004658020e7f424b3991cb9ec8b31d6d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Exercise simultaneous stdout and stderr overflow against the saved proof digest"
+  },
+  "name": "The rolling capture buffer was only verified in isolation",
+  "opened_round": 1,
+  "problem_id": "P-e87627c7",
+  "proposal_id": "r1-s1-01cf8c3405",
+  "schema_version": 1
+}

@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The live comparison expected a separate gate from PATH that clean CI jobs did not build",
+    "domain": "cli",
+    "files": [
+      ".github/workflows/test.yml",
+      "native/blood/live.test.mjs"
+    ],
+    "fixed": [
+      "live"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "live"
+    ],
+    "proposal_sha256": "e41cfa3cdfd713b372bd5a6c5236b3a685fde911a8da4b07a4245ac537ff3fdf",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Build the Rust standalone reference gate and isolate the Blood verification fixture from it"
+  },
+  "name": "The live comparison expected a separate gate from PATH that clean CI jobs did not build",
+  "opened_round": 1,
+  "problem_id": "P-cc4c4071",
+  "proposal_id": "r1-s1-e41cfa3cdf",
+  "schema_version": 1
+}

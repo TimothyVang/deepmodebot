@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "GitHub app maintenance driver needs Node",
+    "domain": "testing",
+    "files": [
+      "test/cli/github_maintenance.blood",
+      "test/cli/main.blood",
+      "native/blood/github_maintenance.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "checkout",
+      "copy",
+      "cleanup"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "checkout",
+      "copy",
+      "cleanup"
+    ],
+    "proposal_sha256": "fb7b993716efd12e80307b3baf781b7f39708727f5e6c06f1acbda36a673757b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Check GitHub updates and cleanup in offline Blood worktrees with Git transport disabled"
+  },
+  "name": "GitHub app maintenance driver needs Node",
+  "opened_round": 1,
+  "problem_id": "P-bb658c99",
+  "proposal_id": "blood-gh-maint",
+  "schema_version": 1
+}

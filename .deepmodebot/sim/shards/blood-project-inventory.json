@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Native CI still delegates to npm and Rust source additions could escape inventory",
+    "domain": "runtime",
+    "files": [
+      ".deepmodebot/ci.yml",
+      "native/blood/ci_cache.blood",
+      "native/blood/runtime_inventory_tests.blood",
+      "test/pack-blood.mjs"
+    ],
+    "fixed": [
+      "inventory"
+    ],
+    "missed": [],
+    "passed": 10,
+    "policy": "blood",
+    "predicted": [
+      "inventory"
+    ],
+    "proposal_sha256": "7eab57275821b69357a8379a20af5c9c850887364a7bcec00b67e59b69b05abf",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 10,
+    "what": "Run native CI directly and prevent Rust or Python source regressions in package or worktree"
+  },
+  "name": "Native CI still delegates to npm and Rust source additions could escape inventory",
+  "opened_round": 1,
+  "problem_id": "P-f9bde2b5",
+  "proposal_id": "blood-project-inventory",
+  "schema_version": 1
+}

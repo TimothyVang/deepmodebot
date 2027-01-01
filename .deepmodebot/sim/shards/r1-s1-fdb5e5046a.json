@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Git auto-detects core.filemode=false on DrvFS and stores 0644 for files that stat as executable",
+    "domain": "tests",
+    "files": [
+      "native/blood/github_maintenance.test.mjs"
+    ],
+    "fixed": [
+      "snapshot-mode"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "Require snapshot mode parity even on mounted Unix filesystems",
+    "predicted": [
+      "snapshot-mode"
+    ],
+    "proposal_sha256": "fdb5e5046aec2d18d482b8fc9d76e6e510a3487f87fa79d916a37ab2a4019aac",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Record the actual executable bits for the Unix historical snapshot fixture"
+  },
+  "name": "Git auto-detects core.filemode=false on DrvFS and stores 0644 for files that stat as executable",
+  "opened_round": 1,
+  "problem_id": "P-86246537",
+  "proposal_id": "r1-s1-fdb5e5046a",
+  "schema_version": 1
+}

@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The board digest rejects symlink tools despite CI following the target metadata",
+    "domain": "ci",
+    "files": [
+      "native/blood/ci_cache.blood",
+      "native/blood/board_tree.blood"
+    ],
+    "fixed": [
+      "linux-ci"
+    ],
+    "missed": [],
+    "passed": 14,
+    "policy": "Match Rust CI executable identity on Unix",
+    "predicted": [
+      "linux-ci"
+    ],
+    "proposal_sha256": "df2268f8b57e3c0435ef693dcdc366ea458c6cee280936127a34c84d11ebdaff",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 14,
+    "what": "Use the followed file for CI tool content hashing while retaining board symlink policy"
+  },
+  "name": "The board digest rejects symlink tools despite CI following the target metadata",
+  "opened_round": 1,
+  "problem_id": "P-452964fe",
+  "proposal_id": "r1-s1-df2268f8b5",
+  "schema_version": 1
+}

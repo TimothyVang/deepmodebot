@@ -1,0 +1,150 @@
+namespace dmb
+
+/// How long smaller work may pass a command that needs more cores than are free.
+const LOAD_PATIENCE_MS: u64 = 300000
+
+const LOAD_NORMAL: str = "normal"
+const LOAD_LANDING: str = "landing"
+const LOAD_ALONE: str = "alone"
+
+@derive(std.Json)
+struct LoadEntry {
+    id: str,
+    who: str,
+    kind: str,
+    cores: u64,
+    running: bool,
+    since: u64,
+}
+
+/// Cores that normal work may hold together. The rest keeps the machine usable.
+priv fn load_budget(machine: u64) -> u64 { std.num.max<u64>(1,machine-machine/8) }
+
+/// Cores that heavy commands may always hold, however busy other programs keep the machine.
+priv fn load_floor(machine: u64) -> u64 { std.num.max<u64>(1,machine*3/8) }
+
+/// Other programs share the processor with new work, so their load counts half.
+priv fn load_fits(cores: u64, held: u64, machine: u64, busy: f64) -> bool {
+    let outside = busy*machine.to_f64()-held.to_f64()
+    let counted = if outside > 0.0 { outside/2.0 } else { 0.0 }
+    held == 0 || held+cores <= load_floor(machine) || (held+cores).to_f64()+counted <= load_budget(machine).to_f64()
+}
+
+priv fn load_before(a: LoadEntry, b: LoadEntry) -> bool {
+    a.since < b.since || (a.since == b.since && a.id < b.id)
+}
+
+@derive(Copy)
+priv struct LoadRunning { all: u64 = 0, landing: u64 = 0, alone: bool = false }
+
+@derive(Copy)
+priv struct LoadQueued { landing: bool = false, landing_ahead: bool = false, alone_ahead: bool = false }
+
+priv fn load_held(entries: Vec<LoadEntry>) -> LoadRunning {
+    let held = LoadRunning {}
+    for entry in entries {
+        if !entry.running { continue }
+        held.all += entry.cores
+        if entry.kind == LOAD_LANDING { held.landing += entry.cores }
+        if entry.kind == LOAD_ALONE { held.alone = true }
+    }
+    held
+}
+
+priv fn load_waiting(me: LoadEntry, entries: Vec<LoadEntry>) -> LoadQueued {
+    let waiting = LoadQueued {}
+    for entry in entries {
+        if entry.running { continue }
+        let ahead = load_before(entry,me)
+        if entry.kind == LOAD_LANDING {
+            waiting.landing = true
+            waiting.landing_ahead = waiting.landing_ahead || ahead
+        }
+        if entry.kind == LOAD_ALONE && ahead { waiting.alone_ahead = true }
+    }
+    waiting
+}
+
+priv fn load_first_in_line(me: LoadEntry, entries: Vec<LoadEntry>, held: u64, machine: u64, busy: f64, now: u64) -> bool {
+    for other in entries {
+        if other.running || other.kind != LOAD_NORMAL || !load_before(other,me) { continue }
+        let waited = if now > other.since { now-other.since } else { 0 }
+        if load_fits(other.cores,held,machine,busy) || waited >= LOAD_PATIENCE_MS { return false }
+    }
+    true
+}
+
+priv fn load_may_start(me: LoadEntry, entries: Vec<LoadEntry>, machine: u64, busy: f64, now: u64) -> bool {
+    let held = load_held(entries)
+    if held.alone { return false }
+    let waiting = load_waiting(me,entries)
+    if me.kind == LOAD_LANDING {
+        return !waiting.landing_ahead && (held.landing == 0 || held.landing+me.cores <= machine/2)
+    }
+    if waiting.landing || waiting.alone_ahead { return false }
+    if me.kind == LOAD_ALONE { return held.all == 0 }
+    load_fits(me.cores,held.all,machine,busy) && load_first_in_line(me,entries,held.all,machine,busy,now)
+}
+
+priv fn load_test_entry(id: str, kind: str, cores: u64, running: bool, since: u64) -> LoadEntry {
+    LoadEntry { id:id.clone(),who:id.clone(),kind:kind.clone(),cores:cores,running:running,since:since }
+}
+
+priv fn load_test_next(entries: Vec<LoadEntry>, busy: f64, now: u64) -> str {
+    let names: Vec<str> = []
+    for me in entries {
+        if !me.running && load_may_start(me,entries,32,busy,now) { names.push(me.id.clone()) }
+    }
+    std.text.join(names,",")
+}
+
+test "load shares cores up to the budget in order" {
+    let list: Vec<LoadEntry> = [load_test_entry("a",LOAD_NORMAL,8,true,1),load_test_entry("b",LOAD_NORMAL,8,true,2),
+        load_test_entry("c",LOAD_NORMAL,8,false,3),load_test_entry("d",LOAD_NORMAL,8,false,4)]
+    assert load_test_next(list,0.5,5) == "c"
+    list[2].running = true
+    assert load_test_next(list,0.75,5) == ""
+    list.push(load_test_entry("small",LOAD_NORMAL,4,false,5))
+    assert load_test_next(list,0.75,6) == "small"
+    assert load_test_next(list,0.75,4+LOAD_PATIENCE_MS) == ""
+}
+
+test "a busy machine slows heavy work but never stops it" {
+    let list: Vec<LoadEntry> = [load_test_entry("a",LOAD_NORMAL,12,true,1),load_test_entry("b",LOAD_NORMAL,8,false,2),load_test_entry("c",LOAD_NORMAL,4,false,3)]
+    assert load_test_next(list,0.3,4) == "b"
+    assert load_test_next(list,1.0,4) == "c"
+    assert load_test_next([load_test_entry("a",LOAD_NORMAL,4,true,1),load_test_entry("b",LOAD_NORMAL,8,false,2)],1.0,3) == "b"
+    assert load_test_next([load_test_entry("big",LOAD_NORMAL,28,false,1)],1.0,2) == "big"
+}
+
+test "a landing starts first and beside running work" {
+    assert load_test_next([load_test_entry("a",LOAD_NORMAL,28,true,1),load_test_entry("b",LOAD_NORMAL,4,false,2),
+        load_test_entry("land",LOAD_LANDING,8,false,9)],1.0,10) == "land"
+    assert load_test_next([load_test_entry("one",LOAD_LANDING,8,true,1),load_test_entry("two",LOAD_LANDING,8,false,2),
+        load_test_entry("three",LOAD_LANDING,8,false,3)],0.2,4) == "two"
+}
+
+test "a measurement waits for silence and keeps it" {
+    let list: Vec<LoadEntry> = [load_test_entry("a",LOAD_NORMAL,4,true,1),load_test_entry("measure",LOAD_ALONE,32,false,2),load_test_entry("b",LOAD_NORMAL,1,false,3)]
+    assert load_test_next(list,0.1,4) == ""
+    let rest: Vec<LoadEntry> = [load_test_entry("measure",LOAD_ALONE,32,false,2),load_test_entry("b",LOAD_NORMAL,1,false,3)]
+    assert load_test_next(rest,0.1,4) == "measure"
+    rest[0].running = true
+    rest.push(load_test_entry("land",LOAD_LANDING,8,false,5))
+    assert load_test_next(rest,0.1,6) == ""
+}
+
+test "a small machine still runs everything" {
+    for machine in 1..5 {
+        for kind in [LOAD_NORMAL,LOAD_LANDING,LOAD_ALONE] {
+            let me = load_test_entry("a",kind,load_budget(machine),false,1)
+            assert load_may_start(me,[me.clone()],machine,1.0,2)
+        }
+    }
+}
+
+priv fn load_order(a: LoadEntry, b: LoadEntry) -> std.Ordering {
+    if a.running != b.running { return if a.running { .Less } else { .Greater } }
+    if a.since == b.since { return .Equal }
+    if a.since < b.since { .Less } else { .Greater }
+}

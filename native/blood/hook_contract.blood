@@ -1,0 +1,169 @@
+namespace dmb
+
+priv fn hook_ui_exempt(rel: str) -> bool {
+    let dirs = compile_rule(r"(?i)(?:^|/)(?:\.scratch|\.worktrees|tests?|__tests__|fixtures?|evals?|plugins/deepmodebot)(?:/|$)")
+    rel.is_empty() || find_rule(dirs,rel,0).is_some()
+}
+
+priv fn hook_design_contract_deny_reason(root: str,abs_target: str,display_target: str,written_lines: u64)
+    -> Option<str> needs { std.sys.Fs } {
+    let base = std.path.file_name_in(std.path.host_flavor(),abs_target) ?? { return .None }
+    let entry = compile_rule(r"(?i)^(?:index\.html?|index\.astro|page\.[jt]sx|app\.[jt]sx|\+page\.svelte)$")
+    if find_rule(entry,base,0).is_none() { return .None }
+    let exists = std.sys.Fs.exists(abs_target) ?? false
+    if exists && written_lines < 30 { return .None }
+    let rel = hook_relative_to_root(root,abs_target) ?? { return .None }
+    if hook_ui_exempt(rel) { return .None }
+    if loop_audit_any(root,["TASTE.md",".deepmodebot/taste.md","docs/TASTE.md","DESIGN.md",".deepmodebot/design.md","docs/DESIGN.md"]) {
+        return .None
+    }
+    let action = if exists { "rewriting" } else { "creating" }
+    .Some("deepmodebot frontend-ui taste/art-direction guard: finalize Web (1440x900) + Mobile (390x844) UI/UX preferences and write TASTE.md (+ UX_RULES.md via `dmb gate taste-init`) or DESIGN.md before $action frontend entry page $display_target. Commit mode (Operate vs Persuade/Awwwards), 1-sentence POV, locked Web+Mobile tokens/nav, loaded font pairing, layout bands, single motion verb, and banned-slop list first.")
+}
+
+priv fn hook_has_motion_imports(text: str) -> bool {
+    ui_any(text,["from 'remotion'","from \"remotion\"","@remotion/","useCurrentFrame(","@react-three/rapier",
+                 "@react-three/postprocessing","p5.brush","pixelfx","hyperframes","boilSeed("])
+}
+
+priv fn hook_dir_has_motion_project_marker(dir: str) -> bool needs { std.sys.Fs } {
+    if loop_audit_any(dir,["remotion.config.ts","remotion.config.js","remotion.config.mjs","hyperframes.config.ts","hyperframes.config.js"]) {
+        return true
+    }
+    let text = std.sys.Fs.read_text(native_join(dir,"package.json")) ?? { return false }
+    ui_any(text,["\"remotion\"","\"@remotion/","\"hyperframes\"","\"p5.brush\"","\"pixelfx\""])
+}
+
+priv fn hook_repo_has_motion_project_marker(root: str,abs_target: str) -> bool needs { std.sys.Fs } {
+    let key = norm_compare_key(root) ?? { return false }
+    let dir = std.path.parent_in(std.path.host_flavor(),abs_target) ?? root.clone()
+    dir = real_path(dir) ?? root.clone()
+    while inside(dir,root) ?? false {
+        if hook_dir_has_motion_project_marker(dir) { return true }
+        if (norm_compare_key(dir) ?? "") == key { return false }
+        let up = std.path.parent_in(std.path.host_flavor(),dir) ?? { break }
+        if up == dir || up.is_empty() { break }
+        dir = up.clone()
+    }
+    hook_dir_has_motion_project_marker(root)
+}
+
+priv fn hook_is_motion_composition_target(root: str,abs_target: str,rel: str,imports: bool) -> bool needs { std.sys.Fs } {
+    if !ci_in(["ts","tsx","js","jsx","mjs","cjs"],loop_scan_ext(rel)) { return false }
+    if imports { return true }
+    let low = std.text.ascii_lower_str(rel.replace("\\","/"))
+    let path = "/$low"
+    let motion = ui_any(path,["/remotion/","/compositions/","/src/scenes/"]) || path.ends_with("/root.tsx")
+    motion && hook_repo_has_motion_project_marker(root,abs_target)
+}
+
+priv fn hook_motion_contract_deny_reason(root: str,abs_target: str,display_target: str,written_lines: u64,written_text: str)
+    -> Option<str> needs { std.sys.Fs } {
+    let rel = hook_relative_to_root(root,abs_target) ?? { return .None }
+    if hook_ui_exempt(rel) { return .None }
+    let exists = std.sys.Fs.exists(abs_target) ?? false
+    if exists && written_lines < 20 && !hook_has_motion_imports(written_text) { return .None }
+    if !hook_is_motion_composition_target(root,abs_target,rel,hook_has_motion_imports(written_text)) { return .None }
+    if loop_audit_any(root,["STORYBOARD.md","docs/STORYBOARD.md",".deepmodebot/storyboard.md",
+                            "MOTION_SPEC.md","docs/MOTION_SPEC.md",".deepmodebot/motion-spec.md"]) { return .None }
+    let action = if exists { "rewriting" } else { "creating" }
+    .Some("deepmodebot motion-graphics storyboard guard: load `skill://motion-graphics` and lock STORYBOARD.md (via `dmb gate motion init`) or MOTION_SPEC.md before $action motion-graphics composition $display_target. Commit logline, engine choice, color arc, explicit Banned list, BPM/beat map, and per-shot viewer reads first, then pass `dmb gate motion --fail-on-p1` and 3-zoom visual QA before shipping.")
+}
+
+priv fn hook_ui_or_motion_contract_deny_reason(root: str,abs_target: str,display_target: str,written_lines: u64,written_text: str)
+    -> Option<str> needs { std.sys.Fs } {
+    let design = hook_design_contract_deny_reason(root,abs_target,display_target,written_lines)
+    if design.is_some() { return design }
+    hook_motion_contract_deny_reason(root,abs_target,display_target,written_lines,written_text)
+}
+
+priv fn hook_policy_requires_no_python(root: str) -> bool needs { std.sys.Fs } {
+    let xml = std.sys.Fs.read_text(native_join(root,".deepmodebot/policy.xml")) ?? { return false }
+    let policy = compile_rule(r#"(?i)<runtime\b[^>]*\bno-python\s*=\s*["'](?:true|1|yes)["']"#)
+    find_rule(policy,xml,0).is_some()
+}
+
+priv fn hook_is_rust_only_python_exempt(rel: str) -> bool {
+    let path = std.text.ascii_lower_str(rel.replace("\\","/"))
+    let start: u64 = 0
+    while path[start..path.len()].starts_with("./") { start += 2 }
+    let trimmed = path[start..path.len()]
+    for prefix in ["evals/","docs/evidence/","fixtures/","test_fixtures/","tests/fixtures/",".scratch/"] {
+        if trimmed.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn hook_is_python_source_file(rel: str) -> bool {
+    let low = std.text.ascii_lower_str(rel)
+    low.ends_with(".py") || low.ends_with(".pyw") || low.ends_with(".pyi")
+}
+
+priv fn hook_rust_only_no_python_deny_reason(root: str,abs_target: str,display_target: str) -> Option<str> needs { std.sys.Fs } {
+    if !hook_policy_requires_no_python(root) { return .None }
+    let rel = hook_relative_to_root(root,abs_target) ?? { return .None }
+    if !hook_is_python_source_file(rel) || hook_is_rust_only_python_exempt(rel) { return .None }
+    let xml = std.sys.Fs.read_text(native_join(root,".deepmodebot/policy.xml")) ?? ""
+    if policy_blood(xml) {
+        return .Some("deepmodebot blood-only-no-python guard: Python runtime file `$rel` ($display_target) is blocked by the project policy. Implement runtime logic in Blood under `native/blood/`.")
+    }
+    .Some("deepmodebot rust-only-no-python guard: creating or editing Python runtime file `$rel` ($display_target) is blocked because `.deepmodebot/policy.xml` declares `no-python=\"true\"` (Rust-only runtime policy). Implement runtime logic in Rust (`native/`) instead; only `evals/`, `docs/evidence/`, and `fixtures/` are exempt.")
+}
+
+test "hook entry pages require design before creation and at the rewrite boundary" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/src")?
+        std.sys.Fs.make_dir_all("/repo/docs")?
+        for base in ["index.htm","index.HTML","index.astro","page.tsx","App.jsx","+page.svelte"] {
+            let reason = hook_design_contract_deny_reason("/repo","/repo/src/$base",base,1) ?? ""
+            assert reason.contains("creating frontend entry page")
+        }
+        assert hook_design_contract_deny_reason("/repo","/repo/tests/index.html","test",90).is_none()
+        assert hook_design_contract_deny_reason("/repo","/outside/App.jsx","app",30).is_none()
+        let page = "/repo/src/App.jsx"
+        std.sys.write_text(page,"x")?
+        assert hook_design_contract_deny_reason("/repo",page,"App.jsx",29).is_none()
+        let reason = hook_ui_or_motion_contract_deny_reason("/repo",page,"App.jsx",30,"useCurrentFrame(") ?? ""
+        assert reason.contains("rewriting frontend entry page")
+        std.sys.write_text("/repo/docs/DESIGN.md","design")?
+        assert hook_design_contract_deny_reason("/repo",page,"App.jsx",30).is_none()
+        assert hook_ui_or_motion_contract_deny_reason("/repo",page,"App.jsx",30,"useCurrentFrame(").is_some()
+    }
+}
+
+test "hook motion checks nested project markers and small edits with imports" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/pkg/src/scenes")?
+        let scene = "/repo/pkg/src/scenes/Scene.tsx"
+        assert hook_motion_contract_deny_reason("/repo",scene,"Scene",1,"").is_none()
+        std.sys.write_text("/repo/pkg/package.json",r#"{"dependencies":{"@remotion/core":"1"}}"#)?
+        assert hook_motion_contract_deny_reason("/repo",scene,"Scene",1,"").is_some()
+        std.sys.write_text(scene,"x")?
+        assert hook_motion_contract_deny_reason("/repo",scene,"Scene",19,"").is_none()
+        assert hook_motion_contract_deny_reason("/repo",scene,"Scene",20,"").is_some()
+        assert hook_motion_contract_deny_reason("/repo",scene,"Scene",1,"from 'remotion'").is_some()
+        assert hook_motion_contract_deny_reason("/repo","/repo/info.md","info",40,"hyperframes").is_none()
+        std.sys.write_text("/repo/STORYBOARD.md","story")?
+        assert hook_motion_contract_deny_reason("/repo",scene,"Scene",1,"p5.brush").is_none()
+    }
+}
+
+test "hook runtime policy applies only to Python sources outside exempt project paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.deepmodebot")?
+        let policy = "/repo/.deepmodebot/policy.xml"
+        std.sys.write_text(policy,"<runtime no-python='false'/>")?
+        assert !hook_policy_requires_no_python("/repo")
+        std.sys.write_text(policy,"<RUNTIME name='rust'\n no-python = 'YES'/>")?
+        assert hook_policy_requires_no_python("/repo")
+        for rel in ["src/code.py","lib/script.PYW","test.pyi"] {
+            assert hook_rust_only_no_python_deny_reason("/repo","/repo/$rel",rel).is_some()
+        }
+        for rel in ["src/code.py.txt","docs/evidence/x.py","test_fixtures/a.py","tests/fixtures/a.py",".scratch/test.py"] {
+            assert hook_rust_only_no_python_deny_reason("/repo","/repo/$rel",rel).is_none()
+        }
+        assert hook_is_rust_only_python_exempt("././Fixtures\\data.py")
+        assert !hook_is_rust_only_python_exempt("package/fixtures/main.py")
+    }
+}
+

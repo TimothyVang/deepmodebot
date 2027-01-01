@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "GitHub Test lacks the local managed command check",
+    "domain": "testing",
+    "files": [
+      ".github/workflows/test.yml"
+    ],
+    "fixed": [
+      "instructions"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [
+      "instructions"
+    ],
+    "proposal_sha256": "cb7f661ec8a2c871efc172ce74cca4d8ed4ad36d20699dfd4b1f893f64b285eb",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Use the built Blood CLI to catch stale instructions before packaging"
+  },
+  "name": "GitHub Test lacks the local managed command check",
+  "opened_round": 1,
+  "problem_id": "P-3a0a7a73",
+  "proposal_id": "blood-ci-instructions",
+  "schema_version": 1
+}

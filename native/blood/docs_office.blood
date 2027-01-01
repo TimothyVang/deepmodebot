@@ -1,0 +1,151 @@
+namespace dmb
+
+// The reference slide-name pattern uses Unicode 16 Decimal_Number. Each run starts at zero.
+priv const DOC_DECIMAL_ZEROS: Vec<u32> = [
+    0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6,
+    0xc66, 0xce6, 0xd66, 0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0,
+    0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620,
+    0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10, 0x104a0, 0x10d30, 0x10d40,
+    0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0, 0x11650, 0x116c0, 0x116d0,
+    0x116da, 0x11730, 0x118e0, 0x11950, 0x11bf0, 0x11c50, 0x11d50, 0x11da0, 0x11f50, 0x16130,
+    0x16a60, 0x16ac0, 0x16b50, 0x16d70, 0x1ccf0, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6,
+    0x1e140, 0x1e2f0, 0x1e4f0, 0x1e5f1, 0x1e950, 0x1fbf0,
+]
+
+priv fn doc_slide_name(name: str) -> bool {
+    let prefix = "ppt/slides/slide"
+    if !name.starts_with(prefix) || !name.ends_with(".xml") || name.len() <= prefix.len()+4 { return false }
+    for c in name[prefix.len()..name.len()-4].chars() {
+        let digit = for zero in DOC_DECIMAL_ZEROS {
+            if c < zero { break false }
+            if c <= zero+9 { break true }
+        } else { false }
+        if !digit { return false }
+    }
+    true
+}
+
+priv fn doc_slide(root: XmlNode, slide: str, rel: str, mut findings: Vec<DocFinding>) {
+    let count: u64 = 0
+    for shape in doc_nodes(root,"sp") {
+        let words = std.text.split_whitespace(doc_text(shape,"t"))
+        count += words.len()
+        let joined = std.text.join(words," ")
+        if joined.contains("{{") && joined.contains("}}") {
+            let preview = first_chars(joined,60)
+            findings.push(DocFinding {
+                file: rel.clone(), severity: "error", rule: "pptx-unfilled-placeholder",
+                message: "$slide still contains template token in '$preview'",
+            })
+        }
+    }
+    if count == 0 {
+        findings.push(DocFinding {
+            file: rel.clone(), severity: "warning", rule: "pptx-blank-slide",
+            message: "$slide has zero text words",
+        })
+    } else if count > 140 {
+        findings.push(DocFinding {
+            file: rel.clone(), severity: "warning", rule: "pptx-dense-slide",
+            message: "$slide has $count words (>140 risk text overflow)",
+        })
+    }
+}
+
+priv fn doc_pptx(mut zip: DocZip, rel: str, mut findings: Vec<DocFinding>) -> str fails { UsageError } {
+    let slides: Vec<str> = []
+    for name in zip.names {
+        if doc_slide_name(name) { slides.push(name.clone()) }
+    }
+    slides.sort()
+    if slides.is_empty() {
+        findings.push(DocFinding {
+            file: rel.clone(), severity: "error", rule: "pptx-no-slides",
+            message: "Presentation contains 0 slides",
+        })
+    }
+    for slide in slides {
+        let xml = doc_zip_text(mut zip,slide)?
+        doc_slide(doc_parse_xml(xml)?,slide,rel,mut findings)
+    }
+    "{\"slides\":${slides.len()}}"
+}
+
+priv fn doc_word_body(root: XmlNode, rel: str, mut findings: Vec<DocFinding>) -> u64 {
+    // Word inserts a space between runs. A pair of braces split across runs is not a token.
+    let open = false
+    let close = false
+    let visible = false
+    for node in doc_nodes(root,"t") {
+        if node.text.contains("{{") { open = true }
+        if node.text.contains("}}") { close = true }
+        if !node.text.trim().is_empty() { visible = true }
+    }
+    if open && close {
+        findings.push(DocFinding {
+            file: rel.clone(), severity: "error", rule: "docx-unfilled-placeholder",
+            message: "Document contains unfilled {{...}} placeholder tokens",
+        })
+    }
+    if !visible {
+        findings.push(DocFinding {
+            file: rel.clone(), severity: "warning", rule: "docx-empty-text",
+            message: "Document contains zero visible text characters",
+        })
+    }
+    doc_nodes(root,"p").len()
+}
+
+priv fn doc_docx(mut zip: DocZip, rel: str, mut findings: Vec<DocFinding>) -> str fails { UsageError } {
+    let paragraphs: u64 = 0
+    if zip.names.contains("word/document.xml") {
+        let xml = doc_zip_text(mut zip,"word/document.xml")?
+        paragraphs = doc_word_body(doc_parse_xml(xml)?,rel,mut findings)
+    } else {
+        findings.push(DocFinding {
+            file: rel.clone(), severity: "error", rule: "docx-missing-body",
+            message: "Missing word/document.xml",
+        })
+    }
+    "{\"paragraphs\":$paragraphs}"
+}
+
+test "PowerPoint filters slide paths and joins runs within each shape" {
+    assert doc_slide_name("ppt/slides/slide12.xml") && doc_slide_name("ppt/slides/slide٣.xml")
+    assert !doc_slide_name("ppt/slides/slide.xml") && !doc_slide_name("ppt/slides/slide1.xml.rels")
+    assert !doc_slide_name("ppt/slides/slideA.xml") && !doc_slide_name("ppt/slides/Slide1.xml")
+    let rows: Vec<DocFinding> = []
+    let slide = "ppt/slides/slide1.xml"
+    let root = doc_parse_xml("<p:sld><p:sp><a:t>Hello   {</a:t><a:t>{CLIENT}}</a:t></p:sp></p:sld>")?
+    doc_slide(root,slide,"deck.pptx",mut rows)
+    assert rows.len() == 1 && rows[0].rule == "pptx-unfilled-placeholder"
+    assert rows[0].message == "ppt/slides/slide1.xml still contains template token in 'Hello {{CLIENT}}'"
+    doc_slide(doc_parse_xml("<sld><t>outside a shape</t></sld>")?,slide,"deck.pptx",mut rows)
+    assert rows.len() == 2 && rows[1].rule == "pptx-blank-slide"
+    let prefix = ""
+    for _ in 0..60 { prefix.push("é") }
+    let long = doc_parse_xml("<sld><sp><t>$prefix {{name}}</t></sp></sld>")?
+    doc_slide(long,slide,"deck.pptx",mut rows)
+    assert rows[2].message == "ppt/slides/slide1.xml still contains template token in '$prefix'"
+}
+
+test "PowerPoint density counts words across shapes and excludes the 140-word boundary" {
+    let text = ""
+    for _ in 0..140 { text.push("word ") }
+    let rows: Vec<DocFinding> = []
+    doc_slide(doc_parse_xml("<sld><sp><t>$text</t></sp></sld>")?,"s","deck",mut rows)
+    assert rows.is_empty()
+    doc_slide(doc_parse_xml("<sld><sp><t>$text</t></sp><sp><t>last</t></sp></sld>")?,"s","deck",mut rows)
+    assert rows.len() == 1 && rows[0].message == "s has 141 words (>140 risk text overflow)"
+}
+
+test "Word counts paragraphs, separates runs and warns on whitespace-only text" {
+    let rows: Vec<DocFinding> = []
+    let visible = doc_parse_xml("<w:body><w:p><w:t>{</w:t><w:t>{name}}</w:t></w:p><w:p/></w:body>")?
+    assert doc_word_body(visible,"file",mut rows) == 2 && rows.is_empty()
+    let token = doc_parse_xml("<body><p><t>{{name</t><t>}}</t></p></body>")?
+    assert doc_word_body(token,"file",mut rows) == 1 && rows[0].rule == "docx-unfilled-placeholder"
+    let blank = doc_parse_xml("<body><p><t>  </t></p></body>")?
+    assert doc_word_body(blank,"file",mut rows) == 1 && rows[1].rule == "docx-empty-text"
+}
+

@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Combined validation exceeds the repository complexity threshold.",
+    "domain": "statechart",
+    "files": [
+      "native/blood/chart_view.blood"
+    ],
+    "fixed": [
+      "complexity"
+    ],
+    "missed": [],
+    "passed": 1527,
+    "policy": "blood",
+    "predicted": [
+      "complexity"
+    ],
+    "proposal_sha256": "f95199d593bf3c9bce8da5f1ecb863f7dd0ce53a15daefac0ce2a74555b3bb64",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1527,
+    "what": "Separate the validation of each statechart region from validation of the complete view and region name uniqueness."
+  },
+  "name": "Combined validation exceeds the repository complexity threshold.",
+  "opened_round": 1,
+  "problem_id": "P-215ddbdc",
+  "proposal_id": "chart-region-fields",
+  "schema_version": 1
+}

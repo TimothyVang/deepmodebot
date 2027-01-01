@@ -1,0 +1,181 @@
+namespace dmb
+
+priv const JOBS_USAGE: str = "Usage: dmb board <command> [--root DIR] [--json]
+  show                                     every job, what it waits for and what holds up the most
+  add ID --title TEXT [--details TEXT] [--files A,B] [--needs X,Y] [--minutes N]
+  claim --owner NAME                       take the best free job, in a worktree of its own
+  beat ID --owner NAME                     still working, such as during a long test
+  built ID --owner NAME                    finished and committed
+  back ID --why TEXT                       a check failed; the job goes to the front
+  landed ID                                merged
+  park ID --why TEXT | unpark ID           set a job aside, or bring it back"
+
+priv struct JobArgs { words: Vec<str>, flags: Map<str,str>, json: bool }
+
+priv fn job_args(args: Vec<str>, known: Vec<str>) -> JobArgs fails { UsageError } {
+    let out = JobArgs { words:[],flags:Map.new<str,str>(),json:false }
+    let i = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        let flag = arg.strip_prefix("--") ?? { out.words.push(arg); continue }
+        if flag == "json" { out.json = true; continue }
+        if flag != "root" && !ci_in(known,flag) { fail UsageError { message:"unknown option --$flag" } }
+        let value = args.get(i) ?? "--"
+        if value.starts_with("--") { fail UsageError { message:"--$flag needs a value" } }
+        out.flags.insert(flag.clone(),value)
+        i += 1
+    }
+    out
+}
+
+priv fn job_flag(args: JobArgs, name: str) -> str fails { DbError } {
+    args.flags.get(name) ?? { fail DbError { message:"--$name is required" } }
+}
+
+priv fn job_list_flag(args: JobArgs, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in (args.flags.get(name) ?? "").split(",") {
+        let item = part.trim().replace("\\","/")
+        if !item.is_empty() { out.push(item) }
+    }
+    out
+}
+
+priv fn job_word(args: JobArgs) -> str fails { DbError } {
+    if args.words.len() != 1 { fail DbError { message:"name exactly one job" } }
+    args.words[0].clone()
+}
+
+priv fn job_from_args(args: JobArgs) -> WorkJob fails { DbError } {
+    let minutes = std.num.parse_u64(args.flags.get("minutes") ?? "30") ?? { fail DbError { message:"--minutes must be a whole number" } }
+    let job = job_new(job_word(args)?,job_flag(args,"title")?,minutes,job_list_flag(args,"needs"),job_list_flag(args,"files"))
+    job.details = args.flags.get("details") ?? ""
+    job
+}
+
+priv fn jobs_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns/1000000000 }
+
+priv fn job_status(job: WorkJob, jobs: Vec<WorkJob>, now: i64) -> (u64,str) {
+    let silent = std.num.max<i64>(0,now-job.progress)/60
+    if job.state == JOB_WORKING {
+        if job_stalled(job,now,JOB_STALL_AFTER) { return (0,"STALLED, ${job.owner} silent for $silent min") }
+        return (1,"${job.owner} at work, last change $silent min ago")
+    }
+    if job.state == JOB_BUILT { return (2,"finished, waiting to land") }
+    if job.state == JOB_PARKED { return (5,"set aside: ${job.note}") }
+    if job.state == JOB_LANDED { return (6,"landed") }
+    if job_held_back(job,jobs) is .Some(why) { return (4,"waits: $why") }
+    if job.fix { return (3,"free to take, sent back: ${job.note}") }
+    (3,"free to take")
+}
+
+priv fn jobs_render(jobs: Vec<WorkJob>, now: i64) -> str fails { DbError } {
+    let plan = jobs_plan(jobs)?
+    let rows: Vec<str> = []
+    for job in jobs {
+        let (rank,status) = job_status(job,jobs,now)
+        rows.push("$rank${outcome_judge_pad(job.id,20)} ${outcome_judge_pad(job.title,40)} $status\n")
+    }
+    rows.sort()
+    let out: Vec<str> = []
+    for row in rows { out.push(row[1..row.len()].clone()) }
+    if plan.most_connected is .Some(top) {
+        if top.1 > 1 { out.push("\nHolds up the most: ${top.0} clashes with ${top.1} jobs. Split it or land the others first.\n") }
+    }
+    if plan.longest_chain.len() > 1 {
+        out.push("Longest chain: ${std.text.join(plan.longest_chain," > ")} (${plan.longest_chain_minutes} min)\n")
+    }
+    std.text.join(out,"")
+}
+
+priv fn jobs_json(jobs: Vec<WorkJob>) -> str fails { DbError } {
+    let plan = jobs_plan(jobs)?
+    let most = if plan.most_connected is .Some(top) { "[${std.json.encode(top.0)},${top.1}]" } else { "null" }
+    let shown = "{\"groups\":${std.json.encode(plan.groups)},\"longest_chain\":${std.json.encode(plan.longest_chain)},\"longest_chain_minutes\":${plan.longest_chain_minutes},\"clashes\":${std.json.encode(plan.clashes)},\"most_connected\":$most}"
+    pretty_json("{\"jobs\":${std.json.encode(jobs)},\"plan\":$shown}")
+}
+
+priv fn jobs_show(board: WorkBoard, as_json: bool)
+    needs { Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
+    jobs_refresh(board)?
+    let jobs = jobs_read(board.db)?
+    if as_json { rules_print(jobs_json(jobs)?); return }
+    if jobs.is_empty() { rules_print("The board is empty. Add a job with: dmb board add ID --title TEXT --files A,B"); return }
+    std.sys.Stdio.write_out(jobs_render(jobs,jobs_now())?) ?? ()
+}
+
+priv fn jobs_claim_cli(board: WorkBoard, args: JobArgs) -> u8
+    needs { Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
+    let .Some(job) = jobs_claim(board,job_flag(args,"owner")?,jobs_now(),JOB_STALL_AFTER)? else {
+        if args.json { rules_print("null") } else {
+            std.sys.Stdio.write_out("Nothing is free to take now.\n\n${jobs_render(jobs_read(board.db)?,jobs_now())?}") ?? ()
+        }
+        return 3
+    }
+    if args.json { rules_print(pretty_json(std.json.encode(job))); return 0 }
+    rules_print("${job.id}: ${job.title}\nWork only in ${job.worktree}")
+    if !job.details.is_empty() { rules_print(job.details) }
+    if !job.note.is_empty() { rules_print("Sent back: ${job.note}") }
+    0
+}
+
+priv fn jobs_execute(command: str, args: JobArgs) -> u8
+    needs { Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
+    let board = jobs_open(args.flags.get("root") ?? ".")?
+    defer { let _ = Sqlite.close(board.db) }
+    if command == "show" { jobs_show(board,args.json)?; return 0 }
+    if command == "claim" { return jobs_claim_cli(board,args)? }
+    if command == "built" { jobs_finish(board,job_word(args)?,job_flag(args,"owner")?)?; return 0 }
+    let edit: JobEdit = match command {
+        "add" => .Add { job:job_from_args(args)? }
+        "beat" => .Beat { id:job_word(args)?,owner:job_flag(args,"owner")?,now:jobs_now() }
+        "back" => .SendBack { id:job_word(args)?,why:job_flag(args,"why")? }
+        "park" => .Park { id:job_word(args)?,why:job_flag(args,"why")? }
+        "unpark" => .Unpark { id:job_word(args)? }
+        _ => .Landed { id:job_word(args)?,head:"",trunk_commit:"" }
+    }
+    let _ = jobs_change(board.db,edit)?
+    0
+}
+
+priv fn jobs_cli(args: Vec<str>) -> u8
+    needs { Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    let command = args.get(0) ?? "show"
+    if ci_in(["--help","-h","help"],command) { rules_print(JOBS_USAGE); return 0 }
+    let known: Vec<str> = match command {
+        "show" | "landed" | "unpark" => []
+        "add" => ["title","details","files","needs","minutes"]
+        "claim" | "beat" | "built" => ["owner"]
+        "back" | "park" => ["why"]
+        _ => { std.sys.Stdio.eprintln("board: unknown command $command\n$JOBS_USAGE"); return 2 }
+    }
+    let parsed = job_args(if args.is_empty() { args } else { args.slice(1,args.len()) },known) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("board: $message\n$JOBS_USAGE"); return 2 }
+    }
+    jobs_execute(command,parsed) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("board: $message"); 1 }
+    }
+}
+
+test "the board lists who works, what waits and what holds up the most" {
+    let jobs: Vec<WorkJob> = [job_new("a","First",10,[],["x"]),job_new("b","Second",20,["a"],["y"]),job_new("c","Third",5,[],["z"])]
+    jobs[0].state = JOB_WORKING.clone()
+    jobs[0].owner = "ann"
+    jobs[0].progress = 100
+    let text = jobs_render(jobs,280)?
+    assert text.contains("ann at work, last change 3 min ago") && text.contains("Longest chain: a > b (30 min)")
+    assert (text.find("ann at work") ?? 0) < (text.find("free to take") ?? 0)
+    assert jobs_render(jobs,2000)?.contains("STALLED, ann silent for 31 min")
+    assert (try std.json.decode<std.json.Value>(jobs_json(jobs)?)) is .Ok(_)
+}
+
+test "board options are checked per command" {
+    let ok = job_args(["fix","--title","T","--files","a\\b, c","--json"],["title","files"])?
+    assert ok.json && job_word(ok)? == "fix" && std.text.join(job_list_flag(ok,"files"),"|") == "a/b|c"
+    for (line,want) in [("--why x","unknown option --why"),("--title","--title needs a value"),("--title --json","--title needs a value")] {
+        let said = ""
+        let _ = job_args(line.split(" "),["title"]) catch { UsageError { message } => { said = message.clone(); continue } }
+        assert said == want
+    }
+}

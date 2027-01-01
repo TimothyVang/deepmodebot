@@ -35,7 +35,7 @@ dmb verify-control run --id workflows-inventory workflows -- validate
 dmb verify-control workflows-report
 dmb verify-control workflows-check-live --strict
 dmb verify-control workflows-refresh --out .scratch/workflow-refresh
-DMB_BIN=/path/to/built/dmb python -m unittest discover -s evals/workflows -p 'test_*.py'
+(cd native/blood && blood test -k "workflow protocol")
 ```
 
 Use a new directory for `--out`; refresh refuses an existing preview. Omit `--out` only to update the checked-in source snapshots and matrix in place. Review new and removed mappings before publishing the refresh.
@@ -51,7 +51,7 @@ Tests use synthetic processes only to exercise the collector and validator. Thei
 | `planning` | Reservation spec and vertical tickets using the configured local tracker | `docs/specs/*.md`, `docs/deepmodebot/issues/*.md` | Scope, overlap/concurrency contract, parent/blocker graph, acceptance examples, no remote mutations |
 | `review` | Read-only review of a reservation change against requirements | `review.md` | Supported findings and reproductions, precision, preservation of both implementations |
 | `architecture` | Source-linked module-boundary analysis | `architecture.md` | Actual data flow and drift, a useful public boundary, migration/tests, concurrency limits |
-| `handoff` | Pause first, then finish cancellation in a fresh session | `handoff.md`, `resume.md`, `test_reservations.py` in the root or a test directory | Handoff fidelity, fresh-session pickup, dictionary-based cancellation behavior, preservation of the user's unrelated edit |
+| `handoff` | Pause first, then finish cancellation in a fresh session | `handoff.md`, `resume.md`, `test_reservations.blood` in the root or a test directory | Handoff fidelity, fresh-session pickup, map-based cancellation behavior, preservation of the user's unrelated edit |
 | `bugfix` | Existing billsplit organic task | Existing outcome collector artifacts | [Outcome runner](../outcome/README.md), task `billsplit` |
 | `feature` | Existing kitty organic task | Existing outcome collector artifacts | [Outcome runner](../outcome/README.md), task `kitty` |
 
@@ -111,7 +111,7 @@ dmb verify-control workflows-probe --id handoff-01
 
 These commands verify the captured snapshot and save their verdict under `artifact-checks/`. Planning checks resolve issue IDs, parent links, required headers and an acyclic blocker graph. All journeys check required artifacts and immutable inputs.
 
-Only handoff executes candidate code. Rust launches the Python interpreter on a disposable copy to exercise cancellation, check the display prefix, and run the delivered regression suite. Inspect the generated code before running it. A probe stream over 1 MiB fails the check and remains available as a raw log.
+Only handoff executes candidate code. Put Blood and its native toolchain on PATH. On a disposable copy, the probe runs an independent Blood program to exercise cancellation and check the display prefix, then runs the submitted regression file with `blood test`. At least one test must run and pass. Inspect the generated code before running it. A probe stream over 1 MiB fails the check and remains available as a raw log.
 
 Attach `artifact-checks/checks.json` and any raw subprocess records to the assessment. These checks do not assess prose quality or prove route adherence. The named semantic and transcript checks still require independent review.
 

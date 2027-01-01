@@ -1,0 +1,272 @@
+namespace dmb
+
+@derive(Copy, std.Json)
+priv struct MenuRepo {
+    empty_dir: bool = false,
+    has_factory: bool = false,
+    has_root: bool = true,
+    // The Rust compact packet reads is_git from gather_repo_facts, which
+    // currently omits that key. Preserve its default even for worktrees.
+    is_git: bool = false,
+}
+
+@derive(std.Json)
+priv struct MenuPrior {
+    mode: str,
+    reference_skill_hints: Vec<str>,
+    self_grill: str,
+    size: str,
+    specialized_hints: Vec<str>,
+}
+
+@derive(Copy, std.Json)
+priv struct MenuCounts {
+    playbooks: u64,
+    references: u64,
+    sibling_skills: u64,
+    techniques: u64,
+}
+
+@derive(std.Json)
+priv struct MenuCore {
+    mode: str,
+    route_file: str,
+}
+
+@derive(std.Json)
+priv struct MenuMatch {
+    kind: str,
+    mode: str,
+    route_file: str,
+}
+
+@derive(std.Json)
+priv struct MenuPacket {
+    advisory_prior: MenuPrior,
+    catalog_counts: MenuCounts,
+    catalog_ref: str = "references/catalog.md",
+    compact: bool = true,
+    full_menu_cmd: str = "dmb autoroute menu --json",
+    hardcore_mode: bool,
+    prompt: str,
+    repo: MenuRepo,
+    routing_engine: str = "llm-semantic-compact",
+    tier1_core_playbooks: Vec<MenuCore>,
+    tier2_matched_signals: Vec<MenuMatch>,
+}
+
+priv fn menu_facts(repo: str) -> MenuRepo needs { std.sys.Fs } {
+    let facts = MenuRepo { has_factory: file_exists(native_join(repo, "factory.json")), empty_dir: true }
+    for item in std.sys.Fs.list(repo) ?? [] {
+        let name = item.name
+        if name != ".git" && name != ".scratch" && name != ".worktrees" && name != ".DS_Store" {
+            facts.empty_dir = false
+            break
+        }
+    }
+    facts
+}
+
+priv fn menu_route_size(rules: Map<str, Pattern>, text: str, route: QuotaRoute, empty: bool, sensitive: bool) -> str {
+    let lower = std.text.ascii_lower_str(text)
+    let cross = matches(rules, "cross_cutting", lower)
+    match route.mode {
+        "prior-art" => if empty || matches(rules, "prior_art_new", lower) { "L" } else { "none" }
+        "inner-loop" => if route.intent == "audit" { "none" } else if cross { "L" } else { "M" }
+        "pr-review" | "investigation" | "grill" | "self-grill" | "tournament" | "research" | "flows" |
+        "architecture-review" | "retro" | "course" | "questionnaire" | "re-explain" | "security-audit" |
+        "pr-agent" | "blast-radius" | "sharpen" | "reflect" | "recall" | "interrogate" | "sme-review" |
+        "eval" | "formal-verification" | "prompt-upgrade" | "suggest" | "runtime-forensics" |
+        "trace-forensics" | "teach" | "autoroute" | "video-forensics" | "gen-ui" | "goal-review" |
+        "workspace-map" | "deep-stack" | "agent-collaboration" | "tool-routing" => "none"
+        "work-a-queue" | "run-a-goal" | "phased-build" | "wayfinder" | "shipping" | "swarm" | "end-to-end" => "L"
+        mode => {
+            if (mode == "bug-fix" || mode == "pr-conversation" || mode == "refactoring") &&
+                !sensitive && !cross && matches(rules, "small_fix", text) { return "S" }
+            if (mode == "feature" || mode == "refactoring" || mode == "tdd") &&
+                (cross || (sensitive && captures(rules, "clause_count", lower).len() >= 2)) { return "L" }
+            "M"
+        }
+    }
+}
+
+priv fn menu_prior(rules: Map<str, Pattern>, text: str, empty: bool, skills: Vec<str>, signals: Vec<str>) -> MenuPrior {
+    let route = quota_classify(rules, text)
+    let sensitive = matches(rules, "sensitive_prompt", text) || matches(rules, "env_anchor", text)
+    let size = menu_route_size(rules, text, route, empty, sensitive)
+    let grill = match route.mode {
+        "self-grill" => "checks"
+        "grill" | "wayfinder" | "spec" | "architect" | "sme-review" | "goal-review" => "plan"
+        _ => if size == "L" || (size == "M" && sensitive) { "both" } else if size == "M" { "checks" } else { "none" }
+    }
+    MenuPrior {
+        mode: route.mode.clone(),
+        reference_skill_hints: skills.slice(0, if skills.len() > 4 { 4 } else { skills.len() }),
+        self_grill: grill,
+        size: size,
+        specialized_hints: signals.slice(0, if signals.len() > 4 { 4 } else { signals.len() }),
+    }
+}
+
+priv fn menu_core(catalog: MenuCatalog) -> Vec<MenuCore> {
+    let result: Vec<MenuCore> = []
+    for mode in ["feature", "bug-fix", "refactoring", "investigation", "perf-issue", "runtime-forensics", "spec", "phased-build"] {
+        if catalog.playbooks.get_view(mode) is .Some(entry) {
+            result.push(MenuCore { mode: mode.clone(), route_file: entry.file.clone() })
+        }
+    }
+    if result.is_empty() {
+        let keys: Vec<str> = []
+        for mode in catalog.playbooks.keys_view() { keys.push(mode.clone()) }
+        keys.sort()
+        for mode in keys {
+            if result.len() == 8 { break }
+            if catalog.playbooks.get_view(mode) is .Some(entry) {
+                result.push(MenuCore { mode: mode.clone(), route_file: entry.file.clone() })
+            }
+        }
+    }
+    result
+}
+
+priv fn menu_pick(mut output: Vec<MenuMatch>, mode: str, catalog: MenuCatalog) {
+    if output.len() >= 6 { return }
+    for item in output { if item.mode == mode { return } }
+    if catalog.modes.get_view(mode) is .Some(entry) {
+        output.push(MenuMatch { kind: entry.kind.clone(), mode: mode.clone(), route_file: entry.file.clone() })
+    } else if catalog.skills.get_view(mode) is .Some(entry) {
+        output.push(MenuMatch { kind: entry.kind.clone(), mode: mode.clone(), route_file: entry.file.clone() })
+    }
+}
+
+priv fn menu_scores(mut scores: Map<str, u64>, entries: Map<str, MenuEntry>, tokens: Set<str>) {
+    for name in entries.keys_view() {
+        let .Some(item) = entries.get_view(name) else { continue }
+        let short = if name.starts_with("skill://") { name[8..name.len()].clone() } else { name.clone() }
+        let summary = item.summary
+        let haystack = std.text.ascii_lower_str("$short $summary")
+        let score: u64 = 0
+        for token in tokens.items_view() { if haystack.contains(token) { score += 1 } }
+        if score > 0 { scores.insert(name.clone(), score) }
+    }
+}
+
+priv fn menu_matches(catalog: MenuCatalog, core: Vec<MenuCore>, text: str, mode: str, signals: Vec<str>, skills: Vec<str>) -> Vec<MenuMatch> {
+    let result: Vec<MenuMatch> = []
+    menu_pick(mut result, mode, catalog)
+    for signal in signals { menu_pick(mut result, signal, catalog) }
+    for skill in skills { menu_pick(mut result, skill, catalog) }
+    if result.len() == 6 { return result }
+    let tokens = Set.new<str>()
+    let rule = Map.new<str, Pattern>()
+    rule.insert("token", compile_rule(r"[a-z0-9-]{4,}"))
+    for hit in captures(rule, "token", std.text.ascii_lower_str(text)) {
+        let _ = tokens.insert(hit.groups[0].clone())
+    }
+    if tokens.len() == 0 { return result }
+    let scores = Map.new<str, u64>()
+    menu_scores(mut scores, catalog.modes, tokens)
+    menu_scores(mut scores, catalog.skills, tokens)
+    let keys: Vec<str> = []
+    let skip = Set.new<str>()
+    for entry in core { let _ = skip.insert(entry.mode.clone()) }
+    for entry in result { let _ = skip.insert(entry.mode.clone()) }
+    for key in scores.keys_view() { if !skip.contains(key) { keys.push(key.clone()) } }
+    keys.sort()
+    // Only six slots are ever needed. A stable maximum preserves lexical ties.
+    while result.len() < 6 {
+        let best = ""
+        let high: u64 = 0
+        for key in keys {
+            let score = scores.get(key) ?? 0
+            if score > high { high = score; best = key.clone() }
+        }
+        if high == 0 { break }
+        menu_pick(mut result, best, catalog)
+        scores.insert(best, 0)
+    }
+    result
+}
+
+priv fn compact_menu(prompt: str, repo: str) -> Option<MenuPacket> needs { std.sys.Env, std.sys.Fs } {
+    let root = if repo.is_empty() { "" } else { quota_root(repo) ?? { return .None } }
+    let rules = quota_rules()
+    let text = replace_matches(rules, "whitespace", prompt, " ").trim()
+    if text.is_empty() { return .None }
+    let facts = if repo.is_empty() { MenuRepo { has_root: false } } else { menu_facts(root) }
+    if facts.has_factory && find_rule(compile_rule(r"(?i)\b(?:run|start|work|drive|check|status\s+of)\s+(?:the\s+)?factory\b|\bfactory\s+(?:queue|board|backlog|run|loop|workers?)\b"), text, 0).is_some() {
+        rules.insert("work_queue", compile_rule("^"))
+    }
+    if facts.empty_dir { rules.insert("new_app", compile_rule("^")) }
+    let catalog = menu_catalog(root)
+    let skills = reference_skills(text, root)
+    let signals = specialized_signals(text)
+    let prior = menu_prior(rules, text, facts.empty_dir, skills, signals)
+    let core = menu_core(catalog)
+    let matched = menu_matches(catalog, core, text, prior.mode, signals, skills)
+    .Some(MenuPacket {
+        advisory_prior: prior,
+        catalog_counts: MenuCounts {
+            playbooks: catalog.playbooks.len(),
+            references: catalog.references,
+            sibling_skills: catalog.skills.len(),
+            techniques: catalog.techniques,
+        },
+        hardcore_mode: !quota_minimal(rules, text),
+        prompt: first_chars(text, 200),
+        repo: facts,
+        tier1_core_playbooks: core,
+        tier2_matched_signals: matched,
+    })
+}
+
+priv fn menu_lines(packet: MenuPacket) -> Vec<str> {
+    let lines: Vec<str> = []
+    let core: Vec<str> = []
+    for entry in packet.tier1_core_playbooks {
+        if core.len() == 10 { break }
+        core.push(entry.mode.clone())
+    }
+    if !core.is_empty() {
+        let names = std.text.join(core, ", ")
+        lines.push("Core playbooks: $names")
+    }
+    let matches: Vec<str> = []
+    for entry in packet.tier2_matched_signals {
+        if matches.len() == 8 { break }
+        matches.push(entry.mode.clone())
+    }
+    if !matches.is_empty() {
+        let names = std.text.join(matches, ", ")
+        lines.push("Matched signals/techniques: $names")
+    }
+    lines
+}
+
+test "menu prior mirrors tournament size and review rules" {
+    let rules = quota_rules()
+    let bug = menu_prior(rules, "fix typo", false, [], [])
+    assert bug.mode == "bug-fix" && bug.size == "S" && bug.self_grill == "none"
+    let login = menu_prior(rules, "Add a login button", false, [], [])
+    assert login.mode == "feature" && login.size == "M" && login.self_grill == "checks"
+    let feature = menu_prior(rules, "Add an authentication button", false, [], [])
+    assert feature.mode == "feature" && feature.size == "M" && feature.self_grill == "both"
+}
+
+test "menu keeps prior and explicit hints ahead of scored matches and breaks ties by name" {
+    let catalog = MenuCatalog {
+        playbooks: Map.new<str, MenuEntry>(),
+        modes: Map.new<str, MenuEntry>(),
+        skills: Map.new<str, MenuEntry>(),
+    }
+    for mode in ["zeta", "gamma", "alpha", "beta", "feature", "investigation", "delta", "omega"] {
+        let item = MenuEntry { kind: "playbook", file: "$mode.md", summary: if mode == "omega" { "rust compiler" } else { "compiler" } }
+        catalog.playbooks.insert(mode.clone(), item.clone())
+        catalog.modes.insert(mode.clone(), item)
+    }
+    let core = menu_core(catalog)
+    assert core.len() == 2 && core[0].mode == "feature"
+    let selected = menu_matches(catalog, core, "compiler rust compiler", "feature", ["feature", "zeta"], [])
+    assert selected.len() == 6 && selected[0].mode == "feature" && selected[1].mode == "zeta"
+    assert selected[2].mode == "omega" && selected[3].mode == "alpha" && selected[4].mode == "beta" && selected[5].mode == "delta"
+}

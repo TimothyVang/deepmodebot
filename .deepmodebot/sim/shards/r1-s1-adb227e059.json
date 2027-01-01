@@ -1,0 +1,42 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Model checking still depends on TypeScript to schedule child processes",
+    "domain": "statechart",
+    "files": [
+      "native/blood/chart_check.blood",
+      "native/blood/chart_cli.blood",
+      "native/blood/chart_java.blood",
+      "native/blood/chart_toolchain.blood",
+      "native/blood/chart_result.blood",
+      "native/blood/chart_check_test.blood",
+      "native/blood/statechart.live.mjs",
+      "plugins/deepmodebot/skills/statechart/scripts/run.ts",
+      "plugins/deepmodebot/skills/statechart/scripts/worker.ts",
+      "plugins/deepmodebot/skills/statechart/scripts/blood.ts",
+      "plugins/deepmodebot/skills/statechart/SKILL.md"
+    ],
+    "fixed": [
+      "chart-native"
+    ],
+    "missed": [],
+    "passed": 34,
+    "policy": "blood",
+    "predicted": [
+      "chart-native"
+    ],
+    "proposal_sha256": "adb227e059f35b64fbde780f8b22a3919e16b27dd6ff1d1f34a3e89012907824",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 34,
+    "what": "Run TLC and SANY from Blood with a direct statechart check command"
+  },
+  "name": "Model checking still depends on TypeScript to schedule child processes",
+  "opened_round": 1,
+  "problem_id": "P-5030e418",
+  "proposal_id": "r1-s1-adb227e059",
+  "schema_version": 1
+}

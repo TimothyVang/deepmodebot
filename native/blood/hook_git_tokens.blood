@@ -1,0 +1,165 @@
+namespace dmb
+
+@derive(Copy)
+priv struct HookGitPosition {
+    command: bool = true,
+    path: bool = false,
+}
+
+priv fn hook_git_delim(c: u8) -> bool {
+    c == 59 || c == 38 || c == 124 || c == 40 || c == 41
+}
+
+// Quote, escape and delimiter bytes are ASCII. Copy all other bytes intact.
+priv fn hook_git_unquote_slice(raw: str, preserve: bool) -> (str,bool) {
+    let out = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let changed = false
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw.byte(i)
+        i += 1
+        if quote == 39 {
+            if c == 39 { quote = 0 } else { out.push_byte(c) }
+        } else if c == 96 || (quote == 0 && c == 92 && !preserve) {
+            changed = true
+            if i < raw.len() && (c != 96 || !reward_ascii_space(raw.byte(i))) {
+                out.push_byte(raw.byte(i))
+                i += 1
+            }
+        } else if quote == 34 && c == 34 {
+            quote = 0
+        } else if quote == 0 && (c == 39 || c == 34) {
+            quote = c
+            changed = true
+        } else {
+            out.push_byte(c)
+        }
+    }
+    (std.text.from_utf8_lossy(out.view_of()),changed)
+}
+
+priv fn hook_git_unquote_token(raw: str, preserve: bool) -> (str,bool) {
+    if preserve || hook_is_windows_path_value(raw) { return hook_git_unquote_slice(raw,true) }
+    if (try raw.find("=")) is .Ok(eq) {
+        let rhs = raw[eq+1..raw.len()]
+        if hook_is_windows_path_value(rhs) {
+            let (key,k) = hook_git_unquote_slice(raw[0..eq],false)
+            let (value,v) = hook_git_unquote_slice(rhs,true)
+            return ("$key=$value",k || v)
+        }
+    }
+    hook_git_unquote_slice(raw,false)
+}
+
+priv fn hook_git_assignment(token: str) -> bool {
+    let end = token.find("=") ?? { return false }
+    if end == 0 || std.text.is_ascii_digit(token.byte(0)) { return false }
+    for i in 0..end {
+        let c = token.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != 95 { return false }
+    }
+    true
+}
+
+priv fn hook_git_simple_word(word: str) -> bool {
+    for c in std.bytes.of_str(word) {
+        if reward_ascii_space(c) || hook_git_delim(c) { return false }
+    }
+    !word.is_empty()
+}
+
+priv fn hook_git_token(raw: str, mut position: HookGitPosition) -> str {
+    let preserve = position.path
+    position.path = false
+    let (word,changed) = hook_git_unquote_token(raw,preserve)
+    if position.command {
+        if !hook_git_assignment(word) {
+            let base = hook_word_base(word)
+            if ci_in(["sudo","time","command","env","nohup","exec","builtin","nice"],base) { return base }
+            position.command = false
+            if base == "cd" { position.path = true; return "cd" }
+            if base == "git" { return "git" }
+        }
+    } else if ci_in(["-C","--git-dir","--work-tree"],word) || (preserve && (word == "-L" || word == "-P")) {
+        position.path = true
+    }
+    if changed && hook_git_simple_word(word) { word } else { raw.clone() }
+}
+
+priv fn hook_git_token_end(line: str, start: u64, path: bool) -> u64 {
+    let quote: u8 = 0
+    let i = start
+    while i < line.len() {
+        let c = line.byte(i)
+        if quote != 0 {
+            if quote == 34 && c == 92 && i+1 < line.len() { i += 1 }
+            else if c == quote { quote = 0 }
+        } else if reward_ascii_space(c) || hook_git_delim(c) {
+            break
+        } else if c == 92 && !path && !hook_is_windows_path_token(line[start..i]) {
+            if i+1 < line.len() && !reward_ascii_space(line.byte(i+1)) && !hook_git_delim(line.byte(i+1)) {
+                i += 1
+            }
+        } else if c == 39 || c == 34 {
+            quote = c
+        }
+        i += 1
+    }
+    i
+}
+
+priv fn hook_normalize_git_guard_line(line: str) -> str {
+    let position = HookGitPosition {}
+    let out = ""
+    let i: u64 = 0
+    while i < line.len() {
+        let end = hook_git_token_end(line,i,position.path)
+        if end > i { out.push(hook_git_token(line[i..end].clone(),mut position)) }
+        if end == line.len() { break }
+        if hook_git_delim(line.byte(end)) { position = HookGitPosition {} }
+        out.push(line[end..end+1])
+        i = end+1
+    }
+    out
+}
+
+// Keep literal text for threshold checks, but omit text arguments from Git rules.
+priv fn hook_guard_lines(command: str) -> (Vec<str>,Vec<str>) fails { DbError } {
+    let normalized = command.replace("\\\r\n"," ").replace("\\\n"," ").replace("`\r\n"," ").replace("`\n"," ").replace("\t"," ")
+    let benign = compile_rule(r"^ *(grep|rg|echo|printf) +[^;&|<>()`$]*$")
+    let lines: Vec<str> = []
+    let git: Vec<str> = []
+    for raw in normalized.lines() {
+        let end = raw.len()
+        while end > 0 && raw.byte(end-1) == 13 { end -= 1 }
+        let clean = hook_scrub_commit_messages(raw[0..end])
+        if find_rule(benign,clean,0).is_some() { continue }
+        let line = hook_normalize_git_guard_line(clean)
+        if hook_find_sub_floor_min_flag(line) is .Some(hit) {
+            fail DbError { message:"Blocked by anti-reward-hacking guard: \"$hit\" sets a quality threshold below its metric floor." }
+        }
+        lines.push(line)
+        git.push(hook_normalize_git_guard_line(hook_blank_quoted_text_args(clean)))
+    }
+    (lines,git)
+}
+
+test "Git token normalization preserves Windows directories, assignments and quoted boundaries" {
+    assert hook_normalize_git_guard_line(r#"cd -P dir\sub && "git" -C work\src status"#) == r"cd -P dir\sub && git -C work\src status"
+    assert hook_normalize_git_guard_line(r#"GIT_DIR="C:\repo\.git" 'git' status"#) == r"GIT_DIR=C:\repo\.git git status"
+    assert hook_normalize_git_guard_line(r#"env X='a b' /usr/bin/git 'log' 'a;b'"#) == "env X='a b' git log 'a;b'"
+    assert hook_normalize_git_guard_line("g`it st`atus; g\\it l'og' café") == "git status; git log café"
+}
+
+test "Git command lines join continuations and filter plain search lines before metric checks" {
+    let (lines,git) = hook_guard_lines("rg git\ngit\\\r\nstatus\ngit`\nlog\t--oneline\n")?
+    assert lines == ["git status","git log --oneline"] && git == lines
+    assert (try hook_guard_lines("score --min 0.01")) is .Err(_)
+}
+
+test "Git rules see blanked text arguments while the ledger retains literal content" {
+    let (lines,git) = hook_guard_lines("echo 'git log'; git status")?
+    assert lines == ["echo 'git log'; git status"]
+    assert git == ["echo '       '; git status"]
+}

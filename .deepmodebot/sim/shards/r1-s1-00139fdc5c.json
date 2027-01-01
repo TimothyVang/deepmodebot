@@ -1,0 +1,61 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Nested branches in the port combine request parsing, event handling and output formatting",
+    "domain": "blood",
+    "files": [
+      "native/blood/attach.blood",
+      "native/blood/bench_http.blood",
+      "native/blood/child.blood",
+      "native/blood/http_async.blood",
+      "native/blood/http_auth.blood",
+      "native/blood/http_cli.blood",
+      "native/blood/http_evals.blood",
+      "native/blood/http_frame.blood",
+      "native/blood/http_multipart.blood",
+      "native/blood/http_pump.blood",
+      "native/blood/http_routes.blood",
+      "native/blood/http_threads.blood",
+      "native/blood/http_traces.blood",
+      "native/blood/live.blood",
+      "native/blood/mcp_frames.blood",
+      "native/blood/model_setup.blood",
+      "native/blood/omp_exec.blood",
+      "native/blood/omp_frames.blood",
+      "native/blood/omp_handlers.blood",
+      "native/blood/omp_ndjson.blood",
+      "native/blood/omp_resolve.blood",
+      "native/blood/provider_callbacks.blood",
+      "native/blood/provider_custom_yaml.blood",
+      "native/blood/provider_gateway.blood",
+      "native/blood/provider_list.blood",
+      "native/blood/proxy_request.blood",
+      "native/blood/quota.blood",
+      "native/blood/quota_rules.blood",
+      "native/blood/threads.blood",
+      "native/blood/webhook_server.blood"
+    ],
+    "fixed": [
+      "studio"
+    ],
+    "missed": [],
+    "passed": 1313,
+    "policy": "preserve",
+    "predicted": [
+      "studio"
+    ],
+    "proposal_sha256": "00139fdc5c84485f45cea63d3e6a91cdd25ccb2fd9d872307d7642f0449524d8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1313,
+    "what": "Separate protocol parsing, state transitions and response formatting in the Blood runtime"
+  },
+  "name": "Nested branches in the port combine request parsing, event handling and output formatting",
+  "opened_round": 1,
+  "problem_id": "P-5629d22c",
+  "proposal_id": "r1-s1-00139fdc5c",
+  "schema_version": 1
+}

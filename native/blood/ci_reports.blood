@@ -1,0 +1,525 @@
+namespace dmb
+
+priv const CI_RAN: u8 = 1
+priv const CI_ZERO: u8 = 2
+priv const CI_ERROR: u8 = 4
+priv const CI_REPORTERS: Vec<str> = ["pytest","unittest","node","jest/vitest","cargo","go","dotnet","maven","gradle"]
+
+priv fn ci_python_exe(exe: str) -> bool {
+    if exe == "py" || exe == "python" { return true }
+    if !exe.starts_with("python") { return false }
+    for part in exe[6..exe.len()].clone().split(".") {
+        if part.is_empty() || !rg_digits(part) { return false }
+    }
+    true
+}
+
+priv fn ci_runner_command(words: Vec<str>) -> Option<(str,u64)> {
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i]
+        i += 1
+        if word.is_empty() { return .None }
+        let path = word.replace("\\","/").split("/")
+        let exe = std.text.ascii_lower_str(path[path.len()-1])
+        for ext in [".exe",".cmd",".bat"] {
+            if exe.ends_with(ext) { exe = exe[0..exe.len()-ext.len()].clone() }
+        }
+        if word.contains("=") || exe == "env" || exe == "call" || exe == "npx" { continue }
+        let arg = words.get(i) ?? ""
+        let py = exe == "uv" || exe == "poetry"
+        if (py && (arg == "run" || arg == "exec")) ||
+            (arg == "exec" && (exe == "npm" || exe == "pnpm" || exe == "yarn")) { i += 1; continue }
+        return .Some((exe,i))
+    }
+    .None
+}
+
+priv fn ci_python_module(words: Vec<str>, start: u64) -> Option<str> {
+    let i = start
+    while i < words.len() {
+        let arg = words[i]
+        i += 1
+        if arg == "-m" {
+            let name = words.get(i) ?? ""
+            if name == "pytest" || name == "unittest" { return .Some(name.clone()) }
+            return .None
+        }
+        if arg == "-" || arg == "--" || arg == "-c" || !arg.starts_with("-") { break }
+        if arg == "-W" || arg == "-X" { i += 1 }
+    }
+    .None
+}
+
+priv fn ci_node_runner(words: Vec<str>, start: u64) -> Option<str> {
+    let i = start
+    while i < words.len() {
+        let flag = words[i]
+        i += 1
+        match flag {
+            "--test" => { return .Some("node") }
+            "--" | "-" | "-e" | "--eval" | "-p" | "--print" => { break }
+            "-r" | "--require" | "--import" | "--loader" | "--experimental-loader" | "-C" |
+            "--conditions" | "--test-reporter" | "--test-reporter-destination" | "--test-name-pattern" => { i += 1 }
+            _ => { if !flag.starts_with("-") { break } }
+        }
+    }
+    .None
+}
+
+priv fn ci_package_script(words: Vec<str>, start: u64) -> Option<str> {
+    let i = start
+    while i < words.len() && words[i].starts_with("-") {
+        i += match words[i] {
+            "--prefix" | "--filter" | "--dir" | "--cwd" | "-C" | "-w" | "--workspace" => 2
+            _ => 1
+        }
+    }
+    if (words.get(i) ?? "") == "run" { i += 1 }
+    let script = words.get(i) ?? ""
+    if script == "test" || script == "t" { return .Some("package-manager") }
+    .None
+}
+
+priv fn ci_jvm_task(words: Vec<str>, start: u64, runner: str) -> Option<str> {
+    for i in start..words.len() {
+        if words[i] == "test" || (runner == "gradle" && words[i].ends_with(":test")) {
+            return .Some(runner.clone())
+        }
+    }
+    .None
+}
+
+priv fn ci_test_runner(words: Vec<str>) -> Option<str> {
+    let (exe,i) = ci_runner_command(words) ?? { return .None }
+    if ci_python_exe(exe) { return ci_python_module(words,i) }
+    let arg = words.get(i) ?? ""
+    match exe {
+        "pytest" => { return .Some("pytest") }
+        "jest" | "vitest" => { return .Some("jest/vitest") }
+        "node" => { return ci_node_runner(words,i) }
+        "npm" | "pnpm" | "yarn" => { return ci_package_script(words,i) }
+        "cargo" => {
+            if arg.starts_with("+") { i += 1 }
+            if (words.get(i) ?? "") == "test" { return .Some("cargo") }
+        }
+        "go" => {
+            if arg == "test" || (arg == "-C" && (words.get(i+2) ?? "") == "test") { return .Some("go") }
+        }
+        "dotnet" => { if arg == "test" { return .Some("dotnet") } }
+        "mvn" | "mvnw" => { return ci_jvm_task(words,i,"maven") }
+        "gradle" | "gradlew" => { return ci_jvm_task(words,i,"gradle") }
+        _ => {}
+    }
+    .None
+}
+
+// Detect commands only. Preserve shell quoting, comments, escapes and redirection boundaries.
+priv fn ci_command_separator(c: u32) -> bool {
+    c == 59 || c == 38 || c == 124 || c == 10
+}
+
+priv fn ci_command_escape(text: str, pos: u64, c: u32, quote: u32) -> bool {
+    if c != 92 || quote == 39 || pos+1 >= text.len() { return false }
+    match text.byte(pos) {
+        92 | 39 | 34 | 59 | 38 | 124 | 10 | 32 => true
+        _ => false
+    }
+}
+
+priv fn ci_quoted_char(c: u32, mut quote: u32) -> bool {
+    if quote != 0 {
+        if quote == c { quote = 0 }
+        return true
+    }
+    if c != 39 && c != 34 { return false }
+    quote = c
+    true
+}
+
+priv fn ci_test_runners(command: str) -> Set<str> {
+    let runners = Set.new<str>()
+    let words: Vec<str> = []
+    let start: u64 = 0
+    let pos: u64 = 0
+    let quote: u32 = 0
+    let redirect = false
+    let comment = false
+    let text = "$command\n"
+    while pos < text.len() {
+        let i = pos
+        let ch = std.text.decode_char(text,i)
+        pos += ch.len
+        let c = ch.c
+        if comment && c != 10 { continue }
+        if ci_command_escape(text,pos,c,quote) {
+            pos += 1
+            continue
+        }
+        if ci_quoted_char(c,mut quote) { continue }
+        if c == 35 && start == i { comment = true; continue }
+        let separator = ci_command_separator(c)
+        if !separator && c != 60 && c != 62 && !std.text.is_whitespace(c) { continue }
+        if start != i && !redirect && !comment { words.push(md_trim(text[start..i],"'\"")) }
+        start = pos
+        if separator {
+            if ci_test_runner(words) is .Some(runner) { let _ = runners.insert(runner) }
+            words = []
+            redirect = false
+            comment = false
+        } else if c == 60 || c == 62 { redirect = true }
+    }
+    runners
+}
+
+priv fn ci_after(line: str, label: str) -> Option<u64> {
+    let idx = line.find(label) ?? { return .None }
+    let digits = line[idx+label.len()..line.len()].trim()
+    let n: u64 = 0
+    while n < digits.len() && digits.byte(n) >= 48 && digits.byte(n) <= 57 { n += 1 }
+    if n == 0 || n >= 20 { return .None }
+    .Some(std.num.parse_u64(digits[0..n]) ?? { return .None })
+}
+
+priv fn ci_before(line: str, label: str) -> Option<u64> {
+    let idx = line.find(label) ?? { return .None }
+    let fields = std.text.split_whitespace(line[0..idx])
+    if fields.is_empty() { return .None }
+    let digits = fields[fields.len()-1]
+    if digits.len() >= 20 || !rg_digits(digits) { return .None }
+    .Some(std.num.parse_u64(digits) ?? { return .None })
+}
+
+priv fn ci_count(value: Option<u64>) -> u8 {
+    let .Some(n) = value else { return 0 }
+    if n == 0 { CI_ZERO } else { CI_RAN }
+}
+
+priv fn ci_starts(line: str, prefixes: Vec<str>) -> bool {
+    for p in prefixes { if line.starts_with(p) { return true } }
+    false
+}
+
+priv fn ci_positive_before(line: str, labels: Vec<str>) -> bool {
+    for label in labels { if (ci_before(line,label) ?? 0) > 0 { return true } }
+    false
+}
+
+priv fn ci_pytest(line: str) -> u8 {
+    if ci_starts(line,["error collecting ","error: "]) ||
+       (line.contains(" during collection") && (line.contains(" error") || line.starts_with("error"))) { return CI_ERROR }
+    if ci_starts(line,["collected 0 items","no tests ran"]) || line.contains(" / 0 selected") { return CI_ZERO }
+    let end = line.find(" in ") ?? line.len()
+    let summary = line[0..end]
+    let words = std.text.split_whitespace(summary)
+    if words.len() < 2 || !rg_digits(words[0]) { return 0 }
+    let status = words[1].clone()
+    while status.ends_with(",") { status = status[0..status.len()-1].clone() }
+    match status {
+        "passed" | "failed" | "skipped" | "deselected" | "xfailed" | "xpassed" | "error" | "errors" => {}
+        _ => { return 0 }
+    }
+    if ci_positive_before(summary,[" failed"," error"]) { return CI_ERROR }
+    if ci_positive_before(summary,[" passed"," xfailed"," xpassed"]) { CI_RAN } else { CI_ZERO }
+}
+
+priv fn ci_node_report(line: str) -> u8 {
+    for p in ["# ","ℹ "] {
+        if !line.starts_with(p) { continue }
+        let summary = line[p.len()..line.len()]
+        if summary.starts_with("fail ") && (ci_after(summary,"fail ") ?? 0) > 0 { return CI_ERROR }
+        if summary.starts_with("tests ") { return ci_count(ci_after(summary,"tests ")) }
+        if summary.starts_with("pass ") && ci_after(summary,"pass ") == .Some(0) { return CI_ZERO }
+    }
+    return 0
+}
+
+priv fn ci_js_report(runner: str, line: str) -> u8 {
+    if runner == "node" {
+        return ci_node_report(line)
+    }
+    if ci_starts(line,["test suite failed to run","error: failed to load config","unhandled errors"]) ||
+       (ci_starts(line,["test suites:","test files  "]) && ci_positive_before(line,[" failed"])) { return CI_ERROR }
+    if ci_starts(line,["no tests found","no test files found"]) { return CI_ZERO }
+    if !ci_starts(line,["tests:","tests  "]) { return 0 }
+    if ci_positive_before(line,[" failed"]) { return CI_ERROR }
+    if ci_positive_before(line,[" passed"]) { CI_RAN } else { CI_ZERO }
+}
+
+priv fn ci_go_report(raw: str, line: str) -> u8 {
+    if raw.starts_with("{") {
+        let event = std.json.Value.parse(raw) ?? { return 0 }
+        match board_display(event,"Action") {
+            "build-fail" | "fail" => { return CI_ERROR }
+            "pass" => { if !board_display(event,"Test").is_empty() { return CI_RAN } }
+            _ => {}
+        }
+        return 0
+    }
+    let field = std.text.split_whitespace(line).get(2) ?? ""
+    let elapsed = false
+    if field.ends_with("s") {
+        let pair = field[0..field.len()-1].clone().split(".")
+        elapsed = pair.len() == 2 && !pair[0].is_empty() && !pair[1].is_empty() && rg_digits(pair[0]) && rg_digits(pair[1])
+    }
+    if line == "fail" || line.starts_with("--- fail:") || (ci_starts(line,["fail ","fail\t"]) &&
+        (line.contains("[build failed]") || line.contains("[setup failed]") || elapsed)) { return CI_ERROR }
+    if line.starts_with("--- pass:") || (ci_starts(line,["ok ","ok\t"]) &&
+        (field == "(cached)" || elapsed) && !line.contains("[no tests to run]")) { return CI_RAN }
+    0
+}
+
+priv fn ci_dotnet_report(line: str) -> u8 {
+    if ci_starts(line,["error ","error:","build failed"]) || line.contains(": error ") { return CI_ERROR }
+    if !ci_starts(line,["passed!","failed!","skipped!","test summary:"]) { return 0 }
+    if line.starts_with("failed!") || (ci_after(line,"failed:") ?? 0) > 0 { return CI_ERROR }
+    if (ci_after(line,"passed:") ?? 0) > 0 || (ci_after(line,"succeeded:") ?? 0) > 0 { return CI_RAN }
+    return CI_ZERO
+}
+
+priv fn ci_maven_report(line: str) -> u8 {
+    let msg = if line.starts_with("[info]") { line[6..line.len()].trim() } else { line.clone() }
+    if ci_starts(msg,["[error]","build failure"]) { return CI_ERROR }
+    if !msg.starts_with("tests run:") { return 0 }
+    if (ci_after(msg,"failures:") ?? 0) > 0 || (ci_after(msg,"errors:") ?? 0) > 0 { return CI_ERROR }
+    if (ci_after(msg,"tests run:") ?? 0) > (ci_after(msg,"skipped:") ?? 0) { return CI_RAN }
+    return CI_ZERO
+}
+
+priv fn ci_jvm_dotnet(runner: str, line: str) -> u8 {
+    if runner == "dotnet" {
+        return ci_dotnet_report(line)
+    }
+    if runner == "maven" {
+        return ci_maven_report(line)
+    }
+    if ci_starts(line,["build failed","compilation failed","failure: build failed"]) ||
+       (line.contains(" > ") && line.ends_with(" failed")) { return CI_ERROR }
+    if line.contains(" > ") && line.ends_with(" passed") { return CI_RAN }
+    if line.contains(" tests completed") {
+        if ci_positive_before(line,[" failed"]) { return CI_ERROR }
+        return ci_count(ci_before(line," tests completed"))
+    }
+    0
+}
+
+priv fn ci_test_report(runner: str, raw: str, line: str) -> u8 {
+    match runner {
+        "pytest" => ci_pytest(line)
+        "unittest" => {
+            if ci_starts(line,["error: ","fail: ","failed ("]) { return CI_ERROR }
+            if line.starts_with("ran ") && line.contains(" test") { return ci_count(ci_after(line,"ran ")) }
+            0
+        }
+        "node" | "jest/vitest" => ci_js_report(runner,line)
+        "cargo" => {
+            if ci_starts(line,["error: could not compile","error[","error: aborting"]) { return CI_ERROR }
+            if !line.starts_with("test result:") { return 0 }
+            if line.starts_with("test result: failed") || ci_positive_before(line,[" failed;"]) { return CI_ERROR }
+            if ci_positive_before(line,[" passed;"]) { CI_RAN } else { CI_ZERO }
+        }
+        "go" => ci_go_report(raw,line)
+        "dotnet" | "maven" | "gradle" => ci_jvm_dotnet(runner,line)
+        _ => 0
+    }
+}
+
+priv fn ci_normalize_report(raw: str) -> str {
+    let cleaned = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i+1 < raw.len() {
+        if raw.byte(i) != 27 || raw.byte(i+1) != 91 { i += 1; continue }
+        let end = i+2
+        while end < raw.len() && ((raw.byte(end) >= 48 && raw.byte(end) <= 57) || raw.byte(end) == 59) { end += 1 }
+        if end < raw.len() && raw.byte(end) == 109 {
+            cleaned.push(raw[start..i])
+            start = end+1
+            i = start
+        } else { i = end }
+    }
+    cleaned.push(raw[start..raw.len()])
+    md_trim(cleaned.trim(),"=").trim()
+}
+
+priv struct CiTestFlags { name: str, flags: u8 = 0 }
+
+priv fn ci_count_failure(command: str, output: str) -> Option<str> {
+    let runners = ci_test_runners(command)
+    if runners.is_empty() { return .None }
+    let wrapped = runners.contains("package-manager")
+    let reports: Vec<CiTestFlags> = []
+    for name in CI_REPORTERS {
+        if wrapped || runners.contains(name) { reports.push(CiTestFlags { name:name.clone() }) }
+    }
+    for raw in output.lines() {
+        let text = ci_normalize_report(raw)
+        let line = std.text.ascii_lower_str(text)
+        for i in 0..reports.len() {
+            let flags = ci_test_report(reports[i].name,text,line)
+            reports[i].flags = reports[i].flags | flags
+        }
+    }
+    let executed = false
+    for report in reports {
+        let name = report.name
+        if (report.flags & CI_ERROR) != 0 {
+            return .Some("Test runner reported a test, collection, or build failure: $name.")
+        }
+        let aggregate = match name { "cargo" | "go" | "dotnet" | "maven" | "gradle" => true, _ => false }
+        let ran = (report.flags & CI_RAN) != 0 && (aggregate || (report.flags & CI_ZERO) == 0)
+        if runners.contains(name) && !ran { return .Some("Test runner did not report any executed tests: $name.") }
+        if ran { executed = true }
+    }
+    if wrapped && !executed { return .Some("Test runner did not report any executed tests: package-manager.") }
+    .None
+}
+
+priv fn ci_failure_parts(output: str) -> Vec<str> {
+    let text = output.trim()
+    let tail = if text.is_empty() { "" } else { proof_tail(text) }
+    let parts: Vec<str> = []
+    let previous = ""
+    let count: u64 = 0
+    for raw in output.lines() {
+        let line = raw.trim()
+        if line == previous { continue }
+        if !line.ends_with("... FAILED") && !line.contains("panicked at") &&
+            !ci_starts(line,["not ok ","✖ ","--- FAIL:","FAILED ","error: ","error["]) { continue }
+        previous = line.clone()
+        if !tail.contains(line) { parts.push(first_chars(line,300)) }
+        count += 1
+        if count >= 12 { break }
+    }
+    if !tail.is_empty() { parts.push(tail) }
+    parts
+}
+
+priv fn ci_log_path(id: str) -> str {
+    let name = ""
+    for c in id.chars() {
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 {
+            std.text.push_char(mut name,c)
+        } else { name.push("_") }
+    }
+    ".scratch/logs/ci-$name.log"
+}
+
+priv fn ci_failure_report(root: str, id: str, output: str) -> str needs { std.sys.Fs } {
+    let parts = ci_failure_parts(output)
+    let rel = ci_log_path(id)
+    let raw = std.bytes.of_str(output)
+    if (try rules_safe_write(root,rel,std.bytes.Bytes.from_vec(move raw))) is .Ok(_) {
+        parts.push("full output: $rel")
+    }
+    std.text.join(parts,"\n")
+}
+
+test "CI runner discovery unwraps launchers without treating option arguments as commands" {
+    assert ci_test_runner(["call","MODE=ci","env","poetry","exec",r"C:\Tools\PYTHON3.13.EXE","-W","error","-m","unittest"]) == .Some("unittest")
+    assert ci_test_runner(["pnpm.cmd","exec","vitest"]) == .Some("jest/vitest")
+    assert ci_test_runner(["node","--loader","entry","--test"]) == .Some("node")
+    assert ci_test_runner(["npm","--workspace","app","run","t"]) == .Some("package-manager")
+    assert ci_test_runner(["gradlew","clean",":ui:test"]) == .Some("gradle")
+    assert ci_test_runner(["mvnw","clean",":ui:test"]).is_none()
+    assert ci_test_runner(["gradlew","clean",":ui:testClasses"]).is_none()
+    assert ci_test_runner(["python","-W","-m","pytest"]).is_none()
+    assert ci_test_runner(["python","-m","other","-m","pytest"]).is_none()
+    assert ci_test_runner(["python","--","-m","pytest"]).is_none()
+    assert ci_test_runner(["node","--require","--test"]).is_none()
+    assert ci_test_runner(["node","--eval","--test"]).is_none()
+    assert ci_test_runner(["yarn","--cwd","test"]).is_none()
+    assert ci_test_runner(["env","npx",""]).is_none()
+    assert ci_test_runner(["uv","run"]).is_none()
+}
+
+test "CI detects zero tests, collection errors and exit-masked failures" {
+    let cases: Vec<(str,str,str)> = [
+        ("pytest -q", "collected 0 items", "executed tests: pytest."),
+        ("python3.12 -B -m pytest -q", "=== no tests ran in 0.01s ===", "executed tests: pytest."),
+        ("pytest || echo done", "ERROR collecting tests/test_app.py\n1 error during collection\n1 passed", "failure: pytest."),
+        ("pytest -k absent", "collected 8 items / 8 deselected / 0 selected", "executed tests: pytest."),
+        ("python -B -m unittest discover", "Ran 0 tests in 0.000s\n\nOK", "executed tests: unittest."),
+        ("py -3 -m unittest || echo done", "ERROR: a (unittest.loader._FailedTest.a)\nRan 1 test", "failure: unittest."),
+        ("node --test", "# tests 0\n# pass 0", "executed tests: node."),
+        ("node --test --test-reporter=spec", "ℹ tests 2\nℹ pass 0\nℹ skipped 2", "executed tests: node."),
+        ("npm test", "# tests 0\n# pass 0", "executed tests: package-manager."),
+        ("pnpm --filter app run test", "No test files found, exiting with code 0", "executed tests: package-manager."),
+        ("yarn test", "No tests found, exiting with code 0", "executed tests: package-manager."),
+        ("npx jest --passWithNoTests", "No tests found, exiting with code 0", "executed tests: jest/vitest."),
+        ("vitest run --passWithNoTests", "No test files found, exiting with code 0", "executed tests: jest/vitest."),
+        ("vitest run", "Tests  1 passed (1)\nUnhandled Errors", "failure: jest/vitest."),
+        ("cargo +stable test", "running 0 tests\ntest result: ok. 0 passed; 0 failed;", "executed tests: cargo."),
+        ("cargo test", "running 2 tests\ntest result: ok. 0 passed; 0 failed; 2 ignored", "executed tests: cargo."),
+        ("cargo test || echo done", "test result: ok. 1 passed; 0 failed;\nerror: could not compile `app`", "failure: cargo."),
+        ("go test ./...", "?\ta\t[no test files]\n?\tb\t[no test files]", "executed tests: go."),
+        ("go -C src test ./...", "ok\ta\t0.018s [no tests to run]", "executed tests: go."),
+        ("go test ./... || echo done", "ok\ta\t0.018s\nFAIL\tb [build failed]", "failure: go."),
+        ("go test -json", r#"{"Action":"pass","Package":"a","Elapsed":0.001}"#, "executed tests: go."),
+        ("dotnet test", "Passed! - Failed: 0, Passed: 0, Skipped: 0, Total: 0", "executed tests: dotnet."),
+        ("dotnet test", "Test summary: total: 4, failed: 0, succeeded: 0, skipped: 4", "executed tests: dotnet."),
+        ("mvn clean test", "[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0", "executed tests: maven."),
+        ("./mvnw test", "[ERROR] COMPILATION ERROR", "failure: maven."),
+        ("gradle test", "> Task :test NO-SOURCE\nBUILD SUCCESSFUL", "executed tests: gradle."),
+        ("./gradlew :app:test", "> Task :app:test\n0 tests completed", "executed tests: gradle."),
+        ("pytest || true", "=== 1 failed, 2 passed in 0.15s ===", "failure: pytest."),
+        ("pytest || true", "=== 2 errors, 1 passed in 0.05s ===", "failure: pytest."),
+        ("python -m unittest || true", "Ran 3 tests in 0.01s\n\nFAILED (failures=1)", "failure: unittest."),
+        ("python -m unittest || true", "FAIL: test_x (t.Case)\nRan 1 test in 0.00s", "failure: unittest."),
+        ("node --test || true", "# tests 3\n# pass 2\n# fail 1", "failure: node."),
+        ("npx jest || true", "Tests:       1 failed, 2 passed, 3 total", "failure: jest/vitest."),
+        ("vitest run || true", "Tests  1 failed | 2 passed (3)", "failure: jest/vitest."),
+        ("cargo test || true", "running 3 tests\ntest result: FAILED. 2 passed; 1 failed; 0 ignored;", "failure: cargo."),
+        ("go test ./... || true", "--- FAIL: TestMath (0.00s)\nFAIL\tpkg/math\t0.012s", "failure: go."),
+        ("go test -json || true", r#"{"Action":"fail","Test":"TestMath","Package":"a","Elapsed":0.001}"#, "failure: go."),
+        ("dotnet test || true", "Failed! - Failed: 1, Passed: 2, Skipped: 0, Total: 3", "failure: dotnet."),
+        ("dotnet test || true", "Test summary: total: 3, failed: 1, succeeded: 2, skipped: 0", "failure: dotnet."),
+        ("mvn test || true", "[INFO] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0", "failure: maven."),
+        ("mvn test || true", "[INFO] Tests run: 3, Failures: 0, Errors: 1, Skipped: 0", "failure: maven."),
+        ("gradle test || true", "Contract > roundTrip FAILED", "failure: gradle."),
+        ("gradle test || true", "5 tests completed, 1 failed", "failure: gradle."),
+    ]
+    for row in cases {
+        let (command,output,diagnostic) = row
+        let reason = ci_count_failure(command,output) ?? ""
+        assert reason.ends_with(diagnostic)
+    }
+}
+
+test "CI accepts mixed packages and ignores non-test commands" {
+    let cases: Vec<(str,str)> = [
+        (r#""C:\repo name\venv\Scripts\pytest.exe" -q"#, "\u{1b}[32m=== 1 passed in 0.1s ===\u{1b}[0m"),
+        (r#"python -c "print('quoted ; pytest')" && echo done"#, "collected 0 items"),
+        ("npm test", "# tests 3\n# pass 3"),
+        ("pnpm run test", "Tests: 1 passed, 1 total"),
+        ("vitest run", "Tests  1 passed (1)"),
+        ("cargo test", "running 0 tests\ntest result: ok. 0 passed; 0 failed;\nrunning 1 test\ntest result: ok. 1 passed; 0 failed;"),
+        ("go test ./...", "?\tempty\t[no test files]\nok\tactual\t0.017s\n?\tlast\t[no test files]"),
+        ("go test -json", r#"{"Action":"pass","Test":"TestContract","Package":"a","Elapsed":0.001}"#),
+        ("dotnet test", "Passed! - Failed: 0, Passed: 2, Skipped: 1, Total: 3"),
+        ("mvn test", "[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 1"),
+        ("gradle test", "> Task :old:test NO-SOURCE\nContract > roundTrip PASSED"),
+        ("node fixture.js --test", "# tests 0"),
+        ("custom-runner test", "no tests ran"),
+    ]
+    for row in cases {
+        let (command,output) = row
+        assert ci_count_failure(command,output).is_none()
+    }
+    assert ci_count_failure("echo ready && pytest -q","collected 0 items").is_some()
+    assert ci_count_failure("echo ready # ; pytest","").is_none()
+    assert ci_count_failure("node --require preload --test > report","ℹ tests 2\nℹ pass 2").is_none()
+    assert ci_count_failure("env MODE=ci uv run python3 -X dev -m pytest && node --test","1 passed\n# tests 1").is_none()
+    assert ci_count_failure("pytest && node --test","1 passed") == .Some("Test runner did not report any executed tests: node.")
+    assert ci_count_failure("npm exec vitest run","No tests found").is_some()
+}
+
+test "CI failure diagnostics retain early failure names and sanitize log filenames" {
+    let noise = ""
+    for _ in 0..610 { noise.push("é") }
+    let parts = ci_failure_parts("not ok 1\nnot ok 1\n$noise")
+    assert parts.len() == 2 && parts[0] == "not ok 1" && std.text.char_count(parts[1]) == 600
+    assert ci_failure_parts("error: short\n").len() == 1
+    assert ci_failure_parts("  ").is_empty()
+    assert ci_log_path("../a\\b-2") == ".scratch/logs/ci-___a_b-2.log"
+}

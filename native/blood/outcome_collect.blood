@@ -1,0 +1,110 @@
+namespace dmb
+
+priv fn outcome_collect_reads(calls: Vec<std.json.Value>) -> Vec<str> fails { UsageError } {
+    let paths = Map.new<str,bool>()
+    for call in calls {
+        if board_display(call,"name") != "read" { continue }
+        let args = call.get("args") ?? .Null
+        if !args.is_object() { fail UsageError { message:"read event must have an arguments object" } }
+        paths.insert(outcome_display_scalar(args.get("path") ?? .Null),true)
+    }
+    let files = paths.keys()
+    files.sort()
+    files
+}
+
+priv struct CollectionCandidate {
+    root: str,
+    task: str,
+    base: str,
+    attempt: str,
+    repo: str,
+    label: str,
+}
+
+priv fn outcome_collect_grade(candidate: CollectionCandidate,info: std.json.Value,oracle: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let folder = hook_string(info,"folder") ?? { fail UsageError { message:"candidate is missing its folder" } }
+    let variant = info.get("variant") ?? { fail UsageError { message:"candidate is missing its variant" } }
+    let (trace,transcript) = outcome_collection_trace(candidate.attempt,folder,candidate.task)?
+    let files = outcome_collect_reads(trace.calls)?
+    let skills: Vec<str> = []
+    if (try info.get("skills")).is_ok() { skills = outcome_judge_strings(info,"skills")? }
+    let request = GradeAndStage { supplied_skills:skills,oracle:oracle.clone(),transcript }
+    let paths = GradePaths {root:candidate.root.clone(),candidate:folder.clone(),base:candidate.base.clone(),destination:candidate.repo.clone()}
+    let result = outcome_grade_and_stage(paths,request)?
+    if !result.is_object() { fail UsageError { message:"invalid grade output" } }
+    let fields = decision_fields(result)
+    let code = info.get("exit") ?? .Null
+    let finished = (code.as_f64() == .Some(0.0) || code.as_bool() == .Some(false)) && !trace.reply.is_empty()
+    fields.insert("label",cockpit_str(candidate.label))
+    fields.insert("variant",variant)
+    fields.insert("ref",info.get("ref") ?? .Null)
+    fields.insert("cost",outcome_judge_real(trace.cost))
+    fields.insert("models",outcome_model_list(trace.models))
+    fields.insert("requested_model",info.get("model") ?? .Null)
+    fields.insert("exit",code)
+    fields.insert("wall_seconds",info.get("wall_seconds") ?? .Null)
+    fields.insert("tool_calls",cockpit_num(trace.calls.len()))
+    fields.insert("process_finished",.Bool { value:finished })
+    fields.insert("outside_paths",model_list(outcome_outside_paths(trace.calls,folder)))
+    fields.insert("files_read",model_list(files))
+    rules_obj(fields)
+}
+
+priv fn outcome_collect_pack(root: str,task: str,paths: CollectionPaths) -> (str,str)
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } fails { UsageError } {
+    let (key,assignments) = outcome_prepare_pack(paths)?
+    let pack = native_join(paths.stage,"pack")
+    let base = native_join(pack,"base")
+    let candidates = key.get("candidates") ?? .Null
+    let oracle = key.get("oracle") ?? .Null
+    let rows: Vec<(str,std.json.Value)> = []
+    for (number,blind) in outcome_judge_pairs(assignments,false)? {
+        let label = blind.as_str() ?? { fail UsageError { message:"invalid candidate label" } }
+        let candidate = CollectionCandidate { root:root.clone(),task:task.clone(),base:base.clone(),
+            attempt:workflow_inside(paths.runs,number)?,repo:workflow_inside(pack,"$label/repo")?,label }
+        let measurement = outcome_collect_grade(candidate,candidates.get(number) ?? .Null,oracle)?
+        rows.push((number.clone(),measurement))
+    }
+    let output = outcome_judge_finalize_collection(paths.stage,paths.display,rows)?
+    let warning = outcome_publish_pack(paths)?
+    (output,warning)
+}
+
+priv fn outcome_collect_command(root: str,args: Vec<str>) -> (str,str)
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random } fails { UsageError } {
+    if args.contains("--help") || args.contains("-h") {
+        return ("Usage: dmb verify-control outcome-collect [--task TASK] [--run-id ID]\n","")
+    }
+    let task = "billsplit"
+    let id: Option<str> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i].clone()
+        if i+1 == args.len() { fail UsageError { message:"missing value for $flag" } }
+        match flag {
+            "--task" => { task = args[i+1].clone() }
+            "--run-id" => { id = .Some(args[i+1].clone()) }
+            _ => { fail UsageError { message:"unexpected collection option: $flag" } }
+        }
+        i += 2
+    }
+    let bytes = std.sys.Random.bytes(12) ?? { fail UsageError { message:"cannot generate collection staging name" } }
+    let stage = "collect-${std.enc.hex_str(bytes.view_of())}"
+    let paths = outcome_collect_paths(root,stage,task,id)?
+    freeze_new_dir(paths.stage)?
+    let (output,warning) = outcome_collect_pack(root,task,paths) catch {
+        UsageError { message } => {
+            std.sys.Fs.remove_tree(paths.stage) catch {
+                std.sys.IoError { kind,.. } => { fail UsageError { message:"$message; could not clean ${paths.stage}: ${gate_map_error(kind)}" } }
+            }
+            fail UsageError { message }
+        }
+    }
+    std.sys.Fs.remove_tree(paths.stage) catch {
+        std.sys.IoError { kind,.. } => { return (output,"${warning}warning: could not clean ${paths.stage}: ${gate_map_error(kind)}\n") }
+    }
+    (output,warning)
+}
+

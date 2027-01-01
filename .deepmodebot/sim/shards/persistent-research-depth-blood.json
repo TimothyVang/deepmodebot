@@ -1,0 +1,44 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Fixed five-hit default, 25-hit clamp and implicit generated execution budgets.",
+    "domain": "cli",
+    "files": [
+      "native/blood/loop_audit.blood",
+      "native/blood/loop_improve.blood",
+      "native/blood/loop_goal.blood",
+      "native/blood/loop_run.blood",
+      "native/blood/loop_state.blood",
+      "native/blood/loop_prompt.blood",
+      "native/blood/loop_execute.blood",
+      "native/blood/research_engine.blood",
+      "native/blood/research_batches.blood",
+      "native/blood/research_dispatch.blood",
+      "test/cli/research.blood"
+    ],
+    "fixed": [
+      "depth",
+      "persistence"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "depth",
+      "persistence"
+    ],
+    "proposal_sha256": "180b59312f6af51409a7c52276b806aaf3bdf9966b95c122798130d32f14273d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Make goal budgets opt-in and paginate deep searches past 100 records."
+  },
+  "name": "Fixed five-hit default, 25-hit clamp and implicit generated execution budgets.",
+  "opened_round": 1,
+  "problem_id": "P-39ddc1b2",
+  "proposal_id": "persistent-research-depth-blood",
+  "schema_version": 1
+}

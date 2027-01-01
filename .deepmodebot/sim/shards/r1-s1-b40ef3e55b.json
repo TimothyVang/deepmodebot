@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "URLs and generic negatives confused lexical cues; unresolved trial reused the same lead",
+    "domain": "research",
+    "files": [
+      "native/blood/loop_research.blood",
+      "native/blood/research_evidence.blood",
+      "native/blood/research_engine.blood",
+      "native/blood/research_investigate.blood",
+      "native/blood/research_read.blood",
+      "native/blood/loop_evolve.blood"
+    ],
+    "fixed": [
+      "relevance",
+      "rotation"
+    ],
+    "missed": [],
+    "passed": 38,
+    "policy": "blood",
+    "predicted": [
+      "relevance",
+      "rotation"
+    ],
+    "proposal_sha256": "b40ef3e55b920bc46fa40abda9d3a0476b0f348d468f8f09af5227f8595c18be",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 38,
+    "what": "Ignore URL tokens, test negative cases, rotate evidence from prior failed trials and factor reading CLI validation"
+  },
+  "name": "URLs and generic negatives confused lexical cues; unresolved trial reused the same lead",
+  "opened_round": 1,
+  "problem_id": "P-e73757fb",
+  "proposal_id": "r1-s1-b40ef3e55b",
+  "schema_version": 1
+}

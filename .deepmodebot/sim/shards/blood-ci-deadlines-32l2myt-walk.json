@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "One scanning thread serially visits 731984 directories and 1246416 other entries, exceeding the two-minute workflow deadline.",
+    "domain": "ci",
+    "files": [
+      "native/blood/reward_scratch.blood"
+    ],
+    "fixed": [
+      "scratch semantics unchanged",
+      "anti-slop returns within two minutes"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-validation",
+    "predicted": [
+      "scratch semantics unchanged",
+      "anti-slop returns within two minutes"
+    ],
+    "proposal_sha256": "4235c417e54c5f3b00438bdb196a1447e72b2504117275edd43c163976fb76df",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Walk independent scratch subtrees using the existing task pool, preserving per-mode traversal priority and recording every link and size finding past the global cap."
+  },
+  "name": "One scanning thread serially visits 731984 directories and 1246416 other entries, exceeding the two-minute workflow deadline.",
+  "opened_round": 1,
+  "problem_id": "P-e2f38672",
+  "proposal_id": "blood-ci-deadlines-32l2myt-walk",
+  "schema_version": 1
+}

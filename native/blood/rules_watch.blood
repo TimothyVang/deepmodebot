@@ -1,0 +1,181 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct WatchChange { kind: str, item: str, sha: str = "" }
+
+@derive(std.Json)
+priv struct WatchEntry {
+    scope: str, root: str, label: str,
+    changes: Vec<WatchChange> = [],
+    problem: str = "", initialized: bool = true, files: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct WatchNotice {
+    entries: Vec<WatchEntry> = [],
+    pending: u64 = 0,
+    message: str = "",
+    agent_note: str = "",
+    status: str = "",
+    fingerprint: str = "",
+    @std.Json(omit_empty)
+    toasted: Option<bool> = .None,
+    @std.Json(omit_empty)
+    orca: Option<Vec<str>> = .None,
+}
+
+priv fn rules_watch_changes(e:WatchEntry,user:bool,mut fingerprint:Vec<str>,mut lines:Vec<str>,mut result:WatchNotice) {
+    for c in e.changes {
+        fingerprint.push("${e.root}|${c.kind}|${c.item}|${c.sha}")
+        if result.pending < 6 {
+            let shown = if user { "~/${c.item}" } else { "${e.label}: ${c.item}" }
+            lines.push("  ${pad_field(c.kind,8)} $shown")
+        }
+        result.pending += 1
+    }
+}
+
+priv fn rules_watch_summary(entries: Vec<WatchEntry>) -> WatchNotice {
+    let result = WatchNotice { entries:entries.clone() }
+    let lines: Vec<str> = []
+    let review: Vec<str> = []
+    let fingerprint: Vec<str> = []
+    let todo = Set.new<str>()
+    let missing: Option<u64> = .None
+    for e in entries {
+        let user = e.scope == "user"
+        if user && !e.initialized && missing.is_none() { missing = .Some(e.files) }
+        if e.changes.is_empty() { continue }
+        let action = if user { "deepmodebot rules review --user" } else { "deepmodebot rules review --root \"${e.root}\"" }
+        if todo.insert(action.clone()) { review.push(action) }
+        rules_watch_changes(e,user,mut fingerprint,mut lines,mut result)
+    }
+    let count = result.pending
+    if count > 0 {
+        lines.insert(0,"$count agent rule change(s) you have not approved:") ?? ()
+        if count > 6 { lines.push("  ... and ${count-6} more") }
+        result.status = "⚠ $count unapproved agent rule change(s)"
+    }
+    fingerprint.sort()
+    for e in entries {
+        if e.problem.is_empty() { continue }
+        lines.push("Rule ledger problem in ${e.label}: ${e.problem}")
+        fingerprint.push("problem|${e.root}|${e.problem}")
+        if count == 0 { result.status = "⚠ agent rule ledger problem" }
+    }
+    if missing is .Some(files) {
+        lines.push("Your $files user-level agent rules (~/.omp, ~/.claude, ~/.codex, ~/.gemini, ~/.agents) are not under review yet, so changes to them go unnoticed.")
+        review.push("deepmodebot rules init --user")
+        fingerprint.push("uninitialized")
+        if result.status.is_empty() { result.status = "⚠ user agent rules not reviewed" }
+    }
+    if lines.is_empty() { return result }
+    if !review.is_empty() { lines.push("In your own terminal: ${std.text.join(review," ; ")}") }
+    result.message = "deepmodebot: ${std.text.join(lines,"\n")}"
+    result.agent_note = "${result.message}\nAgents never change agent rule files themselves. Tell the user about this notice, and propose rule changes with `dmb rules propose` instead of writing them."
+    result.fingerprint = std.enc.hex_32(std.crypto.sha256(std.text.join(fingerprint,"\n")))
+    result
+}
+
+priv fn rules_watch_render(n: WatchNotice, fmt: str) -> str {
+    if fmt == "json" {
+        let data = std.json.encode(n)
+        let v = std.json.Value.parse(data) ?? { return pretty_json(data) }
+        return pretty_json(ordered_json(v))
+    }
+    if n.message.is_empty() {
+        return match fmt {
+            "claude" | "agy" => ""
+            "omp" => "{}"
+            _ => "deepmodebot rules: nothing pending."
+        }
+    }
+    let msg = std.json.encode(n.message)
+    let note = std.json.encode(n.agent_note)
+    match fmt {
+        "claude" => "{\"hookSpecificOutput\":{\"additionalContext\":$note,\"hookEventName\":\"SessionStart\"},\"systemMessage\":$msg}"
+        "omp" => "{\"message\":$msg,\"status\":${std.json.encode(n.status)}}"
+        "agy" => "{\"systemMessage\":$note}"
+        _ => n.message.clone()
+    }
+}
+
+priv fn rules_watch_args(args: Vec<str>, cwd: str) -> Vec<str> {
+    let first = args.get(0) ?? ""
+    if first == "help" || first == "--help" || first == "-h" { return args.clone() }
+    for arg in args {
+        if arg == "--cwd" || arg.starts_with("--cwd=") { return args.clone() }
+    }
+    let out = args.clone()
+    out.push("--cwd")
+    out.push(cwd.clone())
+    out
+}
+
+priv fn rules_watch(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, Sqlite, std.Unsafe }
+    fails { UsageError } {
+    let forwarded = rules_watch_args(args,std.sys.Fs.resolve(".") ?? ".")
+    let cmd = forwarded.get(0) ?? "--cwd"
+    if cmd != "check" && cmd != "blocked" && !cmd.starts_with("-") {
+        fail UsageError { message:"unknown watch subcommand: $cmd" }
+    }
+    let cwd = board_option(forwarded,"--cwd") ?? ""
+    if cmd == "blocked" {
+        let reason = board_option(forwarded,"--reason") ?? { fail UsageError { message:"blocked requires --reason" } }
+        rules_notify_blocked(reason,cwd)
+        return 0
+    }
+    let fmt = board_option(forwarded,"--format") ?? "text"
+    match fmt {
+        "text" | "json" | "claude" | "omp" | "agy" => {}
+        _ => { fail UsageError { message:"unknown format: $fmt" } }
+    }
+    let channels: Vec<str> = []
+    for raw in (board_option(forwarded,"--notify") ?? "").split(",") {
+        let ch = raw.trim()
+        if ch.is_empty() || channels.contains(ch) { continue }
+        if ch != "toast" && ch != "orca" { fail UsageError { message:"unknown channel(s): $ch" } }
+        channels.push(ch.clone())
+    }
+    channels.sort()
+    let out = rules_watch_render(rules_watch_check(cwd,channels),fmt)
+    if !out.is_empty() { std.sys.Stdio.write_out("$out\n") ?? () }
+    0
+}
+
+priv fn rules_watch_notice(cwd: str, fmt: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe } {
+    let notice = rules_watch_check(cwd,[])
+    if notice.message.is_empty() { return .None }
+    .Some(rules_watch_render(notice,fmt))
+}
+
+test "rules watch preserves explicit cwd and forwards blocked subcommand" {
+    assert rules_watch_args(["blocked","--reason","denied"],"/repo") == ["blocked","--reason","denied","--cwd","/repo"]
+    assert rules_watch_args(["--cwd=/other"],"/repo") == ["--cwd=/other"]
+    assert rules_watch_args(["--help"],"/repo") == ["--help"]
+}
+
+test "rules watch clean output and uninitialized user hook formats" {
+    let clean = rules_watch_summary([])
+    assert rules_watch_render(clean,"omp") == "{}"
+    assert rules_watch_render(clean,"claude") == "" && rules_watch_render(clean,"agy") == ""
+    let n = rules_watch_summary([WatchEntry { scope:"user",root:"/home",label:"~",initialized:false,files:3 }])
+    assert n.pending == 0 && n.message.contains("Your 3 user-level") && n.message.ends_with("rules init --user")
+    assert n.fingerprint == std.enc.hex_32(std.crypto.sha256("uninitialized"))
+    assert rules_watch_render(n,"claude").contains("SessionStart")
+    assert rules_watch_render(n,"agy").contains("Agents never")
+    assert !rules_watch_render(n,"json").contains("\"toasted\"")
+}
+
+test "rules watch fingerprints include hidden changes and ignore change order" {
+    let e = WatchEntry { scope:"repo",root:"/src",label:"/src" }
+    for i in 0..8 { e.changes.push(WatchChange { kind:"new",item:"a$i" }) }
+    let n = rules_watch_summary([e.clone()])
+    assert n.pending == 8 && n.message.contains("... and 2 more") && !n.message.contains("a6")
+    e.changes.reverse()
+    assert rules_watch_summary([e.clone()]).fingerprint == n.fingerprint
+    e.changes[0].sha = "changed"
+    assert rules_watch_summary([e.clone()]).fingerprint != n.fingerprint
+}

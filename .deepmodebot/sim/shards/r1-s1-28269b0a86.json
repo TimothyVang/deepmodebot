@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Only compact menu is supported by the current Blood build",
+    "domain": "cli",
+    "files": [
+      "native/blood/autoroute.blood"
+    ],
+    "fixed": [
+      "autoroute"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "autoroute"
+    ],
+    "proposal_sha256": "28269b0a86bcde651c10badb77707033b2ce583a00bd63eeadfa32bceaa7d97b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Port semantic routing packets, decision verification, critic repair, and reroute commands to Blood"
+  },
+  "name": "Only compact menu is supported by the current Blood build",
+  "opened_round": 1,
+  "problem_id": "P-c9000d26",
+  "proposal_id": "r1-s1-28269b0a86",
+  "schema_version": 1
+}

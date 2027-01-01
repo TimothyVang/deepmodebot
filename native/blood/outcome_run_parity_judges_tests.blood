@@ -1,0 +1,152 @@
+namespace dmb
+
+test "outcome judges reject malformed replies, identify the invalid row and keep ineligible raw scores" {
+    let reply = "notes\n```json\n{\"A\": {\"scores\": [2, 1, 0], \"notes\": \"ok\"}}\n```\n"
+    assert board_render_score(outcome_judge_parse(reply,["A"],3)?.get("A")?,"total") == 3
+    for bad in ["no block",r#"```json{"A":{"scores":[2,1]},}```"#,r#"```json{"A":{"scores":[2,"two",1]}}```"#,
+        r#"```json{"A":{"scores":[2,1.5,1]}}```"#,r#"```json{"B":{"scores":[2,1,1]}}```"#] {
+        let .Err(err) = try outcome_judge_parse(bad,["A"],3) else { assert false; return }
+        assert !err.message.is_empty()
+    }
+    let .Err(row) = try outcome_judge_parse(r#"```json{"A":{"scores":[2,3,0]}}```"#,["A"],3) else { assert false; return }
+    assert row.message.contains("[2,3,0]")
+    let scores = std.json.Value.parse(r#"{"A":{"scores":[2],"total":2}}"#)?
+    for input in [r#"{"hits":["outside"],"meta":{"pack":"pack","exit":0}}"#,r#"{"hits":[],"meta":{"pack":"pack","exit":1}}"#] {
+        let verdict = outcome_judge_verdict(tour_put(std.json.Value.parse(input)?,"scores",scores))?
+        assert verdict.get("scores")?.is_null() && verdict.get("raw_scores")? == scores && !mcp_bool(verdict,"eligible")
+    }
+}
+
+test "outcome collection recomputes approvals and counts failed and absent attempts in the assigned total" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/stage")?
+        let key = std.json.Value.parse(r#"{"candidates":{"1":{},"2":{},"3":{},"4":{},"5":{},"6":{},"7":{}}}"#)?
+        let valid = std.json.Value.parse(r#"{"execution_approved":true,"contaminated":false,"outside_paths":[],"process_finished":true,"exit":0,"hidden":{"approved":true},"specs_after":{"valid":true,"pass":1,"fail":0}}"#)?
+        let dirty = tour_put(valid,"outside_paths",model_list(["read: outside"]))
+        let path = "/stage/measurements.json"
+        assert (try outcome_judge_finalize_collection("/stage","pack",[("2",valid.clone()),("2",dirty.clone())])).is_err()
+        assert !file_exists(path)
+        let text = outcome_judge_finalize_collection("/stage","pack",[("2",valid.clone()),("10",dirty.clone())])?
+        assert text.contains("CONTAMINATED")
+        let saved = std.sys.Fs.read_text(path)?
+        let rows = outcome_judge_pairs(std.json.Value.parse(saved)?,true)?
+        assert rows.len() == 2 && rows[0].0 == "2" && rows[1].0 == "10"
+        assert mcp_bool(rows[0].1,"execution_approved") && !mcp_bool(rows[1].1,"execution_approved")
+        assert (try outcome_judge_finalize_collection("/stage","pack",[("2",dirty)])).is_err()
+        assert std.sys.Fs.read_text(path)? == saved
+        let attempts = cockpit_object([("1",valid.clone()),("2",tour_put(valid,"hidden",std.json.Value.parse(r#"{"approved":false}"#)?)),
+            ("3",tour_put(valid,"contaminated",.Bool {value:true})),("4",tour_put(valid,"process_finished",.Bool {value:false})),
+            ("5",tour_put(valid,"exit",cockpit_num(1))),("6",tour_put(valid,"specs_after",std.json.Value.parse(r#"{"valid":false}"#)?)),("extra",valid)])
+        let (assigned,approved) = outcome_judge_counts(key,attempts)?
+        assert assigned == 7 && approved == 1
+    }
+}
+
+test "outcome judge reparse keeps existing reply bytes and extracts raw calls in model order" {
+    provide { std.sys.MemFs } {
+        let runs = "/repo/.scratch/fixture-runs"
+        std.sys.Fs.make_dir_all(runs)?
+        freeze_write(runs,"judge-models.json",r#"["z","a"]"#)?
+        for dir in ["judge-1","judge-2"] {
+            freeze_write(runs,"$dir/meta.json",r#"{"pack":"fixture","exit":0}"#)?
+            freeze_write(runs,"$dir/events.jsonl",r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"\u001c transcript\r\nreply\rmore \u001f"},{"type":"toolCall","name":"read","arguments":{"path":"repo/source"}}]}}"#)?
+        }
+        let original = " saved\r\nreply\r "
+        std.sys.write_text("$runs/judge-1/reply.md",original)?
+        let batch = outcome_load_judge_observations("/repo","fixture",true)?
+        assert batch[0].0 == "z" && batch[1].0 == "a"
+        assert batch[0].1.reply == "saved\nreply" && batch[1].1.reply == "transcript\nreply\nmore"
+        assert ordered_json(tour_rows(batch[0].1.calls)) == r#"[{"args":{"path":"repo/source"},"name":"read"}]"#
+        assert std.sys.Fs.read_text("$runs/judge-1/reply.md")? == original
+        assert std.sys.Fs.read_text("$runs/judge-2/reply.md")? == workflow_local_text("transcript\nreply\nmore\n")
+        assert outcome_judge_inputs("/repo",["fixture"])? == outcome_judge_inputs("/repo",["fixture","--reparse"])?
+    }
+}
+
+test "outcome judge preview excludes non-candidates and records the displayed rubric count" {
+    provide { std.sys.MemFs } {
+        let task = "/repo/evals/outcome/tasks/kitty"
+        std.sys.Fs.make_dir_all("$task/project")?
+        freeze_write(task,"prompt.txt","  Fix the feature.  ")?
+        freeze_write(task,"rubric.md","  1. **Correctness**\n2. **Maintenance**\n")?
+        std.sys.Fs.make_dir_all("/repo/.scratch/kitty-preview-runs")?
+        for name in ["B/repo","A/repo","base/repo","notes"] { std.sys.Fs.make_dir_all("/repo/.scratch/kitty-preview-review/$name")? }
+        let preview = outcome_judge_preview("/repo",["--task","kitty","--run-id","preview"])?
+        assert preview.contains("per developer: A, B.") && preview.contains("its 2 criterion scores")
+        assert preview.contains(r#""A": {"scores": [0, 0]"#)
+        assert freeze_read("/repo/.scratch/kitty-preview-runs/judge-prompt.txt",false)? == preview
+    }
+}
+
+test "outcome judge finalization preserves saved evidence and reparses recorded replies with fresh call audits" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            let task = "/repo/evals/outcome/tasks/fixture"
+            let runs = "/repo/.scratch/fixture-runs"
+            std.sys.Fs.make_dir_all("$task/project")?
+            std.sys.Fs.make_dir_all(runs)?
+            std.sys.Fs.make_dir_all("/repo/.scratch/fixture-review/A/repo")?
+            std.sys.Fs.make_dir_all("/repo/.scratch/fixture-review/notes")?
+            freeze_write(task,"rubric.md","  1. **Correctness**\n")?
+            freeze_write(runs,"measurements.json",r#"{"1":{"label":"A","variant":"plain","contaminated":false,"process_finished":true,"exit":0,"hidden":{"approved":true},"specs_after":{"pass":1,"fail":0,"valid":true}}}"#)?
+            freeze_write(runs,"key.json",r#"{"candidates":{"1":{},"2":{}}}"#)?
+            let first = std.json.Value.parse(r#"{"hits":[],"meta":{"exit":0,"pack":"fixture"},"cost":0,"models":[],"reply":"```json\n{\"A\":{\"scores\":[2],\"notes\":\"first\"}}\n```"}"#)?
+            let second = tour_put(first,"reply",cockpit_str("```json\n{\"A\":{\"scores\":[1],\"notes\":\"second\"}}\n```"))
+            let text = outcome_judge_save("/repo","fixture","fixture",[("z",first.clone()),("a",second.clone())])?
+            let saved = std.sys.Fs.read_text("$runs/judges.json")?
+            let record = std.json.Value.parse(saved)?
+            let pairs = outcome_judge_pairs(record.get("judges")?,true)?
+            assert pairs[0].0 == "z" && pairs[1].0 == "a"
+            assert board_render_score(record,"assigned") == 2 && board_render_score(record,"execution_approved") == 1
+            assert record.get("agreement")?.get("mean_abs_total_diff")?.as_f64() == .Some(1.0)
+            assert outcome_judge_report("/repo",["fixture"])? == text
+            let bad = tour_put(second,"meta",std.json.Value.parse(r#"{"exit":0}"#)?)
+            assert (try outcome_judge_save("/repo","fixture","fixture",[("z",first.clone()),("a",bad)])).is_err()
+            assert std.sys.Fs.read_text("$runs/judges.json")? == saved
+            let missing = tour_put(second,"reply",cockpit_str("no score fence"))
+            let _ = outcome_judge_save("/repo","fixture","fixture",[("z",first.clone()),("a",missing)])?
+            let rejected = outcome_judge_read(runs,"judges.json")?
+            assert rejected.get_view("agreement").is_none()
+            let row = rejected.get("judges")?.get("a")?
+            assert !mcp_bool(row,"eligible") && board_display(row,"parse_error").contains("no fenced json block")
+            let dirty = tour_put(second,"hits",model_list(["outside"]))
+            let _ = outcome_judge_save("/repo","fixture","fixture",[("z",first.clone()),("a",dirty)])?
+            let invalid = outcome_judge_read(runs,"judges.json")?.get("judges")?.get("a")?
+            assert mcp_bool(invalid,"contaminated") && invalid.get("scores")?.is_null()
+            assert board_render_score(invalid.get("raw_scores")?.get("A")?,"total") == 1
+            freeze_write(runs,"judge-models.json",r#"["z","a"]"#)?
+            for (id,attempt) in [("1",first),("2",second)] {
+                freeze_write(runs,"judge-$id/meta.json","{\"pack\":\"/repo/.scratch/private-$id\",\"exit\":0}")?
+                std.sys.write_text("$runs/judge-$id/reply.md",board_display(attempt,"reply").replace("\n","\r\n"))?
+                let extra = if id == "2" { r#",{"type":"toolCall","name":"read","arguments":{"path":"../peer.txt"}}"# } else { "" }
+                freeze_write(runs,"judge-$id/events.jsonl","{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"not the saved reply\"}$extra]}}")?
+            }
+            let original = std.sys.Fs.read_text("$runs/judge-2/reply.md")?
+            let output = outcome_judge_reparse("/repo",["--task","fixture"])?
+            let audited = outcome_judge_read(runs,"judges.json")?.get("judges")?.get("a")?
+            assert cockpit_strings(audited,"outside_paths") == ["main read: ../peer.txt"]
+            assert board_render_score(audited.get("raw_scores")?.get("A")?,"total") == 1 && audited.get("scores")?.is_null()
+            assert std.sys.Fs.read_text("$runs/judge-2/reply.md")? == original && output.contains("main read: ../peer.txt")
+        }
+    }
+}
+
+test "outcome saved judge report retains model and agreement field order" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            let runs = "/repo/.scratch/fixture-runs"
+            std.sys.Fs.make_dir_all(runs)?
+            freeze_write(runs,"measurements.json",r#"{"1":{"label":"A","variant":"plain"}}"#)?
+            freeze_write(runs,"judges.json",r#"{"letters":["A"],"judges":{"z":{"outside_paths":[]},"a":{"outside_paths":["outside"]}},"agreement":{"spearman":1,"exact":0.5}}"#)?
+            let text = outcome_judge_report("/repo",["fixture"])?
+            assert text.starts_with("z:") && text.split("\n")[1].starts_with("a:")
+            assert text.contains("agreement: {'spearman': 1, 'exact': 0.5}")
+            let judges = std.json.Value.parse(r#"[["z",{"outside_paths":[]}],["a",{"outside_paths":["outside"]}]]"#)?
+            let agreement = std.json.Value.parse(r#"[["spearman",1],["exact",0.5]]"#)?
+            let report = OutcomeJudgeReport {measurements:outcome_judge_read(runs,"measurements.json")?,letters:["A"],
+                judges:outcome_judge_pairs(judges,false)?,agreement:.Some(outcome_judge_pairs(agreement,false)?)}
+            assert outcome_judge_render(report)? == text
+            assert (try outcome_judge_report("/repo",["../fixture"])).is_err()
+        }
+    }
+}

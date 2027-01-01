@@ -1,0 +1,70 @@
+namespace fixture
+
+// Only the local verifier sees the generated test token, through its stdin.
+priv fn verify(input:str) -> bool needs {std.sys.Process,std.sys.Env,std.sys.Fs} {
+    let node = std.sys.which("node",.BinaryOnly) ?? { return false }
+    let cmd = std.sys.command(node)
+    cmd.args = ["verify.mjs","--verify"]
+    let opts = std.sys.SpawnOptions {stdin:.Pipe,stdout:.Null,stderr:.Null,own_group:true,reset_sigpipe:true}
+    let child = std.sys.spawn_io(cmd,opts) ?? { return false }
+    let sent = (try std.sys.IoChild.write_all(mut child,std.bytes.of_str(input))).is_ok()
+    std.sys.IoChild.close_stdin(mut child)
+    let status = std.sys.IoChild.wait(move child) ?? { return false }
+    let .Code {code} = status else { return false }
+    sent && code == 0
+}
+
+priv fn transport(args:Vec<str>) -> u8 needs {std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Stdio} {
+    if (std.sys.Env.var("DMB_AUTH_FIXTURE") ?? "") != "offline" { return 64 }
+    if args.len() == 1 && args[0] == "--fixture-probe" { out("offline-app-curl-v1\n"); return 0 }
+    if args.len() < 5 || args[0] != "-q" { return 65 }
+    let format = "\n%{http_code}\n%header{x-ratelimit-remaining}\n%header{x-ratelimit-reset}\n%header{retry-after}"
+    let config:u64 = 0
+    let output:u64 = 0
+    let post = false
+    for i in 1..args.len() {
+        let arg = args[i]
+        if arg.contains("Bearer") || arg.contains("Authorization") || arg.contains("https://") || arg.contains("eyJ") { return 66 }
+        if arg == "--config" && i+1 < args.len() && args[i+1] == "-" { config += 1 }
+        if arg == "--write-out" && i+1 < args.len() && args[i+1] == format { output += 1 }
+        if arg == "POST" { post = true }
+    }
+    if config != 1 || output != 1 { return 67 }
+    let prefix = "header = \"Authorization: Bearer "
+    let verified = false
+    let route = ""
+    let body = ""
+    for raw in stdin_text().split("\n") {
+        let line = raw.trim_end()
+        if line.starts_with("url = ") {
+            if !route.is_empty() { return 68 }
+            match line {
+                "url = \"https://api.github.com/app/installations?per_page=100&page=1\"" => {
+                    route = "list"
+                    body = "[{\"id\":72,\"account\":{\"login\":\"local\"},\"repository_selection\":\"selected\"}]"
+                }
+                "url = \"https://api.github.com/repos/local/notes/installation\"" => {
+                    route = "lookup"
+                    body = "{\"id\":72}"
+                }
+                "url = \"https://api.github.com/app/installations/72/access_tokens\"" => {
+                    route = "issue"
+                    body = "{\"token\":\"fixture-installation-only\",\"expires_at\":\"2099-01-01T00:00:00Z\"}"
+                }
+                _ => { return 69 }
+            }
+        } else if line.starts_with(prefix) {
+            if verified || line.len() <= prefix.len()+1 || !line.ends_with("\"") { return 70 }
+            if !verify(line[prefix.len()..line.len()-1].clone()) { return 71 }
+            verified = true
+        } else if line == "request = \"POST\"" { post = true }
+    }
+    if route.is_empty() || !verified || post != (route == "issue") { return 72 }
+    let journal = std.sys.Fs.open("routes.txt",.Append) ?? { return 73 }
+    let written = (try std.sys.Fs.write_all(journal,"$route\n")).is_ok()
+    std.sys.Fs.close(journal) ?? { return 74 }
+    if !written { return 74 }
+    let status = if post { "201" } else { "200" }
+    out("$body\n$status\n4999\n4070908800\n")
+    0
+}

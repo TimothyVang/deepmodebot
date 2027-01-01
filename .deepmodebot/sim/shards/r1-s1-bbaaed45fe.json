@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Impact dashboard dispatch depends on Python and the source checkout",
+    "domain": "runtime",
+    "files": [
+      "native/blood/control_run.blood",
+      "native/blood/impact_dashboard.blood"
+    ],
+    "fixed": [
+      "dashboard"
+    ],
+    "missed": [],
+    "passed": 9,
+    "policy": "blood",
+    "predicted": [
+      "dashboard"
+    ],
+    "proposal_sha256": "bbaaed45fef14affd486844b80b7b3ac85c8affe19405c2f5196d2b15e3e230f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 9,
+    "what": "Serve read-only impact snapshots and existing dashboard assets from the Blood runtime"
+  },
+  "name": "Impact dashboard dispatch depends on Python and the source checkout",
+  "opened_round": 1,
+  "problem_id": "P-c6c64b5e",
+  "proposal_id": "r1-s1-bbaaed45fe",
+  "schema_version": 1
+}

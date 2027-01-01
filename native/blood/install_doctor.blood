@@ -1,0 +1,250 @@
+namespace dmb
+
+priv const INSTALL_DOCTOR_LIMIT: u64 = 4 * 1024 * 1024
+
+priv fn install_doctor_error(kind: std.sys.IoKind) -> UsageError {
+    UsageError { message:if kind == .TimedOut { "timed out after 8s" } else { gate_map_error(kind) } }
+}
+
+priv fn install_doctor_read(mut child: std.sys.IoChild,deadline: u64) -> str
+    needs { std.sys.Clock } fails { std.sys.IoError,UsageError } {
+    let data = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail install_doctor_error(.TimedOut) }
+        let n = std.sys.IoChild.read_stdout_within(mut child,mut data,deadline-now)?
+        if data.len() > INSTALL_DOCTOR_LIMIT { fail UsageError { message:"command stdout exceeded 4 MiB" } }
+        if n == 0 { break }
+    }
+    let now = std.sys.Clock.now()
+    if now >= deadline || std.sys.IoChild.wait_within(mut child,deadline-now)?.is_none() { fail install_doctor_error(.TimedOut) }
+    std.text.from_utf8_lossy(data.view_of())
+}
+
+priv fn install_doctor_run(cmd: std.sys.Command) -> (i32,str) needs { std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let deadline = std.sys.Clock.now()+8000000000
+    // Only stdout is part of the inventory. Never merge warnings into JSON.
+    let options = std.sys.SpawnOptions { stdin:.Null,stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,options) catch {
+        std.sys.IoError { kind,.. } => { fail install_doctor_error(kind) }
+    }
+    let stdout = install_doctor_read(mut child,deadline) catch {
+        std.sys.IoError { kind,.. } => { std.sys.IoChild.abort(move child); fail install_doctor_error(kind) }
+        UsageError { message } => { std.sys.IoChild.abort(move child); fail UsageError { message } }
+    }
+    let status = std.sys.IoChild.close_exit(move child) catch {
+        std.sys.IoError { kind,.. } => { fail install_doctor_error(kind) }
+    }
+    let code = match status { .Code { code } => code.to_i32(), _ => 1 }
+    (code,stdout)
+}
+
+priv fn install_doctor_command(program: str,args: Vec<str>) -> (i32,str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let exe = if program.contains("/") || program.contains("\\") { program.clone() } else { doctor_tool(program) ?? program }
+    install_doctor_run(omp_command(exe,args)?)?
+}
+
+priv struct InstallProbe {
+    cmd: Option<std.sys.Command> = .None,
+    error: str = "",
+}
+
+priv struct InstallInventory {
+    value: std.json.Value = .Null,
+    error: str = "",
+}
+
+priv fn install_doctor_prepare(client: ClientMeta) -> InstallProbe needs { std.sys.Fs,std.sys.Env } {
+    let .Some(path) = doctor_tool(client.bin) else { return InstallProbe { error:"not on PATH" } }
+    let cmd = omp_command(path,["plugin","list","--json"]) catch {
+        UsageError { message } => { return InstallProbe { error:message } }
+    }
+    InstallProbe { cmd:.Some(cmd) }
+}
+
+priv fn install_doctor_depth(text: str) -> bool {
+    let depth: u64 = 0
+    let quoted = false
+    let escaped = false
+    for b in std.bytes.of_str(text) {
+        if quoted {
+            if escaped { escaped = false }
+            else if b == 92 { escaped = true }
+            else if b == 34 { quoted = false }
+        } else if b == 34 { quoted = true }
+        else if b == 123 || b == 91 {
+            depth += 1
+            if depth > 256 { return false }
+        } else if b == 125 || b == 93 {
+            if depth == 0 { return false }
+            depth -= 1
+        }
+    }
+    depth == 0
+}
+
+priv fn install_doctor_parse(code: i32,stdout: str) -> InstallInventory {
+    if code != 0 { return InstallInventory { error:"plugin list exited with code $code" } }
+    if !install_doctor_depth(stdout) { return InstallInventory { error:"invalid plugin inventory JSON" } }
+    let value = std.json.Value.parse(stdout.trim()) ?? { return InstallInventory { error:"invalid plugin inventory JSON" } }
+    InstallInventory { value }
+}
+
+priv fn install_doctor_probe(probe: InstallProbe) -> InstallInventory needs { std.sys.Clock,std.sys.Process } {
+    let .Some(cmd) = probe.cmd else { return InstallInventory { error:probe.error.clone() } }
+    let (code,stdout) = install_doctor_run(cmd) catch {
+        UsageError { message } => { return InstallInventory { error:message } }
+    }
+    install_doctor_parse(code,stdout)
+}
+
+priv fn install_doctor_client(client: ClientMeta,managed: bool,inventory: InstallInventory,root: str,expected: str,home: str) -> bool
+    needs { std.sys.Fs,std.sys.Stdio } {
+    let failure = if managed { "FAIL" } else { "-   " }
+    let error = inventory.error.clone()
+    let plugins: Vec<std.json.Value> = []
+    if error.is_empty() {
+        plugins = install_installed_plugins(client.id,inventory.value) catch {
+            UsageError { message } => { error = message; [] }
+        }
+    }
+    if plugins.is_empty() {
+        if error.is_empty() { error = "not installed" }
+        std.sys.Stdio.write_out("  $failure ${client.label}: $error\n") ?? { return false }
+        return !managed
+    }
+    let ok = true
+    let source = InstallSource { root:root.clone(),version:expected.clone(),home:home.clone() }
+    for plugin in plugins {
+        let version = hook_string(plugin,"version")
+        let diffs: Vec<str> = if managed { install_runtime_diffs(client.id,source,.Some(plugin.clone())) } else { [] }
+        for diff in diffs { std.sys.Stdio.eprintln("  FAIL ${client.label} runtime mismatch: $diff") }
+        let good = version == .Some(expected.clone()) && diffs.is_empty()
+        let tag = if good { "ok  " } else { failure }
+        let suffix = if managed { "" } else { " (not managed by setup)" }
+        let label = version ?? "version unavailable"
+        std.sys.Stdio.write_out("  $tag ${client.label}: $label$suffix\n") ?? { return false }
+        if !good && managed { ok = false }
+    }
+    ok
+}
+
+priv fn install_doctor_clients(state: InstallState,root: str,expected: str) -> bool
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Clock,std.tasks.Tasks } {
+    // Resolve PATH and Windows launchers before handing read-only probes to workers.
+    let jobs: Vec<InstallProbe> = []
+    for client in INSTALL_CLIENTS { jobs.push(install_doctor_prepare(client)) }
+    let results = std.tasks.par_map(jobs,|job| install_doctor_probe(job))
+    let home = home_dir()
+    let ok = true
+    for i in 0..INSTALL_CLIENTS.len() {
+        let client = INSTALL_CLIENTS[i]
+        if !install_doctor_client(client,state.clients.contains(client.id),results[i],root,expected,home) { ok = false }
+    }
+    ok
+}
+
+priv fn install_doctor_hash(name: str,hash: str,expected: Option<str>) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$name SHA-256: $hash\n") ?? { return false }
+    if expected == .Some(hash.clone()) { return true }
+    std.sys.Stdio.eprintln("  FAIL $name differs from setup fingerprint (or fingerprint is missing)")
+    false
+}
+
+priv fn install_doctor_binary(expected: Option<str>) -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } {
+    let exe = studio_executable() catch {
+        DbError { message } => { std.sys.Stdio.eprintln("  FAIL executable fingerprint: $message"); return false }
+    }
+    let hash = install_executable_fingerprint(exe) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("  FAIL executable fingerprint: $message"); return false }
+    }
+    let ok = true
+    if doctor_tool("dmb") is .Some(path) {
+        let running = real_path(exe) ?? ""
+        if (running.is_empty() || running != (real_path(path) ?? "")) && (install_executable_fingerprint(path) ?? "") != hash {
+            std.sys.Stdio.eprintln("  FAIL dmb on PATH differs from running executable")
+            ok = false
+        }
+    }
+    install_doctor_hash("executable",hash,expected) && ok
+}
+
+priv fn install_doctor() -> i32 needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } {
+    let state = install_read_state()
+    let root = install_pkg_root(state,true) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("deepmodebot doctor: $message"); return 1 }
+    }
+    let version = install_pkg_version(root)
+    let auto = if state.auto_update { "on" } else { "off" }
+    let last = if state.last_update is .Some(date) { ", last run $date" } else { "" }
+    std.sys.Stdio.write_out("deepmodebot $version (Blood) at $root\nauto-update: $auto$last\n") ?? { return 1 }
+    let ok = install_doctor_binary(state.executable_sha256)
+    let runtime = try install_runtime_fingerprint(root)
+    match runtime {
+        .Ok(hash) => { if !install_doctor_hash("runtime",hash,state.runtime_sha256) { ok = false } }
+        .Err(err) => { std.sys.Stdio.eprintln("  FAIL runtime fingerprint: ${err.message}"); ok = false }
+    }
+    if !install_doctor_clients(state,root,version) { ok = false }
+    if ok { 0 } else { 1 }
+}
+
+test "install doctor distinguishes a process exit from an expired probe" {
+    assert install_doctor_error(.TimedOut).message == "timed out after 8s"
+    assert install_doctor_parse(124,"[]").error == "plugin list exited with code 124"
+    assert install_doctor_parse(0,"[").error == "invalid plugin inventory JSON"
+    assert install_doctor_parse(0,"[]").value.encode() == "[]"
+    let nested = "\"[[[\""
+    for _ in 0..256 { nested = "[$nested]" }
+    assert install_doctor_depth(nested) && !install_doctor_depth("[$nested]")
+}
+
+test "install doctor fingerprints must match setup even when its hash is missing" {
+    provide { std.sys.Stdio.Capture } {
+        assert install_doctor_hash("runtime","abc",.Some("abc"))
+        assert !install_doctor_hash("executable","def",.None)
+        assert std.sys.Stdio.Capture.stdout_text()? == "runtime SHA-256: abc\nexecutable SHA-256: def\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == "  FAIL executable differs from setup fingerprint (or fingerprint is missing)\n"
+    }
+}
+
+test "install doctor reports unmanaged clients without failing and checks every installed version" {
+    provide { std.sys.MemFs,std.sys.Stdio.Capture } {
+        let client = ClientMeta { id:"agy",bin:"agy",label:"Google Antigravity" }
+        let absent = InstallInventory { error:"not on PATH" }
+        assert install_doctor_client(client,false,absent,"/repo","2","/home")
+        assert !install_doctor_client(client,true,absent,"/repo","2","/home")
+        let items = install_doctor_parse(0,r#"[{"name":"deepmodebot","version":"2"},{"name":"deepmodebot"},{"name":"deepmodebot","version":"1"}]"#)
+        assert install_doctor_client(client,false,items,"/repo","2","/home")
+        let report = std.sys.Stdio.Capture.stdout_text()?
+        assert report.contains("  FAIL Google Antigravity: not on PATH\n")
+        assert report.contains("  ok   Google Antigravity: 2 (not managed by setup)\n")
+        assert report.contains("  -    Google Antigravity: version unavailable (not managed by setup)\n")
+        assert report.ends_with("  -    Google Antigravity: 1 (not managed by setup)\n")
+    }
+}
+
+test "install doctor distinguishes absent entries, malformed inventories and managed runtime drift" {
+    provide { std.sys.MemFs,std.sys.Stdio.Capture } {
+        let client = ClientMeta { id:"codex",bin:"codex",label:"Codex" }
+        let empty = install_doctor_parse(0,r#"{"installed":[]}"#)
+        assert !install_doctor_client(client,true,empty,"/pkg","1","/home")
+        let malformed = install_doctor_parse(0,"{}")
+        assert !install_doctor_client(client,true,malformed,"/pkg","1","/home")
+        let registered = install_doctor_parse(0,r#"{"installed":[{"pluginId":"deepmodebot@deepmodebot","version":"1"}]}"#)
+        assert !install_doctor_client(client,true,registered,"/pkg","1","/home")
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("  FAIL Codex: not installed\n")
+        assert text.contains("  FAIL Codex: unexpected plugin inventory format\n")
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("  FAIL Codex runtime mismatch:")
+    }
+}
+
+test "install doctor reports all probes in client order after a managed probe fails" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Process.Test,std.sys.Clock.Fixed,std.sys.Stdio.Capture,std.tasks.Tasks.Deterministic } {
+        std.sys.Env.Test.set("PATH","/empty")
+        let state = InstallState { clients:["omp"] }
+        assert !install_doctor_clients(state,"/pkg","1")
+        assert std.sys.Stdio.Capture.stdout_text()? == "  -    Claude Code: not on PATH\n  FAIL omp: not on PATH\n  -    Codex: not on PATH\n  -    Google Antigravity: not on PATH\n"
+    }
+}

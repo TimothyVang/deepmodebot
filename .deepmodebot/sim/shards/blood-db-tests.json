@@ -1,0 +1,42 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The provider and net regression suites depend on Node SQLite and a C fixture launcher.",
+    "domain": "cli",
+    "files": [
+      "test/cli/fixtures.blood",
+      "test/cli/providers.blood",
+      "test/cli/net.blood",
+      "test/cli/agy.blood",
+      "test/cli/package.blood",
+      "test/cli/main.blood",
+      "native/blood/providers.test.mjs",
+      "native/blood/net.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "providers",
+      "net"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "blood",
+    "predicted": [
+      "providers",
+      "net"
+    ],
+    "proposal_sha256": "e0064dddb5db40143ae6817ec93e8e384f9b4d5f31b944a7d4c0d2fc3454ed79",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Create SQLite fixture databases directly from Blood and verify the CLI against the archived executable."
+  },
+  "name": "The provider and net regression suites depend on Node SQLite and a C fixture launcher.",
+  "opened_round": 1,
+  "problem_id": "P-f91fd1d3",
+  "proposal_id": "blood-db-tests",
+  "schema_version": 1
+}

@@ -5,15 +5,15 @@ set -euo pipefail
 DEEPMODEBOT_VERSION="${DEEPMODEBOT_VERSION:-0.11.14}"
 
 apt-get update
-apt-get install -y --no-install-recommends git python3 nodejs npm ca-certificates
+apt-get install -y --no-install-recommends git nodejs npm ca-certificates libsqlite3-0
 
 npm install -g "deepmodebot@${DEEPMODEBOT_VERSION}"
 ln -sfn "$(npm root -g)/deepmodebot" /opt/deepmodebot
 
-ASSETS=/opt/deepmodebot/plugins/deepmodebot/skills/deepmodebot/assets
-for gate in worker-gate/worker_gate.py f2p-gate/f2p_gate.py mutation/mutation_gate.py local-ci/slop_gate.py guardrails/guardrails.py; do
-  test -f "$ASSETS/$gate" \
-    || { echo "deepmodebot@${DEEPMODEBOT_VERSION} is missing assets/$gate; use a release that ships worker, f2p, mutation, slop, and guardrails gates" >&2; exit 1; }
+test "$(dmb --runtime)" = deepmodebot-runtime:blood
+available=$(dmb gate --help)
+for gate in worker f2p mutate slop guardrails; do
+  grep -Eq "(<|[|])$gate([|]|>)" <<<"$available"
 done
 
 mkdir -p /workspace/.scratch/tmp

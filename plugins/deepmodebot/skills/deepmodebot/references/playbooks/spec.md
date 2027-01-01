@@ -19,7 +19,7 @@ The spec is the contract a build is judged against: the **pr-review** technique'
    Done when `git log -1 spec/<slug>` shows the commit (pushed when a remote exists), or the docs PR is open.
 6. **Publish** per the **tracker** technique (`references/techniques/tracker.md`): one issue, title `Spec: <name>`, labels `spec`, the category role, and `triage:agent-ready`. Body: a link to the file on its branch (no remote: its path and branch name), then the file's full text.
    Done when the issue exists with those labels and the full text.
-7. **Next.** Hand off to the Tickets playbook (`references/playbooks/tickets.md`) unless the spec fits one PR, in which case the spec issue is itself the ticket. For multi-ticket or uncertain-domain specs, tell Tickets to cut **Sprint 1** as the smallest end-to-end feedback slice while keeping Sprint 2..N explicitly `queued`/`deferred` in the Scope Manifest (`active_sprint: 1`, `scope_complete: false`) so incremental delivery never shrinks Total Scope.
+7. **Next.** Use the Tickets playbook (`references/playbooks/tickets.md`) unless the spec fits one PR. Sequence work from the smallest end-to-end slice through all remaining outcomes in one manifest. Do not set `active_sprint` unless a checkpoint is requested; use `sme_gate` for required domain approval.
    Done when the Tickets playbook has started, or the spec issue is named as the ticket in your report.
 
 ## Spec template

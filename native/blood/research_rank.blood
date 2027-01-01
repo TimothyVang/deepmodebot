@@ -1,0 +1,144 @@
+namespace dmb
+
+priv struct RhVotes {
+    sources:Set<str> = Set.new<str>(),
+    reciprocal:f64 = 0.0,
+}
+
+priv struct RhRank {
+    index:u64, retracted:bool, matched:u64, title:u64, exact:bool,
+    reciprocal:f64, round:u64 = 0,
+}
+
+priv fn rh_vote(mut votes:RhVotes,mut positions:Map<str,u64>,source:str) {
+    if votes.sources.contains(source) { return }
+    let position = (positions.get(source) ?? 0) + 1
+    positions.insert(source.clone(),position)
+    let _ = votes.sources.insert(source.clone())
+    votes.reciprocal += 1.0 / (60.0 + position.to_f64())
+}
+
+priv fn rh_words(text:str) -> Vec<str> {
+    let words:Vec<str> = []
+    let word = ""
+    for c in std.text.ascii_lower_str(text).chars() {
+        if std.text.is_alphanumeric(c) || ((c == 43 || c == 35) && !word.is_empty()) {
+            std.text.push_char(mut word,c)
+        } else if !word.is_empty() { words.push(std.mem.take(mut word)) }
+    }
+    if !word.is_empty() { words.push(word) }
+    words
+}
+
+priv fn rh_query_terms(query:Vec<str>) -> Vec<str> {
+    let stop = gap_stop_set()
+    let terms:Vec<str> = []
+    for term in query {
+        if stop.contains(term) || terms.contains(term) { continue }
+        terms.push(term.clone())
+        if terms.len() == 32 { break }
+    }
+    terms
+}
+
+priv fn rh_prefer(first:bool) -> Ordering {
+    if first { .Less } else { .Greater }
+}
+
+priv fn rh_order(a:RhRank,b:RhRank) -> Ordering {
+    if a.retracted != b.retracted { return rh_prefer(!a.retracted) }
+    if a.matched != b.matched { return rh_prefer(a.matched > b.matched) }
+    if a.exact != b.exact { return rh_prefer(a.exact) }
+    if a.round != b.round { return rh_prefer(a.round < b.round) }
+    if a.title != b.title { return rh_prefer(a.title > b.title) }
+    if a.reciprocal != b.reciprocal { return rh_prefer(a.reciprocal > b.reciprocal) }
+    if a.index < b.index { return .Less }
+    if a.index > b.index { return .Greater }
+    .Equal
+}
+
+priv fn rh_rank(hits:Vec<std.json.Value>,votes:Vec<RhVotes>,query:str) -> Vec<std.json.Value> {
+    let words = rh_words(query)
+    let terms = rh_query_terms(words)
+    let ranks:Vec<RhRank> = []
+    for i in 0..hits.len() {
+        let title = rh_words(board_display(hits[i],"title"))
+        let summary = rh_words(first_chars(board_display(hits[i],"summary"),4096))
+        let matched:u64 = 0
+        let in_title:u64 = 0
+        for term in terms {
+            if title.contains(term) { in_title += 1; matched += 1 }
+            else if summary.contains(term) { matched += 1 }
+        }
+        ranks.push(RhRank {index:i,retracted:mcp_bool(hits[i],"retracted"),matched,title:in_title,
+            exact:!words.is_empty() && words == title,reciprocal:votes[i].reciprocal})
+    }
+    ranks.sort_by(rh_order)
+    let rounds = Map.new<str,u64>()
+    for i in 0..ranks.len() {
+        let r = ranks[i]
+        let source = board_display(hits[r.index],"source")
+        let key = "${r.matched}:${r.exact}:$source"
+        let round = rounds.get(key) ?? 0
+        ranks[i].round = round
+        rounds.insert(key,round+1)
+    }
+    ranks.sort_by(rh_order)
+    let results:Vec<std.json.Value> = []
+    for rank in ranks {
+        let fields = decision_fields(hits[rank.index])
+        fields.insert("matched_terms",cockpit_num(rank.matched))
+        fields.insert("query_terms",cockpit_num(terms.len()))
+        fields.insert("provider_count",cockpit_num(votes[rank.index].sources.len()))
+        results.push(rules_obj(fields))
+    }
+    results
+}
+
+test "research ranking finds a late exact title, interleaves comparable results and keeps retractions last" {
+    let hits = std.json.Value.parse(r#"[
+        {"source":"a","title":"C timers"},
+        {"source":"a","title":"C++ timing","summary":"Timers"},
+        {"source":"a","title":"C++ timers design"},
+        {"source":"a","title":"C++ timers implementation"},
+        {"source":"b","title":"More C++ timers"},
+        {"source":"b","title":"C++ Timers","doi":"10/bad","retracted":true},
+        {"source":"b","title":"C++ timers","doi":"10/ok"}
+    ]"#)?
+    let ranked = rh_merge(sim_shard_values(hits),false,.None,"c++ timers")
+    assert ranked.len() == 7 && board_display(ranked[0],"doi") == "10/ok"
+    assert board_display(ranked[1],"source") != board_display(ranked[2],"source")
+    assert board_display(ranked[4],"title") == "C++ timing" && cq_ack_number(ranked[4],"matched_terms") == 2
+    assert cq_ack_number(ranked[5],"matched_terms") == 1 && mcp_bool(ranked[6],"retracted")
+}
+
+test "research mixed search surfaces a matching repository description before repeated paper titles" {
+    let hits = std.json.Value.parse(r#"[
+        {"source":"arxiv","title":"Coding agent evaluation"},
+        {"source":"arxiv","title":"Coding agent design"},
+        {"source":"arxiv","title":"Coding agent"},
+        {"source":"github-repos","id":"1","title":"team/cli","summary":"A coding agent for the terminal"},
+        {"source":"openalex","title":"Coding only"}
+    ]"#)?
+    let ranked = rh_merge(sim_shard_values(hits),false,.None,"coding agent")
+    assert board_display(ranked[0],"title") == "Coding agent"
+    assert board_display(ranked[1],"title") == "Coding agent evaluation"
+    assert board_display(ranked[2],"title") == "team/cli"
+    assert board_display(ranked[3],"title") == "Coding agent design"
+    assert board_display(ranked[4],"title") == "Coding only"
+}
+
+test "research reciprocal ranks count each provider once across DOI forms and ignore filtered votes" {
+    let hits = std.json.Value.parse(r#"[
+        {"source":"a","title":"Latency one","doi":"10/a"},
+        {"source":"a","title":"Latency one","doi":"10/a"},
+        {"source":"a","title":"Latency two","doi":"10/b"},
+        {"source":"b","title":"Latency one","doi":"10/a","year":2018},
+        {"source":"b","title":"Latency two","doi":"https://doi.org/10/B","summary":"Cache workloads","url":"https://example.org/b"}
+    ]"#)?
+    let ranked = rh_merge(sim_shard_values(hits),false,.Some(2020),"latency latency")
+    assert ranked.len() == 2 && board_display(ranked[0],"title") == "Latency two"
+    assert cq_ack_number(ranked[0],"provider_count") == 2 && cq_ack_number(ranked[1],"provider_count") == 1
+    assert cq_ack_number(ranked[0],"matched_terms") == 1
+    assert board_display(ranked[0],"summary") == "Cache workloads" && board_display(ranked[0],"url") == "https://example.org/b"
+}

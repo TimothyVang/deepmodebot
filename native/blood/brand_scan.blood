@@ -1,0 +1,207 @@
+namespace dmb
+
+priv fn brand_check_ld(out: str) needs { std.sys.Fs } fails { DbError } {
+    let page = dev_join(out,"docs/index.html")
+    if !file_exists(page) { return }
+    let text = dev_read(page) catch {
+        DbError { message } => { fail DbError { message:"failed reading $message" } }
+    }
+    let opening = "<script type=\"application/ld+json\">"
+    let closing = "</script>"
+    let offset: u64 = 0
+    while offset < text.len() {
+        let start = offset + (text[offset..text.len()].find(opening) ?? { break }) + opening.len()
+        let end = start + (text[start..text.len()].find(closing) ?? { break })
+        let inner = text[start..end]
+        if (try std.json.Value.parse(inner)) is .Err(bad) {
+            fail DbError { message:"docs/index.html: JSON-LD block does not parse: ${seo_json_error(inner,bad)}" }
+        }
+        offset = end + closing.len()
+    }
+}
+
+priv fn brand_legal(rel: str) -> bool {
+    let parts = rel.split("/")
+    let base = std.text.ascii_upper_str(parts[parts.len()-1])
+    base.starts_with("LICENSE") || base.starts_with("NOTICE")
+}
+
+// Source names are literal data. Keep the reference expression's alternative
+// ordering without passing any user-supplied text to the pattern compiler.
+priv struct BrandForm {
+    words: Vec<str>,
+    key: str,
+}
+
+priv fn brand_form_order(a: BrandForm, b: BrandForm) -> Ordering {
+    if a.key.len() > b.key.len() { return .Less }
+    if a.key.len() < b.key.len() { return .Greater }
+    if a.key < b.key { return .Less }
+    if a.key > b.key { return .Greater }
+    .Equal
+}
+
+priv fn brand_forms(src: BrandSpec) -> Vec<BrandForm> {
+    let forms: Vec<BrandForm> = []
+    let seen = Set.new<str>()
+    let repo = src.repo.split("/")
+    for name in [src.slug.clone(),src.name.clone(),src.displayName.clone(),src.stackSkillName.clone(),repo[0].clone(),src.author.name.clone()] {
+        let words: Vec<str> = []
+        let i: u64 = 0
+        while i < name.len() {
+            if !std.text.is_ascii_alnum(name.byte(i)) { i += 1; continue }
+            let start = i
+            while i < name.len() && std.text.is_ascii_alnum(name.byte(i)) { i += 1 }
+            words.push(name[start..i].clone())
+        }
+        if words.is_empty() { continue }
+        let key = std.text.join(words,"[-_ ]?")
+        if seen.contains(key) { continue }
+        seen.insert(key.clone())
+        let lower: Vec<str> = []
+        for word in words { lower.push(std.text.ascii_lower_str(word)) }
+        forms.push(BrandForm { words:lower,key })
+    }
+    forms.sort_by(brand_form_order)
+    forms
+}
+
+// Unicode simple folding for [a-z0-9] also admits long s and Kelvin sign.
+priv fn brand_word_byte(text: str, i: u64) -> u8 {
+    let c = text.byte(i)
+    if c >= 65 && c <= 90 { return c+32 }
+    if std.text.is_ascii_alnum(c) { return c }
+    if c == 197 && text[i..text.len()].starts_with("ſ") { return 115 }
+    if c == 226 && text[i..text.len()].starts_with("K") { return 107 }
+    0
+}
+
+priv fn brand_form_end(text: str, start: u64, form: BrandForm) -> Option<u64> {
+    let i = start
+    for word in form.words {
+        if i > start && i < text.len() {
+            let c = text.byte(i)
+            if c == 45 || c == 95 || c == 32 { i += 1 }
+        }
+        for j in 0..word.len() {
+            if i == text.len() || brand_word_byte(text,i) != word.byte(j) { return .None }
+            i += std.text.decode_char(text,i).len
+        }
+    }
+    if i < text.len() && brand_word_byte(text,i) != 0 { return .None }
+    .Some(i)
+}
+
+priv fn brand_scan_hit(text: str, forms: Vec<BrandForm>) -> Option<str> {
+    let i: u64 = 0
+    let boundary = true
+    while i < text.len() {
+        let c = brand_word_byte(text,i)
+        if boundary && c != 0 {
+            for form in forms {
+                if form.words[0].byte(0) != c { continue }
+                if brand_form_end(text,i,form) is .Some(end) { return .Some(text[i..end].clone()) }
+            }
+        }
+        boundary = c == 0
+        i += std.text.decode_char(text,i).len
+    }
+    .None
+}
+
+priv fn brand_validate_dst(src: BrandSpec, dst: BrandSpec) fails { DbError } {
+    let forms = brand_forms(src)
+    for (key,value) in [
+        ("name",dst.name.clone()),("displayName",dst.displayName.clone()),("slug",dst.slug.clone()),
+        ("commandName",dst.commandName.clone()),("mainSkillName",dst.mainSkillName.clone()),
+        ("stackSkillName",dst.stackSkillName.clone()),("envPrefix",dst.envPrefix.clone()),
+        ("botTrigger",dst.botTrigger.clone()),("repo",dst.repo.clone()),("homepage",dst.homepage.clone()),
+        ("supportUrl",dst.supportUrl.clone()),("author.name",dst.author.name.clone()),("author.url",dst.author.url.clone()),
+    ] {
+        if brand_scan_hit(value,forms).is_some() {
+            fail DbError { message:"$key ${sim_debug(value)} still contains the source name" }
+        }
+    }
+}
+
+priv fn brand_leftovers(out: str, src: BrandSpec) -> Vec<str> needs { std.sys.Fs } {
+    let forms = brand_forms(src)
+    let claim = compile_rule(r"pull/19\b|pr-19-thread|PR #19\b|PR 19\b|real run of|real terminal recording")
+    let docs: Vec<str> = ["md","html","txt","json","xml","svg"]
+    let found: Vec<str> = []
+    for rel in repo_check_files(out) {
+        if rel.starts_with("docs/evidence/") { continue }
+        if brand_scan_hit(rel,forms).is_some() { found.push("$rel: name in path") }
+        if brand_legal(rel) { continue }
+        let data = std.sys.Fs.read(native_join(out,rel)) ?? { continue }
+        let text = std.text.from_utf8_lossy(data.view_of())
+        let check_claims = docs.contains(std.text.ascii_lower_str(std.path.extension(rel) ?? ""))
+        let claims: Vec<u64> = []
+        let ln: u64 = 0
+        for line in text.lines() {
+            ln += 1
+            if brand_scan_hit(line,forms) is .Some(value) {
+                found.push("$rel:$ln: ${sim_debug(value)}")
+            }
+            if check_claims && (line.contains("19") || line.contains("real ")) && find_rule(claim,line,0).is_some() {
+                claims.push(ln)
+            }
+        }
+        for line in claims { found.push("$rel:$line: claims a real run this copy has not made") }
+    }
+    found
+}
+
+test "brand scan checks every complete JSON-LD script and reports parse positions" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/copy/docs")?
+        brand_check_ld("/copy")?
+        let valid = "<script type=\"application/ld+json\">\n{\"name\":\"A\"}\n</script>"
+        std.sys.write_text("/copy/docs/index.html","$valid<script>invalid</script>")?
+        brand_check_ld("/copy")?
+        std.sys.write_text("/copy/docs/index.html","$valid<script type=\"application/ld+json\">[1,\n]</script>")?
+        let .Err(DbError { message }) = try brand_check_ld("/copy") else { assert false; return }
+        assert message == "docs/index.html: JSON-LD block does not parse: trailing comma at line 2 column 1"
+    }
+}
+
+test "brand scan matches whole source forms and reports names before claims while preserving legal content and evidence" {
+    let src = BrandSpec { name:"Acme",displayName:"Acme Pro",slug:"acme",commandName:"go",mainSkillName:"acme",
+        stackSkillName:"acme-stack",envPrefix:"ACME",botTrigger:"/review",tagline:"sample",description:"fixture",
+        author:BrandAuthor { name:"Sam Jones",url:"https://example.org/author" },homepage:"https://example.org/",
+        repo:"old-owner/acme",supportUrl:"https://example.org/help",logo:"logo.svg",favicon:"favicon.svg",
+        colors:BrandColors { primary:"#123456",accent:"#aabbcc",background:"#000000",surface:"#000000",text:"#ffffff",muted:"#aaaaaa" } }
+    let forms = brand_forms(src)
+    assert brand_scan_hit("prefix.ACME_PRO!",forms) == .Some("ACME_PRO")
+    assert brand_scan_hit("aCmeStack",forms) == .Some("aCmeStack")
+    assert brand_scan_hit("catacme acme2 old--owner sam.jones",forms).is_none()
+    assert brand_scan_hit("Sam-Jones/old-owner",forms) == .Some("Sam-Jones")
+    assert brand_legal("src/License.txt") && brand_legal("NOTICE.md") && !brand_legal("NOTICE/other.md")
+    let dst = src.clone()
+    dst.name = "Demo"
+    dst.displayName = "Demo"
+    dst.slug = "demo"
+    dst.mainSkillName = "demo"
+    dst.stackSkillName = "demo-stack"
+    dst.envPrefix = "DEMO"
+    dst.repo = "new-owner/demo"
+    dst.author.name = "New author"
+    brand_validate_dst(src,dst)?
+    dst.author.url = "https://example.org/OldOwner"
+    let .Err(DbError { message }) = try brand_validate_dst(src,dst) else { assert false; return }
+    assert message == "author.url \"https://example.org/OldOwner\" still contains the source name"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/copy/docs/evidence")?
+        std.sys.write_text("/copy/docs/evidence/acme.md","Acme")?
+        std.sys.write_text("/copy/NOTICE-acme.txt","Acme PR #19")?
+        std.sys.write_text("/copy/about.MD","PR 19\nold_owner ACME\nreal terminal recording\n")?
+        std.sys.write_text("/copy/source.rs","PR #19\nSam Jones")?
+        let hits = brand_leftovers("/copy",src)
+        assert hits.len() == 5
+        assert hits[0] == "NOTICE-acme.txt: name in path"
+        assert hits[1] == "about.MD:2: \"old_owner\""
+        assert hits[2] == "about.MD:1: claims a real run this copy has not made"
+        assert hits[3] == "about.MD:3: claims a real run this copy has not made"
+        assert hits[4] == "source.rs:2: \"Sam Jones\""
+    }
+}

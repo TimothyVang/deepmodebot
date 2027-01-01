@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "persistent-loop",
+    "cause_key": "P-d8e8698a",
+    "domain": "coding",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [
+      "P-d8e8698a",
+      "P-b26d4b4b"
+    ],
+    "missed": [],
+    "passed": 89,
+    "policy": "blood-supervision",
+    "predicted": [
+      "P-d8e8698a",
+      "P-b26d4b4b"
+    ],
+    "proposal_sha256": "839e24d20af3f34b36a61398c7287bf9fdcc1b5a14232b6e832fca17cb5396f0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 89,
+    "what": "Add opt-in detached Blood goal supervision with protected full request and bounded replay-based strategy learning; require joint proof before success."
+  },
+  "name": "Goal loops keep progress only in memory, so a crash, timeout, or leftover process loses or hangs the run",
+  "opened_round": 1,
+  "problem_id": "P-d8e8698a",
+  "proposal_id": "r1-s1-839e24d20a",
+  "schema_version": 1
+}

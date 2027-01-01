@@ -1,0 +1,308 @@
+namespace dmb
+
+priv struct TasteWeb {
+    key: str, title: str, canon: str, default_mode: str, vibe: str,
+    fonts: str, default_accent: str, css: str,
+}
+
+priv struct TasteMobile {
+    key: str, title: str, nav: str, cta: str, collapse: str, motion: str,
+}
+
+priv fn taste_web() -> Vec<TasteWeb> { [
+    TasteWeb {
+        key: "hardware",
+        title: "OPAL HARDWARE (Opal Tadpole x Dieter Rams)",
+        canon: "Opal Tadpole (2024 Awwwards SOTY, Claudio Guglieri)",
+        default_mode: "operate",
+        vibe: "Anodized machined instrument: matte carbon surfaces, stark white numerals, one surgical Safety Gold or Signal Orange accent, flat hairline tables.",
+        fonts: "UI: `Geist` or `IBM Plex Sans` | Telemetry/Mono: `IBM Plex Mono` / `JetBrains Mono` (`tabular-nums`)",
+        default_accent: "#ffdb01",
+        css: ":root {\n  --bg-ground:   #0d0d0f;\n  --bg-surface:  #141417;\n  --bg-recessed: #09090b;\n  --hairline:    rgba(255, 255, 255, 0.09);\n  --rim-top:     inset 0 1px 0 rgba(255, 255, 255, 0.06);\n  --ink-1:       #ffffff;\n  --ink-2:       #a1a1aa;\n  --ink-3:       #63636e;\n  --accent:      __ACCENT__;\n  --accent-ink:  #0d0d0f;\n  --signal-red:  #f04438;\n  --signal-ok:   #12b76a;\n  --radius:      6px;\n}",
+    },
+    TasteWeb {
+        key: "topo",
+        title: "LANDO TOPO (Alabaster Paper x Deep Olive x Acid Lime)",
+        canon: "Lando Norris (2025 Awwwards SOTY, OFF+BRAND.)",
+        default_mode: "persuade",
+        vibe: "Warm alabaster paper canvas alternating with deep olive-moss contrast bands, heavy tight-tracked industrial grotesk, one surgical Acid Lime accent.",
+        fonts: "Display: `Schibsted Grotesk` (700-800, -0.045em) + `Source Serif 4` italic accents | Mono: `JetBrains Mono` (`tabular-nums`)",
+        default_accent: "#d2ff00",
+        css: ":root {\n  --paper:       #f6f7f1;\n  --paper-alt:   #edeede;\n  --band-dark:   #282c20;\n  --band-deep:   #1c1f16;\n  --bone:        #f4f4ed;\n  --band-muted:  #b4b8a5;\n  --ink:         #171913;\n  --ink-muted:   #5a5f50;\n  --hairline:    rgba(23, 25, 19, 0.16);\n  --band-line:   rgba(244, 244, 237, 0.16);\n  --accent:      __ACCENT__;\n  --accent-ink:  #171913;\n  --signal-red:  #d93025;\n  --radius:      8px;\n}",
+    },
+    TasteWeb {
+        key: "swiss",
+        title: "SWISS DOSSIER (Pangram Pangram x Lusion Light)",
+        canon: "Pangram Pangram (2021 SOTY, Locomotive) & Lusion v3 (2023 SOTY)",
+        default_mode: "operate",
+        vibe: "Museum-grade editorial print on screen: warm archival bone paper, carbon ink, one Electric Cobalt accent, zero decorative cards—pure typography and 1px rules.",
+        fonts: "Display/UI: `Plus Jakarta Sans` or `IBM Plex Sans` | Mono: `IBM Plex Mono` (`tabular-nums`)",
+        default_accent: "#1a2ffb",
+        css: ":root {\n  --bg-ground:   #f2f1ed;\n  --bg-surface:  #faf9f6;\n  --bg-recessed: #e7e5df;\n  --hairline:    rgba(13, 13, 14, 0.12);\n  --ink-1:       #0d0d0e;\n  --ink-2:       #4b4c52;\n  --ink-3:       #7c7d85;\n  --accent:      __ACCENT__;\n  --accent-ink:  #ffffff;\n  --signal-red:  #d92d20;\n  --signal-ok:   #067647;\n  --radius:      2px;\n}",
+    },
+    TasteWeb {
+        key: "monograph",
+        title: "EDITORIAL MONOGRAPH (High-Contrast Paper & Ink Bands)",
+        canon: "Pangram Pangram & Awwwards Flagship Monograph Canon",
+        default_mode: "persuade",
+        vibe: "Alternating archival bone and deep ink editorial bands, poster-scale display typography (4.5x-8x), hairline index lists with hover previews, monumental finale footer.",
+        fonts: "Display: `Syne` or `Cormorant Garamond` | Body: `Plus Jakarta Sans` | Mono: `JetBrains Mono` (`tabular-nums`)",
+        default_accent: "#c84b28",
+        css: ":root {\n  --bg-ground:   oklch(0.962 0.008 85);\n  --bg-surface:  oklch(0.985 0.005 85);\n  --bg-invert:   oklch(0.145 0.008 75);\n  --hairline:    oklch(0.18 0.01 75 / 0.14);\n  --ink-1:       oklch(0.15 0.01 75);\n  --ink-2:       oklch(0.42 0.012 75);\n  --accent:      __ACCENT__;\n  --accent-ink:  #faf8f4;\n  --radius:      2px;\n}",
+    },
+    TasteWeb {
+        key: "brutalist",
+        title: "KINETIC CAD BRUTALIST (Igloo Inc. x KPR)",
+        canon: "Igloo Inc. (2024 SOTY, abeto) & KPR (2022 SOTY, Resn)",
+        default_mode: "persuade",
+        vibe: "Exposed 12-column architectural CAD grid, cold industrial monochrome, sharp 0-2px corners, bracketed index metadata (01 / 06), one Signal Vermilion accent.",
+        fonts: "Display: `Space Grotesk` or `Archivo Black` (-0.04em) | Mono: `IBM Plex Mono` (`tabular-nums`)",
+        default_accent: "#ff3b1d",
+        css: ":root {\n  --bg-ground:   #0d0f13;\n  --bg-surface:  #14171e;\n  --bg-paper:    #b6bac5;\n  --hairline:    rgba(255, 255, 255, 0.14);\n  --ink-1:       #f5f6f8;\n  --ink-2:       #9aa1b0;\n  --accent:      __ACCENT__;\n  --accent-ink:  #ffffff;\n  --radius:      0px;\n}",
+    },
+    TasteWeb {
+        key: "atmospheric",
+        title: "ATMOSPHERIC SHOWCASE (Lusion v3 x Prometheus Fuels)",
+        canon: "Lusion v3 (2023 SOTY) & Prometheus Fuels (2021 SOTY, Active Theory)",
+        default_mode: "persuade",
+        vibe: "Deep tinted obsidian (never raw #000), sculptural single-source lighting, hardware-gated interactive centerpiece, quiet 2-4 item floating navigation.",
+        fonts: "Display: `Clash Display` or `Cabinet Grotesk` | Body: `DM Sans` | Mono: `DM Mono` (`tabular-nums`)",
+        default_accent: "#1a2ffb",
+        css: ":root {\n  --bg-ground:   oklch(0.125 0.008 265);\n  --bg-surface:  oklch(0.165 0.010 265);\n  --hairline:    oklch(1 0 0 / 0.09);\n  --rim-top:     inset 0 1px 0 oklch(1 0 0 / 0.08);\n  --ink-1:       oklch(0.97 0.004 265);\n  --ink-2:       oklch(0.70 0.012 265);\n  --accent:      __ACCENT__;\n  --accent-ink:  #ffffff;\n  --radius:      6px;\n}",
+    },
+] }
+
+priv fn taste_mobile() -> Vec<TasteMobile> { [
+    TasteMobile {
+        key: "bottom-tabs",
+        title: "Bottom Tab Bar + Thumb-Zone Sheets (Daily Apps / Operate)",
+        nav: "Fixed bottom tab bar (`3-5` primary destinations, `>= 44x44px` tap targets, `padding-bottom: env(safe-area-inset-bottom)`) + compact `<= 52px` top context bar.",
+        cta: "Primary CTA anchored in lower thumb zone or bottom sheet footer (`Cancel` left, `Verb + Noun` confirm right).",
+        collapse: "Master-detail collapses into crisp list -> pushed detail view with persistent back button; wide tables pin primary identifier column or stack into key-value rows.",
+        motion: "Native-feel bottom sheets (`Vaul` / critically damped `bounce: 0`), zero hover-only controls, `100dvh` viewport framing.",
+    },
+    TasteMobile {
+        key: "sheet-drawer",
+        title: "Compact Header + Full-Height Nav Sheet (Editorial / Persuade)",
+        nav: "Single compact `<= 54px` top header (wordmark + 1 primary CTA or menu trigger) opening a full-height accessible focus-trapped nav sheet.",
+        cta: "Hero primary CTA sits comfortably above the fold on `390x844` (`100svh`); secondary sticky CTA bar appears only where it adds clarity without obscuring content.",
+        collapse: "Multi-column editorial splits and horizontal filmstrips collapse to vertical rhythm or native `scroll-snap`; heavy WebGL downgrades to static/2D art with DPR capped at `1`.",
+        motion: "Scroll-triggered masked reveals with full `prefers-reduced-motion` fallback (`0` hidden text) and touch-friendly tap targets (`>= 44x44px`).",
+    },
+    TasteMobile {
+        key: "thumb-rail",
+        title: "Compact Header + Scrollable View Pills + Sticky Bottom Action Bar (Dense Consoles)",
+        nav: "Compact `<= 52px` top bar with `⌘K`/Search button + horizontally scrollable view switcher pills (`overflow-x: auto`, snap-aligned) + slide-over filter sheet.",
+        cta: "Single contextual primary CTA pinned in a clean bottom thumb bar (`env(safe-area-inset-bottom)`) whenever an object or unsaved edit is active.",
+        collapse: "Dense telemetry tables keep the identifier column sticky on horizontal scroll with inline Tufte sparkbars; charts collapse into scrollable containers or stacked KPI readouts.",
+        motion: "Fast `120-220ms` `transform`/`opacity` drawer transitions, zero animation on repeated toggles, `44x44px` minimum tap zones.",
+    },
+] }
+
+priv struct TasteChoices { project:str,mode:str,pov:str,chosen_accent:str,date_str:str }
+
+priv fn taste_render(web: TasteWeb, mob: TasteMobile, choices:TasteChoices) -> str {
+    let TasteChoices { project,mode,pov,chosen_accent,date_str } = choices
+    let mode_label = if mode == "persuade" { "Persuade / Flagship (Awwwards 8.0+ bar)" } else { "Operate (Daily App / Console)" }
+    let scale_rule = if mode == "persuade" { "`>= 3.5x` hero-to-body ratio" } else { "`>= 1.5x` heading-to-body hierarchy" }
+    let css_block = web.css.replace("__ACCENT__",chosen_accent)
+    let out = ""
+    out.push("# TASTE.md — ${project} Frontend Design, Motion & Mobile/Web Constitution\n\n")
+    out.push("> **Purpose:** Locked visual, motion, and UX constitution for **${project}**, generated after finalizing the user's preferred **Web (`1440×900`)** and **Mobile (`390×844`)** UI/UX direction. Every page, component, and PR must obey this file alongside [UX_RULES.md](UX_RULES.md) (150 binary pass/fail UX rules) before shipping.\n\n")
+    out.push("---\n\n")
+    out.push("## 0. Locked Project Preferences (User-Approved)\n\n")
+    out.push("- **Project:** `${project}`\n- **Surface Mode:** `${mode_label}`\n- **Point of View (1 sentence):** ${pov}\n- **Locked Web Direction (`1440×900`):** `${web.key}` — **${web.title}**\n- **Locked Mobile Direction (`390×844`):** `${mob.key}` — **${mob.title}**\n- **Signature Accent:** `${chosen_accent}` (95% monochrome neutral ground/ink + 1 surgical accent)\n- **Approved On:** `${date_str}`\n\n")
+    out.push("---\n\n")
+    out.push("## 1. Vibe-Code Autopsy — Banned Immediately\n\n")
+    out.push("| Vibe-Code Tell (BANNED) | Replace With (REQUIRED) |\n| --- | --- |\n| Indigo-slate dark mode (`#131520` / `hue 258`) | Locked neutral surfaces from Section 2 |\n| Rainbow badge soup (5 competing colors) | **95% monochrome + 1 surgical accent (`${chosen_accent}`)** + quiet `6px` status dots |\n| Card-inside-a-card (`border-radius: 12px` everywhere) | Exposed `1px` hairlines, flat ruled rows, whitespace, border depth `<= 1` |\n| Timid type scale (`22px` H1 over `15px` body) | ${scale_rule} + `11px` uppercase mono specs (`tabular-nums`) |\n| Dead static pages / uniform fade-up spam | Single master clock (`Lenis + GSAP` or `Motion`), masked reveals, `expo.out` settle curves |\n| Fake glow washes & neon gradients | Matte architectural grounds, optical `1px` top-edge rims, real high-DPI captures |\n\n")
+    out.push("---\n\n")
+    out.push("## 2. Locked Web Design System (`1440×900`)\n\n")
+    out.push("- **Awwwards Reference Canon:** ${web.canon} (steal structural grammar, contrast ratio, and motion physics—never copy content).\n- **Visual Character:** ${web.vibe}\n- **Typography:** ${web.fonts}\n- **Grid & Border Discipline:** 12-column desktop alignment, max `1` border depth per region, zero repeated section layout families on a page.\n\n")
+    out.push("```css\n${css_block}\n```\n\n")
+    out.push("---\n\n")
+    out.push("## 3. Locked Mobile Design System (`390×844`)\n\n")
+    out.push("- **Pattern:** **${mob.title}**\n- **Navigation:** ${mob.nav}\n- **Thumb-Zone Primary CTA:** ${mob.cta}\n- **Responsive Collapse:** ${mob.collapse}\n- **Mobile Motion & Viewport:** ${mob.motion} Always use `100dvh`/`100svh`, `overflow-x: clip`, and `env(safe-area-inset-*)`; zero horizontal overflow and zero hover-only critical state.\n\n")
+    out.push("---\n\n")
+    out.push("## 4. Motion Choreography & Single-Clock Physics\n\n")
+    out.push("- **Operate UI:** `120-240ms`, `cubic-bezier(0.16, 1, 0.3, 1)`, exits ~20% faster than enters, `bounce: 0`, zero animation on `⌘K`/`Esc`/100+/day actions.\n- **Persuade / Flagship:** Single master RAF ticker (`Lenis autoRaf: false` synced inside `gsap.ticker` with `lagSmoothing(0)`), masked line-by-line headline reveals, scroll-scrubbed SVG blueprint draws, exposed index bars with `1px` hairline wipes.\n- **Safety:** Animate `transform` and `opacity` only (never `transition: all`); full `@media (prefers-reduced-motion: reduce)` support leaving `0` hidden text.\n\n")
+    out.push("---\n\n")
+    out.push("## 5. Non-Vibe-Coded Data Visualization Constitution\n\n")
+    out.push("1. **Orthogonal Schematics & Matrices (FT Visual Vocabulary):** Use Manhattan-routed orthogonal SVG swimlanes for `<= 25` entities and Coverage/Adjacency Matrices for many × many comparisons—never spider-web hairballs.\n2. **Dim Healthy, Spotlight Signal (NYT Graphics):** Default non-selected marks to quiet monochrome (`opacity: 0.22-0.35`); illuminate only the focal node and its active path in `${chosen_accent}`.\n3. **Maximize Data-Ink & Direct Labeling (Edward Tufte):** Kill legends, vertical gridlines, drop shadows, 3D tilts, and neon gradients; print direct `tabular-nums` values beside marks; use log-scale Cleveland dot plots for skewed distributions and inline micro-bars in tables.\n4. **Temporal Scrubbing (The Pudding):** Provide clickable step rails or time scrubbers for chronological flows.\n5. **Preferred Open-Source Stack:** `d3/d3` or `airbnb/visx`, `observablehq/plot`, `jacomyal/sigma.js` (10k+ WebGL), `apache/echarts` (monochrome canvas).\n\n")
+    out.push("---\n\n")
+    out.push("## 6. Hard Pre-Ship Taste Gate (Mandatory Before Saying \"Done\")\n\n")
+    out.push("1. **Color Discipline:** `<= 1` brand accent (`${chosen_accent}`) + quiet semantic dots; 95% monochrome ground/ink.\n2. **Border Budget:** Zero nested bordered cards (`depth <= 1`).\n3. **Typography Contrast:** ${scale_rule}; `font-variant-numeric: tabular-nums` on every metric and table column.\n4. **Zero AI Cliché Copy or Icons:** Specific domain nouns, `Verb + Noun` CTAs, zero hype adjectives or decorative Sparkle/Shield icons.\n5. **UX & Accessibility Floor:** All 150 rules in [UX_RULES.md](UX_RULES.md), WCAG AA contrast, `:focus-visible`, `>= 44x44px` mobile touch targets, `0` overflow at `1440×900` and `390×844`, `prefers-reduced-motion` safe.\n6. **Fail-Closed Verification:** Pass `dmb-gate ui --fail-on-p1` (`0 P0/P1`), run `dmb-gate visual-gate` (`contact-sheet.png` + fresh content-hashed `.scratch/ui-gate/ui-gate-receipt.json`), and complete a blind Round 2 critique before shipping.\n")
+    out
+}
+
+priv fn taste_file(root: str, paths: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for rel in paths {
+        let path = native_join(root,rel)
+        if f2p_regular(path) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn check_taste(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    if taste_file(root,["TASTE.md",".deepmodebot/taste.md","docs/TASTE.md"]) is .Some(path) {
+        let text = std.sys.Fs.read_text(path) ?? ""
+        let name = std.path.file_name_in(std.path.host_flavor(),path) ?? "TASTE.md"
+        for mark in ["<project-name>","<one-sentence-pov>","<web-preset>","<mobile-pattern>","<YYYY-MM-DD>"] {
+            if text.contains(mark) {
+                errors.push("$name still contains unfilled template placeholders.")
+                break
+            }
+        }
+        if !text.contains("1440") || !text.contains("Web") {
+            errors.push("$name is missing a locked Web (1440x900) design section.")
+        }
+        if !text.contains("390") || !text.contains("Mobile") {
+            errors.push("$name is missing a locked Mobile (390x844) design section.")
+        }
+    } else {
+        errors.push("Missing TASTE.md (finalize Web + Mobile UI/UX preferences and run `dmb-gate taste-init`).")
+    }
+    if taste_file(root,["UX_RULES.md","docs/UX_RULES.md"]).is_none() {
+        errors.push("Missing UX_RULES.md (install via `dmb-gate taste-init` so AGENTS.md enforces the 150 UX rules).")
+    }
+    errors
+}
+
+priv fn taste_list(json: bool) -> str {
+    let web: Vec<str> = []
+    let mobile: Vec<str> = []
+    for w in taste_web() {
+        if json {
+            web.push("\"${w.key}\":{\"canon\":${std.json.encode(w.canon)},\"default_accent\":\"${w.default_accent}\",\"default_mode\":\"${w.default_mode}\",\"title\":${std.json.encode(w.title)}}")
+        } else { web.push("  - ${pad_field(w.key,12)} [${w.default_mode}] ${w.title} (accent ${w.default_accent})") }
+    }
+    for m in taste_mobile() {
+        if json {
+            mobile.push("\"${m.key}\":{\"nav\":${std.json.encode(m.nav)},\"title\":${std.json.encode(m.title)}}")
+        } else { mobile.push("  - ${pad_field(m.key,12)} ${m.title}") }
+    }
+    if json {
+        web.sort()
+        mobile.sort()
+        return pretty_json("{\"mobile_patterns\":{${std.text.join(mobile,",")}},\"web_presets\":{${std.text.join(web,",")}}}")
+    }
+    "Web Presets (1440x900):\n${std.text.join(web,"\n")}\n\nMobile Patterns (390x844):\n${std.text.join(mobile,"\n")}"
+}
+
+priv fn taste_check_cli(root: str, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let errors = check_taste(root)
+    let ok = errors.is_empty()
+    if json {
+        let report = pretty_json("{\"errors\":${std.json.encode(errors)},\"ok\":$ok}")
+        std.sys.Stdio.write_out("$report\n")?
+    } else if ok { std.sys.Stdio.write_out("OK: TASTE.md and UX_RULES.md are locked and valid.\n")? }
+    else { for e in errors { std.sys.Stdio.eprintln("FAIL: $e") } }
+    if ok { 0 } else { 1 }
+}
+
+priv fn taste_write(root: str, file: str, text: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    board_replace(native_join(root,file),text) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("ERROR: failed to write $file: ${gate_map_error(kind)}")
+            return false
+        }
+    }
+    true
+}
+
+priv fn taste_presets(web_key:str,mob_key:str) -> Option<(TasteWeb,TasteMobile)> needs { std.sys.Stdio } {
+    let chosen_web: Option<TasteWeb> = .None
+    let chosen_mob: Option<TasteMobile> = .None
+    for w in taste_web() { if w.key == web_key { chosen_web = .Some(w.clone()); break } }
+    for m in taste_mobile() { if m.key == mob_key { chosen_mob = .Some(m.clone()); break } }
+    let web = chosen_web ?? { std.sys.Stdio.eprintln("ERROR: unknown --web-preset '$web_key'"); return .None }
+    let mob = chosen_mob ?? { std.sys.Stdio.eprintln("ERROR: unknown --mobile-pattern '$mob_key'"); return .None }
+    .Some((web,mob))
+}
+
+priv fn taste_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let action = args.get(0) ?? ""
+    let opts = if action == "init" || action == "check" { args.slice(1,args.len()) } else { args.clone() }
+    let usage = "[init|check] [--root DIR] [--project NAME] [--mode MODE] [--web-preset PRESET] [--mobile-pattern PATTERN] [--pov TEXT] [--accent COLOR] [--approved-on DATE] [--no-ux-rules] [--force] [--list-presets] [--json]"
+    let flags: Vec<str> = ["--no-ux-rules","--force","--list-presets","--json"]
+    let values: Vec<str> = ["--root","--project","--mode","--web-preset","--mobile-pattern","--pov","--accent","--approved-on"]
+    if gate_usage("taste-init",opts,usage,flags,values)? is .Some(code) { return code }
+    let json = opts.contains("--json")
+    if opts.contains("--list-presets") { std.sys.Stdio.write_out("${taste_list(json)}\n")?; return 0 }
+    let settings = Map.new<str,str>()
+    for i in 0..opts.len() {
+        if values.contains(opts[i]) { settings.insert(opts[i].clone(),opts[i+1].clone()) }
+    }
+    let dir = settings.get("--root") ?? "."
+    let root = real_path(dir) ?? dir
+    if action == "check" { return taste_check_cli(root,json)? }
+    std.sys.Fs.make_dir_all(root) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("ERROR: cannot create $root: ${gate_map_error(kind)}")
+            return 1
+        }
+    }
+    let web_key = settings.get("--web-preset") ?? "hardware"
+    let mob_key = settings.get("--mobile-pattern") ?? "bottom-tabs"
+    let .Some((web,mob)) = taste_presets(web_key,mob_key) else { return 2 }
+    let project = (settings.get("--project") ?? "").trim()
+    if project.is_empty() { project = std.path.file_name_in(std.path.host_flavor(),root) ?? "app" }
+    let mode = settings.get("--mode") ?? web.default_mode
+    let pov = (settings.get("--pov") ?? "").trim()
+    if pov.is_empty() { pov = "$project pairs ${web.title} web craft with ${mob.title} mobile ergonomics." }
+    let accent = (settings.get("--accent") ?? "").trim()
+    if accent.is_empty() { accent = web.default_accent.clone() }
+    let date = (settings.get("--approved-on") ?? "").trim()
+    if date.is_empty() { date = cq_iso()[0..10].clone() }
+    let force = opts.contains("--force")
+    let path = native_join(root,"TASTE.md")
+    if !force && (std.sys.Fs.exists(path) ?? false) {
+        std.sys.Stdio.eprintln("ERROR: $path already exists (pass --force to overwrite).")
+        return 1
+    }
+    if !taste_write(root,"TASTE.md",taste_render(web,mob,TasteChoices { project,mode:mode.clone(),pov,chosen_accent:accent,date_str:date })) { return 1 }
+    let written: Vec<str> = ["TASTE.md"]
+    if !opts.contains("--no-ux-rules") && (force || !(std.sys.Fs.exists(native_join(root,"UX_RULES.md")) ?? false)) {
+        if !taste_write(root,"UX_RULES.md",TASTE_UX) { return 1 }
+        written.push("UX_RULES.md")
+    }
+    if json {
+        let result = pretty_json("{\"mobile_pattern\":\"$mob_key\",\"mode\":${std.json.encode(mode)},\"ok\":true,\"root\":${std.json.encode(root)},\"web_preset\":\"$web_key\",\"written\":${std.json.encode(written)}}")
+        std.sys.Stdio.write_out("$result\n")?
+    } else {
+        std.sys.Stdio.write_out("Locked ${std.text.join(written,", ")} in $root (web=$web_key, mobile=$mob_key, mode=$mode).\nNext: run `dmb-gate agents build --root .` so AGENTS.md enforces TASTE.md and UX_RULES.md.\n")?
+    }
+    0
+}
+
+test "taste-init installs approved preferences and enforces overwrite protection" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        assert taste_cli(["init","--root","/studio","--web-preset","topo","--mobile-pattern","thumb-rail","--accent","#aabbcc","--approved-on","2026-04-01","--json"])? == 0
+        let text = std.sys.Fs.read_text("/studio/TASTE.md")?
+        assert text.contains("studio pairs LANDO TOPO") && text.contains("Persuade / Flagship")
+        assert text.contains("thumb-rail") && text.contains("#aabbcc") && text.contains("2026-04-01")
+        assert !text.contains("__ACCENT__") && std.sys.Fs.read_text("/studio/UX_RULES.md")? == TASTE_UX
+        assert taste_cli(["check","--root","/studio"])? == 0
+        assert taste_cli(["--root","/studio"])? == 1
+        assert std.sys.Fs.read_text("/studio/TASTE.md")? == text
+        assert taste_cli(["--root","/studio","--force","--no-ux-rules"])? == 0
+        assert std.sys.Fs.read_text("/studio/TASTE.md")?.contains("OPAL HARDWARE")
+    }
+}
+
+test "taste-init checks fallback paths, missing rules, and malformed preferences" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        assert check_taste("/missing").len() == 2
+        std.sys.Fs.make_dir_all("/app/docs")?
+        std.sys.write_text("/app/docs/TASTE.md","<YYYY-MM-DD> <project-name>")?
+        assert check_taste("/app").len() == 4
+        std.sys.write_text("/app/docs/TASTE.md","Web 1440 Mobile 390")?
+        assert taste_cli(["check","--root","/app","--json"])? == 1
+        std.sys.write_text("/app/docs/UX_RULES.md","custom")?
+        assert check_taste("/app").is_empty()
+        assert taste_cli(["--root","/app","--mobile-pattern","wrong"])? == 2
+        assert taste_cli(["--web-preset"])? == 2
+        assert taste_cli(["--list-presets","--json"])? == 0
+        assert taste_list(true).contains("atmospheric") && taste_list(false).contains("sheet-drawer")
+    }
+}

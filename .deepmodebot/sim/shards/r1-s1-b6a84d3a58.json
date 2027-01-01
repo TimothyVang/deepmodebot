@@ -1,0 +1,47 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "A global fingerprint makes unrelated edits invalidate expensive workspace verification.",
+    "domain": "verification",
+    "files": [
+      "native/blood/board_tree.blood",
+      "native/blood/board_state.blood",
+      "native/blood/board_schedule.blood",
+      "native/blood/board_verify.blood",
+      "native/blood/board_recheck.blood",
+      "native/blood/hook_stop.blood",
+      "native/blood/ci.blood",
+      "native/blood/ci_parse.blood",
+      ".deepmodebot/ci.yml",
+      "test/verification-reuse.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "scoped-board",
+      "relevant-edit",
+      "drift"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "Keep locked commands, unknown files, config, critic and multi-check proofs strict.",
+    "predicted": [
+      "scoped-board",
+      "relevant-edit",
+      "drift"
+    ],
+    "proposal_sha256": "b6a84d3a587e055a5a1ca1e2548838f006200425993935ab22c92fdb5dd16251",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Bind explicit proof-command receipts to the union of CI inputs and shared files while retaining whole-tree receipts by default."
+  },
+  "name": "A global fingerprint makes unrelated edits invalidate expensive workspace verification.",
+  "opened_round": 1,
+  "problem_id": "P-922808d8",
+  "proposal_id": "r1-s1-b6a84d3a58",
+  "schema_version": 1
+}

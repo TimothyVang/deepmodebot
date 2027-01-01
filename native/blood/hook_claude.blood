@@ -1,0 +1,235 @@
+namespace dmb
+
+priv struct ClaudeRun {
+    mark: str,
+    sid: str,
+    roots: Vec<str>,
+    state: HookSessionMark,
+    loaded: bool,
+    active: bool,
+    enforced: bool,
+    worker: bool,
+}
+
+priv fn claude_resolve_cwd(event: std.json.Value) -> str needs { std.sys.Fs,std.sys.Env } {
+    for raw in [board_display(event,"cwd"),std.sys.Env.var("CLAUDE_PROJECT_DIR") ?? ""] {
+        if !raw.trim().is_empty() { return expand_home(raw.trim()) }
+    }
+    ws_absolute(".")
+}
+
+priv fn claude_allowed_roots(roots: Vec<str>) -> Vec<str> needs { std.sys.Fs,std.sys.Env } {
+    let config = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? ""
+    let dir = if config.is_empty() { native_join(home_dir(),".claude") } else { expand_home(config) }
+    let allowed: Vec<str> = []
+    for root in roots { allowed.push(ws_real(root)) }
+    for folder in ["plans","projects"] { allowed.push(ws_real(native_join(dir,folder))) }
+    for extra in hook_extra_write_roots_for(roots) { allowed.push(ws_real(extra)) }
+    allowed
+}
+
+priv fn claude_sample(name: str,input: std.json.Value) -> (u64,str) {
+    let texts: Vec<str> = []
+    match name {
+        "Write" => texts.push(board_display(input,"content"))
+        "Edit" => texts.push(board_display(input,"new_string"))
+        "NotebookEdit" => texts.push(board_display(input,"new_source"))
+        "MultiEdit" => {
+            for edit in rules_rows(input,"edits") {
+                if hook_string(edit,"new_string") is .Some(text) { texts.push(text) }
+            }
+        }
+        _ => {}
+    }
+    let lines: u64 = 0
+    for text in texts {
+        if !text.is_empty() { lines += text.lines().len() }
+    }
+    (lines,std.text.join(texts,"\n"))
+}
+
+priv fn claude_finish(mut run: ClaudeRun,edited: bool,signal: HookThrashSignal) -> Option<str> needs { std.sys.Fs,std.sys.Clock } {
+    if !(run.active || run.enforced) || run.mark.is_empty() { return .None }
+    if edited { run.state.edited_repo = true }
+    let warning = hook_record_thrash_signal(mut run.state.thrash,signal)
+    hook_write_mark(run.mark,run.state)
+    if warning is .Some(msg) { return claude_context("PreToolUse",msg) }
+    .None
+}
+
+priv fn claude_bash(mut run: ClaudeRun,cmd: str) -> Option<str>
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe,CiVolumes } {
+    let root = run.roots[0].clone()
+    if run.loaded {
+        if hook_session_shell_deny_reason(root,run.state.gates.roots,.Some(cmd.clone())) is .Some(reason) {
+            return claude_deny(reason)
+        }
+    }
+    if run.worker {
+        if hook_worker_slice_shell_deny_reason(cmd) is .Some(reason) { return claude_deny(reason) }
+    }
+    if !(run.active || run.enforced) { return .None }
+    if hook_find_shell_reward_hack(cmd) is .Some(bad) {
+        return claude_deny("deepmodebot anti-reward-hacking guard blocked `$bad`: $HOOK_REWARD_HACK_SUFFIX_AGY_CLAUDE")
+    }
+    if hook_is_ship_command(cmd) {
+        let enforce = run.enforced || run.state.spec_enforced
+        if hook_target_ship(run.state.gates,root,run.sid,enforce,run.state.edited_repo,cmd) is .Some(reason) {
+            return claude_deny(reason)
+        }
+    }
+    if !run.loaded {
+        run.state.active = run.active
+        run.state.spec_enforced = run.enforced
+    }
+    claude_finish(mut run,false,.Shell(cmd.clone()))
+}
+
+priv fn claude_inactive_write(root:str,target:str,paths:(str,str)) -> Option<str> needs { std.sys.Fs } {
+    let (abs,resolved) = paths
+    if hook_anti_tamper_write_deny_reason(target,abs,resolved) is .Some(reason) { return claude_deny(reason) }
+    if hook_rust_only_no_python_deny_reason(root,resolved,target) is .Some(reason) { return claude_deny(reason) }
+    return .None
+}
+
+priv fn claude_write_policy(root:str,resolved:str,target:str,input:std.json.Value,name:str) -> Option<str> needs { std.sys.Fs } {
+    let (lines,sample) = claude_sample(name,input)
+    if hook_ui_or_motion_contract_deny_reason(root,resolved,target,lines,sample) is .Some(reason) {
+        return claude_deny(reason)
+    }
+    if hook_rust_only_no_python_deny_reason(root,resolved,target) is .Some(reason) { return claude_deny(reason) }
+    .None
+}
+
+priv fn claude_write(mut run: ClaudeRun,name: str,input: std.json.Value,target: str,cwd: str) -> Option<str>
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Env,std.sys.Process,Sqlite,std.Unsafe } {
+    let root = run.roots[0].clone()
+    let abs = hook_absolute(target,cwd)
+    let resolved = ws_real(abs)
+    if !(run.active || run.worker || run.enforced) {
+        return claude_inactive_write(root,target,(abs,resolved))
+    }
+    if run.worker {
+        if hook_slice_deny_reason(root,abs) is .Some(reason) { return claude_deny(reason) }
+    }
+    let allowed = hook_path_inside_any(resolved,claude_allowed_roots(run.roots))
+    if run.active && !allowed { return claude_deny(hook_containment_deny_reason(root,target)) }
+    if allowed {
+        if claude_write_policy(root,resolved,target,input,name) is .Some(denied) { return .Some(denied.clone()) }
+    }
+    if hook_anti_tamper_write_deny_reason(target,abs,resolved) is .Some(reason) { return claude_deny(reason) }
+    let .Some(scope) = hook_target_capture(mut run.state.gates,resolved,run.roots) else {
+        if allowed && !hook_path_inside_any(resolved,run.roots) &&
+            !hook_path_inside_any(resolved,hook_extra_write_roots_for(run.roots)) { return .None }
+        return claude_deny(hook_containment_deny_reason(root,target))
+    }
+    hook_write_mark(run.mark,run.state)
+    let edited = !run.worker && hook_is_non_scratch_repo_write(scope,abs)
+    if edited && run.enforced {
+        let pre = hook_spec_hook_check(scope,"pre-write",run.sid,false,true,abs)
+        if pre.block {
+            return claude_deny(if pre.reason.is_empty() { "Spec-to-100 board required before editing" } else { pre.reason })
+        }
+    }
+    claude_finish(mut run,edited,.Edit(abs))
+}
+
+priv fn claude_holdout(name:str,input:std.json.Value,cmd:str,cwd:str) -> Option<str> needs { std.sys.Fs,std.sys.Env } {
+    let hit = if name == "Bash" { hook_holdout_command_hit(cmd,cwd,false) } else { hook_holdout_tool_hit(name,input,cwd) }
+    if hit is .Some(path) { return claude_deny(hook_holdout_reason_backticked(path)) }
+    .None
+}
+
+priv fn claude_agent_request(input:std.json.Value) -> Option<str> needs { std.sys.Env } {
+    if hook_is_nested_env(false) && !hook_allow_nested_subagents(board_display(input,"prompt")) {
+        return claude_deny(HOOK_CLAUDE_NESTED_REASON)
+    }
+    return .None
+}
+
+priv fn claude_load_run(force_active:bool,cwd:str,mark:str,sid:str) -> ClaudeRun needs { std.sys.Fs,std.sys.Env } {
+    let saved = claude_read_mark(mark)
+    let roots = hook_resolve_project_roots(cwd)
+    let spec = hook_spec_rubric_mode(roots[0])
+    let loaded = saved.is_some()
+    let state = saved ?? HookSessionMark {}
+    let active = force_active || state.active
+    let enforced = !(spec is .Off) && (state.spec_enforced || spec is .Always)
+    let worker = !(std.sys.Env.var("DEEPMODEBOT_WORKER_ID") ?? "").is_empty()
+    ClaudeRun { mark:mark.clone(),sid:sid.clone(),roots,state,loaded,active,enforced,worker }
+}
+
+priv fn claude_event(mode: str,dir: str,event: std.json.Value) -> Option<str>
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    if !event.is_object() { return .None }
+    let sid = hook_sanitize_id(board_display(event,"session_id"))
+    let mark = claude_mark_path(dir,sid)
+    let cwd = claude_resolve_cwd(event)
+    if mode == "session-notice" { return rules_watch_notice(cwd,"claude") }
+    if mode == "stop" || mode == "activate" {
+        let roots = hook_resolve_project_roots(cwd)
+        if mode == "stop" { return claude_stop(roots[0],sid,mark) }
+        return claude_activate(roots[0],sid,mark,event)
+    }
+    let name = board_display(event,"tool_name")
+    let input = event.get("tool_input") ?? .Null
+    if !input.is_object() { return .None }
+    let write = ci_in(["Write","Edit","MultiEdit","NotebookEdit"],name)
+    let target = (input.get("file_path") ?? (input.get("notebook_path") ?? .Null)).as_str() ?? ""
+    let cmd = board_display(input,"command")
+    if name == "Bash" {
+        if hook_rule_deny_reason(cwd,[],cmd) is .Some(reason) { return claude_deny(reason) }
+    } else if write && !target.is_empty() {
+        if hook_rule_deny_reason(cwd,[target.clone()],"") is .Some(reason) { return claude_deny(reason) }
+    }
+    if name == "Agent" {
+        return claude_agent_request(input)
+    }
+    let run = claude_load_run(mode != "if-active",cwd,mark,sid)
+    if run.active || run.worker {
+        if claude_holdout(name,input,cmd,cwd) is .Some(denied) { return .Some(denied.clone()) }
+    }
+    if name == "Bash" { return claude_bash(mut run,cmd) }
+    if write && !target.is_empty() { return claude_write(mut run,name,input,target,cwd) }
+    .None
+}
+
+priv fn hook_claude_cli(args: Vec<str>,raw: str) -> u8
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes }
+    fails { std.sys.IoError } {
+    let event = std.json.Value.parse(raw) ?? {
+        std.sys.Stdio.eprintln("deepmodebot contain guard: unreadable hook input; not blocking")
+        return 0
+    }
+    if claude_hook(args.get(0) ?? "enforce",args.get(1) ?? "",event) is .Some(output) {
+        std.sys.Stdio.write_out("$output\n")?
+    }
+    0
+}
+
+test "Claude MultiEdit and notebook samples count inserted lines and preserve motion markers" {
+    let multi = std.json.Value.parse(r#"{"edits":[{"new_string":"from 'remotion'\nline2"},{"new_string":"3\n4\n5"},{"old_string":"x"}]}"#)?
+    let (lines,sample) = claude_sample("MultiEdit",multi)
+    assert lines == 5 && sample == "from 'remotion'\nline2\n3\n4\n5"
+    let nb = std.json.Value.parse(r#"{"new_source":"line1\nline2\nline3"}"#)?
+    assert claude_sample("NotebookEdit",nb) == (3,"line1\nline2\nline3")
+    assert claude_sample("Edit",multi) == (0,"")
+}
+
+test "Claude tool signals update only active or enforced sessions and emit context on repeated edits" {
+    provide { std.sys.MemFs,std.sys.Clock.Fixed } {
+        let run = ClaudeRun { mark:"/.scratch/active-sessions/fixture",sid:"fixture",roots:["/project"],
+            state:HookSessionMark {},loaded:false,active:false,enforced:false,worker:false }
+        assert claude_finish(mut run,true,.Edit("/project/file")).is_none()
+        assert claude_read_mark(run.mark).is_none()
+        run.enforced = true
+        for _ in 0..4 { assert claude_finish(mut run,true,.Edit("/project/file")).is_none() }
+        let output = claude_finish(mut run,true,.Edit("/project/file")) ?? ""
+        let obj = std.json.Value.parse(output)?
+        let context = obj.get("hookSpecificOutput")?
+        assert board_display(context,"hookEventName") == "PreToolUse"
+        assert board_display(context,"additionalContext").contains("5 consecutive times")
+        let saved = claude_read_mark(run.mark) ?? HookSessionMark {}
+        assert saved.edited_repo && saved.thrash.sameFileEditStreak == 5
+    }
+}

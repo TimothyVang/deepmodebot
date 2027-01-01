@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Verification workflow evaluator still uses Rust",
+    "domain": "cli",
+    "files": [
+      "native/blood/workflow_cli.blood",
+      "native/blood/workflow_prepare.blood",
+      "native/blood/workflow_capture.blood",
+      "native/blood/workflow_probe.blood",
+      "native/blood/workflow_collect.blood",
+      "native/blood/workflow_inventory.blood"
+    ],
+    "fixed": [
+      "workflows"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "workflows"
+    ],
+    "proposal_sha256": "ef1d6903a4e1d785751dd77556d40f32ad5fb35e8c683ceed1736d767543a145",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Port workflow scenarios, evidence capture, local probes and inventory validation to Blood"
+  },
+  "name": "Verification workflow evaluator still uses Rust",
+  "opened_round": 1,
+  "problem_id": "P-73af91c3",
+  "proposal_id": "r1-s1-ef1d6903a4",
+  "schema_version": 1
+}

@@ -1,0 +1,141 @@
+namespace dmb
+
+priv const SEC_USAGE: str = "[PATH] [--root DIR] [--strict] [--advisory] [--json]"
+
+@derive(std.Json)
+priv struct SecReport {
+    ok: bool,
+    files_scanned: u64,
+    errors: u64,
+    warnings: u64,
+    findings: Vec<SecFinding>,
+}
+
+priv struct SecUnit {
+    scanned: bool,
+    findings: Vec<SecFinding>,
+}
+
+priv fn sec_test_file(name: str) -> bool {
+    if name.starts_with("test_") { return true }
+    for suffix in ["_test.py","_test.go",".test.ts",".test.js",".test.mjs",".test.tsx"] {
+        if name.ends_with(suffix) { return true }
+    }
+    false
+}
+
+priv fn sec_workflow_path(rel: str) -> bool {
+    let low = std.text.ascii_lower_str(rel)
+    rel.starts_with(".github/workflows/") && rel.split("/").len() == 3 && (low.ends_with(".yml") || low.ends_with(".yaml"))
+}
+
+priv fn sec_kind(rel: str) -> str {
+    if sec_workflow_path(rel) { return "workflow" }
+    let name = std.text.ascii_lower_str(std.path.file_name(rel) ?? "")
+    if sec_test_file(name) { return "" }
+    if name == "wrangler.toml" || name == "wrangler.json" || name == "wrangler.jsonc" { return "wrangler" }
+    if name.starts_with(".env") { return "env" }
+    if SEC_EXTS.contains(std.text.ascii_lower_str(std.path.extension(name) ?? "")) { "code" } else { "" }
+}
+
+priv fn sec_file(rules: SecRules, root: str, rel: str) -> SecUnit needs { std.sys.Fs } {
+    let none = SecUnit { scanned: false, findings: [] }
+    let path = native_join(root,rel)
+    let kind = sec_kind(rel)
+    let info = std.sys.Fs.stat(path) ?? { return none }
+    if kind == "code" && info.len > 2000000 { return none }
+    let bytes = std.sys.Fs.read(path) ?? { return none }
+    let text = std.text.from_utf8(bytes) ?? { return none }
+    let findings = match kind {
+        "workflow" => sec_scan_workflow(rules,rel,text)
+        "wrangler" => sec_scan_wrangler(rules,rel,text)
+        "env" => sec_scan_env(rules,rel,text)
+        _ => sec_scan_code(rules,rel,std.text.ascii_lower_str(std.path.extension(rel) ?? ""),text)
+    }
+    SecUnit { scanned: true, findings }
+}
+
+priv fn sec_order(a: SecFinding, b: SecFinding) -> Ordering {
+    if a.file < b.file { .Less } else if a.file > b.file { .Greater }
+    else if a.line < b.line { .Less } else if a.line > b.line { .Greater }
+    else if a.rule < b.rule { .Less } else if a.rule > b.rule { .Greater } else { .Equal }
+}
+
+priv fn sec_scan(root: str, strict: bool) -> SecReport needs { std.sys.Fs, std.tasks.Tasks } {
+    let rules = sec_rules()
+    let paths: Vec<str> = []
+    for rel in gate_walk_files(root,[]) {
+        if rel.starts_with("vendor/") || rel.contains("/vendor/") || sec_kind(rel).is_empty() { continue }
+        paths.push(rel.clone())
+    }
+    let units = std.tasks.par_map(paths,|rel| sec_file(rules,root,rel))
+    let report = SecReport { ok: true, files_scanned: 0, errors: 0, warnings: 0, findings: [] }
+    for unit in units {
+        if unit.scanned { report.files_scanned += 1 }
+        for row in unit.findings {
+            if row.severity == "error" { report.errors += 1 } else { report.warnings += 1 }
+            report.findings.push(row.clone())
+        }
+    }
+    report.findings.sort_by(sec_order)
+    report.ok = report.errors == 0 && (!strict || report.warnings == 0)
+    report
+}
+
+priv fn sec_root(args: Vec<str>) -> str {
+    let root = "."
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--root" { i += 1; root = args[i].clone() }
+        else if !args[i].starts_with("-") { root = args[i].clone() }
+        i += 1
+    }
+    root
+}
+
+priv fn sec_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    if gate_usage("sec",args,SEC_USAGE,["--strict","--advisory","--json"],["--root"])? is .Some(code) { return code }
+    let report = sec_scan(real_path(sec_root(args))?,args.contains("--strict"))
+    if args.contains("--json") {
+        std.sys.Stdio.write_out("${pretty_json(std.json.encode(report))}\n")?
+    } else {
+        let status = if report.ok { "OK" } else { "FAIL" }
+        std.sys.Stdio.write_out("dmb-gate sec [$status]: ${report.files_scanned} file(s), ${report.errors} error(s), ${report.warnings} warning(s)\n")?
+        for f in report.findings {
+            std.sys.Stdio.write_out("  [${std.text.ascii_upper_str(f.severity)}] ${f.file}:${f.line} (${f.rule} / ${f.cwe}): ${f.message}\n")?
+        }
+    }
+    if report.ok || args.contains("--advisory") { 0 } else { 1 }
+}
+
+test "a repository scan reports workflow, credential, injection and browser risks" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/repo/.github/workflows")?
+        std.sys.write_text("/repo/.github/workflows/ci.yml","on:\n  pull_request_target:\njobs:\n  build:\n    steps:\n      - uses: thirdparty/action@v1\n        with:\n          ref: $${{ github.event.pull_request.head.sha }}\n      - run: echo $${{ github.event.issue.title }}\n")?
+        std.sys.write_text("/repo/wrangler.toml","[vars]\nSTRIPE_SECRET_KEY = \"supersecretvalue123\"\n")?
+        std.sys.write_text("/repo/app.py","import yaml, pickle, subprocess, requests\nyaml.load(raw)\npickle.loads(buf)\nif expected_hmac == user_sig: pass\ncursor.execute(f\"SELECT * FROM users WHERE id={uid}\")\nsubprocess.run(f\"ls {path}\", shell=True)\nrequests.get(f\"https://{host}/a\", verify=False)\n")?
+        std.sys.write_text("/repo/web.tsx","const a = { dangerouslyAllowBrowser: true };\nconst b = process.env.NEXT_PUBLIC_STRIPE_SECRET;\nel.innerHTML = `<b>$${user}</b>`;\n")?
+        let report = sec_scan("/repo",false)
+        assert !report.ok && report.files_scanned == 4
+        let found = Set.new<str>()
+        for row in report.findings {
+            assert row.cwe.starts_with("CWE-")
+            let _ = found.insert(row.rule.clone())
+        }
+        let missing: Vec<str> = []
+        for rule in ["gha-prt-untrusted-checkout","gha-unpinned-action","gha-script-injection","wrangler-vars-secret","unsafe-yaml-load","unsafe-pickle-loads","non-constant-time-secret-eq","sql-fstring-interpolation","subprocess-shell-fstring","ssrf-unvalidated-fetch","tls-verify-disabled","llm-sdk-browser-key-exposure","client-bundle-secret-env","xss-inner-html"] {
+            if !found.contains(rule) { missing.push(rule.clone()) }
+        }
+        assert missing == []
+    }
+}
+
+test "warnings fail only a strict scan" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/handler.py","subprocess.run(f'echo {label}', shell=True, timeout=10)\n")?
+        let report = sec_scan("/repo",false)
+        assert report.ok && report.warnings == 1 && report.findings[0].rule == "subprocess-shell-fstring"
+        assert !sec_scan("/repo",true).ok
+    }
+}

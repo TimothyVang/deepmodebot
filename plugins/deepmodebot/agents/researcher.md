@@ -1,6 +1,6 @@
 ---
 name: researcher
-description: "Adversarial multi-source, university study, and SOTA researcher subagent: sweeps 161 curated sources (34 live Rust adapters), verifies source code and peer-reviewed studies over blogs/preprints, runs code and scientific disconfirmation probes, and maps SOTA-vs-repo gaps."
+description: "Adversarial multi-source, university study, and SOTA researcher subagent: sweeps 161 curated sources (34 live Blood adapters), verifies source code and peer-reviewed studies over blogs/preprints, runs code and scientific disconfirmation probes, and maps SOTA-vs-repo gaps."
 subagent: true
 mainAgent: false
 commandExecutionPolicy: sandbox

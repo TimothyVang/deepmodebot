@@ -1,0 +1,47 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Missing inputs make Blood uncacheable; portable snapshots overinvalidate; first slot serializes the DAG; stale job returns success",
+    "domain": "ci",
+    "files": [
+      "native/blood/ci_cache.blood",
+      "native/blood/ci_cli.blood",
+      "native/blood/ci_scheduler.blood",
+      "native/blood/ci_shared.blood",
+      ".deepmodebot/ci.yml",
+      "test/verification-reuse.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "selective",
+      "parallel",
+      "retry",
+      "drift",
+      "duplicate"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "deepmodebot",
+    "predicted": [
+      "selective",
+      "parallel",
+      "retry",
+      "drift",
+      "duplicate"
+    ],
+    "proposal_sha256": "270a3deab23797a164beb3d0cba5c544370baf8231618078e732550d63bcc835",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Use scoped local fingerprints independent of cross-worktree identity; share matching test invocations, retain independent work on failure or drift and dispatch ready jobs together"
+  },
+  "name": "Missing inputs make Blood uncacheable; portable snapshots overinvalidate; first slot serializes the DAG; stale job returns success",
+  "opened_round": 1,
+  "problem_id": "P-fd43bcb1",
+  "proposal_id": "r1-s1-270a3deab2",
+  "schema_version": 1
+}

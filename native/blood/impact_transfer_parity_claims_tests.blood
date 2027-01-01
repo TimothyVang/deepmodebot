@@ -1,0 +1,174 @@
+namespace dmb
+
+test "impact transfer lifecycle keeps source and recipient authorization separate" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let cfg = tr_test_ready(root)?
+        let intake:Vec<str> = ["--project","private-source","--task",cfg.task.clone(),"--lesson",cfg.lesson.clone(),
+            "--lane",cfg.lane.clone(),"--failure-store","failures.db","--candidate","candidate.json"]
+        assert (try transfer_config(root,"issuer.db","intake",intake)) is .Err(UsageError {message:"PermissionError"})
+        assert !file_exists(cfg.store)
+        let dest = tr_test_import(root,transfer_execute(cfg)?)?
+        for flag in ["--authorize","--authorize-source"] {
+            let args:Vec<str> = [flag.clone(),"--project","target","--source-store","issuer.db","--source-project","private-source",
+                "--failure-store","failures.db","--candidate","candidate.json","--bundle","bundle.json"]
+            assert (try transfer_config(root,"receiver.db","import",args)) is .Err(UsageError {message:"PermissionError"})
+        }
+        assert !file_exists(dest.store)
+        dest.project = cfg.project.clone()
+        assert (try transfer_execute(dest)) is .Err(UsageError {message:"ValueError"})
+        dest.project = native_join(root,"target")
+        dest.source_project = dest.project.clone()
+        assert (try transfer_execute(dest)) is .Err(UsageError {message:"ValueError"})
+    }
+}
+
+test "impact transfer lifecycle requires a confirmed green receipt" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let cfg = tr_test_ready(root)?
+        tr_test_update(cfg.failures,"UPDATE tasks SET green=NULL")?
+        assert (try transfer_execute(cfg)) is .Err(UsageError {message:"ValueError"})
+        assert !file_exists(cfg.store)
+    }
+}
+
+test "impact transfer lifecycle replays the supplied candidate" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let cfg = tr_test_ready(root)?
+        std.sys.write_text(cfg.candidate,r#"{"accepted":false}"#)?
+        assert (try transfer_execute(cfg)) is .Err(UsageError {message:"ValueError"})
+        assert !file_exists(cfg.store)
+    }
+}
+
+test "impact transfer lifecycle checks the counterexample digest" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let cfg = tr_test_ready(root)?
+        let zeros = std.text.repeat("0",64)
+        tr_test_update(cfg.failures,"UPDATE counterexamples SET artifact_sha='$zeros'")?
+        assert (try transfer_execute(cfg)) is .Err(UsageError {message:"ValueError"})
+        assert !file_exists(cfg.store)
+    }
+}
+
+test "impact transfer lifecycle rejects revoked and missing evidence on import" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let cfg = tr_test_ready(root)?
+        let dest = tr_test_import(root,transfer_execute(cfg)?)?
+        tr_test_update(cfg.failures,"UPDATE tasks SET green=NULL")?
+        assert (try transfer_execute(dest)) is .Err(UsageError {message:"ValueError"})
+        assert !file_exists(dest.store)
+        dest.failures = native_join(root,"missing.db")
+        assert (try transfer_execute(dest)) is .Err(UsageError {message:"FileNotFoundError"})
+    }
+}
+
+test "impact transfer lifecycle rejects reissuing and accepting a receipt twice" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let cfg = tr_test_ready(root)?
+        let dest = tr_test_import(root,transfer_execute(cfg)?)?
+        assert (try transfer_execute(cfg)) is .Err(UsageError {message:"ValueError"})
+        let _ = transfer_execute(dest)?
+        assert (try transfer_execute(dest)) is .Err(UsageError {message:"ValueError"})
+        assert transfer_recommend(dest.store,dest.project,"backend")?.len() == 1
+    }
+}
+
+test "impact transfer lifecycle rejects extra fields invalid taxonomy and duplicate JSON keys" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let cfg = tr_test_ready(root)?
+        let bundle = transfer_execute(cfg)?
+        let changes = std.json.Value.parse(r#"{"source":"secret","command":"echo stolen","lesson":"run private shell","lane":"private-repo","confirmed":true,"assertions":0,"threshold":0}"#)?
+        for key in omp_keys(changes) {
+            let dest = tr_test_import(root,tour_put(bundle,key,changes.get(key)?))?
+            assert (try transfer_execute(dest)) is .Err(UsageError {message:"ValueError"})
+        }
+        for (key,value) in [("signature",std.text.repeat("0",64)),("lesson","state-invariants")] {
+            let dest = tr_test_import(root,tour_put(bundle,key,cockpit_str(value)))?
+            assert (try transfer_execute(dest)) is .Err(UsageError {message:"ValueError"})
+        }
+        assert !file_exists(native_join(root,"receiver.db"))
+        let dest = tr_test_import(root,bundle)?
+        let original = std.sys.Fs.read_text(dest.bundle)?
+        let repeated = original.replace("\"version\":1","\"version\":1,\"version\":1")
+        assert repeated != original
+        std.sys.write_text(dest.bundle,repeated)?
+        assert (try transfer_execute(dest)) is .Err(UsageError {message:"ValueError"})
+        assert !file_exists(dest.store)
+    }
+}
+
+test "impact transfer lifecycle requires evidence for the declared lane and lesson" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let cfg = tr_test_ready(root)?
+        for name in TR_TEST_LESSONS {
+            if name == "boundary-validation" { continue }
+            cfg.lesson = name.clone()
+            assert (try transfer_execute(cfg)) is .Err(UsageError {message:"ValueError"})
+        }
+        cfg.lesson = "boundary-validation"
+        for lane in ["security","general"] {
+            cfg.lane = lane.clone()
+            assert (try transfer_execute(cfg)) is .Err(UsageError {message:"ValueError"})
+        }
+        assert !file_exists(cfg.store)
+    }
+}
+
+test "impact transfer lifecycle rejects a generic green artifact for every lesson" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let baseline = cockpit_object([("accepted",.Bool {value:false})])
+        let candidate = cockpit_object([("accepted",.Bool {value:true})])
+        let oracle = tour_rows([tr_test_check("/accepted",.Bool {value:true})])
+        let task = tr_test_evidence(root,"generic",baseline,candidate,oracle)?
+        for name in TR_TEST_LESSONS {
+            let cfg = tr_test_config(root,task,(name.clone(),"backend"))?
+            assert (try transfer_execute(cfg)) is .Err(UsageError {message:"ValueError"})
+            assert !file_exists(cfg.store)
+        }
+    }
+}
+
+test "impact transfer lifecycle rejects an unrelated fix with an already passing metric" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let cfg = tr_test_ready(root,"boundary-validation","backend",true)?
+        assert (try transfer_execute(cfg)) is .Err(UsageError {message:"ValueError"})
+        assert !file_exists(cfg.store)
+    }
+}
+
+test "impact transfer lifecycle maps all public predicates to their own advice" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv,Sqlite,std.Unsafe } {
+        let root = tr_test_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let count:u64 = 0
+        for name in TR_TEST_LESSONS {
+            let cfg = tr_test_ready(root,name)?
+            let dest = tr_test_import(root,transfer_execute(cfg)?)?
+            let _ = transfer_execute(dest)?
+            let (_,_,text) = transfer_taxonomy(name)?
+            let advice = transfer_recommend(dest.store,dest.project,"backend")?
+            count += 1
+            assert advice.len() == count && advice.contains("$name: $text")
+        }
+    }
+}

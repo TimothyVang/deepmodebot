@@ -1,0 +1,74 @@
+namespace dmb
+
+priv struct OutcomeSkills {
+    commit:str, prefix:str, archive:Vec<u8>, command:str,
+}
+
+priv fn workflow_git(root:str,args:Vec<str>) -> Vec<u8> needs { std.sys.Fs,std.sys.Process,std.sys.Env } fails { UsageError } {
+    let op = args.get(0) ?? { fail UsageError { message:"expected a git operation" } }
+    let cmd = std.sys.command(doctor_tool("git") ?? "git")
+    cmd.cwd = root.clone()
+    cmd.args = args.clone()
+    let out = f2p_capture(cmd) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"git $op: ${gate_map_error(kind)}" } }
+    }
+    if out.status != (.Code { code:0 }) {
+        let detail = std.text.from_utf8_lossy(out.stderr.view_of()).trim()
+        fail UsageError { message:"git $op: $detail" }
+    }
+    let bytes:Vec<u8> = []
+    for byte in out.stdout.view_of() { bytes.push(byte) }
+    bytes
+}
+
+priv fn outcome_git_text(bytes:Vec<u8>) -> str fails { UsageError } {
+    let text = bytes.to_str() ?? { fail UsageError { message:prompt_utf8_error(bytes.view_of()) } }
+    text.replace("\r\n","\n").replace("\r","\n")
+}
+
+priv fn outcome_snapshot_brand(brand:std.json.Value) -> (str,str) fails { UsageError } {
+    let plugin = hook_string(brand,"slug") ?? ""
+    let command = hook_string(brand,"commandName") ?? ""
+    if !outcome_slug(plugin) || !outcome_slug(command) {
+        fail UsageError { message:"snapshot brand must name a safe plugin and command" }
+    }
+    (plugin,command)
+}
+
+priv fn outcome_command_body(body:str) -> str {
+    if body.starts_with("---\n") && (try body[4..].find("\n---\n")) is .Ok(pos) {
+        return outcome_trim(body[pos+9..])
+    }
+    outcome_trim(body)
+}
+
+priv fn outcome_snapshot(root:str,reference:str,tar:bool = false) -> OutcomeSkills
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { UsageError } {
+    let revision = workflow_git(root,["rev-parse","--verify","--end-of-options","${reference}^{commit}"])?
+    let commit = outcome_git_text(revision)?.trim()
+    let text = outcome_git_text(workflow_git(root,["show","$commit:brand/brand.json"])?)?
+    let brand = std.json.Value.parse(text) catch {
+        bad => { fail UsageError { message:guard_json_error(text,bad) } }
+    }
+    let (plugin,name) = outcome_snapshot_brand(brand)?
+    let path = "$commit:plugins/$plugin/skills"
+    let archive = if tar { workflow_git(root,["archive","--mtime=2000-01-01T00:00:00Z",path])? }
+        else { workflow_git(root,["archive","--format=zip","-0",path])? }
+    let body = outcome_git_text(workflow_git(root,["show","$commit:plugins/$plugin/commands/$name.md"])?)?
+    OutcomeSkills { commit:commit.clone(),prefix:"",archive,command:outcome_command_body(body) }
+}
+
+priv fn impact_skill_snapshot(root:str,args:Vec<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { UsageError } {
+    if args.len() != 1 { fail UsageError { message:"expected a skill snapshot REF" } }
+    let snapshot = outcome_snapshot(root,args[0],true)?
+    let archive = std.enc.base64_str(snapshot.archive.view_of(),.Standard)
+    cockpit_object([("ref",cockpit_str(snapshot.commit)),("archive",cockpit_str(archive)),("body",cockpit_str(snapshot.command))])
+}
+
+test "outcome snapshot command strips only leading metadata and rejects unsafe brand paths" {
+    assert outcome_command_body("---\nname: x\n---\n\nwork\n---\nmore\n") == "work\n---\nmore"
+    assert outcome_command_body("---\nunfinished") == "---\nunfinished"
+    let brand = std.json.Value.parse(r#"{"slug":"a","commandName":"../unsafe"}"#)?
+    assert (try outcome_snapshot_brand(brand)) is .Err(_)
+}

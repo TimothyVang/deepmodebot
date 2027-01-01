@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The old FIFO fixture skips SANY and the verdict stages so the controller never reaches the last read",
+    "domain": "runtime",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/test/cli.test.ts",
+      ".github/workflows/test.yml"
+    ],
+    "fixed": [
+      "late"
+    ],
+    "missed": [],
+    "passed": 16,
+    "policy": "blood",
+    "predicted": [
+      "late"
+    ],
+    "proposal_sha256": "cec4ae5383fea29a4225032bb866bc3a308e4b20220e55edcd4b1985bf3368c7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 16,
+    "what": "Run cancellation and output preflight tests against the Blood process tree on Linux CI"
+  },
+  "name": "The old FIFO fixture skips SANY and the verdict stages so the controller never reaches the last read",
+  "opened_round": 1,
+  "problem_id": "P-05deb882",
+  "proposal_id": "blood-chart-signals",
+  "schema_version": 1
+}

@@ -1,0 +1,87 @@
+namespace dmb
+
+// A Blood string can contain expressions with their own quoted literals.
+// Alternate string and expression scopes without recursive calls on source text.
+priv fn cq_blood_string_byte(text: str, mut i: u64, mut depth: Vec<u64>) {
+    let b = text.byte(i)
+    let top = depth.len()-1
+    if b == 92 && i+1 < text.len() { i += 1 }
+    else if b == 34 { let _ = depth.pop() ?? 0 }
+    else if b == 36 && token_byte(text,i+1) == 123 { depth[top] = 1; i += 1 }
+}
+
+priv fn cq_blood_string(text: str, start: u64) -> u64 {
+    let depth: Vec<u64> = [0]
+    let i = start+1
+    while i < text.len() && !depth.is_empty() {
+        let top = depth.len()-1
+        let b = text.byte(i)
+        let next = token_byte(text,i+1)
+        if depth[top] == 0 {
+            cq_blood_string_byte(text,mut i,mut depth)
+        } else if b == 123 { depth[top] += 1 }
+        else if b == 125 { depth[top] -= 1 }
+        else if b == 34 { depth.push(0) }
+        else if b == 114 && (next == 35 || next == 34) {
+            if token_literal(text,i,"rs") is .Some(end) { i = end; continue }
+        } else if b == 47 && next == 47 {
+            while i < text.len() && text.byte(i) != 10 { i += 1 }
+            continue
+        } else if b == 47 && next == 42 {
+            let (end,_) = cq_block_comment(text,i,true)
+            i = end
+            continue
+        }
+        i += 1
+    }
+    i
+}
+
+// Unlike braced namespaces, "namespace dmb" does not open a scope.
+// Effect lists belong to the signature, and foreign bindings have no body.
+priv fn cq_blood_decls(t: CqTokens) -> Vec<CqDecl> {
+    let found: Vec<CqDecl> = []
+    let i: u64 = 0
+    let n = t.tokens.len()
+    while i+2 < n {
+        let start = i
+        i += 1
+        if t.tokens[start] != "fn" || !cq_ident(t.tokens[i]) { continue }
+        let params = cq_angles(t,i+1,n)
+        if params >= n || t.tokens[params] != "(" { continue }
+        let end = t.closes.get(params) ?? { continue }
+        let pos = end+1
+        while pos < n {
+            let token = t.tokens[pos]
+            if token == "=" || token == "fn" || token == "}" || token == ";" { break }
+            if token == "{" && t.tokens[pos-1] != "needs" && t.tokens[pos-1] != "fails" {
+                let decl = cq_decl(t,start,t.tokens[start+1],params,pos) ?? { break }
+                i = decl.close+1
+                found.push(decl)
+                break
+            }
+            pos = (t.closes.get(pos) ?? pos)+1
+        }
+    }
+    found
+}
+
+test "Blood metrics measure function bodies after effects and ignore foreign bindings" {
+    let source = r##"namespace demo
+extern "C" { fn other(x:u64) -> u64 = "other" }
+priv fn read<T>(x:T, mut y:Map<str,T>) -> str
+    needs { std.sys.Fs } fails { Failure } {
+    if ready(x) { return "${show("}")}" }
+    fail Failure {}
+}
+pub fn main() -> str { r#"fn phantom() { }"# }
+"##
+    assert cq_analyzable("native/demo.blood",source.len())
+    let rows = cq_analyze("native/demo.blood",source)
+    assert rows.len() == 2
+    assert rows[0].name == "read" && rows[0].params == 2
+    assert rows[0].line == 3 && rows[0].end_line == 7
+    assert rows[0].exits == 2 && rows[0].cyclomatic == 2
+    assert rows[1].name == "main" && rows[1].line == 8
+    assert cq_test_path("path/parser_tests.blood") && !cq_test_path("path/parser.blood")
+}

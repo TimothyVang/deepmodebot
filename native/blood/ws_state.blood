@@ -1,0 +1,292 @@
+namespace dmb
+
+priv struct WsProject {
+    state_key: str,
+    source_kind: str,
+    product: str,
+    active_sprint: Option<i64> = .None,
+    passed_slices: i64 = 0,
+    active_slices: i64 = 0,
+    total_slices: i64 = 0,
+    deferred_count: i64 = 0,
+    pending_inventory: i64 = 0,
+    sme_gate_blocked: i64 = 0,
+    last_exit_code: Option<i64> = .None,
+    last_exit_reason: str = "",
+}
+
+priv struct WsGoalFile { path: str, modified: i64 }
+
+priv fn ws_goal_order(a: WsGoalFile, b: WsGoalFile) -> Ordering {
+    if a.modified < b.modified { return .Less }
+    if a.modified > b.modified { return .Greater }
+    gate_path_order(a.path,b.path)
+}
+
+priv fn ws_manifest_rel(raw: str) -> str {
+    let path = raw.trim().replace("\\","/")
+    let start: u64 = 0
+    while path[start..path.len()].starts_with("./") { start += 2 }
+    path[start..path.len()].clone()
+}
+
+priv fn ws_goal_fields(path: str) -> Map<str,str> needs { std.sys.Fs } {
+    let fields = Map.new<str,str>()
+    let bytes = std.sys.Fs.read(path) ?? { return fields }
+    let end = if bytes.len() > 32768 { 32768 } else { bytes.len() }
+    let first = true
+    for line in std.text.from_utf8_lossy(bytes.view_of()[0..end]).lines() {
+        if first {
+            if line.trim() != "---" { break }
+            first = false
+            continue
+        }
+        if line.trim() == "---" { break }
+        if line.starts_with(" ") || line.starts_with("\t") { continue }
+        let sep = line.find(":") ?? { continue }
+        let value = line[sep+1..line.len()].trim()
+        if value.len() >= 2 && (value.byte(0) == 34 || value.byte(0) == 39) && value.byte(0) == value.byte(value.len()-1) {
+            value = value[1..value.len()-1].clone()
+        }
+        fields.insert(line[0..sep].trim(),value)
+    }
+    fields
+}
+
+priv fn ws_state_number(value: std.json.Value, fallback: i64 = 0) -> i64 {
+    if value.as_str() is .Some(s) { return std.num.parse_i64(s.trim()) ?? fallback }
+    value.as_i64() ?? fallback
+}
+
+priv fn ws_state_count(value: std.json.Value) -> i64 {
+    if value is .List { items } { return items.len().to_i64() }
+    ws_state_number(value)
+}
+
+priv fn ws_state_text(obj: std.json.Value, key: str) -> str {
+    (obj.get(key) ?? .Null).as_str() ?? ""
+}
+
+priv fn ws_manifest_state(rel: str, data: std.json.Value, fields: Map<str,str>) -> Option<WsProject> {
+    let .List { items } = data.get("slices") ?? .Null else { return .None }
+    let product = ws_state_text(data,"product")
+    if product.is_empty() { product = (fields.get("goal") ?? "").trim() }
+    if product.is_empty() {
+        let base = std.path.file_name(rel) ?? ""
+        let dot = base.rfind(".") ?? base.len()
+        product = if dot == 0 { base.clone() } else { base[0..dot].clone() }
+    }
+    let rec = WsProject { state_key:rel.clone(), source_kind:"manifest", product:cap_signature(product,80) }
+    let sprint = std.num.parse_i64((fields.get("active_sprint") ?? "").trim()) ?? 0
+    if sprint >= 1 { rec.active_sprint = .Some(sprint) }
+    if std.text.ascii_lower_str(ws_state_text(data,"sme_gate")) == "required" { rec.sme_gate_blocked = 1 }
+    for i in 0..items.len() {
+        let row = items[i]
+        if !(row is .Object { .. }) { continue }
+        rec.total_slices += 1
+        if sprint >= 1 && ws_state_number(row.get("sprint") ?? .Null,1) > sprint {
+            rec.deferred_count += 1
+            continue
+        }
+        rec.active_slices += 1
+        if std.text.ascii_lower_str(ws_state_text(row,"sme_gate")) == "required" { rec.sme_gate_blocked = 1 }
+    }
+    if (data.get("inventory") ?? .Null) is .List { items: inventory } {
+        for i in 0..inventory.len() {
+            if std.text.ascii_lower_str(ws_state_text(inventory[i],"status")) == "pending" { rec.pending_inventory += 1 }
+        }
+    }
+    .Some(rec)
+}
+
+// Later summaries override progress, but cannot clear a manifest's required SME gate.
+priv fn ws_merge_summary(mut records: Map<str,WsProject>, rel: str, data: std.json.Value) {
+    if !(data is .Object { .. }) { return }
+    let scope = data.get("scope") ?? .Null
+    let manifest = ws_manifest_rel(ws_state_text(scope,"manifest"))
+    let product = ws_state_text(data,"goal")
+    if product.is_empty() { product = std.path.file_name(std.path.parent(rel) ?? "") ?? "" }
+    let rec = records.get(manifest) ?? WsProject {
+        state_key:rel.clone(), source_kind:"goal_summary", product:cap_signature(product,80),
+    }
+    if (scope.get("active_sprint") ?? .Null).as_i64() is .Some(sp) { rec.active_sprint = .Some(sp) }
+    rec.passed_slices = ws_state_number(scope.get("passed_slices") ?? .Null)
+    let active = ws_state_number(scope.get("active_slices") ?? .Null)
+    let total = ws_state_number(scope.get("total_slices") ?? .Null)
+    if active != 0 { rec.active_slices = active }
+    if total != 0 { rec.total_slices = total }
+    rec.deferred_count = ws_state_count(scope.get("deferred_slices") ?? .Null)
+    rec.pending_inventory = ws_state_count(scope.get("pending_inventory") ?? .Null)
+    if (scope.get("sme_gate_blocked") ?? .Null).as_bool() == .Some(true) { rec.sme_gate_blocked = 1 }
+    rec.last_exit_code = (data.get("exit_code") ?? .Null).as_i64()
+    rec.last_exit_reason = ws_state_text(data,"exit_reason")
+    records.insert(rec.state_key.clone(),rec)
+}
+
+priv fn ws_find_goals(checkout:str,mut goals:Vec<WsGoalFile>,mut summaries:Vec<WsGoalFile>,mut paths:Map<str,bool>) needs { std.sys.Fs } {
+    for dir in [".scratch/goals","docs/specs"] {
+        let base = native_join(checkout,dir)
+        for entry in std.sys.Fs.list(base) ?? [] {
+            let path = native_join(base,entry.name)
+            if entry.name.ends_with("-manifest.json") && file_exists(path) { paths.insert(ws_real(path),true) }
+            if dir != ".scratch/goals" { continue }
+            let info = std.sys.Fs.stat(path) ?? { continue }
+            if info.kind == .File && (std.path.extension(entry.name) ?? "") == "md" {
+                goals.push(WsGoalFile { path:path.clone(), modified:info.modified.ns })
+            } else if info.kind == .Dir {
+                let summary = native_join(path,"latest-summary.json")
+                let stat = std.sys.Fs.stat(summary) ?? { continue }
+                if stat.kind == .File { summaries.push(WsGoalFile { path:summary, modified:stat.modified.ns }) }
+            }
+        }
+    }
+}
+
+priv fn ws_scan_states(root: str) -> Vec<WsProject> needs { std.sys.Fs } {
+    let checkout = ws_real(root)
+    let goals: Vec<WsGoalFile> = []
+    let summaries: Vec<WsGoalFile> = []
+    let paths = Map.new<str,bool>()
+    ws_find_goals(checkout,mut goals,mut summaries,mut paths)
+    goals.sort_by(ws_goal_order)
+    summaries.sort_by(ws_goal_order)
+    let linked = Map.new<str,Map<str,str>>()
+    for goal in goals {
+        let fields = ws_goal_fields(goal.path)
+        let rel = ws_manifest_rel(fields.get("manifest") ?? "")
+        if rel.is_empty() { continue }
+        let path = native_join(checkout,rel)
+        if file_exists(path) { paths.insert(ws_real(path),true) }
+        linked.insert(rel,fields)
+    }
+    let records = Map.new<str,WsProject>()
+    for path in paths.keys() {
+        let rel = ws_manifest_rel(fence_relative(checkout,path) ?? { continue })
+        let data = std.json.Value.parse(std.sys.Fs.read_text(path) ?? { continue }) ?? { continue }
+        let fields = linked.get(rel) ?? Map.new<str,str>()
+        if ws_manifest_state(rel,data,fields) is .Some(rec) { records.insert(rel,rec) }
+    }
+    for summary in summaries {
+        let path = ws_real(summary.path)
+        let rel = ws_manifest_rel(fence_relative(checkout,path) ?? { continue })
+        let data = std.json.Value.parse(std.sys.Fs.read_text(path) ?? { continue }) ?? { continue }
+        ws_merge_summary(mut records,rel,data)
+    }
+    let keys = records.keys()
+    keys.sort()
+    let result: Vec<WsProject> = []
+    for key in keys { result.push(records.get(key) ?? { continue }) }
+    result
+}
+
+priv fn ws_state_param(n: Option<i64>) -> Param {
+    if n is .Some(value) { return .Integer(value) }
+    .Null
+}
+
+priv fn ws_apply_states(db: u64, repo: WsRepo, records: Vec<WsProject>) -> u64 needs { Sqlite, std.Unsafe, std.sys.Clock } fails { DbError } {
+    let now = ws_now()
+    let keep = Set.new<str>()
+    for rec in records { keep.insert(rec.state_key.clone()) }
+    let stale: Vec<str> = []
+    let stmt = prepare_bound(db,"SELECT state_key FROM project_state WHERE repo_key=?1 AND worktree_key=?2",[.Text(repo.repo_key.clone()),.Text(repo.worktree_key.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    while next_row(db,stmt)? {
+        let key = column_text(stmt,0)
+        if !keep.contains(key) { stale.push(key) }
+    }
+    for key in stale {
+        execute_bound(db,"DELETE FROM project_state WHERE repo_key=?1 AND worktree_key=?2 AND state_key=?3",[.Text(repo.repo_key.clone()),.Text(repo.worktree_key.clone()),.Text(key.clone())])?
+    }
+    for rec in records {
+        execute_bound(db,"INSERT INTO project_state(repo_key,worktree_key,state_key,source_kind,source_path,product,active_sprint,passed_slices,active_slices,total_slices,deferred_count,pending_inventory,sme_gate_blocked,last_exit_code,last_exit_reason,updated_at) VALUES(?1,?2,?3,?4,?3,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) ON CONFLICT(repo_key,worktree_key,state_key) DO UPDATE SET source_kind=excluded.source_kind,source_path=excluded.source_path,product=excluded.product,active_sprint=excluded.active_sprint,passed_slices=excluded.passed_slices,active_slices=excluded.active_slices,total_slices=excluded.total_slices,deferred_count=excluded.deferred_count,pending_inventory=excluded.pending_inventory,sme_gate_blocked=excluded.sme_gate_blocked,last_exit_code=excluded.last_exit_code,last_exit_reason=excluded.last_exit_reason,updated_at=excluded.updated_at",[
+            .Text(repo.repo_key.clone()),.Text(repo.worktree_key.clone()),.Text(rec.state_key.clone()),
+            .Text(rec.source_kind.clone()),.Text(rec.product.clone()),ws_state_param(rec.active_sprint),
+            .Integer(rec.passed_slices),.Integer(rec.active_slices),.Integer(rec.total_slices),
+            .Integer(rec.deferred_count),.Integer(rec.pending_inventory),.Integer(rec.sme_gate_blocked),
+            ws_state_param(rec.last_exit_code),.Text(rec.last_exit_reason.clone()),.Real(now),
+        ])?
+    }
+    records.len()
+}
+
+priv fn ws_compact_state(ps: std.json.Value) -> str {
+    let product = ws_state_text(ps,"product")
+    if product.is_empty() { product = ws_state_text(ps,"source_path") }
+    let parts: Vec<str> = [product]
+    if (ps.get("active_sprint") ?? .Null).as_i64() is .Some(sp) { parts.push("S$sp") }
+    let total = (ps.get("total_slices") ?? .Null).as_i64() ?? 0
+    if total > 0 {
+        let passed = (ps.get("passed_slices") ?? .Null).as_i64() ?? 0
+        parts.push("$passed/$total")
+    }
+    let deferred = (ps.get("deferred_count") ?? .Null).as_i64() ?? 0
+    if deferred > 0 { parts.push("def=$deferred") }
+    let pending = (ps.get("pending_inventory") ?? .Null).as_i64() ?? 0
+    if pending > 0 { parts.push("pend_inv=$pending") }
+    if ((ps.get("sme_gate_blocked") ?? .Null).as_i64() ?? 0) != 0 { parts.push("SME_BLOCKED") }
+    if (ps.get("last_exit_code") ?? .Null).as_i64() is .Some(code) {
+        let reason = ws_state_text(ps,"last_exit_reason")
+        parts.push(if reason.is_empty() { "exit=$code" } else { "exit=$code($reason)" })
+    }
+    std.text.join(parts," ")
+}
+
+test "workspace state merges scoped progress and preserves required gates" {
+    let fields = Map.new<str,str>()
+    fields.insert("active_sprint","2")
+    fields.insert("goal","Build   this")
+    let manifest = std.json.Value.parse(r#"{"slices":[null,{"sprint":"1","sme_gate":"Required"},{"sprint":3}],"inventory":[{"status":"PENDING"}]}"#)?
+    let .Some(rec) = ws_manifest_state("docs/demo.json",manifest,fields) else { assert false; return }
+    assert rec.product == "Build this" && rec.active_slices == 1 && rec.total_slices == 2
+    assert rec.deferred_count == 1 && rec.pending_inventory == 1 && rec.active_sprint == .Some(2)
+    let records = Map.new<str,WsProject>()
+    records.insert(rec.state_key.clone(),rec)
+    let summary = std.json.Value.parse(r#"{"scope":{"manifest":"./docs\\demo.json","passed_slices":"1","deferred_slices":["two"],"pending_inventory":["x","y"],"sme_gate_blocked":false},"exit_code":3}"#)?
+    ws_merge_summary(mut records,"run/latest-summary.json",summary)
+    let row = records.get("docs/demo.json")?
+    assert row.total_slices == 2 && row.active_slices == 1 && row.passed_slices == 1
+    assert row.sme_gate_blocked == 1 && row.pending_inventory == 2 && row.last_exit_code == .Some(3)
+    ws_merge_summary(mut records,"solo/latest-summary.json",std.json.Value.parse("{}")?)
+    assert records.get("solo/latest-summary.json")?.product == "solo"
+}
+
+test "workspace project state upserts and prunes only one worktree" {
+    provide { std.sys.MemFs, Sqlite, std.Unsafe, std.sys.Clock.Fixed } {
+        let db = ws_open(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        let repo = WsRepo { repo_key:"demo", worktree_key:"one" }
+        ws_upsert_repo(db,repo,true)?
+        let row = WsProject { state_key:"state", source_kind:"manifest", product:"Demo" }
+        assert ws_apply_states(db,repo,[row.clone()])? == 1
+        row.passed_slices = 3
+        assert ws_apply_states(db,repo,[row.clone()])? == 1
+        assert scalar(db,"SELECT passed_slices FROM project_state")? == 3
+        repo.worktree_key = "two"
+        assert ws_apply_states(db,repo,[row])? == 1
+        assert ws_apply_states(db,repo,[])? == 0
+        assert scalar(db,"SELECT count(*) FROM project_state WHERE worktree_key='one'")? == 1
+        assert scalar(db,"SELECT count(*) FROM project_state")? == 1
+    }
+}
+
+test "workspace project state compact labels" {
+    let state = std.json.Value.parse(r#"{"source_path":"demo","active_sprint":2,"total_slices":3,"passed_slices":1,"deferred_count":1,"pending_inventory":4,"sme_gate_blocked":1,"last_exit_code":0,"last_exit_reason":"ok"}"#)?
+    assert ws_compact_state(state) == "demo S2 1/3 def=1 pend_inv=4 SME_BLOCKED exit=0(ok)"
+}
+
+test "workspace scan resolves linked manifests only inside the checkout" {
+    provide { std.sys.MemFs } {
+        let root = "/repo"
+        let goals = native_join(root,".scratch/goals")
+        std.sys.Fs.make_dir_all(goals)?
+        std.sys.write_text(native_join(goals,"plan.md"),"---\nmanifest: './plan.json'\nactive_sprint: 1\ngoal: Build\n  goal: nested\n---\n")?
+        std.sys.write_text(native_join(goals,"outside.md"),"---\nmanifest: ../outside.json\n---\n")?
+        std.sys.write_text(native_join(root,"plan.json"),r#"{"slices":[{},{"sprint":2}]}"#)?
+        std.sys.write_text("/outside.json",r#"{"slices":[]}"#)?
+        let rows = ws_scan_states(root)
+        assert rows.len() == 1 && rows[0].state_key == "plan.json"
+        assert rows[0].product == "Build" && rows[0].deferred_count == 1
+    }
+}
+

@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Setup depended on ambient PATH and Unix NotFound omitted errno from context",
+    "domain": "runtime",
+    "files": [
+      "native/blood/setup_hooks.blood",
+      "native/blood/gate_map.blood"
+    ],
+    "fixed": [
+      "setup-review"
+    ],
+    "missed": [],
+    "passed": 25,
+    "policy": "Preserve Unix setup and review parity",
+    "predicted": [
+      "setup-review"
+    ],
+    "proposal_sha256": "f4846cb9c041e392c627fcd9a7aa66d5815d8f9cdb777c2884d8e5c9545871cc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 25,
+    "what": "Resolve chmod consistently with install and match Unix missing-file diagnostics in Git review context"
+  },
+  "name": "Setup depended on ambient PATH and Unix NotFound omitted errno from context",
+  "opened_round": 1,
+  "problem_id": "P-8ea74fb6",
+  "proposal_id": "r1-s1-f4846cb9c0",
+  "schema_version": 1
+}

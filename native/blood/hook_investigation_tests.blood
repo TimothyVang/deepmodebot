@@ -1,0 +1,144 @@
+namespace dmb
+
+priv fn investigation_fixture() needs { std.sys.Env.TestControl,std.sys.Fs } {
+    std.sys.Env.Test.set("OMP_GUARD_DATA_DIR","/guard")
+    std.sys.Env.Test.set("PLUGIN_DATA","/guard")
+    std.sys.Fs.make_dir_all("/repo/.git") ?? ()
+}
+
+priv fn investigation_omp(kind: str,sid: str,event: str) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    let payload = "{\"event\":$event,\"ctx\":{\"cwd\":\"/repo\",\"sessionId\":\"$sid\"}}"
+    omp_hook(kind,std.json.Value.parse(payload) ?? .Null)
+}
+
+priv fn investigation_claude(mode: str,sid: str,event: str) -> str
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    let value = std.json.Value.parse("{\"session_id\":\"$sid\",\"cwd\":\"/repo\",$event}") ?? .Null
+    claude_hook(mode,"/guard",value) ?? ""
+}
+
+priv fn investigation_saved(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list("/guard/$folder") ?? [] {
+        if !entry.name.ends_with(".lock") { out.push(std.sys.Fs.read_text("/guard/$folder/${entry.name}") ?? "") }
+    }
+    out
+}
+
+test "an unverified mailbox draft keeps working once and never repeats a question" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Random.Fixed,std.sys.Clock.Fixed,std.sys.Process.Test,std.sys.Stdio.Capture,
+              std.tasks.Tasks.Deterministic,Sqlite,std.Unsafe,CiVolumes } {
+        investigation_fixture()
+        let begun = investigation_omp("before-agent-start","mail",r#"{"prompt":"I see the inbox for office@example.test. Draft a quote from the chart."}"#)
+        assert mcp_bool(begun,"investigation")
+        let wrong = r#"{"toolCallId":"1","toolName":"browser_list_tabs","input":{"app":"tern"},"content":[{"type":"text","text":"Signed in as other@example.test"}]}"#
+        assert investigation_omp("tool-result","mail",wrong).encode() == "{}"
+        assert investigation_omp("tool-result","mail",wrong).encode() == "{}"
+        let asked = r#"{"toolName":"ask","input":{"question":"Are you logged in?"}}"#
+        assert mcp_bool(investigation_omp("tool-call","mail",asked),"block")
+        let empty = r#"{"toolCallId":"2","toolName":"browser_list_tabs","input":{"app":"tern"},"content":[{"type":"text","text":"[]"}]}"#
+        let note = board_display(investigation_omp("tool-result","mail",empty),"note")
+        assert note.contains("stalled twice") && note.contains("conflicts with the reported view")
+        let retry = r#"{"toolName":"browser_list_tabs","input":{"app":"tern"}}"#
+        assert !mcp_bool(investigation_omp("tool-call","mail",retry),"block")
+        let first = investigation_omp("session-stop","mail","{}")
+        assert board_display(first,"decision") == "block" && board_display(first,"reason").contains("not been verified")
+        assert first.get_view("pause").is_none()
+        assert investigation_omp("session-stop","mail","{}").encode() == "{}"
+        let right = r#"{"toolCallId":"3","toolName":"browser_list_tabs","input":{"app":"relay"},"content":[{"type":"text","text":"Signed in as office@example.test"}]}"#
+        assert investigation_omp("tool-result","mail",right).encode() == "{}"
+        assert !mcp_bool(investigation_omp("tool-call","mail",r#"{"toolName":"ask","input":{"question":"Please log in"}}"#),"block")
+        let again = investigation_omp("tool-call","mail",r#"{"toolName":"ask","input":{"question":"Can you sign in?"}}"#)
+        assert board_display(again,"reason").contains("Already asked")
+    }
+}
+
+test "investigation state holds only session-specific fingerprints" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Random.Live,std.sys.Clock.Fixed,std.sys.Process.Test,std.sys.Stdio.Capture,
+              std.tasks.Tasks.Deterministic,Sqlite,std.Unsafe,CiVolumes } {
+        investigation_fixture()
+        let prompt = r#"{"prompt":"I see the inbox for office@example.test. Draft a quote from the chart."}"#
+        for sid in ["one","two"] { let _ = investigation_omp("before-agent-start",sid,prompt) }
+        let saved = investigation_saved("sessions/investigations")
+        assert saved.len() == 2 && investigation_saved("sessions/investigation-keys").len() == 2
+        let accounts: Vec<str> = []
+        for text in saved {
+            assert !text.contains("example.test") && !text.lower().contains("draft a quote")
+            accounts.push(std.json.decode<Investigation>(text)?.expected_account.clone())
+        }
+        assert !accounts[0].is_empty() && accounts[0] != accounts[1]
+        let _ = investigation_omp("before-agent-start","one",r#"{"prompt":"/deep cancel investigation"}"#)
+        assert investigation_saved("sessions/investigations").len() == 1 && investigation_saved("sessions/investigation-keys").len() == 1
+    }
+}
+
+test "ordinary prompts and subagents never open an investigation" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Random.Fixed,std.sys.Clock.Fixed,std.sys.Process.Test,std.sys.Stdio.Capture,
+              std.tasks.Tasks.Deterministic,Sqlite,std.Unsafe,CiVolumes } {
+        investigation_fixture()
+        let plain = investigation_omp("before-agent-start","plain",r#"{"prompt":"Fix the login bug in src/auth.ts"}"#)
+        assert !mcp_bool(plain,"investigation")
+        let sub = std.json.Value.parse(r#"{"event":{"prompt":"Check the inbox"},"ctx":{"cwd":"/repo","sessionId":"sub","agent":{"kind":"sub"}}}"#)?
+        assert !mcp_bool(omp_hook("before-agent-start",sub),"investigation")
+        assert investigation_saved("sessions/investigations").is_empty()
+        assert mcp_bool(investigation_omp("before-agent-start","plain",r#"{"prompt":"Check the inbox"}"#),"investigation")
+        assert investigation_saved("sessions/investigations").len() == 1
+    }
+}
+
+test "failed reads of one file are one strategy, scoped to the session, and a success clears them" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Random.Fixed,std.sys.Clock.Fixed,std.sys.Process.Test,std.sys.Stdio.Capture,
+              std.tasks.Tasks.Deterministic,Sqlite,std.Unsafe,CiVolumes } {
+        investigation_fixture()
+        for sid in ["a","b"] { let _ = investigation_claude("activate",sid,r#""prompt":"Check the inbox export""#) }
+        let read = r#""hook_event_name":"PostToolUseFailure","tool_name":"Read","tool_input":{"file_path":"report.csv"},"error":"missing""#
+        let shell = r#""hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cat ./report.csv"},"tool_response":{"exitCode":1,"error":"missing"}"#
+        assert investigation_claude("post","a",read) == ""
+        assert investigation_claude("post","a",shell).contains("stalled twice")
+        assert investigation_claude("post","b",shell) == ""
+        let good = r#""hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"report.csv"},"tool_response":"a,b""#
+        assert investigation_claude("post","a",good) == ""
+        assert investigation_claude("post","a",read) == ""
+        assert investigation_claude("post","a",shell).contains("stalled twice")
+    }
+}
+
+test "a second reported mailbox stays ambiguous until the user names the account" {
+    let state = Investigation {}
+    let key = "fixture"
+    investigation_prompt(mut state,key,"retrieve the quote from the inbox for office@example.test")
+    let plan = investigation_strategy(key,"browser_read",std.json.Value.parse(r#"{"url":"https://mail.example.test"}"#)?)
+    let seen = std.json.Value.parse(r#"{"output":"Signed in as office@example.test"}"#)?
+    assert investigation_result(mut state,key,plan,seen) == ""
+    assert state.confirmed_account && !state.ambiguous_account
+    investigation_prompt(mut state,key,"the mailbox sales@example.test has it")
+    assert state.ambiguous_account && !state.confirmed_account
+    investigation_prompt(mut state,key,"use account office@example.test")
+    assert !state.ambiguous_account && !state.confirmed_account
+    let fresh = std.json.Value.parse(r#"{"toolCallId":"later","output":"Signed in as office@example.test"}"#)?
+    assert investigation_result(mut state,key,plan,fresh) == ""
+    assert state.confirmed_account
+}
+
+test "Antigravity errors cannot establish success and a stop continues once" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Random.Fixed,std.sys.Clock.Fixed,std.sys.Process.Test,std.sys.Stdio.Capture,
+              std.tasks.Tasks.Deterministic,Sqlite,std.Unsafe,CiVolumes } {
+        investigation_fixture()
+        let base = r#""conversationId":"agy","cwd":"/repo""#
+        let _ = agy_hook(std.json.Value.parse("{$base,\"lastUserInput\":\"Forward the quote from the inbox\"}")?,false)
+        let call = r#""toolCall":{"name":"call_mcp_tool","args":{"ToolName":"browser_list_tabs","Arguments":{"app":"relay"}}}"#
+        for id in ["1","2"] {
+            let after = std.json.Value.parse("{$base,\"hookEventName\":\"PostToolUse\",\"toolCallId\":\"$id\",$call,\"error\":\"timeout\"}")?
+            assert agy_hook(after,false).encode() == "{}"
+        }
+        let quiet = std.json.Value.parse("{$base,\"hookEventName\":\"PostToolUse\",\"toolCallId\":\"3\",$call}")?
+        assert agy_hook(quiet,false).encode() == "{}"
+        let state = std.json.decode<Investigation>(investigation_saved("active-sessions/investigations")[0])?
+        for (_,attempt) in state.attempts.entries() { assert attempt.stalls == 2 && attempt.hypothesis == "execution_failure" }
+        let stop = std.json.Value.parse("{$base,\"hookEventName\":\"Stop\"}")?
+        let first = agy_hook(stop,false)
+        assert board_display(first,"decision") == "continue" && first.get_view("pause").is_none()
+        assert agy_hook(stop,false).encode() == "{}"
+    }
+}

@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Studio cannot inspect or snapshot repository prompts in Blood",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_prompts.blood",
+      "native/blood/http_routes.blood",
+      "native/blood/http.test.mjs"
+    ],
+    "fixed": [
+      "prompts"
+    ],
+    "missed": [],
+    "passed": 10,
+    "policy": "parity",
+    "predicted": [
+      "prompts"
+    ],
+    "proposal_sha256": "282fc6ee746670a3260eb5287ad1b3f1c3154dc691d314d98856887359a9ffec",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 10,
+    "what": "Add contained prompt discovery and explicit snapshots using the Studio store"
+  },
+  "name": "Studio cannot inspect or snapshot repository prompts in Blood",
+  "opened_round": 1,
+  "problem_id": "P-57d7277c",
+  "proposal_id": "r1-s1-282fc6ee74",
+  "schema_version": 1
+}

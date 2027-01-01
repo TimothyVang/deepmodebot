@@ -1,0 +1,139 @@
+namespace dmb
+
+priv const LEDGER_PATH: str = ".deepmodebot/rules/ledger.json"
+
+priv struct Ledger {
+    approved: std.json.Value,
+    history: std.json.Value,
+}
+
+priv fn parse_ledger(raw: str) -> Option<Ledger> {
+    let doc = std.json.Value.parse(raw) ?? { return .None }
+    let approved = doc.get("approved") ?? { return .None }
+    let history = doc.get("history") ?? { return .None }
+    if !approved.is_object() || !history.is_array() { return .None }
+    if doc.get_view("links") is .Some(links) {
+        if !links.is_array() { return .None }
+    }
+    .Some(Ledger { approved: approved, history: history })
+}
+
+// A JSON object's member order is irrelevant. History array order matters.
+priv fn same_json(a: std.json.Value, b: std.json.Value) -> bool {
+    if a == b { return true }
+    if a.len() != b.len() { return false }
+    if a is .Object { keys, values } {
+        if !b.is_object() { return false }
+        for i in 0..a.len() {
+            let .Some(other) = b.get_view(keys[i]) else { return false }
+            if !same_json(values[i], other) { return false }
+        }
+        return true
+    }
+    if a.is_array() && b.is_array() {
+        for i in 0..a.len() {
+            let .Some(left) = a.at_view(i) else { return false }
+            let .Some(right) = b.at_view(i) else { return false }
+            if !same_json(left, right) { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn trust_problem(current: Ledger, committed: Ledger) -> Option<str> {
+    let n = committed.history.len()
+    if current.history.len() < n { return .Some("rules-ledger-rollback") }
+    for i in 0..n {
+        let .Some(a) = current.history.at_view(i) else { return .Some("rules-ledger-rollback") }
+        let .Some(b) = committed.history.at_view(i) else { return .Some("rules-ledger-rollback") }
+        if !same_json(a, b) { return .Some("rules-ledger-rollback") }
+    }
+    if current.history.len() == n && !same_json(current.approved, committed.approved) {
+        return .Some("rules-ledger-edited")
+    }
+    .None
+}
+
+priv fn git_text(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = root.clone()
+    cmd.args = args.clone()
+    let output = std.sys.Process.run(cmd) ?? { return .None }
+    if output.status != (.Code { code: 0 }) { return .None }
+    .Some(output.stdout.trim())
+}
+
+priv fn trust_bases(root: str) -> Vec<str> needs { std.sys.Process, std.sys.Env } {
+    let bases: Vec<str> = []
+    let home = std.sys.Env.var("USERPROFILE") ?? std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() && std.path.normalize(home) == std.path.normalize(root) { return bases }
+    let .Some(head) = git_text(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) else { return bases }
+    bases.push("HEAD")
+    let default_ref = git_text(root, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) ?? ""
+    for name in [default_ref, "refs/remotes/origin/main", "refs/remotes/origin/master"] {
+        if name.is_empty() { continue }
+        let .Some(remote) = git_text(root, ["rev-parse", "--verify", "--quiet", "${name}^{commit}"]) else { continue }
+        if git_text(root, ["merge-base", head.clone(), remote]) is .Some(base) {
+            if !base.is_empty() && base != head { bases.push(base) }
+        }
+        break
+    }
+    bases
+}
+
+/// None means approvals are disabled. A missing or malformed local ledger
+/// with committed history must instead yield an empty approval set.
+priv fn trusted_approvals(start: str) -> Option<Map<str, str>> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let root = git_text(start, ["rev-parse", "--show-toplevel"]) ?? start.clone()
+    let path = std.path.join(root, LEDGER_PATH)
+    let approvals = Map.new<str, str>()
+    let exists = std.sys.Fs.exists(path)?
+    let current: Option<Ledger> = if exists {
+        if std.sys.Fs.lstat(path)?.kind != .File { return .Some(approvals) }
+        parse_ledger(std.sys.Fs.read_text(path) ?? "")
+    } else { .None }
+    if exists && current.is_none() { return .Some(approvals) }
+    for base in trust_bases(root) {
+        let .Some(raw) = git_text(root, ["show", "${base}:$LEDGER_PATH"]) else { continue }
+        let .Some(work) = current else { return .Some(approvals) }
+        if parse_ledger(raw) is .Some(committed) {
+            if trust_problem(work, committed).is_some() { return .Some(approvals) }
+        }
+    }
+    let .Some(ledger) = current else { return .None }
+    if ledger.approved is .Object { keys, values } {
+        for i in 0..ledger.approved.len() {
+            if values[i].as_str() is .Some(digest) { approvals.insert(keys[i].clone(), digest) }
+        }
+    }
+    .Some(approvals)
+}
+
+priv fn convention_allowed(approvals: Option<Map<str, str>>, entry: MemoryEntry) -> bool {
+    if entry.kind != "convention" { return true }
+    let .Some(allowed) = approvals else { return true }
+    let .Some(hash) = allowed.get_view("memory:${entry.key}") else { return false }
+    hash == std.enc.hex_32(std.crypto.sha256(entry.content))
+}
+
+test "approval history is append only and object key order is irrelevant" {
+    let .Some(base) = parse_ledger("{\"approved\":{\"a\":\"1\"},\"history\":[{\"a\":1,\"b\":2}]}") else { assert false; return }
+    let .Some(edited) = parse_ledger("{\"approved\":{},\"history\":[{\"b\":2,\"a\":1}]}") else { assert false; return }
+    let .Some(added) = parse_ledger("{\"approved\":{},\"history\":[{\"b\":2,\"a\":1},2]}") else { assert false; return }
+    assert trust_problem(edited, base) == .Some("rules-ledger-edited")
+    assert trust_problem(added, base).is_none()
+    assert trust_problem(base, added) == .Some("rules-ledger-rollback")
+    assert parse_ledger("{\"approved\":{},\"history\":[],\"links\":false}").is_none()
+}
+
+test "convention approval binds the key and exact content" {
+    let entry = MemoryEntry { key: "demo", kind: "convention", content: "use tabs" }
+    let approvals = Map.new<str, str>()
+    assert convention_allowed(.None, entry)
+    assert !convention_allowed(.Some(approvals.clone()), entry)
+    approvals.insert("memory:demo", std.enc.hex_32(std.crypto.sha256("use tabs")))
+    assert convention_allowed(.Some(approvals.clone()), entry)
+    entry.content = "use spaces"
+    assert !convention_allowed(.Some(approvals), entry)
+}

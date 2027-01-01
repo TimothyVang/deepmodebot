@@ -1,0 +1,217 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct InstallState {
+    clients: Vec<str> = [],
+    @std.Json(rename: "autoUpdate")
+    auto_update: bool = false,
+    @std.Json(omit_empty)
+    version: Option<str> = .None,
+    @std.Json(rename: "lastResult",omit_empty)
+    last_result: Option<std.json.Value> = .None,
+    @std.Json(rename: "lastUpdate",omit_empty)
+    last_update: Option<str> = .None,
+    @std.Json(rename: "pkgRoot",omit_empty)
+    pkg_root: Option<str> = .None,
+    @std.Json(rename: "executableSha256",omit_empty)
+    executable_sha256: Option<str> = .None,
+    @std.Json(rename: "runtimeSha256",omit_empty)
+    runtime_sha256: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct BinaryBackup {
+    destination: str,
+    backup: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct UpgradeJournal {
+    previous: InstallState,
+    binaries: Vec<BinaryBackup>,
+}
+
+priv fn install_state_path(file: str) -> str needs { std.sys.Env } {
+    native_join(deepmodebot_home(),file)
+}
+
+priv fn install_read_state() -> InstallState needs { std.sys.Fs,std.sys.Env } {
+    let raw = std.sys.Fs.read_text(install_state_path("state.json")) ?? { return InstallState {} }
+    std.json.decode<InstallState>(raw) ?? InstallState {}
+}
+
+priv fn install_save_json(file: str,raw: str) needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    std.sys.Fs.make_dir_all(deepmodebot_home()) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    std.sys.Fs.write_atomic(install_state_path(file),"${pretty_json(raw)}\n") catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn install_write_state(state: InstallState) needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    install_save_json("state.json",std.json.encode(state))?
+}
+
+priv fn install_clear_state() needs { std.sys.Fs,std.sys.Env } {
+    std.sys.Fs.remove(install_state_path("state.json")) ?? ()
+}
+
+priv fn install_write_journal(journal: UpgradeJournal) needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    install_save_json("upgrade-journal.json",std.json.encode(journal))?
+}
+
+priv fn install_read_journal() -> Option<UpgradeJournal> needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    let raw = std.sys.Fs.read_text(install_state_path("upgrade-journal.json")) catch {
+        std.Malformed { .. } => { fail UsageError { message:"stream did not contain valid UTF-8" } }
+        std.sys.IoError { kind:.NotFound,.. } => { return .None }
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    let journal = std.json.decode<UpgradeJournal>(raw) catch {
+        bad => { fail UsageError { message:guard_json_error(raw,bad) } }
+    }
+    .Some(journal)
+}
+
+priv fn install_clear_journal() needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    std.sys.Fs.remove(install_state_path("upgrade-journal.json")) catch {
+        std.sys.IoError { kind:.NotFound,.. } => { return }
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+}
+
+priv fn install_now_iso8601_ms() -> str needs { std.sys.Clock } {
+    let stamp = trace_iso(std.sys.Clock.wall())
+    "${stamp[0..23]}Z"
+}
+
+priv fn install_log(message: str) needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    let path = install_state_path("update.log")
+    gap_append_line(path,"[${install_now_iso8601_ms()}] $message") ?? ()
+    let body = std.sys.Fs.read_text(path) ?? { return }
+    let lines = body.split("\n")
+    if lines.len() > 600 {
+        let kept = lines.slice(lines.len()-500,lines.len())
+        std.sys.write_text(path,std.text.join(kept,"\n")) ?? ()
+    }
+}
+
+priv const INSTALL_STALE_MS: i64 = 1800000
+
+priv fn install_lock_stale(path: str,now: i64) -> bool needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    let stamp: Option<i64> = try std.num.parse_i64(raw.trim())
+    if stamp is .Some(timestamp) { return timestamp <= now-INSTALL_STALE_MS }
+    let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? { return false }
+    meta.modified.ns/1000000 <= now-INSTALL_STALE_MS
+}
+
+// The long-lived OS guard protects reclaiming the legacy timestamp file. Keep
+// it open until the caller's deferred install_unlock, including on failures.
+priv fn install_take_timestamp(path: str,now: i64) -> bool needs { std.sys.Fs } {
+    for attempt in 0..2 {
+        let fd = std.sys.Fs.open(path,.CreateNew) catch {
+            std.sys.IoError { kind,.. } => {
+                if kind != .Exists || attempt != 0 || !install_lock_stale(path,now) { return false }
+                std.sys.Fs.remove(path) ?? { return false }
+                continue
+            }
+        }
+        defer { std.sys.Fs.close(fd) ?? () }
+        std.sys.Fs.write_all(fd,"$now") ?? ()
+        return true
+    }
+    false
+}
+
+priv fn install_lock() -> Option<std.os.Fd> needs { std.sys.Fs,std.sys.Env,std.sys.Clock } {
+    std.sys.Fs.make_dir_all(deepmodebot_home()) ?? { return .None }
+    let fd = std.sys.Fs.open(install_state_path("upgrade.guard"),.ReadWriteCreateNoFollow) ?? { return .None }
+    std.sys.Fs.lock(fd,.ExclusiveNonBlocking) ?? {
+        std.sys.Fs.close(fd) ?? ()
+        return .None
+    }
+    if !install_take_timestamp(install_state_path("update.lock"),std.sys.Clock.wall().ns/1000000) {
+        std.sys.Fs.close(fd) ?? ()
+        return .None
+    }
+    .Some(fd)
+}
+
+priv fn install_unlock(move token: std.os.Fd) needs { std.sys.Fs,std.sys.Env } {
+    std.sys.Fs.remove(install_state_path("update.lock")) ?? ()
+    std.sys.Fs.close(token) ?? ()
+}
+
+test "install state keeps camelCase wire fields and clears without affecting rollback journal" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/.scratch/install")
+        assert install_read_state().clients.is_empty()
+        assert install_read_journal()?.is_none()
+        let state = InstallState { clients:["codex"],auto_update:true,last_result:.Some(std.json.Value.parse(r#"{"ok":true}"#)?),
+            pkg_root:.Some("root"),executable_sha256:.Some("exe"),runtime_sha256:.Some("runtime") }
+        install_write_state(state)?
+        let raw = std.sys.Fs.read_text(install_state_path("state.json"))?
+        assert raw.ends_with("\n")
+        let obj = std.json.Value.parse(raw)?
+        assert mcp_bool(obj,"autoUpdate") && mcp_bool(obj.get("lastResult")?,"ok")
+        assert board_display(obj,"pkgRoot") == "root" && board_display(obj,"executableSha256") == "exe"
+        assert board_display(obj,"runtimeSha256") == "runtime"
+        assert (try obj.get("lastUpdate")).is_err() && (try obj.get("version")).is_err()
+        let saved = install_read_state()
+        assert saved.auto_update && saved.clients.len() == 1
+        let journal = UpgradeJournal { previous:saved,binaries:[BinaryBackup { destination:"dmb" },
+            BinaryBackup { destination:"other",backup:.Some("backup") }] }
+        install_write_journal(journal)?
+        install_clear_state()
+        assert install_read_state().clients.is_empty()
+        let recovered = install_read_journal()? ?? { assert false; return }
+        assert recovered.previous.auto_update && recovered.binaries.len() == 2
+        assert recovered.binaries[0].backup.is_none() && recovered.binaries[1].backup == .Some("backup")
+        install_clear_journal()?
+        install_clear_journal()?
+        assert install_read_journal()?.is_none()
+    }
+}
+
+test "corrupt install state falls back to defaults but a bad rollback journal stops recovery" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/.scratch/install")
+        std.sys.Fs.make_dir_all(deepmodebot_home())?
+        std.sys.write_text(install_state_path("state.json"),"invalid")?
+        assert !install_read_state().auto_update
+        std.sys.write_text(install_state_path("upgrade-journal.json"),"invalid")?
+        assert (try install_read_journal()).is_err()
+    }
+}
+
+test "install timestamp reclamation preserves fresh locks and observes the 30 minute boundary" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/.scratch/install")
+        std.sys.Fs.make_dir_all(deepmodebot_home())?
+        let lock = install_state_path("update.lock")
+        std.sys.write_text(lock,"")?
+        let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(lock))?
+        assert !install_take_timestamp(lock,meta.modified.ns/1000000)
+        std.sys.write_text(lock,"1000")?
+        assert !install_take_timestamp(lock,1000+INSTALL_STALE_MS-1)
+        assert install_take_timestamp(lock,1000+INSTALL_STALE_MS)
+        assert std.sys.Fs.read_text(lock)? == "1801000"
+    }
+}
+
+test "install update log retains the last 500 split lines after 600" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/.scratch/install")
+        std.sys.Fs.make_dir_all(deepmodebot_home())?
+        let path = install_state_path("update.log")
+        let text = ""
+        for i in 0..599 { text.push("entry $i\n") }
+        std.sys.write_text(path,text)?
+        install_log("latest")
+        let body = std.sys.Fs.read_text(path)?
+        assert body.starts_with("entry 101\n") && body.ends_with("Z] latest\n")
+        assert body.split("\n").len() == 500
+    }
+}
+

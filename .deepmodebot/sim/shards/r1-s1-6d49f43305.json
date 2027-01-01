@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "CI workflow parsing and scheduling retain nested control paths",
+    "domain": "blood",
+    "files": [
+      "native/blood/ci_scheduler.blood",
+      "native/blood/ci_receipt.blood",
+      "native/blood/ci_parse.blood",
+      "native/blood/ci_options.blood",
+      "native/blood/ci_incremental.blood",
+      "native/blood/ci_cli.blood"
+    ],
+    "fixed": [
+      "workflow"
+    ],
+    "missed": [],
+    "passed": 1312,
+    "policy": "runtime",
+    "predicted": [
+      "workflow"
+    ],
+    "proposal_sha256": "6d49f43305a282ac6794fecf0b8bee7a3e2987b69be17eebe370189eaa2288d0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1312,
+    "what": "Separate CI option parsing, workflow sections, receipt commands, alias decoding and scheduler branches with existing coverage"
+  },
+  "name": "CI workflow parsing and scheduling retain nested control paths",
+  "opened_round": 1,
+  "problem_id": "P-0cb649cb",
+  "proposal_id": "r1-s1-6d49f43305",
+  "schema_version": 1
+}

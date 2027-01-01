@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The demo previously required Bun even when dmb is installed",
+    "domain": "relay",
+    "files": [
+      "plugins/deepmodebot/skills/app-automation-relay/SKILL.md"
+    ],
+    "fixed": [
+      "relay-native"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "blood",
+    "predicted": [
+      "relay-native"
+    ],
+    "proposal_sha256": "0921b135e540184fc398c2fb50a80bf7af226af4a4907c80bc4eb0a003dbe214",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Run the Blood relay command by default for the app automation demonstration"
+  },
+  "name": "The demo previously required Bun even when dmb is installed",
+  "opened_round": 1,
+  "problem_id": "P-9f73facb",
+  "proposal_id": "r1-s1-0921b135e5",
+  "schema_version": 1
+}

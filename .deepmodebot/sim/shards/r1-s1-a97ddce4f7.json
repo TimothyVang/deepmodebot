@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood standard library lacks host memory API",
+    "domain": "cli",
+    "files": [
+      "native/blood/package.blood"
+    ],
+    "fixed": [
+      "ci-memory"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "ci-memory"
+    ],
+    "proposal_sha256": "a97ddce4f7e22514ef6adfd533f6fe56c3703b2fbba33afd1dc4e013aa82c462",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Allow native host memory probes for bounded CI scheduling"
+  },
+  "name": "Blood standard library lacks host memory API",
+  "opened_round": 1,
+  "problem_id": "P-8d47ba93",
+  "proposal_id": "r1-s1-a97ddce4f7",
+  "schema_version": 1
+}

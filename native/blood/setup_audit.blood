@@ -1,0 +1,315 @@
+namespace dmb
+
+priv const SETUP_SKIP: Vec<str> = [
+    ".git",".scratch",".worktrees","node_modules","vendor","dist","build","target",".venv","venv",".next",
+]
+
+priv fn setup_tools(project: str) -> Set<str> {
+    let tools = Set.new<str>()
+    for line in project.split("\n") {
+        let header = line.trim()
+        if !header.starts_with("[tool.") { continue }
+        let end: u64 = 6
+        while end < header.len() {
+            let c = header.byte(end)
+            if !std.text.is_ascii_alnum(c) && c != 95 && c != 45 { break }
+            end += 1
+        }
+        if end > 6 { tools.insert(std.text.ascii_lower_str(header[6..end].clone())) }
+    }
+    tools
+}
+
+priv fn setup_python_tests(root: str) -> bool needs { std.sys.Fs } {
+    let stack: Vec<str> = [native_join(root,"test"),native_join(root,"tests")]
+    while !stack.is_empty() {
+        let dir = stack.pop() ?? { break }
+        for entry in std.sys.Fs.list(dir) ?? [] {
+            if entry.kind == .Dir && !SETUP_SKIP.contains(entry.name) {
+                stack.push(native_join(dir,entry.name))
+            } else if entry.kind == .File && agents_python_test(entry.name) { return true }
+        }
+    }
+    for entry in std.sys.Fs.list(root) ?? [] {
+        if agents_python_test(entry.name) { return true }
+    }
+    false
+}
+
+priv fn setup_verify_skills(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let skills: Vec<str> = []
+    for dir in [".omp/skills",".claude/skills",".agents/skills"] {
+        let base = native_join(root,dir)
+        let names: Vec<str> = []
+        for entry in std.sys.Fs.list(base) ?? [] {
+            let name = entry.name
+            if name.starts_with("verify-") && file_exists(native_join(base,"$name/SKILL.md")) {
+                names.push(name.clone())
+            }
+        }
+        names.sort()
+        for name in names {
+            skills.push("$dir/$name")
+        }
+    }
+    skills
+}
+
+priv fn setup_checks(root: str, hooks_path: str) -> RepoAudit needs { std.sys.Fs } {
+    let rep = RepoAudit {}
+    if file_exists(native_join(root,"scripts/check.py")) { rep.static_checks.push("python scripts/check.py") }
+    let tools = setup_tools(std.sys.Fs.read_text(native_join(root,"pyproject.toml")) ?? "")
+    if agents_first_file(root,["ruff.toml",".ruff.toml"]).is_some() || tools.contains("ruff") {
+        rep.static_checks.push("ruff check .")
+    }
+    if agents_first_file(root,["mypy.ini",".mypy.ini"]).is_some() || tools.contains("mypy") {
+        rep.static_checks.push("mypy .")
+    }
+    if file_exists(native_join(root,"pyrightconfig.json")) || tools.contains("pyright") {
+        rep.static_checks.push("pyright")
+    }
+
+    let pkg = omp_read_json(native_join(root,"package.json"))
+    let scripts = pkg.get("scripts") ?? .Null
+    for name in ["typecheck","lint","check"] {
+        if (scripts.get(name) ?? .Null) is .Str { .. } { rep.static_checks.push("npm run $name") }
+    }
+    agents_js_fallback(root,mut rep)
+    agents_blood_checks(root,scripts,mut rep)
+    let test_cmd = (scripts.get("test") ?? .Null).as_str() ?? ""
+    if !test_cmd.trim().is_empty() && !std.text.ascii_lower_str(test_cmd).contains("no test specified") {
+        rep.test_checks.push("npm test")
+    }
+    if tools.contains("pytest") || agents_first_file(root,["pytest.ini","conftest.py"]).is_some() {
+        rep.test_checks.push("pytest")
+    } else if setup_python_tests(root) {
+        rep.test_checks.push("python -m unittest discover")
+    }
+    agents_compiled_checks(root,mut rep)
+    for path in [".pre-commit-config.yaml","lefthook.yml",".husky",".githooks"] {
+        if (try std.sys.Fs.lstat(native_join(root,path))) is .Ok(_) { rep.commit_hooks.push(path.clone()) }
+    }
+    if !hooks_path.is_empty() && !rep.commit_hooks.contains(hooks_path) { rep.commit_hooks.push(hooks_path.clone()) }
+    rep.runtime_verify = setup_verify_skills(root)
+    rep
+}
+
+priv fn setup_audit(root: str) -> RepoAudit needs { std.sys.Fs,std.sys.Process } {
+    setup_checks(root,git_text(root,["config","--local","--get","core.hooksPath"]) ?? "")
+}
+
+// CI includes examples and tests. Instructions skip fixtures, plugins and
+// hidden directories and inspect the first 400 folders in lexical DFS order.
+priv fn setup_frontend(root: str) -> bool needs { std.sys.Fs } { setup_frontend_files(root,false) }
+
+priv fn setup_ignore_directory(name:str,instructions:bool) -> bool {
+    if instructions {
+        if name.starts_with(".") || AGENTS_FRONTEND_SKIP.contains(name) { return true }
+    } else if SETUP_SKIP.contains(name) { return true }
+    false
+}
+
+priv fn setup_frontend_files(root: str,instructions: bool) -> bool needs { std.sys.Fs } {
+    let stack: Vec<str> = [root.clone()]
+    let visited: u64 = 0
+    while !stack.is_empty() && (!instructions || visited < 400) {
+        visited += 1
+        let dir = stack.pop() ?? { break }
+        let dirs: Vec<str> = []
+        for entry in std.sys.Fs.list(dir) ?? [] {
+            let name = entry.name
+            if entry.kind == .Dir {
+                if setup_ignore_directory(name,instructions) { continue }
+                dirs.push(native_join(dir,name))
+            } else if entry.kind == .File {
+                let ext = std.text.ascii_lower_str(std.path.extension(name) ?? "")
+                if AGENTS_FRONTEND_EXTS.contains(ext) { return true }
+            }
+        }
+        if instructions { dirs.sort() }
+        while !dirs.is_empty() { stack.push(dirs.pop() ?? { break }) }
+    }
+    false
+}
+
+priv fn setup_frontend_context(root: str) -> FrontendContext needs { std.sys.Fs } {
+    if !ws_is_dir(root) { return FrontendContext {} }
+    let taste = agents_first_file(root,["TASTE.md",".deepmodebot/taste.md","docs/TASTE.md"])
+    let design = agents_first_file(root,["DESIGN.md",".deepmodebot/design.md","docs/DESIGN.md"])
+    let ux_rules = agents_first_file(root,["UX_RULES.md","docs/UX_RULES.md"])
+    let has_frontend = taste.is_some() || design.is_some() || ux_rules.is_some() || setup_frontend_files(root,true)
+    FrontendContext { taste,design,ux_rules,has_frontend }
+}
+
+priv fn setup_ci(repo_name: str, report: RepoAudit, frontend: bool) -> str {
+    let lines: Vec<str> = ["name: $repo_name-local-ci","on: [local-edit, pre-pr, pre-merge]","",
+        "env:","  PYTHONDONTWRITEBYTECODE: \"1\"","","jobs:"]
+    let jobs: Vec<str> = []
+    for (name,minutes,label,commands) in [("checks","3","static-check",report.static_checks.clone()),("tests","5","test-suite",report.test_checks.clone())] {
+        if commands.is_empty() { continue }
+        jobs.push(name.clone())
+        lines.push("  $name:")
+        lines.push("    timeout-minutes: $minutes")
+        lines.push("    steps:")
+        let i: u64 = 0
+        for cmd in commands {
+            i += 1
+            lines.push("      - name: $label-$i")
+            lines.push("        run: ${std.json.encode(cmd)}")
+        }
+    }
+    if jobs.is_empty() {
+        jobs.push("verify-tests")
+        lines.push("  verify-tests:\n    timeout-minutes: 2\n    steps:\n      - name: require-behavioral-tests\n        run: \"dmb project-setup --verify-bootstrap-tests\"")
+    }
+    jobs.push("anti-slop")
+    lines.push("  anti-slop:\n    timeout-minutes: 2\n    steps:\n      - name: zero-token-slop-gate\n        run: \"dmb gate slop --root .\"")
+    if frontend {
+        jobs.push("ui-gate")
+        lines.push("  ui-gate:\n    timeout-minutes: 2\n    steps:\n      - name: mechanical-ui-and-slop-gate\n        run: \"dmb gate ui --root . --fail-on-p1\"")
+    }
+    lines.push("  gate:")
+    let needs_list = std.text.join(jobs,", ")
+    lines.push("    needs: [$needs_list]")
+    lines.push("    timeout-minutes: 1\n    steps:\n      - name: local-ci-complete\n        run: \"dmb init --check --root .\"\n")
+    std.text.join(lines,"\n")
+}
+
+priv fn setup_policy(repo_name: str) -> str {
+    let safe_name = xml_escape(repo_name)
+    let lines: Vec<str> = [
+        "<deepmode-policy version=\"1.0\" repo=\"$safe_name\">",
+        "  <enforcement>",
+        "    <ci file=\".deepmodebot/ci.yml\" mode=\"local-only\" required=\"true\">",
+        "      Run local CI (`dmb ci run --cached`) before reporting done or opening a PR.",
+        "    </ci>",
+        "    <instructions source=\"AGENTS.md\" claude=\"CLAUDE.md\"/>",
+        "    <sim required=\"true\" file=\".deepmodebot/sim.json\" paper=\"$SIM_PAPER\"/>",
+        "    <ui-gate viewports=\"1440x900,390x844\" rounds=\"2\"/>",
+        "    <structure required=\"true\" entry=\"AGENTS.md\" glossary=\"GLOSSARY.md\"/>",
+        "  </enforcement>",
+        "  <containment scratch=\".scratch\" temp=\".scratch/tmp\" worktrees=\".worktrees\" bytecode=\"off\"/>",
+        "  <memory engine=\"sqlite-wal-fts5\" db=\".scratch/deepmode-memory.db\" max-records=\"500\" recall-budget-tokens=\"800\" format=\"xml\"/>",
+        "  <hard-stops>",
+        "    <stop>force-push or history rewrite on shared/default branch</stop>",
+        "    <stop>writes outside project root</stop>",
+        "    <stop>billing API keys (use subscriptions only)</stop>",
+        "  </hard-stops>",
+        "</deepmode-policy>",
+        "",
+    ]
+    std.text.join(lines,"\n")
+}
+
+priv fn setup_dependabot(root: str) -> str needs { std.sys.Fs } {
+    let ecosystems: Vec<str> = []
+    if file_exists(native_join(root,"package.json")) { ecosystems.push("npm") }
+    if agents_first_file(root,["pyproject.toml","requirements.txt"]).is_some() { ecosystems.push("pip") }
+    if file_exists(native_join(root,"Cargo.toml")) { ecosystems.push("cargo") }
+    if file_exists(native_join(root,"go.mod")) { ecosystems.push("gomod") }
+    if ecosystems.is_empty() || ws_is_dir(native_join(root,".github/workflows")) { ecosystems.push("github-actions") }
+    let lines: Vec<str> = ["version: 2","updates:"]
+    for eco in ecosystems {
+        lines.push("  - package-ecosystem: \"$eco\"")
+        lines.push("    directory: \"/\"")
+        lines.push("    schedule:")
+        lines.push("      interval: \"weekly\"")
+        lines.push("      day: \"monday\"")
+        lines.push("    open-pull-requests-limit: 5")
+        lines.push("    cooldown:")
+        lines.push("      default-days: 7")
+        lines.push("    groups:")
+        lines.push("      $eco-minor-and-patch:")
+        lines.push("        update-types:")
+        lines.push("          - \"minor\"")
+        lines.push("          - \"patch\"")
+        lines.push("    labels: [\"dependencies\"]")
+        lines.push("")
+    }
+    std.text.join(lines,"\n")
+}
+
+test "setup audit respects package scripts, test order, hook paths and per-harness skills" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.husky")?
+        for path in ["go.mod","Cargo.toml","eslint.config.ts","biome.json","tsconfig.json"] {
+            std.sys.write_text("/repo/$path","")?
+        }
+        std.sys.write_text("/repo/pyproject.toml","  [tool.RUFF.lint]\n# [tool.mypy]\n[tool.pytest.ini_options]")?
+        std.sys.write_text("/repo/package.json","{\"scripts\":{\"typecheck\":1,\"lint\":\"eslint .\",\"test\":\"node --test\"}}")?
+        for path in [".agents/skills/verify-a",".omp/skills/verify-b",".claude/skills/verify-a"] {
+            std.sys.Fs.make_dir_all("/repo/$path")?
+            std.sys.write_text("/repo/$path/SKILL.md","")?
+        }
+        let report = setup_checks("/repo",".husky")
+        assert std.text.join(report.static_checks,"|") == "ruff check .|npm run lint|npx tsc --noEmit|cargo clippy --all-targets -- -D warnings|go vet ./..."
+        assert std.text.join(report.test_checks,"|") == "npm test|pytest|cargo test|go test ./..."
+        assert std.text.join(report.commit_hooks,"|") == ".husky"
+        assert std.text.join(report.runtime_verify,"|") == ".omp/skills/verify-b|.claude/skills/verify-a|.agents/skills/verify-a"
+        assert std.text.join(setup_checks("/repo","hooks").commit_hooks,"|") == ".husky|hooks"
+    }
+}
+
+test "setup distinguishes instructions from CI frontend discovery and skips generated tests" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/tests/build")?
+        std.sys.write_text("/repo/tests/build/test_skip.py","")?
+        std.sys.write_text("/repo/tests/build/page.html","")?
+        assert !setup_frontend("/repo") && !setup_python_tests("/repo")
+        std.sys.write_text("/repo/tests/screen.TSX","")?
+        std.sys.write_text("/repo/tests/api_test.py","")?
+        assert setup_frontend("/repo") && !setup_frontend_context("/repo").has_frontend
+        assert std.text.join(setup_checks("/repo","").test_checks,"|") == "python -m unittest discover"
+        std.sys.write_text("/repo/DESIGN.md","")?
+        assert setup_frontend_context("/repo").design == .Some("DESIGN.md")
+    }
+}
+
+test "setup and managed instructions include Blood verification for packages and mixed workspaces" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pkg")?
+        std.sys.write_text("/pkg/package.blood","")?
+        let pkg = setup_checks("/pkg","")
+        assert std.text.join(pkg.static_checks,"|") == "blood check|blood lint"
+        assert std.text.join(pkg.test_checks,"|") == "blood test"
+        assert setup_ci("pkg",pkg,false).contains("run: \"blood test\"")
+        std.sys.Fs.make_dir_all("/repo/native/blood")?
+        std.sys.write_text("/repo/native/blood/package.blood","")?
+        assert setup_checks("/repo","").test_checks.is_empty()
+        std.sys.write_text("/repo/package.json",r#"{"scripts":{"test:blood":"blood test","test":"node --test"}}"#)?
+        for audit in [setup_checks("/repo",""),agents_audit_repo("/repo")] {
+            assert std.text.join(audit.test_checks,"|") == "npm run test:blood|npm test"
+        }
+    }
+}
+
+test "setup CI preserves fallback, quotes commands, includes UI only when needed and escapes policy names" {
+    let empty = setup_ci("repo",RepoAudit {},false)
+    assert empty.contains("    needs: [verify-tests, anti-slop]\n")
+    assert empty.contains("dmb project-setup --verify-bootstrap-tests")
+    assert !empty.contains("ui-gate")
+    let report = RepoAudit { static_checks:["echo \"verify\""],test_checks:["cargo test","npm test"] }
+    let ci = setup_ci("repo",report,true)
+    assert ci.contains("name: repo-local-ci\n")
+    assert ci.contains("        run: \"echo \\\"verify\\\"\"\n")
+    assert ci.contains("      - name: test-suite-2\n        run: \"npm test\"")
+    assert ci.contains("    needs: [checks, tests, anti-slop, ui-gate]\n")
+    assert ci.ends_with("        run: \"dmb init --check --root .\"\n")
+    assert setup_policy("a&\"<>").contains("repo=\"a&amp;&quot;&lt;&gt;\"")
+}
+
+test "setup Dependabot discovers ecosystems and defaults to actions" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        assert setup_dependabot("/repo").contains("github-actions-minor-and-patch:")
+        for path in ["requirements.txt","pyproject.toml","Cargo.toml","go.mod","package.json"] {
+            std.sys.write_text("/repo/$path","")?
+        }
+        let config = setup_dependabot("/repo")
+        assert config.split("package-ecosystem:").len() == 5
+        assert !config.contains("github-actions")
+        assert config.starts_with("version: 2\nupdates:\n  - package-ecosystem: \"npm\"\n")
+        std.sys.Fs.make_dir_all("/repo/.github/workflows")?
+        assert setup_dependabot("/repo").split("package-ecosystem:").len() == 6
+    }
+}

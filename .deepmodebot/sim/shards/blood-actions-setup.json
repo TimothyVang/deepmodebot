@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The release check needs the same compiler version and checksums as the platform build",
+    "domain": "runtime",
+    "files": [
+      ".github/actions/setup-blood/action.yml",
+      ".github/workflows/test.yml",
+      ".github/workflows/publish-npm.yml"
+    ],
+    "fixed": [
+      "setup"
+    ],
+    "missed": [],
+    "passed": 18,
+    "policy": "blood",
+    "predicted": [
+      "setup"
+    ],
+    "proposal_sha256": "ed8b531e2931bbbce09d6524662ae134e07f73b7b3d6db479def4f20875efcd7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 18,
+    "what": "Reuse one pinned and checksum-verified Blood setup for the CLI and release decision"
+  },
+  "name": "The release check needs the same compiler version and checksums as the platform build",
+  "opened_round": 1,
+  "problem_id": "P-45a64649",
+  "proposal_id": "blood-actions-setup",
+  "schema_version": 1
+}

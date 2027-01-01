@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Per-command tests alone cannot establish a complete cross-command workflow",
+    "domain": "cli",
+    "files": [
+      "native/blood/workflow.test.mjs"
+    ],
+    "fixed": [
+      "spec-native-flow"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [
+      "spec-native-flow"
+    ],
+    "proposal_sha256": "b09ca7baf33e841b10f32d6ec8147b251d59a338810da976ba0dbe9bd53328fa",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Prove native task lifetime, bounded workers and timeout behavior in disposable repositories"
+  },
+  "name": "Per-command tests alone cannot establish a complete cross-command workflow",
+  "opened_round": 1,
+  "problem_id": "P-c2f3c8a5",
+  "proposal_id": "r1-s1-b09ca7baf3",
+  "schema_version": 1
+}

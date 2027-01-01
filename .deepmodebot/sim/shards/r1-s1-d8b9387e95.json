@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Git for Windows installs a cmd shim that launches a second executable per command. The bisection test invokes Git over 100 times.",
+    "domain": "quality",
+    "files": [
+      "blood.cmd",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "native-git",
+      "override",
+      "workspace"
+    ],
+    "missed": [
+      "ci-runtime"
+    ],
+    "passed": 3,
+    "policy": "behavior",
+    "predicted": [
+      "native-git",
+      "override",
+      "workspace",
+      "ci-runtime"
+    ],
+    "proposal_sha256": "d8b9387e952289767ce7e1a182a57020e6fd65c8e39a6b1858b2fc5b76a16e44",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Run Git for Windows directly during Blood tests if PATH selected its cmd shim and the companion executable exists. Keep the original install, version, workers override and deadline."
+  },
+  "name": "Git for Windows installs a cmd shim that launches a second executable per command. The bisection test invokes Git over 100 times.",
+  "opened_round": 1,
+  "problem_id": "P-6ae5674a",
+  "proposal_id": "r1-s1-d8b9387e95",
+  "schema_version": 1
+}

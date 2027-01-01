@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The live TLC suite requires a pinned jar and Java while comparisons run offline",
+    "domain": "statechart",
+    "files": [
+      ".github/workflows/test.yml"
+    ],
+    "fixed": [
+      "chart-ci"
+    ],
+    "missed": [],
+    "passed": 33,
+    "policy": "blood",
+    "predicted": [
+      "chart-ci"
+    ],
+    "proposal_sha256": "649be2af5097c2b6bf2fbe1289f464a91ea32421e3892d9b85dfc3af7aec5824",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 33,
+    "what": "Run the pinned TLC integration tests separately from offline Rust comparison cases"
+  },
+  "name": "The live TLC suite requires a pinned jar and Java while comparisons run offline",
+  "opened_round": 1,
+  "problem_id": "P-e642d27e",
+  "proposal_id": "r1-s1-649be2af50",
+  "schema_version": 1
+}

@@ -4,6 +4,8 @@ A developer requests a feature in a local project and receives working changes i
 
 ## Sub-features
 
+- In `.deepmodebot/ci.yml`, put `proof-command: blood test` on each independent job supplying workspace test inputs. Verify a plain `cmd:blood test` spec, edit a file owned only by another job and confirm `spec reverify-all --stale-only` executes zero commands. Changing any declared input, workflow or unowned file must stale it. Undeclared commands, subchecks and artifact approvals remain whole-tree.
+
 - Local medium edits avoid remote publishing while retaining behavior verification and diff review.
 - Independent ready branches publish without waiting for sibling PRs. Each merge still requires green checks and two evidence-backed votes out of three at its own head.
 - Active goals handle reversible decisions without human prompts after kickoff; blocked slices do not stop independent work.
@@ -35,11 +37,11 @@ Reparse saved judge replies with `dmb verify-control outcome-judge-reparse --tas
 
 Run the native seal and replay commands from `evals/outcome/README.md` with an installed local Linux Docker image. Check that seal refuses existing receipts and replay rejects changed inputs. Neither command needs Python or a model login.
 
-Run `python -B -m unittest discover -s evals/outcome` for missing tests, frozen checks, judge isolation and Docker replay with a local `node:24-slim` image. Run `dmb verify-control run --id impact-plan impact -- plan --id example --controls` and `python -B evals/impact/run.py run --id example --limit 2`. Check that the original fails, the reference passes and `report --id example` still counts all 180 assignments. Controls are not measured agent uplift.
+Run `cd native/blood && DMB_REPLAY_DOCKER=1 blood test -k outcome --timeout 120` for missing tests, frozen checks, judge isolation and Docker replay with a local `node:24-slim` image. Run `dmb verify-control run --id impact-plan impact -- plan --id example --controls` and `dmb verify-control run --id example-run impact -- run --id example --limit 2`. Check that the original fails, the reference passes and `report --id example` still counts all 180 assignments. Controls are not measured agent uplift.
 
 Check `dmb spec` with a `test:` proof and a distinct per-subcheck command. Empty test selection, missing evidence or changing checkouts must invalidate success. Repeat a blocked stop without changing inputs: the adapter should pause with an incomplete notice, not authorize a push. A changed failure must request fresh recovery.
 
-For omp automatic recovery, bind and prove a command-backed board, then change the tree without breaking its check. The next stop should refresh the proof without a new prompt. Break the check and repeat: the stop must surface the failure, and another unchanged stop must pause without rerunning it. A different session must not run that board's proof.
+For omp automatic recovery, bind and prove a command-backed board, then change the tree without breaking its check. Hold the check past the stop response window. A second stop must report verification in progress without starting another command. Release the check; confirm the board becomes fresh and the next stop does no work. Break the check with exit 124: the stop must surface the real failure, and another unchanged stop must block without rerunning it. A different session must not run that board's proof.
 
 Also exercise an outer session checking its own setup board after a child edited the checkout. The outer stop must refresh that board even when its turn flags are unset. The child session must not refresh the outer board.
 
@@ -55,7 +57,7 @@ Use a disposable local bare origin. Leave unrelated files dirty in the session c
 
 For an ordinary review branch, pause the parent board and verify a registered `.worktrees/topic` checkout on `review/topic` in the same session. `git -C .worktrees/topic push origin <full-HEAD-sha>:refs/heads/review/topic` and its `--dry-run` form must check that checkout, not the parent. Change the branch, SHA or shipping files and confirm rejection. The parent must remain paused.
 
-Before the push, trigger a recoverable stop refusal and prove the exact checkout in its automatic continuation. Check the original push proceeds only with fresh proof, while retargeted pushes remain blocked. Confirm an unchanged failure that pauses the run ends the grant.
+Before the push, trigger a recoverable stop refusal and prove the exact checkout in its automatic continuation. Check the original push proceeds only with fresh proof, while retargeted pushes remain blocked. Confirm a repeated stop refusal leaves the grant in place.
 
 ## Persistent Codex hooks
 
@@ -63,15 +65,17 @@ Register `dmb hook codex` for `SessionStart`, `UserPromptSubmit`, `PreToolUse` a
 
 Check that `apply_patch` rejects outside-root paths, `*** Move to:` destinations outside the root, Python runtime files under a `no-python` policy, `.scratch/spec-rubric/` edits and patches without a parseable file header. Ordinary repository and `.scratch/tmp/` edits must pass. `Bash` must reject reward-hack flags and a `git push` with stale proof. A nested `spawn_agent` must be rejected unless the request carries `ALLOW_NESTED_SUBAGENTS`.
 
-At stop, a stale proof that still passes must refresh without a prompt. A broken proof returns a `block` decision so Codex keeps working. Repeating the unchanged failure returns `continue` set to false with a pause notice and does not rerun the proof.
+At stop, a stale proof that still passes must refresh without a prompt. A broken proof returns a `block` decision so Codex keeps working. Repeating the unchanged failure returns `block` again and never `continue` set to false. A session that edited files but owns no board stops without a prompt.
 
 ## Verified autonomy
 
-Install pinned Playwright locally with `py -3 -m pip install --target .scratch/fuzz-python -r evals/impact/requirements-browser.txt`. Fuzz workers automatically discover and prepend that directory to `PYTHONPATH` while preserving inherited paths.
+Set `DMB_PLAYWRIGHT_DRIVER` to an absolute path containing the Playwright Node binary and `package/cli.js`. Use `tclsh` with Tk 8.6 for the desktop checks.
 
-Then run `python -B -m unittest discover -s evals/impact` with Chrome/Edge, Tk and Docker available. Drive the live loopback dashboard on a partial control run at desktop and phone sizes: counts include unstarted work, observed costs are distinct from totals and controls cannot dispatch. Verify a private plan-only campaign refuses dispatch, a second lease rejects overlap, and a seeded browser and desktop replay reproduces the recorded invariant. Use only disposable local targets for regression intake, executable checks, deployment and rollback. Never count synthetic pairs as performance evidence.
+Then run `cd native/blood && DMB_IMPACT_DOCKER=1 blood test -k impact --timeout 120` with Chrome/Edge, Tk and Docker available. Drive the live loopback dashboard on a partial control run at desktop and phone sizes: counts include unstarted work, observed costs are distinct from totals and controls cannot dispatch. Verify a private plan-only campaign refuses dispatch, a second lease rejects overlap, and a seeded browser and desktop replay reproduces the recorded invariant. Use only disposable local targets for regression intake, executable checks, deployment and rollback. Never count synthetic pairs as performance evidence.
 
-For native integration run the Rust `autonomy_` tests. Exercise `dmb gate ci run --cached` twice in a disposable DAG, then edit a parent input. Check that independent jobs remain cached but the child reruns. The merge hook requires a workflow and an unchanged successful `--full` run. Removing its pre-merge event or deleting the workflow cannot authorize publication. Invalid gate options must exit 2 without mutation. In Studio, start Arena without a server verifier and check that the prompt remains available and the error appears. With a trusted independent verifier configured via `DMB_ARENA_ACCEPTANCE_JSON`, only a verified winner at the unchanged base may merge.
+Run `node --test test/verification-reuse.test.mjs` for scoped retries, parallel jobs, duplicate tests, and mid-run edits. Use `dmb gate ci run --cached --jobs blood-runtime` for the native suite, `blood-cli` for CLI comparisons, or `blood-fixtures` for offline tools. Follow with `dmb gate ci run --cached` rather than repeating the same commands manually. Only identical direct test jobs share execution. If inputs change mid-run, retry with `--cached`; unaffected successes survive. A cached run never grants a full merge receipt.
+
+Run `npm run test:blood` for native regression checks. Exercise `dmb gate ci run --cached` twice in a disposable DAG, then edit a parent input. Check that independent jobs remain cached but the child reruns. The merge hook requires a workflow and an unchanged successful `--full` run. Removing its pre-merge event or deleting the workflow cannot authorize publication. Invalid gate options must exit 2 without mutation. In Studio, start Arena without a server verifier and check that the prompt remains available and the error appears. With a trusted independent verifier configured via `DMB_ARENA_ACCEPTANCE_JSON`, only a verified winner at the unchanged base may merge.
 
 For a worktree merge from the session checkout, run `cd .worktrees/<topic> && gh pr merge <N> -R <owner/repo> --squash --match-head-commit <sha>`. Only that worktree's board and `--full` receipt count, so a session checkout without its own `--full` run does not block it. A wrong SHA, a subdirectory of the worktree, a worktree without its own `--full` run, a separate clone, a missing directory or extra shell syntax in the directory must stay blocked.
 ## Efficient delivery
@@ -84,7 +88,7 @@ Run two independent builds after a short first job. While they overlap, their co
 
 Check `dmb map intel` and `dmb run --route --dry-run --json` on a small repository with a reverse caller and CODEOWNERS. Compare a bounded read-only proof plan against sequential execution and verify the edit fence releases after cancellation. Repeat with an altered source, a changed installed dependency with restored mtime, and an invalid prebuilt digest. With a trusted sccache executable, run CI across two registered worktrees; check separate targets, a shared worker and shutdown.
 
-Exercise `python -B -m unittest evals.impact.test_portfolio evals.impact.test_scheduler evals.impact.test_transfer evals.impact.test_contracts evals.impact.test_skills`. Offline controls must not authorize model runs. Verify decisions cannot reuse tasks, retirement cannot break dependencies, and shadow results never stand in for delivery. Test portable packaged invocation separately from checkout fallback.
+Exercise `cd native/blood && blood test`. Offline controls must not authorize model runs. Verify decisions cannot reuse tasks, retirement cannot break dependencies, and shadow results never stand in for delivery. Test portable packaged invocation separately from checkout fallback.
 
 After preparing a disposable schedule, run `dmb verify-control impact-schedule status --id ID`, then `dmb verify-control impact-schedule cancel --id ID`. Confirm the marker blocks dispatch and a second cancellation does not overwrite it.
 

@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Blood executable lacks install lifecycle commands",
+    "domain": "cli",
+    "files": [
+      "native/blood/install_cli.blood",
+      "native/blood/install_clients.blood",
+      "native/blood/install_state.blood",
+      "native/blood/install_bin.blood",
+      "native/blood/install_update.blood",
+      "native/blood/install_doctor.blood"
+    ],
+    "fixed": [
+      "installation"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "installation"
+    ],
+    "proposal_sha256": "06a6de66b4696fe61172599d961fd7c6861e154d2839176c1a22e461544c4405",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Port local client setup, state, diagnostics and update management to Blood"
+  },
+  "name": "The Blood executable lacks install lifecycle commands",
+  "opened_round": 1,
+  "problem_id": "P-a61a9095",
+  "proposal_id": "r1-s1-06a6de66b4",
+  "schema_version": 1
+}

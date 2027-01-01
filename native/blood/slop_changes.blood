@@ -1,0 +1,210 @@
+namespace dmb
+
+// Immutable per-scan Git snapshot shared by the parallel file checks.
+priv struct SlopChanges {
+    root: str,
+    staged: bool,
+    changed: Vec<str>,
+    baseline: str,
+    tracked: Vec<str>,
+    has_head: bool,
+    in_base: Set<str>,
+    diffs: Option<Map<str,str>>,
+}
+
+priv fn slop_git_paths(root: str, args: Vec<str>) -> Vec<str> needs { std.sys.Process } {
+    let raw = quota_git(root,args) ?? { return [] }
+    let paths: Vec<str> = []
+    for path in raw.split("\u{0}") {
+        if !path.is_empty() { paths.push(path.clone()) }
+    }
+    paths
+}
+
+priv fn slop_unique(paths: Set<str>) -> Vec<str> {
+    let sorted: Vec<str> = []
+    for path in paths.items_view() { sorted.push(path.clone()) }
+    sorted.sort()
+    sorted
+}
+
+priv fn slop_explicit(paths: Vec<str>) -> Vec<str> {
+    let seen = Set.new<str>()
+    for raw in paths {
+        for part in raw.split(",") {
+            let path = part.trim().replace("\\","/")
+            let start: u64 = 0
+            while path[start..path.len()].starts_with("./") { start += 2 }
+            while start < path.len() && path.byte(start) == 47 { start += 1 }
+            if start < path.len() { let _ = seen.insert(path[start..path.len()].clone()) }
+        }
+    }
+    slop_unique(seen)
+}
+
+priv fn slop_merge_base(root: str, base: str) -> Option<str> needs { std.sys.Process } {
+    if base.starts_with("-") { return .None }
+    let .Some(id) = quota_git(root,["merge-base","HEAD",base.clone()]) else { return .None }
+    .Some(id.trim())
+}
+
+priv fn slop_scope(root: str, staged: bool, explicit_files: Vec<str>, head: str, base: str) -> (Vec<str>,str) needs { std.sys.Process } fails { UsageError } {
+    if !explicit_files.is_empty() { return (slop_explicit(explicit_files),head.clone()) }
+    if staged {
+        return (slop_git_paths(root,["diff","--cached","--name-only","-z","--diff-filter=ACMR"]),head.clone())
+    }
+    let seen = Set.new<str>()
+    for path in slop_git_paths(root,["ls-files","--others","--exclude-standard","-z"]) {
+        let _ = seen.insert(path.clone())
+    }
+    let baseline = head.clone()
+    if !base.is_empty() {
+        let .Some(id) = slop_merge_base(root,base) else {
+            fail UsageError { message: "cannot resolve a merge base for ${std.json.encode(base)}" }
+        }
+        baseline = id.clone()
+    } else if !head.is_empty() && seen.is_empty() && slop_git_paths(root,["diff",head.clone(),"--name-only","-z"]).is_empty() {
+        for branch in ["origin/HEAD","origin/main","origin/master","main","master"] {
+            let .Some(id) = slop_merge_base(root,branch) else { continue }
+            if id != head { baseline = id.clone(); break }
+        }
+    }
+    if baseline != head {
+        for path in slop_git_paths(root,["diff","$baseline..HEAD","--name-only","-z","--diff-filter=ACMR"]) {
+            let _ = seen.insert(path.clone())
+        }
+    }
+    let against = if baseline.is_empty() { "--cached" } else { baseline.clone() }
+    for path in slop_git_paths(root,["diff",against,"--name-only","-z","--diff-filter=ACMR"]) {
+        let _ = seen.insert(path.clone())
+    }
+    (slop_unique(seen),baseline)
+}
+
+// Pair the exact zero-context patch bytes with the NUL-separated path list.
+// A quoted path, type change or unexpected header triggers literal per-file diffs.
+priv fn slop_split_diff(raw: str, names: Vec<str>) -> Option<Map<str,str>> {
+    let starts: Vec<u64> = []
+    let offset: u64 = 0
+    for line in raw.split("\n") {
+        if line.starts_with("diff --git ") {
+            if starts.len() >= names.len() { return .None }
+            let suffix = "/${names[starts.len()]}"
+            if !line.ends_with(suffix) && !line.ends_with("$suffix\r") { return .None }
+            starts.push(offset)
+        }
+        offset += line.len() + 1
+    }
+    if starts.len() != names.len() || (!starts.is_empty() && starts[0] != 0) { return .None }
+    starts.push(raw.len())
+    let diffs = Map.new<str,str>()
+    for i in 0..names.len() {
+        diffs.insert(names[i].clone(),raw[starts[i]..starts[i+1]].clone())
+    }
+    .Some(diffs)
+}
+
+priv fn slop_diffs(root: str, against: str) -> Option<Map<str,str>> needs { std.sys.Process } {
+    let .Some(list) = quota_git(root,["diff",against.clone(),"--no-renames","--name-only","-z"]) else { return .None }
+    let names: Vec<str> = []
+    for path in list.split("\u{0}") {
+        if !path.is_empty() { names.push(path.clone()) }
+    }
+    let .Some(raw) = quota_git(root,["diff",against.clone(),"--no-renames","-U0"]) else { return .None }
+    let split = slop_split_diff(raw,names)
+    if split.is_some() { return split }
+    let diffs = Map.new<str,str>()
+    for name in names {
+        let .Some(diff) = quota_git(root,["--literal-pathspecs","diff",against.clone(),"-U0","--",name.clone()]) else { return .None }
+        diffs.insert(name.clone(),diff.clone())
+    }
+    .Some(diffs)
+}
+
+priv fn slop_changes(root: str, staged: bool, explicit_files: Vec<str>, base: str) -> SlopChanges needs { std.sys.Process } fails { UsageError } {
+    let head = (quota_git(root,["rev-parse","--verify","HEAD"]) ?? "").trim()
+    let (changed,baseline) = slop_scope(root,staged,explicit_files,head,base)?
+    slop_snapshot(root,staged,changed,baseline,!head.is_empty())
+}
+
+priv fn slop_snapshot(root: str, staged: bool, changed: Vec<str>, baseline: str, has_head: bool) -> SlopChanges needs { std.sys.Process } {
+    let tracked = slop_git_paths(root,["ls-files","-z"])
+    let in_base = Set.new<str>()
+    if !baseline.is_empty() {
+        for path in slop_git_paths(root,["ls-tree","-r","-z","--name-only","--full-tree",baseline.clone()]) {
+            let _ = in_base.insert(path.clone())
+        }
+    }
+    let against = if staged { "--cached" } else if baseline.is_empty() { "HEAD" } else { baseline.clone() }
+    let diffs = slop_diffs(root,against)
+    SlopChanges { root: root.clone(), staged, changed: changed.clone(), baseline: baseline.clone(), tracked, has_head, in_base, diffs }
+}
+
+priv fn slop_source(root: str, rel: str, staged: bool, max_bytes: u64) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if staged {
+        let .Some(text) = quota_git(root,["show",":$rel"]) else { return .None }
+        if text.len() > max_bytes { return .None }
+        return .Some(text.clone())
+    }
+    let path = native_join(root,rel)
+    let meta = std.sys.Fs.lstat(path) ?? { return .None }
+    if meta.kind != .File || meta.len > max_bytes { return .None }
+    let raw = std.sys.Fs.read(path) ?? { return .None }
+    .Some(std.text.from_utf8_lossy(raw))
+}
+
+priv fn slop_diff(changes: SlopChanges, rel: str) -> Option<str> {
+    let .Some(diffs) = changes.diffs else { return .None }
+    .Some(diffs.get(rel) ?? "")
+}
+
+priv fn slop_patch_lines(diff: str) -> Vec<SlopLine> {
+    let added: Vec<SlopLine> = []
+    let number: u64 = 0
+    for line in diff.lines() {
+        if line.starts_with("@@ ") {
+            let i = line.find("+") ?? { continue }
+            let end = i+1
+            while end < line.len() && line.byte(end) >= 48 && line.byte(end) <= 57 { end += 1 }
+            number = std.num.parse_u64(line[i+1..end]) ?? number
+        } else if number > 0 && line.starts_with("+") {
+            added.push(SlopLine { number, text: line[1..line.len()].clone() })
+            number += 1
+        }
+    }
+    added
+}
+
+priv fn slop_added(changes: SlopChanges, rel: str, text: str) -> Vec<SlopLine> needs { std.sys.Fs } {
+    if !changes.staged {
+        let meta = std.sys.Fs.lstat(native_join(changes.root,rel)) ?? { return [] }
+        if meta.kind != .File || meta.len > 1048576 { return [] }
+        if changes.baseline.is_empty() || !changes.tracked.contains(rel) {
+            let lines: Vec<SlopLine> = []
+            for line in text.lines() { lines.push(SlopLine { number: lines.len()+1, text: line.clone() }) }
+            return lines
+        }
+    }
+    let .Some(diff) = slop_diff(changes,rel) else { return [] }
+    slop_patch_lines(diff)
+}
+
+test "slop scope normalizes comma-separated paths without changing directory case" {
+    let result = slop_explicit(["././b.rs,a\\src.js", "/b.rs, ,A/src.js"])
+    assert std.text.join(result,",") == "A/src.js,a/src.js,b.rs"
+}
+
+test "slop patch cache preserves sections, embedded markers and line positions" {
+    let one = "diff --git a/[slug].ts b/[slug].ts\n+++ b/[slug].ts\n@@ -1 +2,2 @@\n-one\n+diff --git a/x b/x\n+two\n@@ -8 +12 @@\n+three\n"
+    let two = "diff --git a/with space b/with space\nBinary files differ"
+    let names: Vec<str> = ["[slug].ts","with space"]
+    let .Some(patches) = slop_split_diff("$one$two",names) else { assert false; return }
+    assert patches.get(names[0])? == one && patches.get(names[1])? == two
+    assert slop_split_diff("$one$one$two",names).is_none()
+    assert slop_split_diff("$two$one",names).is_none()
+    let added = slop_patch_lines(one)
+    assert added.len() == 3 && added[0].number == 2 && added[0].text == "diff --git a/x b/x"
+    assert added[1].number == 3 && added[2].number == 12
+}
+
+

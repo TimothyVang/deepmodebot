@@ -1,0 +1,131 @@
+namespace dmb
+
+priv struct BoardTask {
+    command: str,
+    dependencies: Set<u64> = Set.new<u64>(),
+    require_success: Set<u64> = Set.new<u64>(),
+    consumers: Vec<Vec<(u64,bool)>> = [],
+    resources: Set<str> = Set.new<str>(),
+    exclusive: bool = true,
+}
+
+priv struct BoardPlan {
+    tasks: Vec<BoardTask> = [],
+    indices: Map<str,u64> = Map.new<str,u64>(),
+    order: Vec<u64> = [],
+    requested: u64 = 0,
+}
+
+// One process can supply evidence for many specifications. Keep each consumer's
+// prerequisite chain separate, including whether it requires passing tests.
+priv fn board_consume(mut plan: BoardPlan, command: str, test_proof: bool, mut prior: Vec<(u64,bool)>) fails { DbError } {
+    let _ = board_validate_cmd(command)?
+    plan.requested += 1
+    let index = plan.indices.get(command) ?? {
+        let next = plan.tasks.len()
+        plan.tasks.push(BoardTask { command: command.clone() })
+        plan.indices.insert(command.clone(),next)
+        next
+    }
+    if !prior.is_empty() {
+        let (previous,_) = prior[prior.len()-1]
+        let _ = plan.tasks[index].dependencies.insert(previous)
+    }
+    plan.tasks[index].consumers.push(prior.clone())
+    prior.push((index,test_proof))
+}
+
+priv fn board_plan_row(mut plan: BoardPlan, row: BoardSpec) fails { DbError } {
+    let checks = std.json.decode<Vec<BoardCheck>>(row.subchecks.encode()) ?? {
+        fail DbError { message: "invalid subchecks for ${row.id}" }
+    }
+    let unique = Set.new<str>()
+    let _ = unique.insert(row.proof_cmd.clone())
+    for check in checks {
+        if !unique.insert(check.proof_cmd.clone()) { fail DbError { message: "duplicate proof for subcheck ${check.id}" } }
+    }
+    let prior: Vec<(u64,bool)> = []
+    for check in checks { board_consume(mut plan,check.proof_cmd,check.proof_kind == "test",mut prior)? }
+    if row.proof_kind == "cmd" || row.proof_kind == "test" {
+        board_consume(mut plan,row.proof_cmd,row.proof_kind == "test",mut prior)?
+    }
+}
+
+priv fn board_apply_policy(mut plan: BoardPlan, declarations: Vec<BoardDeclaration>) fails { DbError } {
+    let declared = Set.new<u64>()
+    for policy in declarations {
+        let index = plan.indices.get(policy.command) ?? {
+            fail DbError { message: "execution plan references unknown command ${std.json.encode(policy.command)}" }
+        }
+        if !declared.insert(index) { fail DbError { message: "duplicate execution plan command" } }
+        plan.tasks[index].exclusive = policy.effect != "read-only"
+        for resource in policy.resources {
+            if resource.trim().is_empty() { fail DbError { message: "empty execution resource" } }
+            let _ = plan.tasks[index].resources.insert(std.text.ascii_lower_str(resource.trim()))
+        }
+        for command in policy.depends_on {
+            let dep = plan.indices.get(command) ?? { fail DbError { message: "unknown proof dependency ${std.json.encode(command)}" } }
+            let _ = plan.tasks[index].dependencies.insert(dep)
+            let _ = plan.tasks[index].require_success.insert(dep)
+        }
+    }
+}
+
+priv fn board_plan_order(mut plan: BoardPlan) fails { DbError } {
+    let count = plan.tasks.len()
+    let incoming: Vec<u64> = []
+    let successors: Vec<Vec<u64>> = []
+    let ready = std.BinaryHeap.new<u64>()
+    for i in 0..count { successors.push([]) }
+    for i in 0..count {
+        let deps = plan.tasks[i].dependencies.items_view()
+        incoming.push(deps.len())
+        // Reverse the index priority so ties follow first request order.
+        if deps.is_empty() { ready.push(count-i) }
+        for dep in deps { successors[dep].push(i) }
+    }
+    loop {
+        let .Some(priority) = ready.pop() else { break }
+        let index = count-priority
+        plan.order.push(index)
+        for next in successors[index] {
+            incoming[next] -= 1
+            if incoming[next] == 0 { ready.push(count-next) }
+        }
+    }
+    if plan.order.len() != count {
+        fail DbError { message: "cyclic proof dependencies or incompatible execution ordering" }
+    }
+    let previous: Option<u64> = .None
+    let readers: Vec<u64> = []
+    for index in plan.order {
+        if previous is .Some(dep) { let _ = plan.tasks[index].dependencies.insert(dep) }
+        if plan.tasks[index].exclusive {
+            for reader in readers { let _ = plan.tasks[index].dependencies.insert(reader) }
+            readers.clear()
+            previous = .Some(index)
+        } else { readers.push(index) }
+    }
+}
+
+priv fn board_plan(rows: Vec<BoardSpec>, declarations: Vec<BoardDeclaration>) -> BoardPlan fails { DbError } {
+    let plan = BoardPlan {}
+    for row in rows { board_plan_row(mut plan,row)? }
+    board_apply_policy(mut plan,declarations)?
+    board_plan_order(mut plan)?
+    plan
+}
+
+test "board plan rejects unknown commands, repeated declarations, empty resources and dependency cycles" {
+    let plan = BoardPlan {}
+    let prior: Vec<(u64,bool)> = []
+    board_consume(mut plan,"cargo check",false,mut prior)?
+    board_consume(mut plan,"cargo test",true,mut prior)?
+    let declaration = BoardDeclaration { command: "cargo check" }
+    assert (try board_apply_policy(mut plan,[BoardDeclaration { command: "other" }])).is_err()
+    assert (try board_apply_policy(mut plan,[declaration.clone(),declaration.clone()])).is_err()
+    assert (try board_apply_policy(mut plan,[BoardDeclaration { command: "cargo check", resources: [" "] }])).is_err()
+    assert (try board_apply_policy(mut plan,[BoardDeclaration { command: "cargo check", depends_on: ["unknown"] }])).is_err()
+    board_apply_policy(mut plan,[BoardDeclaration { command: "cargo check", depends_on: ["cargo test"] }])?
+    assert (try board_plan_order(mut plan)).is_err()
+}

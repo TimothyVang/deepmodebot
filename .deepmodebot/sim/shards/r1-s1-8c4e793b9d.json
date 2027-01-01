@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "goals",
+    "cause_key": "Deepmode verification mirrors disagree and checkpoint choices multiply status branches",
+    "domain": "delivery",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md",
+      "native/blood/loop_status.blood"
+    ],
+    "fixed": [
+      "matching-verify",
+      "clear-status"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "full-goal",
+    "predicted": [
+      "matching-verify",
+      "clear-status"
+    ],
+    "proposal_sha256": "8c4e793b9de9094f08660b9f5ad3e22e7b0cfbea2777e0eb018943754cc15be7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Match feature mirrors, separate checkpoint decisions from historical status projection and verify both paths"
+  },
+  "name": "Deepmode verification mirrors disagree and checkpoint choices multiply status branches",
+  "opened_round": 1,
+  "problem_id": "P-46fb1cf1",
+  "proposal_id": "r1-s1-8c4e793b9d",
+  "schema_version": 1
+}

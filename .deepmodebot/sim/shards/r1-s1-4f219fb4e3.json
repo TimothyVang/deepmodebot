@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood gate runner lacks UI and motion verification commands",
+    "domain": "cli",
+    "files": [
+      "native/blood/ui.blood",
+      "native/blood/ui_craft.blood",
+      "native/blood/ui_extras.blood",
+      "native/blood/motion_diff.blood",
+      "native/blood/visual.blood",
+      "native/blood/gate_cli.blood"
+    ],
+    "fixed": [
+      "ui-gates"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "ui-gates"
+    ],
+    "proposal_sha256": "4f219fb4e3efdf404dc1853364f4c48ab5221ad3d5e95ba4512a1bcc41c58cde",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Port UI code quality checks, taste files, visual receipts and motion comparison to Blood"
+  },
+  "name": "Blood gate runner lacks UI and motion verification commands",
+  "opened_round": 1,
+  "problem_id": "P-b3dfa5f7",
+  "proposal_id": "r1-s1-4f219fb4e3",
+  "schema_version": 1
+}

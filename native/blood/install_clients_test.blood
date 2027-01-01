@@ -1,0 +1,69 @@
+namespace dmb
+
+test "client setup selects the first omp group while doctor sees every matching entry" {
+    let data = std.json.Value.parse(r#"{"marketplace":[{"id":"deepmodebot@deepmodebot","entries":[]},{"id":"deepmodebot@deepmodebot","entries":[{"version":"0.11.9"}]}]}"#)?
+    assert install_first_plugin("omp",data).is_none()
+    let found = install_installed_plugins("omp",data)?
+    assert found.len() == 1 && board_display(found[0],"version") == "0.11.9"
+    let malformed = std.json.Value.parse(r#"{"marketplace":[{"id":"other"},{"id":"deepmodebot@deepmodebot","entries":false}]}"#)?
+    assert (try install_installed_plugins("omp",malformed)) is .Err(UsageError { message:"unexpected omp plugin entries format" })
+    assert (try install_installed_plugins("codex",data)) is .Err(UsageError { message:"unexpected plugin inventory format" })
+}
+
+test "client inventory queries require successful exit and parse only stdout" {
+    let output = InstallCommand { ok:true,code:0,stdout:r#"[{"id":"deepmodebot@deepmodebot","version":"1.2.3"}]"#,stderr:"warning" }
+    let inventory = install_command_json(output) ?? .Null
+    let plugin = install_first_plugin("claude",inventory) ?? .Null
+    assert board_display(plugin,"version") == "1.2.3"
+    output.ok = false
+    output.code = 1
+    assert install_command_json(output).is_none()
+    let codex = std.json.Value.parse(r#"{"installed":[{"pluginId":"deepmodebot@deepmodebot","version":"2"}]}"#)?
+    assert board_display(install_first_plugin("codex",codex) ?? .Null,"version") == "2"
+    let agy = std.json.Value.parse(r#"[{"name":"deepmodebot","path":"plugin"}]"#)?
+    assert board_display(install_first_plugin("agy",agy) ?? .Null,"path") == "plugin"
+}
+
+test "marketplace source selection and client-specific upgrade commands match setup" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pkg")?
+        let local = ws_real("/pkg")
+        let result = InstallCommand { ok:true,code:0,stdout:"deepmodebot-other  /other\ndeepmodebot  $local\n" }
+        let source = install_source("omp",result) ?? .Null
+        assert install_mentions(source,"/pkg")
+        result.stdout = r#"[{"name":"deepmodebot","source":"github","repo":"org/repo"}]"#
+        assert !install_mentions(install_source("claude",result) ?? .Null,"/pkg")
+        assert install_update_args("claude",false) == ["plugin","update","deepmodebot@deepmodebot"]
+        assert install_update_args("omp",false) == ["plugin","upgrade","deepmodebot"]
+        assert install_update_args("omp",true) == ["plugin","install","deepmodebot@deepmodebot"]
+        assert install_update_args("codex",false) == ["plugin","add","deepmodebot@deepmodebot"]
+    }
+}
+
+test "locked Antigravity files use a verified plugin mirror only inside the supplied home" {
+    provide { std.sys.MemFs } {
+        let paths = InstallAgyPaths { src:"/pkg/plugins/deepmodebot",dst:"/home/installed/deepmodebot",home:"/home" }
+        for dir in [paths.src.clone(),paths.dst.clone(),"/other/deepmodebot"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("${paths.src}/a.md","new")?
+        std.sys.write_text("${paths.dst}/a.md","old")?
+        let locked = InstallCommand { out:"The process cannot access the file because it is being used by another process." }
+        let result = install_agy_finish(paths,"0.9.0",locked)
+        assert result.ok && result.detail.contains("in-place copy")
+        assert std.sys.Fs.read_text("${paths.dst}/a.md")? == "new"
+        paths.dst = "/other/deepmodebot"
+        assert !install_agy_finish(paths,"0.9.0",locked).ok
+        assert !file_exists("/other/deepmodebot/a.md")
+    }
+}
+
+test "client command failures preserve both diagnostics and limit the failure tail" {
+    let first = InstallCommand { code:2,out:"plugin busy" }
+    let second = InstallCommand { code:3,out:"marketplace locked" }
+    let msg = install_uninstall_failure(first,second)
+    assert msg.contains("plugin busy") && msg.contains("marketplace locked")
+    first.out = ""
+    second.out = ""
+    assert install_uninstall_failure(first,second) == "plugin uninstall exited 2 and marketplace remove exited 3"
+    first.out = "ignored\na\nb\nc"
+    assert install_failed("codex","install",first).detail == "install failed (2): a b c"
+}

@@ -1,0 +1,65 @@
+namespace dmb
+
+priv fn ledger_unhex(hex: str) -> Vec<u8> { std.enc.hex_decode_vec(hex) ?? [] }
+
+priv fn ledger_receipt_payload(job: std.json.Value, legacy: bool) -> str {
+    let fields = Map.new<str,std.json.Value>()
+    for key in ["host","job_id","endpoint"] { fields.insert(key.clone(),job.get(key) ?? .Null) }
+    for key in ["comfy_prompt_ids","model_checkpoints","raw_spark_outputs"] {
+        let value = job.get(key) ?? .Null
+        fields.insert(key.clone(),if value is .List { .. } { value } else { std.json.Value.parse("[]") ?? .Null })
+    }
+    fields.insert("studio_runner",.Str { value: board_display(job,"studio_runner") })
+    if !legacy {
+        fields.insert("producer",job.get("producer") ?? (job.get("host") ?? .Null))
+        fields.insert("slug",.Str { value: board_display(job,"slug") })
+        fields.insert("input_refs_sha256",job.get("input_refs_sha256") ?? (std.json.Value.parse("{}") ?? .Null))
+    }
+    ordered_json(std.json.Value.parse(std.json.encode(fields)) ?? .Null)
+}
+
+priv fn ledger_verdict_payload(slug: str, artifact: str, transcript: str, renders: Map<str,str>, refs: Map<str,str>, verdict: str) -> str {
+    let body = "{\"artifact_sha256\":${std.json.encode(std.text.ascii_lower_str(artifact))},\"refs_sha256\":${std.json.encode(refs)},\"renders_sha256\":${std.json.encode(renders)},\"slug\":${std.json.encode(slug)},\"transcript_sha256\":${std.json.encode(std.text.ascii_lower_str(transcript))},\"verdict\":${std.json.encode(verdict)}}"
+    ordered_json(std.json.Value.parse(body) ?? .Null)
+}
+
+// Preflight the encoding at contract creation. The standard verifier checks
+// prime-order membership and canonical signatures on every use.
+priv fn ledger_valid_key(hex: str) -> bool {
+    let bytes = ledger_unhex(hex)
+    if bytes.len() != 32 { return false }
+    bytes[31] = bytes[31] & 127
+    let y = std.enc.hex_str(bytes.view_of())
+    if y == "0000000000000000000000000000000000000000000000000000000000000000" ||
+       y == "0100000000000000000000000000000000000000000000000000000000000000" ||
+       y == "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05" ||
+       y == "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a" { return false }
+    bytes[0] < 236 || !y.ends_with("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")
+}
+
+priv fn ledger_verify(key: str, message: str, signature: str) -> bool {
+    let bytes = ledger_unhex(key)
+    let sig = ledger_unhex(signature)
+    if bytes.len() != 32 || sig.len() != 64 { return false }
+    let pk: [u8;32] = [0u8;32]
+    for i in 0..32 { pk[i] = bytes[i] }
+    std.crypto.ed25519_verify(pk,std.bytes.of_str(message),sig) == .Valid
+}
+
+priv fn ledger_sign(seed: Vec<u8>, message: str) -> str fails { DbError } {
+    if seed.len() != 32 { fail DbError { message: "expected a 32-byte seed" } }
+    let sig = std.crypto.ed25519_sign_slice(seed.view_of(),rules_bytes(message).view_of())
+    std.enc.hex_str(sig)
+}
+
+test "reward signatures match RFC 8032 empty message and bind the message" {
+    let seed = ledger_unhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    let sig = ledger_sign(seed,"")?
+    assert sig == "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    assert ledger_valid_key(key)
+    assert ledger_verify(key,"",sig)
+    assert !ledger_verify(key,"changed",sig)
+    assert !ledger_valid_key("0100000000000000000000000000000000000000000000000000000000000000")
+}
+

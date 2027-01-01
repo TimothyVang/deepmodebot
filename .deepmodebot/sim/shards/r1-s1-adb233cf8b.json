@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Studio lacks named sandbox HTTP lifecycle methods",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_boxes.blood",
+      "native/blood/http_worktree.blood",
+      "native/blood/sandbox.blood",
+      "native/blood/http_routes.blood"
+    ],
+    "fixed": [
+      "http-sandbox"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "http-sandbox"
+    ],
+    "proposal_sha256": "adb233cf8bd08f4c64223654bb6469960b2ce175c715660db0d6d2776bdad748",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Share the managed local and Git worktree sandbox lifecycle across Studio HTTP and MCP"
+  },
+  "name": "Studio lacks named sandbox HTTP lifecycle methods",
+  "opened_round": 1,
+  "problem_id": "P-7396e53a",
+  "proposal_id": "r1-s1-adb233cf8b",
+  "schema_version": 1
+}

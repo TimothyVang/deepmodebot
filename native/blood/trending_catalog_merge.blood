@@ -1,0 +1,183 @@
+namespace dmb
+
+priv fn trending_reference_revision(raw: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(raw))
+}
+
+priv fn trending_matching_key(repos: Map<str,CatalogEntry>,name: str,id: Option<u64>) -> str {
+    let by_name: Option<str> = .None
+    let by_id: Option<str> = .None
+    let lower = std.text.ascii_lower_str(name)
+    for key in repos.keys() {
+        if id.is_some() && repos.get_view(key) is .Some(entry) {
+            if entry.github_id == id && key <= (by_id ?? key) { by_id = .Some(key.clone()) }
+        }
+        if std.text.ascii_lower_str(key) == lower && key <= (by_name ?? key) { by_name = .Some(key.clone()) }
+    }
+    by_id ?? by_name ?? name
+}
+
+priv fn trending_reference(mut cat: Catalog,name: str,info: ReferenceInfo,today: str) {
+    let key = trending_matching_key(cat.repos,name,info.github_id)
+    let row = cat.repos.remove(key) ?? CatalogEntry {
+        name:name.clone(),url:"https://github.com/$name",github_id:info.github_id,
+        topics:info.topics.clone(),first_seen:today.clone(),last_seen:today.clone(),seen_in:["reference-library"],
+    }
+    if row.github_id.is_none() || row.github_id == info.github_id {
+        row.github_id = info.github_id
+        row.reference = .Some(info.clone())
+        if !row.seen_in.is_empty() && !row.seen_in.contains("reference-library") { row.seen_in.push("reference-library") }
+    }
+    cat.repos.insert(key,row)
+}
+
+priv fn trending_reference_text(mut cat: Catalog,today: str,raw: str) -> u64 fails { UsageError } {
+    let doc = std.json.Value.parse(raw) catch {
+        bad => { fail UsageError { message:"invalid embedded repo-references.json: ${guard_json_error(raw,bad)}" } }
+    }
+    let reviewed = board_display(doc,"reviewed")
+    let archive = board_display(doc,"archive")
+    let repos = decision_fields(doc.get("repos") ?? .Null)
+    let keys = repos.keys()
+    keys.sort()
+    for name in keys {
+        let row = repos.get(name) ?? .Null
+        let info = ReferenceInfo {
+            github_id:(row.get("github_id") ?? .Null).as_u64(),
+            reviewed:board_display(row,"reviewed",reviewed),archive:board_display(row,"archive",archive),
+            topics:visual_strings(row,"topics"),sources:visual_strings(row,"sources"),caution:board_display(row,"caution"),
+        }
+        trending_reference(mut cat,name,info,today)
+    }
+    cat.reference_revision = .Some(trending_reference_revision(raw))
+    keys.len()
+}
+
+priv fn trending_merge_references(mut cat: Catalog,today: str) -> u64 needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    trending_reference_text(mut cat,today,trending_references()?)?
+}
+
+priv fn trending_timestamp(text: str) -> str {
+    if text.len() < 10 || !text.is_char_boundary(10) { return "" }
+    text[0..10].clone()
+}
+
+priv fn trending_observation(item: std.json.Value,today: str) -> CatalogEntry {
+    let name = board_display(item,"full_name")
+    let url = board_display(item,"html_url")
+    let language = board_display(item,"language")
+    let topic = board_display(item,"topic")
+    let stars = (item.get("stargazers_count") ?? .Null).as_i64() ?? 0
+    let label = if topic.is_empty() { "github-search" } else { "github-search:$topic" }
+    let entry = CatalogEntry {
+        name:name.clone(),url:if url.is_empty() { "https://github.com/$name" } else { url },
+        github_id:(item.get("id") ?? .Null).as_u64(),
+        description:first_chars(board_display(item,"description").trim(),220).trim().clone(),
+        stars,created:trending_timestamp(board_display(item,"created_at")),pushed:trending_timestamp(board_display(item,"pushed_at")),
+        first_seen:today.clone(),stars_first_seen:stars,last_seen:today.clone(),seen_in:[label],
+    }
+    if !language.is_empty() { entry.language = .Some(language) }
+    if !topic.is_empty() { entry.topics.push(topic) }
+    entry
+}
+
+priv fn trending_update_entry(mut row: CatalogEntry,fresh: CatalogEntry) {
+    if std.text.ascii_lower_str(row.name) != std.text.ascii_lower_str(fresh.name) {
+        row.name = fresh.name.clone()
+        row.url = "https://github.com/${fresh.name}"
+    }
+    if row.github_id.is_none() { row.github_id = fresh.github_id }
+    row.created = trending_earlier(row.created,fresh.created)
+    if fresh.pushed > row.pushed { row.pushed = fresh.pushed.clone() }
+    if !trending_observed(row) {
+        row.first_seen = fresh.first_seen.clone()
+        row.stars_first_seen = fresh.stars
+    }
+    row.stars = fresh.stars
+    if !fresh.description.is_empty() { row.description = fresh.description.clone() }
+    if fresh.language.is_some() { row.language = fresh.language.clone() }
+    row.last_seen = fresh.last_seen.clone()
+    trending_union(mut row.seen_in,fresh.seen_in)
+}
+
+// Detach all incoming identities first so a rename can claim a name that
+// another incoming repository has just vacated without losing either history.
+priv fn trending_history(mut cat: Catalog,items: Vec<std.json.Value>) -> Map<u64,CatalogEntry> {
+    let incoming = Set.new<u64>()
+    for item in items {
+        if (item.get("id") ?? .Null).as_u64() is .Some(id) { incoming.insert(id) }
+    }
+    let history = Map.new<u64,CatalogEntry>()
+    let keys = cat.repos.keys()
+    keys.sort()
+    for key in keys {
+        let .Some(row) = cat.repos.get_view(key) else { continue }
+        let .Some(id) = row.github_id else { continue }
+        if incoming.contains(id) { history.insert(id,cat.repos.remove(key) ?? { continue }) }
+    }
+    history
+}
+
+priv fn trending_merge_items(mut cat: Catalog,items: Vec<std.json.Value>,today: str) {
+    let history = trending_history(mut cat,items)
+    for item in items {
+        let fresh = trending_observation(item,today)
+        let key = trending_matching_key(cat.repos,fresh.name,fresh.github_id)
+        let prior: Option<CatalogEntry> = .None
+        if cat.repos.remove(key) is .Some(named) {
+            if named.github_id.is_none() || fresh.github_id.is_none() || named.github_id == fresh.github_id {
+                prior = .Some(named)
+            }
+        }
+        if fresh.github_id is .Some(id) {
+            if history.remove(id) is .Some(old) { prior = .Some(old) }
+        }
+        if prior is .Some(existing) {
+            let row = existing.clone()
+            trending_update_entry(mut row,fresh)
+            cat.repos.insert(row.name.clone(),row)
+        } else {
+            if fresh.pushed.is_empty() { fresh.pushed = today.clone() }
+            cat.repos.insert(fresh.name.clone(),fresh)
+        }
+    }
+    cat.updated = .Some(today.clone())
+}
+
+test "trending duplicate reference keys use the last value and count once" {
+    let cat = Catalog {}
+    let raw = r#"{"repos":{"a/b":{"caution":"first"},"a/b":{"caution":"last"}}}"#
+    assert trending_reference_text(mut cat,"2026-12-27",raw)? == 1
+    let .Some(info) = cat.repos.get("a/b")?.reference else { assert false; return }
+    assert info.caution == "last"
+}
+
+test "trending references keep metadata separate from the first live observation" {
+    let cat = Catalog {}
+    let raw = r#"{"reviewed":"2026-02-01","archive":"snapshot","repos":{"A/Old":{"github_id":12,"topics":["cli"],"sources":["src"],"caution":"experimental"}}}"#
+    assert trending_reference_text(mut cat,"2026-02-02",raw)? == 1
+    assert cat.reference_revision == .Some(trending_reference_revision(raw))
+    assert !trending_observed(cat.repos.get("A/Old")?)
+    let item = std.json.Value.parse(r#"{"full_name":"A/New","id":12,"topic":"dev","stargazers_count":18,"description":"  demo  ","created_at":"2025-01-02T00:00:00Z"}"#)?
+    trending_merge_items(mut cat,[item],"2026-02-20")
+    let row = cat.repos.get("A/New")?
+    assert cat.repos.len() == 1 && cat.updated == .Some("2026-02-20")
+    assert row.first_seen == "2026-02-20" && row.stars_first_seen == 18
+    assert row.url == "https://github.com/A/New" && row.description == "demo"
+    assert row.created == "2025-01-02" && row.pushed.is_empty()
+    assert row.seen_in == ["reference-library","github-search:dev"]
+    let .Some(info) = row.reference else { assert false; return }
+    assert info.reviewed == "2026-02-01" && info.sources == ["src"] && info.archive == "snapshot"
+}
+
+test "trending simultaneous renames retain histories even when two repositories swap names" {
+    let cat = Catalog {}
+    cat.repos.insert("a",CatalogEntry { name:"a",url:"a",github_id:.Some(1),stars_first_seen:11 })
+    cat.repos.insert("b",CatalogEntry { name:"b",url:"b",github_id:.Some(2),stars_first_seen:22 })
+    let items = std.json.decode<Vec<std.json.Value>>(r#"[{"full_name":"b","id":1},{"full_name":"a","id":2},{"full_name":"c","stargazers_count":33}]"#)?
+    trending_merge_items(mut cat,items,"2026-02-20")
+    assert cat.repos.get("a")?.stars_first_seen == 22
+    assert cat.repos.get("b")?.stars_first_seen == 11
+    let c = cat.repos.get("c")?
+    assert c.stars_first_seen == 33 && c.pushed == "2026-02-20"
+}

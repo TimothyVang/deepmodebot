@@ -1,0 +1,120 @@
+namespace dmb
+
+// Decode JSON with the same BOM and leading zero rules as the reference
+// evaluator. Reject unpaired surrogates and out-of-range scalar values.
+priv fn rv_json_unit(raw:[u8],at:u64,width:u64,le:bool) -> u32 {
+    let c:u32 = 0
+    for j in 0..width {
+        let index = if le { at+width-j-1 } else { at+j }
+        c = (c << 8) | raw[index].to_u32()
+    }
+    c
+}
+
+priv fn rv_json_utf32(raw:[u8]) -> bool {
+    raw.len() >= 4 && ((raw[0] == 255 && raw[1] == 254 && raw[2] == 0 && raw[3] == 0) ||
+        (raw[0] == 0 && raw[1] == 0 && raw[2] == 254 && raw[3] == 255) ||
+        (raw[0] == 0 && raw[1] == 0 && raw[2] == 0) || (raw[1] == 0 && raw[2] == 0 && raw[3] == 0))
+}
+
+priv fn rv_json_encoding(raw:[u8]) -> (u64,bool,u64) {
+    let width:u64 = 1
+    let le = false
+    let at:u64 = 0
+    if rv_json_utf32(raw) {
+        width = 4
+        le = raw[0] != 0
+        if (le && raw[0] == 255 && raw[1] == 254) || (!le && raw[2] == 254 && raw[3] == 255) { at = 4 }
+    } else if raw.len() >= 2 {
+        if (raw[0] == 255 && raw[1] == 254) || (raw[0] == 254 && raw[1] == 255) {
+            width = 2
+            le = raw[0] == 255
+            at = 2
+        } else if raw[0] == 0 || raw[1] == 0 {
+            width = 2
+            le = raw[0] != 0
+        }
+    }
+    (width,le,at)
+}
+
+priv fn rv_json_text(raw:[u8]) -> Option<str> {
+    let (width,le,at) = rv_json_encoding(raw)
+    if width == 1 {
+        if raw.len() >= 3 && raw[0] == 239 && raw[1] == 187 && raw[2] == 191 { at = 3 }
+        return .Some(std.text.from_utf8_slice(raw[at..]) ?? { return .None })
+    }
+    if raw.len()%width != 0 { return .None }
+    let out = ""
+    let high:u32 = 0
+    while at < raw.len() {
+        let c = rv_json_unit(raw,at,width,le)
+        at += width
+        if high != 0 {
+            if c < 0xdc00 || c > 0xdfff { return .None }
+            c = 65536+(high-0xd800)*1024+(c-0xdc00)
+            high = 0
+        } else if width == 2 && c >= 0xd800 && c <= 0xdbff { high = c; continue }
+        if c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff) { return .None }
+        std.text.push_char(mut out,std.text.Char(c))
+    }
+    if high != 0 { return .None }
+    .Some(out)
+}
+
+priv fn rv_pointer(data:std.json.Value,pointer:str) -> Option<std.json.Value> {
+    if !rv_canonical_pointer(pointer) { return .None }
+    let current = data.clone()
+    if pointer.is_empty() { return .Some(current) }
+    let parts = pointer.split("/")
+    for i in 1..parts.len() {
+        let name = parts[i].replace("~1","/").replace("~0","~")
+        if current is .List { items } {
+            if !gap_digits(name) || (name.len() > 1 && name.starts_with("0")) { return .None }
+            let index = std.num.parse_u64(name) ?? { return .None }
+            if index >= items.len() { return .None }
+            current = items[index].clone()
+        } else { current = current.get(name) ?? { return .None } }
+    }
+    .Some(current)
+}
+
+priv fn rv_json_equals(raw:[u8],command:std.json.Value) -> bool {
+    let text = rv_json_text(raw) ?? { return false }
+    let data = rv_parse_incremental(std.bytes.of_str(text)) ?? { return false }
+    let found = rv_pointer(data,board_display(command,"pointer")) ?? { return false }
+    review_score_digest(found) == review_score_digest(command.get("expected") ?? .Null)
+}
+
+priv fn rv_consumer_result(raw:[u8],id:str) -> bool fails { UsageError } {
+    let error = UsageError { message:"consumer verifier must return one JSON result" }
+    let text = rv_json_text(raw) ?? { fail error }
+    let result = std.json.Value.parse(text) ?? { fail error }
+    let invalid = UsageError { message:"consumer verifier returned an invalid result contract" }
+    let schema = result.get("schema") ?? .Null
+    if !e2e_fields(result,["schema","test_id","passed"]) ||
+        (schema.as_f64() != .Some(1.0) && schema.as_bool() != .Some(true)) || hook_string(result,"test_id") != .Some(id.clone()) {
+        fail invalid
+    }
+    (result.get("passed") ?? .Null).as_bool() ?? { fail invalid }
+}
+
+test "regression checks decode wide JSON and distinguish the document from an empty property" {
+    let utf16 = std.enc.hex_decode_vec("fffe22003dd842de2200")?
+    assert rv_json_text(utf16.view_of()) == .Some("\"🙂\"")
+    let utf32 = std.enc.hex_decode_vec("0000feff0000003100000032")?
+    assert rv_json_text(utf32.view_of()) == .Some("12")
+    let bad = std.enc.hex_decode_vec("fffe00d8")?
+    assert rv_json_text(bad.view_of()).is_none()
+    let input = std.json.Value.parse(r#"{"":{"a/b":[42]}}"#)?
+    assert rv_pointer(input,"") == .Some(input.clone())
+    assert rv_pointer(input,"//a~1b/0") == .Some(cockpit_num(42))
+    assert rv_pointer(input,"//a~1b/00").is_none()
+}
+
+test "approved consumer result requires an exact identity and a boolean verdict" {
+    let data = std.bytes.of_str(r#"{"schema":1,"test_id":"title","passed":false}"#)
+    assert !rv_consumer_result(data,"title")?
+    assert (try rv_consumer_result(data,"unknown")) is .Err(_)
+    assert (try rv_consumer_result(std.bytes.of_str(r#"{"schema":1,"test_id":"title","passed":1}"#),"title")) is .Err(_)
+}

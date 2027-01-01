@@ -1,0 +1,75 @@
+namespace dmb
+
+priv fn wf_ignored(part: str) -> bool {
+    ci_in([".git",".omp",".scratch",".worktrees","__pycache__"],part)
+}
+
+priv fn wf_snapshot_bytes(path: str,remaining: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { UsageError } {
+    let data = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) catch {
+        std.sys.IoError {kind,..} => { fail UsageError {message:"$path: ${gate_map_error(kind)}"} }
+    }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let count = std.sys.Fs.read_some_max(fd,mut chunk,std.num.min<u64>(65536,remaining-data.len()+1)) catch {
+            std.sys.IoError {kind,..} => { fail UsageError {message:"$path: ${gate_map_error(kind)}"} }
+        }
+        if count == 0 { break }
+        if count > remaining-data.len() { fail UsageError {message:"project capture exceeds 10 MB"} }
+        data.push_bytes(chunk.view_of())
+    }
+    data
+}
+
+priv fn wf_snapshot(project: str,destination: Option<str>) -> Map<str,str> needs { std.sys.Fs } fails { UsageError } {
+    let hashes = Map.new<str,str>()
+    if !(std.sys.Fs.exists(project) ?? false) { return hashes }
+    let dirs: Vec<str> = [""]
+    let remaining: u64 = 10000000
+    while !dirs.is_empty() {
+        let prefix = dirs.pop() ?? { break }
+        let dir = workflow_inside(project,prefix)?
+        for entry in freeze_entries(dir)? {
+            if wf_ignored(entry.name) { continue }
+            let name = if prefix.is_empty() { entry.name.clone() } else { "$prefix/${entry.name}" }
+            let path = workflow_inside(project,name)?
+            let info = std.sys.Fs.lstat(path) catch {
+                std.sys.IoError {kind,..} => { fail UsageError {message:"$path: ${gate_map_error(kind)}"} }
+            }
+            if info.kind == .Dir { dirs.push(name); continue }
+            if info.kind != .File { continue }
+            if info.len > remaining { fail UsageError {message:"project capture exceeds 10 MB"} }
+            let data = wf_snapshot_bytes(path,remaining)?
+            remaining -= data.len()
+            if destination is .Some(dest) {
+                let target = workflow_inside(dest,name)?
+                f2p_mkdir(std.path.parent_in(std.path.host_flavor(),target) ?? { fail UsageError {message:"missing artifact parent"} })?
+                workflow_write_new(target,data.view_of())?
+            }
+            hashes.insert(name,std.enc.hex_32(std.crypto.sha256(data.view_of())))
+        }
+    }
+    hashes
+}
+
+priv fn wf_snapshot_json(hashes: Map<str,str>) -> std.json.Value {
+    std.json.Value.parse(std.json.encode(hashes)) ?? .Null
+}
+
+test "workflow snapshots hash exact bytes, omit runtime paths and refuse overwrites" {
+    provide { std.sys.MemFs } {
+        let project = "/repo"
+        std.sys.Fs.make_dir_all(native_join(project,"src/.scratch"))?
+        let path = native_join(project,"src/a")
+        std.sys.write_text(path,"hello\r\n")?
+        std.sys.write_text(native_join(project,"src/.scratch/temp"),"ignored")?
+        let hashes = wf_snapshot(project,.Some("/artifacts"))?
+        assert hashes.len() == 1 && hashes.get("src/a")? == std.enc.hex_32(std.crypto.sha256("hello\r\n"))
+        assert std.sys.Fs.read_text(native_join("/artifacts","src/a"))? == "hello\r\n"
+        assert (try wf_snapshot(project,.Some("/artifacts"))) is .Err(_)
+        assert (try wf_snapshot_bytes(path,6)) is .Err(UsageError {message:"project capture exceeds 10 MB"})
+        assert wf_snapshot("/absent",.None)?.is_empty()
+    }
+}

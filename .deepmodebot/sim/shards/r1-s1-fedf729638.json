@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Default launcher still builds Rust source",
+    "domain": "cli",
+    "files": [
+      "bin/deepmodebot.mjs",
+      "bin/prebuilt.mjs",
+      "package.json",
+      ".github/workflows/test.yml",
+      ".github/workflows/publish-npm.yml"
+    ],
+    "fixed": [
+      "packaging"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "packaging"
+    ],
+    "proposal_sha256": "fedf7296385be9614a1d1658e91c925c2dc8ea9ab2db7bfd3411b6b9d252b949",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Build and stage the native Blood CLI from source and validate packaged installations"
+  },
+  "name": "Default launcher still builds Rust source",
+  "opened_round": 1,
+  "problem_id": "P-83748c84",
+  "proposal_id": "r1-s1-fedf729638",
+  "schema_version": 1
+}

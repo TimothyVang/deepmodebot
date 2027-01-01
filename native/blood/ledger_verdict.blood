@@ -1,0 +1,350 @@
+namespace dmb
+
+priv struct LedgerContext {
+    root: str,
+    sdir: str,
+    slug: str,
+    refs: Map<str,str>,
+    producers: Vec<str>,
+    keys: Map<str,str>,
+}
+
+priv struct LedgerJudge {
+    artifact_path: str = "",
+    artifact_sha256: str = "",
+    judge_model: str = "",
+    transcript_path: str = "",
+    transcript_sha256: str = "",
+    renders_json: str = "",
+    compared_refs_json: str = "",
+    verdict: str = "",
+    open_p0_p1: i64 = 0,
+    is_shortcut: i64 = 0,
+    verdict_signer: str = "",
+    verdict_sig: str = "",
+}
+
+priv struct LedgerProof {
+    artifact_sha256: str,
+    receipt_path: str,
+    receipt_sha256: str,
+    signature_scheme: str,
+    inputs_json: str,
+}
+
+priv struct LedgerSnapshot {
+    ctx: LedgerContext,
+    goal: str,
+    verify_cmd: str,
+    gates: Map<str,str>,
+    thresholds: Map<str,f64>,
+    artifacts: Vec<str>,
+    proofs: Map<str,LedgerProof>,
+    judges: Map<str,LedgerJudge>,
+}
+
+priv fn ledger_proof_rows(db: u64, slug: str) -> Map<str,LedgerProof> needs { Sqlite,std.Unsafe } fails { DbError } {
+    let sql = "SELECT artifact_path,artifact_sha256,receipt_path,receipt_sha256,signature_scheme,inputs_json FROM provenance_receipts WHERE slug=?1"
+    let stmt = prepare_bound(db,sql,[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let rows = Map.new<str,LedgerProof>()
+    while next_row(db,stmt)? {
+        rows.insert(column_text(stmt,0),LedgerProof {
+            artifact_sha256:column_text(stmt,1),receipt_path:column_text(stmt,2),receipt_sha256:column_text(stmt,3),
+            signature_scheme:column_text(stmt,4),inputs_json:column_text(stmt,5),
+        })
+    }
+    rows
+}
+
+priv fn ledger_judge_rows(db: u64, slug: str) -> Map<str,LedgerJudge> needs { Sqlite,std.Unsafe } fails { DbError } {
+    let sql = "SELECT artifact_path,artifact_sha256,judge_model,transcript_path,transcript_sha256,renders_json,compared_refs_json,verdict,open_p0_p1,is_shortcut,verdict_signer,verdict_sig FROM judge_verdicts WHERE slug=?1"
+    let stmt = prepare_bound(db,sql,[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let rows = Map.new<str,LedgerJudge>()
+    while next_row(db,stmt)? {
+        let path = column_text(stmt,0)
+        rows.insert(path.clone(),LedgerJudge {
+            artifact_path:path,artifact_sha256:column_text(stmt,1),judge_model:column_text(stmt,2),
+            transcript_path:column_text(stmt,3),transcript_sha256:column_text(stmt,4),renders_json:column_text(stmt,5),
+            compared_refs_json:column_text(stmt,6),verdict:column_text(stmt,7),open_p0_p1:Sqlite.number(stmt,8),
+            is_shortcut:Sqlite.number(stmt,9),verdict_signer:column_text(stmt,10),verdict_sig:column_text(stmt,11),
+        })
+    }
+    rows
+}
+
+// Finish the database reads before scanning the worktree and independently
+// checking the evidence on disk.
+priv fn ledger_snapshot(root: str, sdir: str, slug: str) -> Option<LedgerSnapshot>
+    needs { std.sys.Fs,Sqlite,std.Unsafe } fails { DbError } {
+    let path = native_join(sdir,"reward-guard.db")
+    if !file_exists(path) { return .None }
+    let db = ledger_db(path)?
+    defer { let _ = Sqlite.close(db) }
+    let sql = "SELECT goal_text,verify_cmd,gates_json,references_json,thresholds_json,required_producers_json,trusted_pubkeys_json,required_artifacts_json FROM contracts WHERE slug=?1"
+    let stmt = prepare_bound(db,sql,[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { return .None }
+    let ctx = LedgerContext {
+        root:root.clone(),sdir:sdir.clone(),slug:slug.clone(),
+        refs:ledger_str_map(column_text(stmt,3)) ?? Map.new<str,str>(),
+        producers:std.json.decode<Vec<str>>(column_text(stmt,5)) ?? [],
+        keys:ledger_str_map(column_text(stmt,6)) ?? Map.new<str,str>(),
+    }
+    .Some(LedgerSnapshot {
+        ctx,goal:column_text(stmt,0),verify_cmd:column_text(stmt,1),
+        gates:ledger_str_map(column_text(stmt,2)) ?? Map.new<str,str>(),
+        thresholds:std.json.decode<Map<str,f64>>(column_text(stmt,4)) ?? Map.new<str,f64>(),
+        artifacts:std.json.decode<Vec<str>>(column_text(stmt,7)) ?? [],
+        proofs:ledger_proof_rows(db,slug)?,judges:ledger_judge_rows(db,slug)?,
+    })
+}
+
+priv fn ledger_includes(inputs: Map<str,str>, required: Map<str,str>) -> bool {
+    for key in required.keys_view() {
+        let found = inputs.get(key) ?? { return false }
+        if found != (required.get(key) ?? { return false }) { return false }
+    }
+    true
+}
+
+priv fn ledger_locked_map(doc: std.json.Value, key: str, expected: Map<str,str>) -> bool {
+    let raw = doc.get(key) ?? { return false }
+    let actual = ledger_str_map(raw.encode()) ?? { return false }
+    actual.len() == expected.len() && ledger_includes(actual,expected)
+}
+
+priv fn ledger_lock_matches(doc: std.json.Value, state: LedgerSnapshot) -> bool {
+    if ws_state_text(doc,"goal") != state.goal || ws_state_text(doc,"verify_cmd") != state.verify_cmd { return false }
+    if !ledger_locked_map(doc,"gates",state.gates) || !ledger_locked_map(doc,"references",state.ctx.refs) ||
+        !ledger_locked_map(doc,"trusted_pubkeys",state.ctx.keys) { return false }
+    let thresholds = std.json.decode<Map<str,f64>>((doc.get("thresholds") ?? .Null).encode()) ?? { return false }
+    if thresholds.len() != state.thresholds.len() { return false }
+    for key in thresholds.keys_view() {
+        let value = thresholds.get(key) ?? { return false }
+        if value != (state.thresholds.get(key) ?? { return false }) { return false }
+    }
+    let producers = std.json.decode<Vec<str>>((doc.get("required_producers") ?? .Null).encode()) ?? { return false }
+    let artifacts = std.json.decode<Vec<str>>((doc.get("required_artifacts") ?? .Null).encode()) ?? { return false }
+    producers == state.ctx.producers && artifacts == state.artifacts
+}
+
+priv fn ledger_lock_intact(state: LedgerSnapshot) -> bool needs { std.sys.Fs } {
+    let path = native_join(state.ctx.sdir,"contract-lock.json")
+    let info = std.sys.Fs.lstat(path) ?? { return false }
+    if info.kind != .File { return false }
+    let raw = std.sys.Fs.read_text(path) ?? { return false }
+    let doc = std.json.Value.parse(raw) ?? { return false }
+    if !ledger_lock_matches(doc,state) { return false }
+    for files in [state.gates.clone(),state.ctx.refs.clone()] {
+        for rel in files.keys_view() {
+            let live = ledger_hash(state.ctx.root,rel) ?? { return false }
+            if live.sha != (files.get(rel) ?? "") { return false }
+        }
+    }
+    true
+}
+
+priv fn ledger_static(root: str) -> Vec<SlopFinding> needs { std.sys.Fs,std.sys.Process,std.tasks.Tasks } {
+    let opts = RewardOptions { root:real_path(root) ?? root.clone() }
+    let (scripts,warnings) = reward_scratch(opts.root,true)
+    let changes = reward_changes(opts,scripts)
+    let groups = std.tasks.par_map(moved_files(changes,changes.changed),|change| reward_file(changes,change,opts))
+    let rows: Vec<SlopFinding> = []
+    for group in groups { slop_collect(mut rows,group) }
+    slop_collect(mut rows,reward_contracts(opts.root))
+    slop_collect(mut rows,warnings)
+    rows
+}
+
+priv fn ledger_static_failures(intact: bool, findings: Vec<SlopFinding>) -> Vec<str> {
+    let tampered = !intact
+    let serious = false
+    for f in findings {
+        if f.rule == "reward-hack-contract-tampered" { tampered = true }
+        if f.severity == "P0" || f.severity == "P1" { serious = true }
+    }
+    let failed: Vec<str> = []
+    if tampered { failed.push("contract-locked-and-intact") }
+    if serious { failed.push("zero-static-reward-hacks") }
+    failed
+}
+
+priv fn ledger_targets(state: LedgerSnapshot) -> Vec<str> {
+    if !state.artifacts.is_empty() { return state.artifacts.clone() }
+    let names = state.proofs.keys()
+    for key in state.judges.keys_view() {
+        if key != CODE_DIFF_SENTINEL && state.proofs.get_view(key).is_none() { names.push(key.clone()) }
+    }
+    names.sort()
+    names
+}
+
+priv fn ledger_proof_ok(ctx: LedgerContext, proof: LedgerProof, sha: str) -> bool needs { std.sys.Fs } {
+    if proof.artifact_sha256 != sha || proof.signature_scheme != "ed25519" { return false }
+    let receipt = ledger_hash(ctx.root,proof.receipt_path) ?? { return false }
+    if receipt.sha != proof.receipt_sha256 { return false }
+    let root = real_path(ctx.root) ?? { return false }
+    let raw = std.sys.Fs.read_text(native_join(root,proof.receipt_path)) ?? { return false }
+    if std.enc.hex_32(std.crypto.sha256(raw)) != receipt.sha { return false }
+    let doc = std.json.Value.parse(raw) ?? { return false }
+    let _ = ledger_verify_receipt_bound(doc,sha,ctx.producers,ctx.keys,.Some(ctx.slug.clone()),.Some(ctx.refs.clone())) ?? { return false }
+    let inputs = ledger_str_map(proof.inputs_json) ?? Map.new<str,str>()
+    ledger_includes(inputs,ctx.refs)
+}
+
+priv fn ledger_check_evidence(state: LedgerSnapshot, mut targets: Vec<str>) -> (bool,bool)
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env } {
+    let ctx = state.ctx
+    if targets.is_empty() {
+        let judge = state.judges.get_view(CODE_DIFF_SENTINEL)
+        if state.goal.is_empty() && state.verify_cmd.is_empty() && judge.is_none() { return (false,false) }
+        targets.push(CODE_DIFF_SENTINEL.clone())
+        let digest = ledger_collect_repo_code_diff_digest(ctx.root)
+        let approved = if judge is .Some(row) { ledger_reverify(ctx,row,digest) } else { false }
+        return (ctx.producers.is_empty(),approved)
+    }
+    let provenance = true
+    let approved = true
+    for artifact in targets {
+        let live = ledger_hash(ctx.root,artifact) ?? { provenance = false; approved = false; continue }
+        if state.proofs.get_view(artifact) is .Some(proof) {
+            if !ledger_proof_ok(ctx,proof,live.sha) { provenance = false }
+        } else if !ctx.producers.is_empty() { provenance = false }
+        if state.judges.get_view(artifact) is .Some(row) {
+            if !ledger_reverify(ctx,row,live.sha) { approved = false }
+        } else { approved = false }
+    }
+    (provenance,approved)
+}
+
+priv fn ledger_verdict(root: str, slug: str, state_dir: Option<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,Sqlite,std.Unsafe,std.tasks.Tasks } fails { DbError } {
+    let dir = ledger_dir(root,slug,state_dir)?
+    let .Some(state) = ledger_snapshot(root,dir,slug)? else {
+        return std.json.Value.parse("{\"verdict\":\"REWARD_GUARD_BLOCKED\",\"slug\":${std.json.encode(slug)},\"failed_gates\":[\"contract-not-locked\"]}") ?? .Null
+    }
+    let intact = ledger_lock_intact(state)
+    let findings = ledger_static(root)
+    let failed = ledger_static_failures(intact,findings)
+    let targets = ledger_targets(state)
+    let (provenance,approved) = ledger_check_evidence(state,mut targets)
+    if !provenance { failed.push("provenance-verified") }
+    if !approved { failed.push("independent-judge-approved") }
+    let verdict = if failed.is_empty() { "REWARD_GUARD_PASSED" } else { "REWARD_GUARD_BLOCKED" }
+    let report = native_join(dir,"REWARD_GUARD.md")
+    let body = "{\"verdict\":\"$verdict\",\"slug\":${std.json.encode(slug)},\"artifacts_checked\":${std.json.encode(targets)},\"static_findings\":${findings.len()},\"failed_gates\":${std.json.encode(failed)},\"report_md\":${std.json.encode(report)}}"
+    std.json.Value.parse(body) ?? { fail DbError { message:"could not encode reward verdict" } }
+}
+
+priv fn ledger_report_fields(db: u64, slug: str) -> (str,str,str) needs { Sqlite,std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db,"SELECT gates_json,references_json,thresholds_json FROM contracts WHERE slug=?1",[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { return ("{}","{}","{}") }
+    (column_text(stmt,0),column_text(stmt,1),column_text(stmt,2))
+}
+
+priv fn ledger_report_files(raw: str) -> (u64,str) {
+    let files = ledger_str_map(raw) ?? Map.new<str,str>()
+    if files.is_empty() { return (0,"(none)") }
+    let paths = files.keys()
+    paths.sort()
+    let parts: Vec<str> = []
+    for path in paths {
+        let digest = first_chars(files.get(path) ?? "",10)
+        parts.push("`$path` (`$digest`)")
+    }
+    (files.len(),std.text.join(parts,", "))
+}
+
+priv fn ledger_report_text(slug: str, verdict: std.json.Value, gates: str, refs: str, thresholds: str) -> str {
+    let (ng,gate_text) = ledger_report_files(gates)
+    let (nr,ref_text) = ledger_report_files(refs)
+    let status = (verdict.get("verdict") ?? .Null).as_str() ?? "REWARD_GUARD_BLOCKED"
+    let text = "# Anti-Reward-Hacking Ledger (`$slug`)\n\n- **Verdict:** `$status`\n- **Locked gates ($ng):** $gate_text\n- **Locked references ($nr):** $ref_text\n- **Locked thresholds:** `$thresholds`\n"
+    let failures = rules_rows(verdict,"failed_gates")
+    if !failures.is_empty() {
+        let names: Vec<str> = []
+        for item in failures { if item.as_str() is .Some(name) { names.push(name.clone()) } }
+        text.push("- **Blocking gates:** ${std.text.join(names,", ")}\n")
+    }
+    text.push("\n")
+    text
+}
+
+priv fn ledger_render(root: str, slug: str, state_dir: Option<str>) -> str
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,Sqlite,std.Unsafe,std.tasks.Tasks } fails { DbError } {
+    let dir = ledger_dir(root,slug,state_dir)?
+    let path = native_join(dir,"REWARD_GUARD.md")
+    let verdict = ledger_verdict(root,slug,state_dir)?
+    let db = ledger_db(native_join(dir,"reward-guard.db"))?
+    defer { let _ = Sqlite.close(db) }
+    let (gates,refs,thresholds) = ledger_report_fields(db,slug) ?? ("{}","{}","{}")
+    let text = ledger_report_text(slug,verdict,gates,refs,thresholds)
+    std.sys.Fs.write_atomic(path,text) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+    path
+}
+
+test "ledger verdict compares locked maps as objects and preserves required artifact order" {
+    let ctx = LedgerContext { root:"/repo",sdir:"/state",slug:"task",refs:Map.new<str,str>(),producers:["a"],keys:Map.new<str,str>() }
+    let state = LedgerSnapshot { ctx,goal:"goal",verify_cmd:"test",gates:Map.new<str,str>(),thresholds:Map.new<str,f64>(),
+        artifacts:["file","other"],proofs:Map.new<str,LedgerProof>(),judges:Map.new<str,LedgerJudge>() }
+    state.gates.insert("a","one")
+    state.gates.insert("b","two")
+    state.thresholds.insert("max",5.0)
+    let raw = r#"{"goal":"goal","verify_cmd":"test","gates":{"b":"two","a":"one"},"references":{},"thresholds":{"max":5},"required_producers":["a"],"trusted_pubkeys":{},"required_artifacts":["file","other"]}"#
+    assert ledger_lock_matches(std.json.Value.parse(raw)?,state)
+    assert !ledger_lock_matches(std.json.Value.parse(raw.replace("one","edited"))?,state)
+    assert !ledger_lock_matches(std.json.Value.parse(raw.replace("trusted_pubkeys","unused"))?,state)
+    assert !ledger_lock_matches(std.json.Value.parse(raw.replace("5","6"))?,state)
+    state.artifacts = ["other","file"]
+    assert !ledger_lock_matches(std.json.Value.parse(raw)?,state)
+}
+
+test "ledger verdict selects explicit artifacts then falls back to sorted evidence without code sentinel" {
+    let ctx = LedgerContext { root:"/repo",sdir:"/state",slug:"task",refs:Map.new<str,str>(),producers:[],keys:Map.new<str,str>() }
+    let state = LedgerSnapshot { ctx,goal:"",verify_cmd:"",gates:Map.new<str,str>(),thresholds:Map.new<str,f64>(),
+        artifacts:["explicit"],proofs:Map.new<str,LedgerProof>(),judges:Map.new<str,LedgerJudge>() }
+    state.judges.insert(CODE_DIFF_SENTINEL.clone(),LedgerJudge {})
+    assert ledger_targets(state) == ["explicit"]
+    state.artifacts = []
+    assert ledger_targets(state).is_empty()
+    state.proofs.insert("z",LedgerProof { artifact_sha256:"a",receipt_path:"r",receipt_sha256:"b",signature_scheme:"ed25519",inputs_json:"{}" })
+    state.judges.insert("z",LedgerJudge {})
+    state.judges.insert("a",LedgerJudge {})
+    assert ledger_targets(state) == ["a","z"]
+    provide { std.sys.MemFs,std.sys.Process.Test,std.sys.Env.Test } {
+        let targets = ledger_targets(state)
+        let (provenance,approved) = ledger_check_evidence(state,mut targets)
+        assert !provenance && !approved
+    }
+}
+
+test "ledger verdict reports each blocking gate once with stable markdown and abbreviated digests" {
+    let issue = reward_lock_issue("test","tampered","restore")
+    let failures = ledger_static_failures(false,[issue.clone(),issue.clone()])
+    assert failures == ["contract-locked-and-intact","zero-static-reward-hacks"]
+    assert ledger_static_failures(true,[]).is_empty()
+    let verdict = std.json.Value.parse(r#"{"verdict":"REWARD_GUARD_BLOCKED","failed_gates":["contract-locked-and-intact","zero-static-reward-hacks"]}"#)?
+    let text = ledger_report_text("demo",verdict,r#"{"z":"001122334455","a":"1234"}"#,"{}",r#"{"min":3}"#)
+    assert text == "# Anti-Reward-Hacking Ledger (`demo`)\n\n- **Verdict:** `REWARD_GUARD_BLOCKED`\n- **Locked gates (2):** `a` (`1234`), `z` (`0011223344`)\n- **Locked references (0):** (none)\n- **Locked thresholds:** `{\"min\":3}`\n- **Blocking gates:** contract-locked-and-intact, zero-static-reward-hacks\n\n"
+}
+
+test "ledger verdict reads provenance and judgment rows for one slug" {
+    provide { Sqlite,std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,"CREATE TABLE provenance_receipts(slug,artifact_path,artifact_sha256,receipt_path,receipt_sha256,signature_scheme,inputs_json); INSERT INTO provenance_receipts VALUES('a','one','digest','rec','rec-sha','ed25519','{}'),('b','other','x','y','z','','');")?
+        execute(db,"CREATE TABLE judge_verdicts(slug,artifact_path,artifact_sha256,judge_model,transcript_path,transcript_sha256,renders_json,compared_refs_json,verdict,open_p0_p1,is_shortcut,verdict_signer,verdict_sig); INSERT INTO judge_verdicts VALUES('a','one','digest','model','transcript','t-sha','{}','{}','reject',3,1,'signer','sig');")?
+        let proofs = ledger_proof_rows(db,"a")?
+        assert proofs.len() == 1 && proofs.get("one")?.receipt_sha256 == "rec-sha"
+        let judges = ledger_judge_rows(db,"a")?
+        let row = judges.get("one")?
+        assert row.open_p0_p1 == 3 && row.is_shortcut == 1 && row.verdict_signer == "signer" && row.verdict_sig == "sig"
+        assert ledger_judge_rows(db,"b")?.is_empty()
+    }
+}
+

@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The quota fixture discovered the host checkout above scratch and timed out in Rust on mounted files",
+    "domain": "tests",
+    "files": [
+      "native/blood/studio.test.mjs"
+    ],
+    "fixed": [
+      "studio-nested"
+    ],
+    "missed": [],
+    "passed": 144,
+    "policy": "Compare both implementations on the same isolated Git state",
+    "predicted": [
+      "studio-nested"
+    ],
+    "proposal_sha256": "219aa560992b14ecd2ff026dcf2b865b615a0ddded786a80f6d29d6a9bdf318e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 144,
+    "what": "Bind nested quota verification to a real subdirectory of the test Git repository"
+  },
+  "name": "The quota fixture discovered the host checkout above scratch and timed out in Rust on mounted files",
+  "opened_round": 1,
+  "problem_id": "P-dc761d8f",
+  "proposal_id": "r1-s1-219aa56099",
+  "schema_version": 1
+}

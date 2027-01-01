@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The sandbox failed commands containing quoted executable paths",
+    "domain": "cli",
+    "files": [
+      "native/blood/mcp_sandbox.blood",
+      "native/blood/sandbox_proxy.blood",
+      "native/blood/http_routes.blood",
+      "native/blood/http_boxes.blood",
+      "native/blood/http_server.blood",
+      "native/blood/http_worktree.blood",
+      "native/blood/main.blood",
+      "native/blood/proxy_request.blood"
+    ],
+    "fixed": [
+      "proxy"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [
+      "proxy"
+    ],
+    "proposal_sha256": "0871b248bf88d2a6ae86ba5b776f870704b64317ae8eed03172799123b9e88d5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Use Windows raw command parsing in the sandbox and verify proxy lifecycle"
+  },
+  "name": "The sandbox failed commands containing quoted executable paths",
+  "opened_round": 1,
+  "problem_id": "P-c4246aa3",
+  "proposal_id": "r1-s1-0871b248bf",
+  "schema_version": 1
+}

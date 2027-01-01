@@ -1,14 +1,12 @@
-// Thin omp extension adapter: delegates 100% of hook logic directly to native Rust `dmb hook omp` (zero Python).
+// Thin omp extension adapter: delegates 100% of hook logic directly to native Blood `dmb hook omp` (zero Python).
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
 const FALLBACK_SESSION_ID = `omp-pid-${process.pid}`;
-const PUSH_REVOCATIONS = Symbol.for("deepmodebot.omp.pushRevocations");
-const shared = globalThis as typeof globalThis & { [PUSH_REVOCATIONS]?: Set<string> };
-// Stop checks tree freshness and quality receipts; stay below omp's 30s extension handler timeout
-// (and above Rust's 20s stop recovery deadline) so child processes are reaped cleanly on stall.
+// Stop checks goal freshness; stay below omp's 30s extension handler timeout
+// (and above the CLI's 20s stop recovery deadline) so child processes are reaped cleanly on stall.
 const HOOK_TIMEOUT_MS = 10_000;
 const STOP_HOOK_TIMEOUT_MS = 25_000;
 // Commit, push and merge commands re-check the spec board and the full-CI receipt, which hash the whole
@@ -30,14 +28,8 @@ export function hookTimeoutMs(kind: string, event: unknown): number {
 
 function resolveDmbBin(): string {
 	const ext = process.platform === "win32" ? ".exe" : "";
-	const home = os.homedir();
-	for (const candidate of [
-		path.join(home, ".deepmodebot", "bin", `dmb${ext}`),
-		path.join(home, ".cargo", "bin", `dmb${ext}`),
-	]) {
-		if (fs.existsSync(candidate)) return candidate;
-	}
-	return `dmb${ext}`;
+	const candidate = path.join(os.homedir(), ".deepmodebot", "bin", `dmb${ext}`);
+	return fs.existsSync(candidate) ? candidate : `dmb${ext}`;
 }
 
 function resolveSessionId(ctx: Record<string, unknown>): { sessionId: string; sessionFile: string } {
@@ -119,15 +111,16 @@ function callRustHook(
 	return verdict;
 }
 
-type PauseNotice = (message: string) => void;
+export function stopDecision(result: Record<string, unknown> | undefined) {
+	if (result?.decision !== "block" || result.pause === true) return undefined;
+	return { decision: "block", reason: result.reason };
+}
 
-export function stopDecision(result: Record<string, unknown> | undefined, notice: PauseNotice) {
-	if (!result) return;
-	if (result.decision === "block" && result.pause !== true) return result;
-	if (result.pause !== true && result.block !== true) return result;
-	const reason = typeof result.reason === "string" ? result.reason : "Verification unavailable";
-	notice(`Deepmode paused, verification incomplete. ${reason}`);
-	return { continue: false };
+const investigating = new Set<string>();
+
+function investigationKey(ctx: Record<string, unknown>): string {
+	const { sessionId, sessionFile } = resolveSessionId(ctx);
+	return sessionId || sessionFile;
 }
 
 export default function (api: {
@@ -161,6 +154,8 @@ export default function (api: {
 	});
 	api.on("before_agent_start", async (ev, ctx) => {
 		const res = await callRustHook("before-agent-start", ev, ctx);
+		if (res?.investigation === true) investigating.add(investigationKey(ctx));
+		else investigating.delete(investigationKey(ctx));
 		const ui = ctx?.ui as { setStatus?(k: string, t: string | undefined): void } | undefined;
 		if (res && typeof res.specStatus === "string" && res.specStatus) {
 			ui?.setStatus?.("deepmodebot-spec", res.specStatus);
@@ -170,21 +165,11 @@ export default function (api: {
 	api.on("before_subagent_spawn", async (ev, ctx) => callRustHook("before-subagent-spawn", ev, ctx));
 	api.on("tool_call", async (ev, ctx) => callRustHook("tool-call", ev, ctx, true));
 	api.on("tool_result", async (ev, ctx) => {
-		await callRustHook("tool-result", ev, ctx);
+		if (!investigating.has(investigationKey(ctx))) return undefined;
+		const res = await callRustHook("tool-result", ev, ctx);
+		const content = (ev as { content?: unknown } | undefined)?.content;
+		if (typeof res?.note !== "string" || !res.note || !Array.isArray(content)) return undefined;
+		return { content: [...content, { type: "text", text: res.note }] };
 	});
-	api.on("session_stop", async (ev, ctx) => {
-		const ui = ctx?.ui as
-			| { notify?(message: string, type: string): void; setStatus?(key: string, value?: string): void }
-			| undefined;
-		const result = await callRustHook("session-stop", ev, ctx, true);
-		if (!result) ui?.setStatus?.("deepmodebot-pause", undefined);
-		return stopDecision(result, (message) => {
-			const { sessionId, sessionFile } = resolveSessionId(ctx);
-			(shared[PUSH_REVOCATIONS] ??= new Set()).add(sessionId || sessionFile);
-			ui?.setStatus?.("deepmodebot-pause", "Paused: verification incomplete");
-			if (result?.reason === "") return;
-			if (ctx.hasUI && ui?.notify) ui.notify(message, "warning");
-			else console.error(message);
-		});
-	});
+	api.on("session_stop", async (ev, ctx) => stopDecision(await callRustHook("session-stop", ev, ctx)));
 }

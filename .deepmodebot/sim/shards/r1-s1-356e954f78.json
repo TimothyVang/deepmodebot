@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Run and improve actions lack native execution and recovery",
+    "domain": "cli",
+    "files": [
+      "native/blood/loop_cli.blood",
+      "native/blood/loop_context.blood"
+    ],
+    "fixed": [
+      "looprun"
+    ],
+    "missed": [],
+    "passed": 16,
+    "policy": "parity",
+    "predicted": [
+      "looprun"
+    ],
+    "proposal_sha256": "356e954f78c55d82dfc714a8728e513830b002871b692bbc87290774950fac0d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 16,
+    "what": "Port the loop runner, improvement cycles, prompt and saved run state"
+  },
+  "name": "Run and improve actions lack native execution and recovery",
+  "opened_round": 1,
+  "problem_id": "P-b52536f2",
+  "proposal_id": "r1-s1-356e954f78",
+  "schema_version": 1
+}

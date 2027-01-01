@@ -1,0 +1,116 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct ReplayAttempt {
+    candidate:str,
+    oracle:str,
+    image:str,
+    timeout:u64,
+    frozen:Option<std.json.Value> = .None,
+    candidate_digest:Option<str> = .None,
+    oracle_digest:Option<str> = .None,
+}
+
+priv fn replay_baseline(request:ReplayRequest,oracle:std.json.Value) -> ReplayRequest fails { UsageError } {
+    if outcome_digest(oracle)? != board_display(oracle,"digest") {
+        fail UsageError { message:"frozen oracle digest mismatch" }
+    }
+    let specs = ledger_str_map((oracle.get("specs") ?? .Null).encode()) ?? {
+        fail UsageError { message:"frozen specs: expected text files" }
+    }
+    let tests:Vec<str> = []
+    for name in specs.keys_view() { tests.push(name.clone()) }
+    if tests.is_empty() { fail UsageError { message:"explicit baseline test files are required" } }
+    tests.sort()
+    ReplayRequest { project:request.project.clone(),oracle:request.oracle.clone(),image:request.image.clone(),
+        timeout:request.timeout,tests,specs }
+}
+
+priv fn replay_completed(result:std.json.Value) -> OutcomeTap fails { UsageError } {
+    let code = (result.get("exit") ?? .Null).as_i64() ?? { fail UsageError { message:"missing replay exit code" } }
+    let stdout = (result.get("stdout") ?? .Null).as_str() ?? { fail UsageError { message:"missing replay output" } }
+    OutcomeTap { code,stdout }
+}
+
+priv fn replay_run_staged(root:str,request:ReplayRequest,frozen:Option<std.json.Value>,isolated:bool) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random } fails { UsageError } {
+    let baseline:Option<ReplayRequest> = .None
+    if frozen is .Some(oracle) { baseline = .Some(replay_baseline(request,oracle)?) }
+    let _ = outcome_local_image(root,[request.image.clone()])?
+    let run = replay_execute(root,request)?
+    if isolated { return run }
+    let timeout = cockpit_object([("timed_out",.Bool { value:true })])
+    if mcp_bool(run,"timed_out") { return timeout }
+    let tap = replay_completed(run)?
+    let result = outcome_parse(tap.stdout,tap.code)
+    if baseline is .Some(base) && frozen is .Some(oracle) {
+        let original = replay_execute(root,base)?
+        if mcp_bool(original,"timed_out") { return timeout }
+        let old = replay_completed(original)?
+        let verdict = replay_grade(result,.Some((outcome_parse(old.stdout,old.code),oracle.clone())))?
+        return tour_rows([verdict,cockpit_str("${tap.stdout}\n# replay baseline output\n${old.stdout}")])
+    }
+    tour_rows([replay_grade(result,.None)?,cockpit_str(tap.stdout)])
+}
+
+priv fn replay_prepare(root:str,attempt:ReplayAttempt,isolated:bool,mut owned:Vec<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random } fails { UsageError } {
+    if !outcome_image_id(attempt.image) || attempt.timeout < 1 || attempt.timeout > 600 {
+        fail UsageError { message:"a full local image ID and timeout between 1 and 600 are required" }
+    }
+    f2p_mkdir(workflow_inside(root,".scratch/tmp")?)?
+    let nonce = install_nonce()?
+    let tests:Vec<str> = []
+    let prefix = ".scratch/tmp/replay-$nonce"
+    let inputs = [("project",attempt.candidate.clone(),attempt.candidate_digest.clone()),("oracle",attempt.oracle.clone(),attempt.oracle_digest.clone())]
+    for (role,path,expected) in inputs {
+        let project = role == "project"
+        let source = workflow_inside(root,path)?
+        let directory = "${prefix}_$role"
+        let stage = replay_staged_directory(root,"$directory/candidate")?
+        let parent = workflow_inside(root,directory)?
+        freeze_new_dir(parent)?
+        owned.push(parent)
+        let files = replay_stage_snapshot(source,stage,project,expected)?
+        if !project {
+            for name in files.keys_view() {
+                if name.ends_with(".mjs") { tests.push(".acceptance/$name") }
+            }
+        }
+    }
+    if tests.is_empty() { fail UsageError { message:"oracle has no .mjs checks" } }
+    tests.sort()
+    let request = ReplayRequest { project:"${prefix}_project/candidate",oracle:"${prefix}_oracle/candidate",
+        image:attempt.image.clone(),timeout:attempt.timeout,tests }
+    replay_run_staged(root,request,attempt.frozen,isolated)?
+}
+
+priv fn replay_run_attempt(root:str,attempt:ReplayAttempt,isolated:bool = false) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random } fails { UsageError } {
+    let owned:Vec<str> = []
+    let result = try replay_prepare(root,attempt,isolated,mut owned)
+    let errors:Vec<str> = []
+    if result is .Err(err) { errors.push(err.message.clone()) }
+    while !owned.is_empty() {
+        let path = owned.pop() ?? { break }
+        std.sys.Fs.remove_tree(path) catch {
+            std.sys.IoError { kind:.NotFound,.. } => { continue }
+            std.sys.IoError { kind,.. } => {
+                if errors.is_empty() && result is .Ok(value) && mcp_bool(value,"timed_out") {
+                    errors.push("isolated execution timed out")
+                }
+                errors.push("could not remove replay stage $path: ${gate_map_error(kind)}")
+            }
+        }
+    }
+    if !errors.is_empty() { fail UsageError { message:std.text.join(errors,"; ") } }
+    match result { .Ok(value) => value
+        .Err(err) => { fail err } }
+}
+
+priv fn replay_isolated(root:str,args:Vec<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random } fails { UsageError } {
+    if args.len() != 4 { fail UsageError { message:"expected CANDIDATE ORACLE IMAGE TIMEOUT" } }
+    let seconds = std.num.parse_u64(args[3]) ?? { fail UsageError { message:"invalid replay timeout" } }
+    replay_run_attempt(root,ReplayAttempt { candidate:args[0].clone(),oracle:args[1].clone(),image:args[2].clone(),timeout:seconds },true)?
+}

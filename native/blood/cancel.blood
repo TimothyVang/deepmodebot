@@ -1,0 +1,144 @@
+namespace dmb
+
+priv struct CancelOptions {
+    target: str = "",
+    addr: str = "127.0.0.1:8765",
+    force: bool = false,
+    json: bool = false,
+    help: bool = false,
+}
+
+priv fn valid_studio_addr(addr: str) -> bool {
+    if (try std.sys.SocketAddr.parse(addr)).is_ok() { return true }
+    let parts = addr.split(":")
+    if parts.len() != 2 || parts[0].is_empty() || parts[0].starts_with("-") || parts[0].contains("..") { return false }
+    for b in std.bytes.of_str(parts[0]) {
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 && b != 46 { return false }
+    }
+    for b in std.bytes.of_str(parts[1]) { if b < 48 || b > 57 { return false } }
+    let port: Option<u16> = try std.num.parse_u16(parts[1])
+    port.is_some()
+}
+
+priv fn parse_cancel(args: Vec<str>) -> CancelOptions fails { UsageError } {
+    let opts = CancelOptions {}
+    let i: u64 = 0
+    if (args.get(0) ?? "") == "help" { opts.help = true; return opts }
+    while i < args.len() {
+        let parts = std.text.splitn(args[i], "=", 2)
+        let flag = parts[0]
+        i += 1
+        match flag {
+            "--help" | "-h" => { opts.help = true; return opts }
+            "--json" | "-json" => opts.json = true
+            "--force-local" => opts.force = true
+            "--addr" | "-addr" => {
+                if parts.len() > 1 { opts.addr = parts[1].clone() }
+                else {
+                    opts.addr = args.get(i) ?? { fail UsageError { message: "flag --addr requires a value" } }
+                    i += 1
+                }
+            }
+            _ => {
+                if flag.starts_with("-") { fail UsageError { message: "unknown flag \"$flag\"" } }
+                if !opts.target.is_empty() { fail UsageError { message: "unexpected argument \"$flag\"" } }
+                opts.target = flag.clone()
+            }
+        }
+    }
+    if opts.target.is_empty() { fail UsageError { message: "thread ID or prefix is required" } }
+    if !valid_studio_addr(opts.addr) { fail UsageError { message: "invalid --addr: invalid bind address \"${opts.addr}\"" } }
+    opts
+}
+
+priv fn safe_studio_id(id: str) -> bool {
+    if id.is_empty() || id == "." || id == ".." { return false }
+    for b in std.bytes.of_str(id) {
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 && b != 46 { return false }
+    }
+    true
+}
+
+priv fn cancel_remote(addr: str, thread: str, id: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Env } {
+    if !safe_studio_id(thread) || !safe_studio_id(id) { return false }
+    let token = (std.sys.Env.var("DMB_STUDIO_TOKEN") ?? "").trim()
+    if token.contains("\r") || token.contains("\n") { return false }
+    let auth = if token.is_empty() { "" } else { "Authorization: Bearer $token\r\n" }
+    let request = "POST /threads/$thread/runs/$id/cancel HTTP/1.1\r\nHost: $addr\r\n${auth}Content-Length: 0\r\nConnection: close\r\n\r\n"
+    let head = studio_request(addr, request, 3000) ?? ""
+    if !head.starts_with("HTTP/1.1 ") && !head.starts_with("HTTP/1.0 ") { return false }
+    if head.len() < 12 { return false }
+    let code = std.num.parse_u16(head[9..12].clone()) ?? 0
+    code >= 200 && code < 300
+}
+
+priv fn active_runs(db: u64, id: str) -> Vec<str> needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db, "SELECT id FROM runs WHERE thread_id=?1 AND parent_run_id='' AND status='running' ORDER BY start_time DESC LIMIT 10", [.Text(id.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let ids: Vec<str> = []
+    while next_row(db, stmt)? { ids.push(column_text(stmt,0)) }
+    ids
+}
+
+priv fn thread_status(db: u64, id: str) -> str needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db, "SELECT status FROM threads WHERE thread_id=?1", [.Text(id.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db, stmt)? { fail DbError { message: "thread \"$id\" not found" } }
+    column_text(stmt,0)
+}
+
+priv fn cancel_local(db: u64, id: str, runs: Vec<str>) -> bool needs { Sqlite, std.Unsafe, std.sys.Clock } fails { DbError } {
+    execute(db, "BEGIN IMMEDIATE")?
+    errdefer { execute(db, "ROLLBACK") ?? () }
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    let updated = false
+    for run in runs {
+        execute_bound(db, "UPDATE runs SET status='error',error='cancelled locally via deepmode cancel --force-local',end_time=?1 WHERE id=?2 AND thread_id=?3 AND status='running' AND parent_run_id=''", [.Text(stamp.clone()),.Text(run.clone()),.Text(id.clone())])?
+        if Sqlite.changes(db) != 0 { updated = true }
+    }
+    execute_bound(db, "UPDATE threads SET status='idle',updated_at=?1 WHERE thread_id=?2 AND status='busy'", [.Text(stamp.clone()),.Text(id.clone())])?
+    if Sqlite.changes(db) != 0 { updated = true }
+    execute(db, "COMMIT")?
+    updated
+}
+
+@derive(std.Json)
+priv struct CancelResult {
+    local_updated: bool, ok: bool, remote_cancelled: bool, status: str, thread_id: str,
+}
+
+priv fn cancel_thread(opts: CancelOptions) -> CancelResult needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Dns, std.sys.Net, Sqlite, std.Unsafe } fails { DbError, std.sys.IoError } {
+    let root = real_path(".")?
+    let cfg = studio_config(root)
+    let id = lookup_thread(cfg.db_path, opts.target, root)? ?? { fail DbError { message: "thread ID or prefix is required" } }
+    let db = open_db(cfg.db_path, !opts.force)?
+    defer { let _ = Sqlite.close(db) }
+    let status = thread_status(db, id)?
+    let runs = active_runs(db, id)?
+    let remote = !runs.is_empty() && cancel_remote(opts.addr, id, runs[0])
+    let local = opts.force && !remote && cancel_local(db, id, runs)?
+    if local { status = thread_status(db, id)? }
+    let ok = remote || local || status != "busy"
+    CancelResult { local_updated: local, ok, remote_cancelled: remote, status, thread_id: id.clone() }
+}
+
+priv fn cancel_cli(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.Net, Sqlite, std.Unsafe } fails { std.sys.IoError } {
+    let opts = parse_cancel(args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("deepmode cancel: $message"); return 2 }
+    }
+    if opts.help {
+        std.sys.Stdio.write_out("Usage: deepmode cancel <thread-id|prefix> [--addr HOST:PORT] [--force-local] [--json]\n")?
+        return 0
+    }
+    let result = cancel_thread(opts) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("deepmode cancel: $message"); return 1 }
+        std.sys.IoError { kind, path } => { fail std.sys.IoError { kind, path } }
+    }
+    let id = result.thread_id
+    if opts.json { std.sys.Stdio.write_out("${std.json.encode(result)}\n")? }
+    else if result.remote_cancelled { std.sys.Stdio.write_out("Cancelled active run(s) on thread $id via Studio daemon.\n")? }
+    else if result.local_updated { std.sys.Stdio.write_out("Marked stale thread $id cancelled locally.\n")? }
+    else if result.ok { std.sys.Stdio.write_out("Thread $id is already ${result.status}.\n")? }
+    else { std.sys.Stdio.eprintln("Thread $id is busy and Studio daemon at http://${opts.addr} did not cancel it. Re-run with --force-local if the worker exited uncleanly.") }
+    if result.ok { 0 } else { 1 }
+}

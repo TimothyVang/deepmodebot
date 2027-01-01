@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The skill setup predates the bundled Blood analysis engine",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/SKILL.md"
+    ],
+    "fixed": [
+      "chart-docs"
+    ],
+    "missed": [],
+    "passed": 33,
+    "policy": "blood",
+    "predicted": [
+      "chart-docs"
+    ],
+    "proposal_sha256": "b98d545361ba75f5b3936e5d0016da16ad680c1169e48bc212cb644ba6f5a6f3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 33,
+    "what": "Document the Blood runtime used by the Java and JavaScript statechart driver"
+  },
+  "name": "The skill setup predates the bundled Blood analysis engine",
+  "opened_round": 1,
+  "problem_id": "P-014d9e0f",
+  "proposal_id": "r1-s1-b98d545361",
+  "schema_version": 1
+}

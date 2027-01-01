@@ -1,0 +1,142 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct SeoFinding { file: str, severity: str, rule: str, message: str }
+
+@derive(std.Json, Copy)
+priv struct SiteFilesMeta {
+    has_robots_txt: bool = false,
+    has_sitemap_xml: bool = false,
+    has_llms_txt: bool = false,
+}
+
+@derive(std.Json)
+priv struct SeoReport {
+    ok: bool = true,
+    html_files_checked: u64 = 0,
+    errors: u64 = 0,
+    warnings: u64 = 0,
+    site_files: SiteFilesMeta = SiteFilesMeta {},
+    findings: Vec<SeoFinding> = [],
+}
+
+priv fn seo_has_sitemap(text: str) -> bool {
+    for line in text.lines() {
+        if line.starts_with("sitemap:") {
+            let url = line[8..line.len()].trim()
+            if url.starts_with("http://") || url.starts_with("https://") { return true }
+        }
+    }
+    false
+}
+
+priv fn seo_has_summary(text: str) -> bool {
+    for line in text.lines() {
+        if !line.starts_with(">") || line.len() < 3 { continue }
+        let rest = line[1..line.len()]
+        if rest.trim().is_empty() { continue }
+        if !rest.starts_with(rest.trim()) { return true }
+    }
+    false
+}
+
+priv fn seo_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text
+}
+
+priv fn seo_site(root: str, mut findings: Vec<SeoFinding>) -> SiteFilesMeta needs { std.sys.Fs } {
+    let robots = native_join(root,"robots.txt")
+    let llms = native_join(root,"llms.txt")
+    let meta = SiteFilesMeta { has_robots_txt: file_exists(robots), has_sitemap_xml: file_exists(native_join(root,"sitemap.xml")), has_llms_txt: file_exists(llms) }
+    if meta.has_robots_txt && seo_text(robots) is .Some(raw) {
+        let low = std.text.ascii_lower_str(raw)
+        if !seo_has_sitemap(low) {
+            findings.push(SeoFinding { file: "robots.txt", severity: "warning", rule: "robots-sitemap",
+                message: "robots.txt does not declare a Sitemap: URL" })
+        }
+        let bots: Vec<str> = ["oai-searchbot","gptbot","claudebot","claude-searchbot","perplexitybot","google-extended"]
+        let policy = for bot in bots { if low.contains(bot) { break true } } else { false }
+        if !policy {
+            findings.push(SeoFinding { file: "robots.txt", severity: "warning", rule: "robots-ai-policy",
+                message: "robots.txt sets no explicit AI search/training crawler rules (e.g. OAI-SearchBot, GPTBot, ClaudeBot)" })
+        }
+    }
+    if meta.has_llms_txt && seo_text(llms) is .Some(raw) {
+        let content = raw.trim()
+        if !content.starts_with("# ") {
+            findings.push(SeoFinding { file: "llms.txt", severity: "error", rule: "llms-txt-h1",
+                message: "llms.txt must open with a top-level '# Project Name' heading" })
+        }
+        if !seo_has_summary(content) {
+            findings.push(SeoFinding { file: "llms.txt", severity: "warning", rule: "llms-txt-summary",
+                message: "llms.txt should include a '> one-line summary' blockquote" })
+        }
+        if content.len() > 25000 {
+            findings.push(SeoFinding { file: "llms.txt", severity: "warning", rule: "llms-txt-size",
+                message: "llms.txt exceeds 25 KB; keep /llms.txt concise and put full text in /llms-full.txt" })
+        }
+    }
+    meta
+}
+
+priv fn seo_scan(path: str, strict: bool) -> SeoReport needs { std.sys.Fs } {
+    let report = SeoReport {}
+    if file_exists(path) {
+        report.html_files_checked = 1
+        if seo_text(path) is .Some(text) {
+            report.findings = seo_audit_html_text(text,std.path.file_name(path.replace("\\","/")) ?? "index.html")
+        }
+    } else {
+        report.site_files = seo_site(path,mut report.findings)
+        for rel in gate_walk_files(path,["html","htm","astro","tsx","jsx"]) {
+            let low = std.text.ascii_lower_str(rel)
+            if low.ends_with("fragment.html") || low.ends_with("partial.html") { continue }
+            let text = std.sys.Fs.read_text(native_join(path,rel)) ?? { continue }
+            let head = std.text.ascii_lower_str(first_chars(text,1536))
+            if !head.contains("<!doctype") && !head.contains("<html") { continue }
+            report.html_files_checked += 1
+            for f in seo_audit_html_text(text,rel) { report.findings.push(f.clone()) }
+        }
+    }
+    for f in report.findings {
+        if f.severity == "error" { report.errors += 1 }
+        if f.severity == "warning" { report.warnings += 1 }
+    }
+    report.ok = report.errors == 0 && (!strict || report.warnings == 0)
+    report
+}
+
+priv fn seo_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let usage = "[PATH] [--root DIR] [--strict] [--json]"
+    if gate_usage("seo",args,usage,["--strict","--json"],["--root"])? is .Some(code) { return code }
+    let target = "."
+    for arg in args { if !arg.starts_with("-") { target = arg.clone() } }
+    if !(std.sys.Fs.exists(target) ?? false) {
+        std.sys.Stdio.eprintln("error: target does not exist: $target")
+        return 2
+    }
+    let r = seo_scan(real_path(target)?,args.contains("--strict"))
+    if args.contains("--json") { std.sys.Stdio.write_out("${pretty_json(std.json.encode(r))}\n")? }
+    else {
+        let status = if r.ok { "OK" } else { "FAIL" }
+        std.sys.Stdio.write_out("dmb-gate seo [$status]: ${r.html_files_checked} HTML file(s), ${r.errors} error(s), ${r.warnings} warning(s)\n")?
+        for f in r.findings {
+            std.sys.Stdio.write_out("  [${std.text.ascii_upper_str(f.severity)}] ${f.file} (${f.rule}): ${f.message}\n")?
+        }
+    }
+    if r.ok { 0 } else { 1 }
+}
+
+test "seo site files separate strict warnings from missing pages" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/site")?
+        std.sys.write_text("/site/robots.txt","User-agent: *")?
+        std.sys.write_text("/site/llms.txt","# Title\n> Summary")?
+        let loose = seo_scan("/site",false)
+        assert loose.ok && loose.warnings == 2 && loose.html_files_checked == 0
+        assert !seo_scan("/site",true).ok
+        std.sys.write_text("/site/robots.txt","User-agent: ClaudeBot\nSITEMAP: https://site.example/sitemap.xml")?
+        assert seo_scan("/site",true).ok
+    }
+}

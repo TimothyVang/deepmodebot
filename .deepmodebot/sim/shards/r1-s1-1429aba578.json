@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Outcome evaluation and evidence recording depend on Rust",
+    "domain": "cli",
+    "files": [
+      "native/blood/outcome_audit.blood",
+      "native/blood/outcome_events.blood",
+      "native/blood/outcome_judge_scores.blood",
+      "native/blood/control_run.blood"
+    ],
+    "fixed": [
+      "outcomes"
+    ],
+    "missed": [],
+    "passed": 12,
+    "policy": "parity",
+    "predicted": [
+      "outcomes"
+    ],
+    "proposal_sha256": "1429aba5781f18e26a496494c7d3f2c995856063927a6802b8d09bcc6d039ed8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 12,
+    "what": "Implement outcome transcript audit, scoring and evidence capture in Blood"
+  },
+  "name": "Outcome evaluation and evidence recording depend on Rust",
+  "opened_round": 1,
+  "problem_id": "P-602a640a",
+  "proposal_id": "r1-s1-1429aba578",
+  "schema_version": 1
+}

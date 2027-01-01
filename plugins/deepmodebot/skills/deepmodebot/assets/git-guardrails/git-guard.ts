@@ -1,12 +1,9 @@
-// Thin omp extension adapter: delegates 100% of git & reward-hack checks to native Rust `dmb hook git`.
+// Thin omp extension adapter: delegates 100% of git & reward-hack checks to native Blood `dmb hook git`.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-
-const PUSH_REVOCATIONS = Symbol.for("deepmodebot.omp.pushRevocations");
-const shared = globalThis as typeof globalThis & { [PUSH_REVOCATIONS]?: Set<string> };
 
 type GitHookContext = {
 	cwd?: string;
@@ -23,14 +20,8 @@ function sessionIdentity(ctx?: GitHookContext) {
 
 function resolveDmbBin(): string {
 	const ext = process.platform === "win32" ? ".exe" : "";
-	const home = os.homedir();
-	for (const candidate of [
-		path.join(home, ".deepmodebot", "bin", `dmb${ext}`),
-		path.join(home, ".cargo", "bin", `dmb${ext}`),
-	]) {
-		if (fs.existsSync(candidate)) return candidate;
-	}
-	return `dmb${ext}`;
+	const candidate = path.join(os.homedir(), ".deepmodebot", "bin", `dmb${ext}`);
+	return fs.existsSync(candidate) ? candidate : `dmb${ext}`;
 }
 
 function runGitGuard(cwd: string, payload: object): Promise<string> {
@@ -58,16 +49,12 @@ export default function (api: {
 	let promptHash: string | undefined;
 	api.on("before_agent_start", async (ev, ctx) => {
 		if (ev.reason === "revive") return;
-		const { sessionId, sessionFile } = sessionIdentity(ctx);
-		shared[PUSH_REVOCATIONS]?.delete(sessionId || sessionFile);
 		promptHash = ctx?.agent?.kind !== "sub" && typeof ev.prompt === "string"
 			? createHash("sha256").update(ev.prompt).digest("hex")
 			: undefined;
 	});
-	api.on("session_shutdown", async (_ev, ctx) => {
+	api.on("session_shutdown", async () => {
 		promptHash = undefined;
-		const { sessionId, sessionFile } = sessionIdentity(ctx);
-		shared[PUSH_REVOCATIONS]?.delete(sessionId || sessionFile);
 	});
 	api.on("tool_call", async (ev, ctx) => {
 		if (ev.toolName !== "bash" && ev.toolName !== "eval") return undefined;
@@ -83,7 +70,6 @@ export default function (api: {
 				: path.resolve(baseCwd, inputCwd)
 			: baseCwd;
 		const { sessionId, sessionFile } = sessionIdentity(ctx);
-		const revoked = shared[PUSH_REVOCATIONS]?.has(sessionId || sessionFile);
 		try {
 			const out = (await runGitGuard(effectiveCwd, {
 				tool_input: { command: cmd, ...(inputCwd ? { cwd: effectiveCwd } : {}) },
@@ -93,7 +79,7 @@ export default function (api: {
 					agent: ctx?.agent,
 					sessionId,
 					sessionFile,
-					promptHash: revoked ? undefined : promptHash,
+					promptHash,
 				},
 			})).trim();
 			if (!out) {

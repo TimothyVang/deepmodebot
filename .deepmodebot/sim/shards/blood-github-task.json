@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "GitHub contributor example names a retired language",
+    "domain": "runtime",
+    "files": [
+      ".github/ISSUE_TEMPLATE/task.yml"
+    ],
+    "fixed": [
+      "task"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "task"
+    ],
+    "proposal_sha256": "95c3a55544e9d44946b7e20b28ad1b17910d6cc46eb4c5d74430dceb0760811d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Use Blood in the issue template skills example"
+  },
+  "name": "GitHub contributor example names a retired language",
+  "opened_round": 1,
+  "problem_id": "P-aca61ab5",
+  "proposal_id": "blood-github-task",
+  "schema_version": 1
+}

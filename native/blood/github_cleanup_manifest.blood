@@ -1,0 +1,152 @@
+namespace dmb
+
+priv fn ghb_alias(repo:str,repos:Vec<str>) -> Option<str> {
+    let slug = std.text.ascii_lower_str(repo.replace("/","-"))
+    for name in repos {
+        if name != repo && std.text.ascii_lower_str(name.replace("/","-")) == slug { return .Some(name.clone()) }
+    }
+    .None
+}
+
+priv fn ghb_completed(kind:str,item:std.json.Value) -> bool {
+    let status = board_display(item,"status")
+    if kind == "pr" {
+        if !ci_in(["reviewed","merged","closed","merged-reverting"],status) { return false }
+    } else if kind != "issue" || !ci_in(["discussed","implemented"],status) { return false }
+    for key in ["afterMerge","pendingComments","workspaceIncomplete","workspaceActive"] {
+        let v = item.get(key) ?? .Null
+        if sim_truthy(v) || (v.as_f64().is_some() && v.encode() != "0") { return false }
+    }
+    true
+}
+
+priv fn ghb_baseline(item:std.json.Value) -> bool {
+    if decision_fields(item).len() != 1 { return false }
+    let heads = item.get("heads") ?? .Null
+    if heads is .Object { values,.. } {
+        for i in 0..values.len() { if values[i].as_str() != .Some("before-install") { return false } }
+        return values.len() > 0
+    }
+    false
+}
+
+priv fn ghb_job_ready(kind:str,item:std.json.Value) fails { UsageError } {
+    if !ghb_completed(kind,item) { fail UsageError { message:"job is unfinished, failed, blocked or waiting" } }
+    if (item.get("workspaceCleanupReady") ?? .Null).as_bool() != .Some(true) {
+        fail UsageError { message:"no durable completed-agent/session receipt; legacy work preserved" }
+    }
+    if (try item.get("workspaceSessions")) is .Ok(sessions) {
+        if sessions is .List { items } { if items.len() == 0 { return } }
+        fail UsageError { message:"outstanding agent sessions must close before disposal" }
+    }
+}
+
+priv fn ghb_job_names(item:std.json.Value) -> Vec<str> fails { UsageError } {
+    let value = item.get("workspacePaths") ?? { return [] }
+    let names = std.json.decode<Vec<str>>(value.encode()) ?? { fail UsageError { message:"invalid workspace ownership manifest" } }
+    let unique:Vec<str> = []
+    for name in names { if !unique.contains(name) { unique.push(name.clone()) } }
+    unique
+}
+
+priv fn ghb_job_path(kind:str,num:u64,name:str) -> bool {
+    if kind == "issue" { return name == "issue$num" || name == "issue$num-impl" }
+    if kind != "pr" { return false }
+    let prefix = "pr$num-"
+    if !name.starts_with(prefix) { return false }
+    let role = name[prefix.len()..].clone()
+    if ci_in(["review","author","check","revert"],role) { return true }
+    if role.len() < 2 || !role.starts_with("v") || role.byte(1) == 48 { return false }
+    for b in std.bytes.of_str(role[1..]) { if b < 48 || b > 57 { return false } }
+    true
+}
+
+priv fn ghb_job_refs(kind:str,num:u64,item:std.json.Value) -> Vec<str> fails { UsageError } {
+    let refs = item.get("workspaceRefs") ?? { return [] }
+    let remote = "refs/pull/$num/head"
+    if refs is .Object { keys,values } {
+        for i in 0..keys.len() {
+            let k = keys[i]
+            if kind != "pr" || !k.starts_with("refs/") || k.starts_with("refs/heads/") ||
+                k.starts_with("refs/remotes/") || k.starts_with("refs/tags/") ||
+                !k.ends_with("/pr/$num") || values[i].as_str() != .Some(remote.clone()) {
+                fail UsageError { message:"recorded ref does not belong to this PR" }
+            }
+        }
+        if keys.len() == 0 { return [] }
+        return [remote]
+    }
+    fail UsageError { message:"invalid recorded PR ref manifest" }
+}
+
+priv fn ghb_cache_file(name:str) -> bool {
+    let parts = name.split("/")
+    if parts.len() < 2 { return false }
+    let last = parts[parts.len()-1]
+    if last == ".env" || last.starts_with(".env.") { return false }
+    for i in 0..parts.len()-1 {
+        if ci_in(["node_modules","__pycache__",".pytest_cache",".mypy_cache",".ruff_cache"],parts[i]) { return true }
+        if i+2 < parts.len() && parts[i] == ".scratch" && parts[i+1] == "tmp" { return true }
+    }
+    false
+}
+
+priv fn ghb_job_id(id:str) -> Option<(str,u64)> {
+    let parts = std.text.splitn(id,":",2)
+    if parts.len() != 2 { return .None }
+    let number = std.num.parse_u64(parts[1]) ?? { return .None }
+    .Some((parts[0].clone(),number))
+}
+
+priv fn ghb_clone_refs(repo:str,items:Map<str,std.json.Value>) -> Vec<str> fails { UsageError } {
+    let refs:Vec<str> = []
+    let jobs:u64 = 0
+    let unfinished = UsageError { message:"repository has unfinished jobs or lacks durable completed-agent receipts" }
+    let prefix = "$repo#"
+    for key in items.keys() {
+        if !key.starts_with(prefix) { continue }
+        let item = items.get(key) ?? { fail unfinished }
+        if ghb_baseline(item) { continue }
+        let (kind,num) = ghb_job_id(key[prefix.len()..].clone()) ?? { fail UsageError { message:"invalid job identity" } }
+        ghb_job_ready(kind,item) ?? { fail unfinished }
+        jobs += 1
+        for name in ghb_job_names(item)? {
+            if !ghb_job_path(kind,num,name) { fail UsageError { message:"manifest path does not belong to this job" } }
+        }
+        for refname in ghb_job_refs(kind,num,item)? { if !refs.contains(refname) { refs.push(refname.clone()) } }
+    }
+    if jobs == 0 { fail unfinished }
+    refs
+}
+
+test "GitHub bot cleanup requires completed jobs without lingering work" {
+    let item = std.json.Value.parse(r#"{"status":"reviewed","workspaceCleanupReady":true,"workspaceSessions":[]}"#)?
+    ghb_job_ready("pr",item)?
+    assert !ghb_completed("issue",item)
+    assert !ghb_completed("pr",std.json.Value.parse(r#"{"status":"merged","pendingComments":[1]}"#)?)
+    assert (try ghb_job_ready("pr",std.json.Value.parse(r#"{"status":"closed"}"#)?)) is .Err(_)
+    assert ghb_baseline(std.json.Value.parse(r#"{"heads":{"a":"before-install"}}"#)?)
+    assert !ghb_baseline(std.json.Value.parse(r#"{"heads":{}}"#)?)
+    assert ghb_alias("owner-a/repo",["Owner/a-repo"]) == .Some("Owner/a-repo")
+}
+
+test "GitHub bot cleanup accepts only exact task-owned worktrees, caches and refs" {
+    assert ghb_job_path("pr",12,"pr12-v23") && !ghb_job_path("pr",12,"pr12-v01")
+    assert ghb_job_path("issue",1,"issue1-impl") && !ghb_job_path("issue",1,"../../issue1")
+    assert !ghb_job_path("issue",1,"issue10")
+    assert ghb_cache_file("pkg/.scratch/tmp/install") && ghb_cache_file("node_modules/package/readme")
+    assert !ghb_cache_file("node_modules/.env.local") && !ghb_cache_file(".scratch/tmp")
+    let item = std.json.Value.parse(r#"{"workspaceRefs":{"refs/bot/pr/1":"refs/pull/1/head"}}"#)?
+    assert ghb_job_refs("pr",1,item)? == ["refs/pull/1/head"]
+    assert (try ghb_job_refs("pr",2,item)) is .Err(_)
+}
+
+test "GitHub clone cleanup needs at least one completed job and no outstanding sessions" {
+    let items = Map.new<str,std.json.Value>()
+    items.insert("org/repo#issue:1",std.json.Value.parse(r#"{"heads":{"a":"before-install"}}"#)?)
+    assert (try ghb_clone_refs("org/repo",items)) is .Err(_)
+    items.insert("org/repo#issue:2",std.json.Value.parse(r#"{"status":"implemented","workspaceCleanupReady":true}"#)?)
+    assert ghb_clone_refs("org/repo",items)?.is_empty()
+    items.insert("org/repo#pr:3",std.json.Value.parse(r#"{"status":"closed","workspaceCleanupReady":true,"workspaceSessions":["review"]}"#)?)
+    assert (try ghb_clone_refs("org/repo",items)) is .Err(_)
+}

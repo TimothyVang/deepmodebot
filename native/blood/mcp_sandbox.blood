@@ -1,0 +1,134 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct ForkOrigin {
+    forked_from_checkpoint: str,
+    forked_from_thread: str,
+}
+
+priv fn fork_source(db: u64, source: str, checkpoint: str) -> LiveThread needs { Sqlite, std.Unsafe } fails { DbError } {
+    // Match the Studio fallback to current values for an unknown checkpoint.
+    let sql = "SELECT t.assistant_id,t.harness,t.model,t.repo_root,coalesce(c.values_json,t.values_json) FROM threads t LEFT JOIN checkpoints c ON c.thread_id=t.thread_id AND c.checkpoint_id=?2 AND ?2<>'' WHERE t.thread_id=?1"
+    let stmt = prepare_bound(db,sql,[.Text(source.clone()),.Text(checkpoint.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { fail DbError { message: "source thread \"$source\" not found" } }
+    LiveThread {
+        id: source.clone(), assistant: column_text(stmt,0), harness: column_text(stmt,1),
+        model: column_text(stmt,2), repo: column_text(stmt,3), values: column_text(stmt,4),
+        dir: "", base: "",
+    }
+}
+
+priv fn mcp_fork(db: u64, args: std.json.Value, root: str, tier: str) -> (str,LiveSandbox) needs { Sqlite, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError } {
+    let source = stream_string(args,["thread_id"])
+    let checkpoint = stream_string(args,["checkpoint_id"])
+    let row = fork_source(db,source,checkpoint)?
+    if tier != "ssh" && root.trim().is_empty() { fail DbError { message: "no repo_root configured on server" } }
+    let repo = if tier == "ssh" { row.repo.trim().clone() } else { sandbox_repo(root,if row.repo.is_empty() { "." } else { row.repo })? }
+    let harness = stream_string(args,["harness"])
+    let model = stream_string(args,["model"])
+    if harness.is_empty() { harness = row.harness.clone() }
+    if harness.is_empty() { harness = "auto" }
+    if model.is_empty() { model = row.model.clone() }
+    let assistant = if row.assistant.is_empty() { "deepmode-worker" } else { row.assistant.clone() }
+    let id = live_id(db)?
+    let sandbox = create_sandbox(repo,tier,id)?
+    let metadata = std.json.encode(ForkOrigin { forked_from_checkpoint: checkpoint, forked_from_thread: source })
+    let stamp = live_stamp()
+    execute_bound(db,"INSERT INTO threads(thread_id,assistant_id,harness,model,repo_root,worktree_path,base_commit,metadata_json,values_json,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",[
+        .Text(id.clone()),.Text(assistant),.Text(harness),.Text(model),.Text(repo),
+        .Text(sandbox.root_path.clone()),.Text(sandbox.base_commit.clone()),.Text(metadata),.Text(row.values),.Text(stamp),
+    ]) catch { err => { box_docker_remove(sandbox.container_id); fail err } }
+    (id,sandbox)
+}
+
+@derive(std.Json)
+priv struct SandboxResult {
+    exit_code: i32,
+    stderr: str,
+    stdout: str = "",
+    success: bool = false,
+}
+
+// Sandbox commands always strip subscription keys, regardless of harness configuration.
+priv fn sandbox_environment() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for pair in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+        if child_scrub(key,true) || ci_in(["dmb_secret_proxy","dmb_secret_proxy_token"],std.text.ascii_lower_str(key)) { continue }
+        let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { continue }
+        env.push("$key=$value")
+    }
+    env
+}
+
+priv fn box_command(ws: StudioWorkspace, command: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { DbError } {
+    let blocked = check_command(command,fence_rules())
+    if !blocked.is_empty() {
+        let reasons = std.text.join(blocked,"; ")
+        fail DbError { message: "command blocked by guard: $reasons" }
+    }
+    if ws.tier == "ssh" { return ssh_command(ws,command)? }
+    if ws.tier == "docker" { return box_docker_command(box_docker_exec(ws.container_id,command)?)? }
+    if (ws.tier != "local" && ws.tier != "worktree") || !ws.container_id.is_empty() || !ws.ssh_host.is_empty() {
+        fail DbError { message:"invalid sandbox tier" }
+    }
+    let dir = ws.dir.clone()
+    let cwd = sandbox_repo("",dir)?
+    if fence_case(cwd) != fence_case(dir) { fail DbError { message: "sandbox directory changed" } }
+    let windows = std.os.target() == .Windows
+    let shell = if windows {
+        native_join(std.sys.Env.var("SystemRoot") ?? "C:\\Windows","System32/cmd.exe")
+    } else { "/bin/sh" }
+    let cmd = if windows { std.sys.Command.win_shell(shell,command) } else { std.sys.command(shell) }
+    cmd.cwd = cwd
+    if !windows { cmd.args = ["-c",command.clone()] }
+    cmd
+}
+
+priv fn mcp_exec(ws: StudioWorkspace, command: str, timeout: u64 = 0) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { DbError } {
+    let cmd = box_command(ws,command)?
+    let env = sandbox_environment()
+    if !ws.proxy_token.is_empty() {
+        if ws.proxy_port == 0 { fail DbError { message:"sandbox proxy unavailable" } }
+        env.push("DMB_SECRET_PROXY=http://127.0.0.1:${ws.proxy_port}")
+        env.push("DMB_SECRET_PROXY_TOKEN=${ws.proxy_token}")
+    }
+    cmd.env = .Some(env)
+    cmd.timeout_ns = if timeout == 0 { 120000000000 } else if timeout > 18446744073 { 18446744073000000000 } else { timeout*1000000000 }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => output
+        std.sys.IoError { kind: .TimedOut, .. } => {
+            return std.json.encode(SandboxResult { exit_code: 124, stderr: "command timed out" })
+        }
+        std.sys.IoError { .. } => {
+            return std.json.encode(SandboxResult { exit_code: 1, stderr: "could not execute ${cmd.program}" })
+        }
+    }
+    let code = match out.status { .Code { code } => code.to_i32(), _ => 1 }
+    std.json.encode(SandboxResult { exit_code: code, stderr: out.stderr, stdout: out.stdout, success: code == 0 })
+}
+
+test "thread forks only inherit values from checkpoints owned by their source" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        migrate_studio_db(db)?
+        execute(db,"INSERT INTO threads(thread_id,values_json,created_at,updated_at) VALUES ('one','[1]','t','t'),('two','[2]','t','t'); INSERT INTO checkpoints(checkpoint_id,thread_id,values_json,created_at) VALUES ('early','one','[0]','t'),('foreign','two','[3]','t')")?
+        assert fork_source(db,"one","early")?.values == "[0]"
+        assert fork_source(db,"one","foreign")?.values == "[1]"
+        assert fork_source(db,"two","")?.values == "[2]"
+    }
+}
+
+test "sandbox environment filters credentials independently of harness settings" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH","/test")
+        std.sys.Env.Test.set("DMB_STUDIO_TOKEN","placeholder")
+        std.sys.Env.Test.set("OpenAI_Api_Key","placeholder")
+        let vars = sandbox_environment()
+        assert vars.contains("PATH=/test")
+        assert !vars.contains("DMB_STUDIO_TOKEN=placeholder")
+        assert !vars.contains("OpenAI_Api_Key=placeholder")
+    }
+}

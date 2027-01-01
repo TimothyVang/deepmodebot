@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Studio only supports blocking runs and cannot serve cancellation while a turn executes.",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_async.blood",
+      "native/blood/http_server.blood",
+      "native/blood/http_run.blood",
+      "native/blood/mcp_tools.blood",
+      "native/blood/http.test.mjs",
+      "native/blood/fixtures/live-harness.c"
+    ],
+    "fixed": [
+      "async-runs"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "async-runs"
+    ],
+    "proposal_sha256": "77a8f185de0bf681328e87b61737a5732929acb85809116acf0cabe2c108da4d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Run Studio thread submissions on owned Blood background threads and cancel by scoped run identity"
+  },
+  "name": "Studio only supports blocking runs and cannot serve cancellation while a turn executes.",
+  "opened_round": 1,
+  "problem_id": "P-b7386a3f",
+  "proposal_id": "r1-s1-77a8f185de",
+  "schema_version": 1
+}

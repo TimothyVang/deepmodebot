@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Checkout-only contract generator and Python runner",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_contracts.blood",
+      "native/blood/impact_contract_probe.blood",
+      "native/blood/impact_contract_gate.blood",
+      "native/blood/impact_operator.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_cli.blood"
+    ],
+    "fixed": [
+      "contracts"
+    ],
+    "missed": [],
+    "passed": 18,
+    "policy": "runtime",
+    "predicted": [
+      "contracts"
+    ],
+    "proposal_sha256": "97bf8fe2dd4bbaff8cd82498f10c232d3a5d55c92f3933933967348bf99f25b3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 18,
+    "what": "Execute JSON consumer contracts through the Blood mutation gate with disposable worktrees and fail-closed observation tracking"
+  },
+  "name": "Checkout-only contract generator and Python runner",
+  "opened_round": 1,
+  "problem_id": "P-2b1bb437",
+  "proposal_id": "r1-s1-97bf8fe2dd",
+  "schema_version": 1
+}

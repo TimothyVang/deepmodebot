@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The obsolete workspace still requires Cargo for project checks",
+    "domain": "runtime",
+    "files": [
+      ".deepmodebot/ci.yml",
+      ".github/workflows/test.yml",
+      "native/crates",
+      "native/dmb-gate",
+      "native/Cargo.toml",
+      "native/Cargo.lock",
+      "native/blood",
+      "AGENTS.md",
+      ".deepmodebot/policy.xml"
+    ],
+    "fixed": [
+      "rust-retired"
+    ],
+    "missed": [],
+    "passed": 1398,
+    "policy": "blood",
+    "predicted": [
+      "rust-retired"
+    ],
+    "proposal_sha256": "7fcf939a21c7796abfb43610713cb30a6c738722b97a89e6e202092b986dedbb",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1398,
+    "what": "Remove the tracked Rust workspace and use Blood for runtime and CI, retaining separate historical comparisons"
+  },
+  "name": "The obsolete workspace still requires Cargo for project checks",
+  "opened_round": 1,
+  "problem_id": "P-5f376fe1",
+  "proposal_id": "r1-s1-7fcf939a21",
+  "schema_version": 1
+}

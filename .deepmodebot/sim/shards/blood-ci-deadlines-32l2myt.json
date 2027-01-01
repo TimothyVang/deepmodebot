@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "CI ignores job timeout-minutes, waits unboundedly, and hashes identical tools repeatedly.",
+    "domain": "ci",
+    "files": [
+      "native/blood/ci.blood",
+      "native/blood/ci_parse.blood",
+      "native/blood/ci_scheduler.blood",
+      "native/blood/ci_cache.blood"
+    ],
+    "fixed": [
+      "Jobs expire at their declared budget",
+      "failing dependents closed; fresh snapshots still detect tool drift."
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-validation",
+    "predicted": [
+      "Jobs expire at their declared budget",
+      "failing dependents closed; fresh snapshots still detect tool drift."
+    ],
+    "proposal_sha256": "0e4a2ae8df4818db71a835b91b8bc4815ef3fa5f618c8b9f5d244dc3f0416b1a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Honor explicit CI job timeout-minutes across command trees; deduplicate per-snapshot executable digests."
+  },
+  "name": "CI ignores job timeout-minutes, waits unboundedly, and hashes identical tools repeatedly.",
+  "opened_round": 1,
+  "problem_id": "P-d819de6b",
+  "proposal_id": "blood-ci-deadlines-32l2myt",
+  "schema_version": 1
+}

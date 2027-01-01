@@ -1,0 +1,207 @@
+namespace dmb
+
+priv fn e2e_reh_refs(root: str, locked: std.json.Value, compared: Vec<str>) -> bool needs { std.sys.Fs } {
+    if locked is .Object { keys,values } {
+        for i in 0..keys.len() {
+            if !compared.contains(keys[i]) { return false }
+            let (_,sha,_) = e2e_reh_hash(root,keys[i],false) ?? { return false }
+            if (values[i].as_str() ?? "") != sha { return false }
+        }
+    }
+    true
+}
+
+priv fn e2e_reh_checks(root: str, flow: RehFlow, run: RehRun, video_verified: bool) -> (Vec<str>,Vec<str>) needs { std.sys.Fs } {
+    let failed: Vec<str> = []
+    let missing: Vec<str> = []
+    for beat in flow.beats { if !run.covered.contains(beat) { missing.push(beat.clone()) } }
+    if !flow.approved { failed.push("intent-grilled-and-approved") }
+    if !video_verified || !missing.is_empty() { failed.push("full-e2e-video-recorded") }
+    if !run.auto_ok { failed.push("automated-checks-passed") }
+    if !run.watched || run.notes.trim().len() < 24 { failed.push("full-video-collective-playback-reviewed") }
+    if run.critic != "approve" || run.defects > 0 { failed.push("fresh-eye-critic-approved") }
+    if !e2e_reh_refs(root,flow.standard.get("locked_references") ?? .Null,run.compared) { failed.push("reference-comparison-verified") }
+    let producer = board_display(flow.standard,"required_producer")
+    if !producer.is_empty() && !e2e_reh_provenance(run.provenance,producer) { failed.push("provenance-verified") }
+    (failed,missing)
+}
+
+priv fn e2e_reh_runs(db: u64, slug: str) -> Vec<RehRun> needs { Sqlite,std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db,"SELECT version,video_path,video_sha256,video_duration_sec,beats_covered_json,automated_gate_ok,watched_full_video,video_notes,critic_verdict,open_p0_p1,critic_notes,passed,provenance_receipt,compared_refs_json FROM rehearsals WHERE slug=?1 ORDER BY version ASC",[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let runs: Vec<RehRun> = []
+    while next_row(db,stmt)? {
+        runs.push(RehRun {
+            version:Sqlite.number(stmt,0),video:column_text(stmt,1),sha:column_text(stmt,2),duration:Sqlite.real(stmt,3),
+            covered:std.json.decode<Vec<str>>(column_text(stmt,4)) ?? [],auto_ok:Sqlite.number(stmt,5) != 0,watched:Sqlite.number(stmt,6) != 0,
+            notes:column_text(stmt,7),critic:column_text(stmt,8),defects:Sqlite.number(stmt,9),critic_notes:column_text(stmt,10),
+            passed:Sqlite.number(stmt,11) != 0,provenance:column_text(stmt,12),compared:std.json.decode<Vec<str>>(column_text(stmt,13)) ?? [],
+        })
+    }
+    runs
+}
+
+priv fn e2e_reh_missing(slug: str) -> std.json.Value {
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("verdict",cockpit_str("REHEARSAL_BLOCKED"))
+    fields.insert("slug",cockpit_str(slug))
+    fields.insert("failed_gates",model_list(["workflow-not-initialized"]))
+    fields.insert("version",cockpit_num(0))
+    rules_obj(fields)
+}
+
+priv fn e2e_reh_verdict(p: RehPaths, flow: RehFlow, runs: Vec<RehRun>) -> std.json.Value needs { std.sys.Fs } {
+    let last = if runs.is_empty() { RehRun {} } else { runs[runs.len()-1].clone() }
+    let verified = false
+    if last.duration > 0.0 {
+        if (try e2e_reh_hash(p.root,last.video,true)) is .Ok(file) {
+            let (_,sha,_) = file
+            verified = sha == last.sha
+        }
+    }
+    let (failed,missing) = e2e_reh_checks(p.root,flow,last,verified)
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("verdict",cockpit_str(if failed.is_empty() { "REHEARSAL_PASSED" } else { "REHEARSAL_BLOCKED" }))
+    fields.insert("slug",cockpit_str(p.slug))
+    fields.insert("app_name",cockpit_str(flow.app))
+    fields.insert("target_kind",cockpit_str(flow.kind))
+    fields.insert("approved_by_user",.Bool { value:flow.approved })
+    fields.insert("version",std.json.Value.parse("${last.version}") ?? .Null)
+    fields.insert("total_runs",cockpit_num(runs.len()))
+    fields.insert("max_rounds",std.json.Value.parse("${flow.cap}") ?? .Null)
+    fields.insert("missing_beats",model_list(missing))
+    fields.insert("video_verified",.Bool { value:verified })
+    fields.insert("failed_gates",model_list(failed))
+    fields.insert("rehearsal_md",cockpit_str(p.md))
+    rules_obj(fields)
+}
+
+priv fn e2e_reh_md(flow: RehFlow, runs: Vec<RehRun>, verdict: std.json.Value) -> str {
+    let slug = board_display(verdict,"slug")
+    let status = board_display(verdict,"verdict")
+    let version = board_render_score(verdict,"version")
+    let approved = if flow.approved { "yes" } else { "NO" }
+    let note = if flow.note.is_empty() { "" } else { " — ${flow.note}" }
+    let lines: Vec<str> = [
+        "# E2E Rehearsal: ${flow.app} (`$slug`)","",
+        "- **Status:** `$status` (round `v$version/${flow.cap}`)",
+        "- **Target kind:** `${flow.kind}`",
+        "- **User intent approved:** `$approved`$note",
+        "- **Intent:** ${flow.intent}",
+        "- **Required beats (${flow.beats.len()}):** ${std.text.join(flow.beats,", ")}",
+    ]
+    let failed = visual_strings(verdict,"failed_gates")
+    if !failed.is_empty() { lines.push("- **Blocking gates:** ${std.text.join(failed,", ")}") }
+    lines.push("")
+    lines.push("## Rehearsal history")
+    lines.push("")
+    lines.push("| Version | Video | Duration | Auto Gate | Full Video Watched | Critic | Open P0/P1 | Result |")
+    lines.push("| --- | --- | ---: | --- | --- | --- | ---: | --- |")
+    for r in runs {
+        let short = first_chars(r.sha,10)
+        let auto_gate = if r.auto_ok { "pass" } else { "fail" }
+        let watched = if r.watched { "yes" } else { "NO" }
+        let result = if r.passed { "PASS" } else { "REHEARSE" }
+        lines.push("| v${r.version} | `${r.video}` (`$short`) | ${ws_one(r.duration)}s | $auto_gate | $watched | ${r.critic} | ${r.defects} | $result |")
+    }
+    if !runs.is_empty() {
+        let last = runs[runs.len()-1]
+        lines.push("")
+        lines.push("## Latest collective video review (v${last.version})")
+        lines.push("")
+        lines.push("- **Whole-video continuity notes:** ${if last.notes.is_empty() { "(missing)" } else { last.notes.clone() }}")
+        lines.push("- **Fresh-eye critic notes:** ${if last.critic_notes.is_empty() { "(none)" } else { last.critic_notes.clone() }}")
+    }
+    "${std.text.join(lines,"\n")}\n"
+}
+
+priv fn e2e_reh_action(db: u64, p: RehPaths, o: RehOptions) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe } fails { DbError } {
+    if o.cmd == "init" { e2e_reh_init(db,p,o)? }
+    if o.cmd == "approve" {
+        let note = (o.fields.get("--note") ?? "").trim()
+        execute_bound(db,"UPDATE workflows SET approved_by_user=1,approved_at=?1,approval_note=?2 WHERE slug=?3",[
+            .Real(board_now()),.Text(note),.Text(p.slug.clone())
+        ])?
+        if Sqlite.changes(db) == 0 { fail DbError { message:"workflow ${sim_debug(p.slug)} not found; run init first" } }
+    }
+    if o.cmd == "record-run" { e2e_reh_record(db,p,o)? }
+    let flow = e2e_reh_flow(db,p.slug)? ?? { return e2e_reh_missing(p.slug) }
+    let runs = e2e_reh_runs(db,p.slug)?
+    let verdict = e2e_reh_verdict(p,flow,runs)
+    if o.cmd == "verdict" { return verdict }
+    proof_write(p.md,p.root,e2e_reh_md(flow,runs,verdict))?
+    if o.cmd == "record-run" { return verdict }
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("slug",cockpit_str(p.slug))
+    fields.insert("approved_by_user",.Bool { value:flow.approved })
+    fields.insert("rehearsal_md",cockpit_str(p.md))
+    if o.cmd == "init" {
+        fields.insert("db",cockpit_str(p.db))
+        fields.insert("beats",model_list(flow.beats))
+    } else { fields.insert("approval_note",cockpit_str(flow.note)) }
+    rules_obj(fields)
+}
+
+priv fn e2e_reh_execute(o: RehOptions) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe } fails { DbError } {
+    e2e_reh_validate(o)?
+    let p = e2e_reh_paths(o.fields.get("--root") ?? ".",o.fields.get("--slug") ?? "")?
+    if o.cmd == "verdict" && !file_exists(p.db) { return e2e_reh_missing(p.slug) }
+    let db = open_db(p.db,false)?
+    defer { let _ = Sqlite.close(db) }
+    e2e_reh_schema(db)?
+    e2e_reh_action(db,p,o)?
+}
+
+test "rehearsal workflow checks locked evidence, round limits and approval reset using in-memory SQLite" {
+    provide { Sqlite,std.Unsafe,std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/ref.md","original")?
+        std.sys.write_text("/repo/demo.webm","clip bytes")?
+        let p = e2e_reh_paths("/repo"," D.E-M_O ")?
+        assert p.slug == "de-m_o"
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        e2e_reh_schema(db)?
+        let init = e2e_reh_args(["init","--slug",p.slug.clone(),"--app","App","--intent","Run demo","--beats","open, close","--max-rounds","1","--references","ref.md","--required-producer","studio"])?
+        let approval = e2e_reh_args(["approve","--slug",p.slug.clone(),"--note","Approved by user"])?
+        let record = e2e_reh_args(["record-run","--slug",p.slug.clone(),"--video","demo.webm","--duration-sec","2.5","--beats-covered","close,open",
+            "--auto-gate-ok","--watched-full-video","--video-notes","The complete flow has no cuts or visual jumps.",
+            "--critic-verdict","approve","--provenance-receipt","studio:job-77","--compared-references","ref.md"])?
+        let check = e2e_reh_args(["verdict","--slug",p.slug.clone(),"--strict"])?
+        assert visual_strings(e2e_reh_action(db,p,check)?,"failed_gates").contains("workflow-not-initialized")
+        let _ = e2e_reh_action(db,p,init)?
+        let before = e2e_reh_action(db,p,check)?
+        assert visual_strings(before,"failed_gates").len() == 7
+        let _ = e2e_reh_action(db,p,approval)?
+        let result = e2e_reh_action(db,p,record)?
+        assert board_display(result,"verdict") == "REHEARSAL_PASSED"
+        assert std.sys.Fs.read_text(p.md)?.contains("2.5s | pass | yes | approve | 0 | PASS")
+        assert (try e2e_reh_action(db,p,record)) is .Err(_)
+        std.sys.write_text("/repo/ref.md","different")?
+        std.sys.write_text("/repo/demo.webm","other bytes")?
+        let failed = visual_strings(e2e_reh_action(db,p,check)?,"failed_gates")
+        assert std.text.join(failed,",") == "full-e2e-video-recorded,reference-comparison-verified"
+        let _ = e2e_reh_action(db,p,init)?
+        let reset = e2e_reh_action(db,p,check)?
+        assert !mcp_bool(reset,"approved_by_user") && board_render_score(reset,"total_runs") == 0
+    }
+}
+
+test "rehearsal file checks reject escaping paths, links, empty files and unsupported video types" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/clip.mp4","outside")?
+        std.sys.write_text("/repo/empty.mp4","")?
+        std.sys.write_text("/repo/f.txt","text")?
+        std.sys.Fs.symlink("/clip.mp4","/repo/link.mp4")?
+        for raw in ["../clip.mp4","empty.mp4","f.txt","link.mp4"] {
+            assert (try e2e_reh_hash("/repo",raw,true)) is .Err(_)
+        }
+        assert !e2e_reh_provenance("mock:12345","mock")
+        assert !e2e_reh_provenance("studio:todo","studio")
+        assert e2e_reh_provenance("STUDIO:12345","studio")
+    }
+}
+

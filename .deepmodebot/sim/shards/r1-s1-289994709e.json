@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood only streams to individual run subscribers",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_global.blood",
+      "native/blood/http_clients.blood",
+      "native/blood/http_pump.blood",
+      "native/blood/http_async.blood",
+      "native/blood/http_server.blood"
+    ],
+    "fixed": [
+      "global-events"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [
+      "global-events"
+    ],
+    "proposal_sha256": "289994709e644f0cec1dced6127796301b2a200648b64eaa5fb64abeadbc4cf5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Stream active run events to authenticated subscribers on the global Studio endpoint"
+  },
+  "name": "Blood only streams to individual run subscribers",
+  "opened_round": 1,
+  "problem_id": "P-e1e91e84",
+  "proposal_id": "r1-s1-289994709e",
+  "schema_version": 1
+}

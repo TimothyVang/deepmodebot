@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Public research must not propagate unsafe results or unguarded hits to the supervisor",
+    "domain": "persistence",
+    "files": [
+      "native/blood/loop_research.blood"
+    ],
+    "fixed": [
+      "guarded-sources"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "gpt-6",
+    "predicted": [
+      "guarded-sources"
+    ],
+    "proposal_sha256": "d59d6e20a694758917b189c5923f690610df0430b2e70af86b668bb7b9525dfa",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Evaluate the guarded search intake independently of the replay and linked inventory workflow"
+  },
+  "name": "Public research must not propagate unsafe results or unguarded hits to the supervisor",
+  "opened_round": 1,
+  "problem_id": "P-c9fca884",
+  "proposal_id": "r1-s1-d59d6e20a6",
+  "schema_version": 1
+}

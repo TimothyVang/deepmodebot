@@ -69,6 +69,13 @@ dmb verify-control outcome-replay-seal evals/outcome/tasks/kitty <candidate-dire
 dmb verify-control outcome-replay .scratch/kitty-replay.json
 ```
 
+The live Blood replay tests need Docker and a locally installed `node:24-slim` Linux image. From the repository root, run
+
+```bash
+cd native/blood
+DMB_REPLAY_DOCKER=1 blood test outcome_replay_parity_docker_tests.blood --timeout 120
+```
+
 ## Gates
 
 The Eval playbook's blinding gates hold here.
@@ -95,7 +102,7 @@ The Eval playbook's blinding gates hold here.
   A `mktemp` without an explicit destination is flagged conservatively; check the recorded process environment, because this runner points `TMPDIR` into that candidate's own `.scratch/tmp`.
   A path that lands outside the process's own folder, by an absolute path, a home or temp variable, or `..` that climbs out, is listed.
   Any hit marks the run `contaminated` in `measurements.json` or `judges.json` and in the printed table.
-  Read the hits. A regex that looks like a path can be a false alarm. `evals/outcome/test_run.py` holds the cases the scan must get right.
+  Read the hits. A regex that looks like a path can be a false alarm. [The native outcome tests](../../native/blood/outcome_run_parity_tests.blood) cover the cases the scan must get right.
 - Adjudicate flagged paths against the raw call. A path inside text being written, or a search pattern such as `/tmp`, is not itself a filesystem read. Keep the raw flag and record the reason separately instead of silently clearing it.
 - The other residual risk is behavior. A deepmodebot candidate's actions still show its worktree and verifier steps, which a judge may recognize.
 

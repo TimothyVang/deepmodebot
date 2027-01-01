@@ -1,0 +1,123 @@
+namespace dmb
+
+priv fn loop_classify_harness_failure(log_text: str) -> (str,Option<f64>) {
+    let quota = compile_rule(r"(?i)usage limit|weekly limit|five[- ]hour limit|5[- ]hour limit|session limit|insufficient_quota|quota exceeded|credit balance")
+    if find_rule(quota,log_text,0).is_some() { return ("quota",.None) }
+    let limited = compile_rule(r"(?i)\b429\b|rate[- ]limit|too many requests|overloaded_error|retry[- ]after")
+    if find_rule(limited,log_text,0).is_none() { return ("other",.None) }
+    let retry = compile_rule(r"(?i)retry[- ]after\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)")
+    if find_rule(retry,log_text,0) is .Some(hit) {
+        let seconds = std.num.parse_f64(hit.groups[1]) ?? -1.0
+        if seconds >= 0.0 && std.f64.is_finite(seconds) { return ("rate_limit",.Some(seconds)) }
+    }
+    ("rate_limit",.None)
+}
+
+priv fn loop_resolve_harness(raw: str, dry_run: bool) -> str needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let name = std.text.ascii_lower_str(raw.trim())
+    if name.is_empty() { fail DbError { message:"harness name cannot be empty; use auto, claude, codex, agy, or omp" } }
+    if name != "auto" { return name }
+    for candidate in ["claude","codex","agy","omp"] {
+        if route_executable(candidate).is_some() { return candidate.clone() }
+    }
+    if dry_run { return "claude" }
+    fail DbError { message:"no supported harness binary found on PATH (checked claude, codex, agy, omp)" }
+}
+
+priv fn loop_harness_command(fields: Map<str,str>, harness: str, extra_args: str) -> Vec<str> fails { DbError } {
+    let argv: Vec<str> = match harness {
+        "claude" => ["claude","-p"],
+        "codex" => ["codex","exec"],
+        "agy" => ["agy","-p"],
+        "omp" => ["omp","-p","--no-title","--auto-approve","--wait-async"],
+        _ => { fail DbError { message:"unknown harness ${sim_debug(harness)}; use auto, claude, codex, agy, or omp" } },
+    }
+    let cost = fields.get("max_cost_usd") ?? ""
+    if !cost.trim().is_empty() && (harness == "omp" || harness == "claude") {
+        argv.push(if harness == "omp" { "--max-cost" } else { "--max-budget-usd" })
+        argv.push(cost)
+    }
+    for arg in loop_shlex_split(extra_args)? { argv.push(arg.clone()) }
+    argv
+}
+
+priv fn loop_harness_environment() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for pair in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+        if child_scrub(key,true) && !child_scrub(key,false) { continue }
+        let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { continue }
+        env.push("$key=$value")
+    }
+    env
+}
+
+priv fn loop_harness_output(stdout: str, stderr: str) -> str {
+    if stderr.is_empty() { return stdout.clone() }
+    if stdout.is_empty() { return stderr.clone() }
+    "${stdout.trim_end()}\n${stderr.trim_end()}"
+}
+
+priv fn loop_run_harness(root: str, argv: Vec<str>, minutes: f64, prompt: str,lock:view std.os.Fd,supervise:bool) -> (Option<i32>,str)
+needs { LeaseHost,std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } fails { DbError } {
+    if argv.is_empty() { fail DbError { message:"empty command" } }
+    let exe = route_executable(argv[0]) ?? { fail DbError { message:"failed to spawn ${argv[0]}: executable not found" } }
+    let cmd = omp_command(exe,argv.slice(1,argv.len())) catch {
+        UsageError { message } => { fail DbError { message } }
+    }
+    cmd.cwd = root.clone()
+    cmd.env = .Some(loop_harness_environment())
+    let options = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true }
+    let held = if supervise {
+        leased_spawn(lock,cmd,options) catch {
+            std.sys.IoError { kind, .. } => { fail DbError { message:"failed to spawn ${argv[0]}: ${gate_map_error(kind)}" } }
+        }
+    } else {
+        let child = std.sys.spawn_io(cmd,options) catch {
+            std.sys.IoError { kind, .. } => { fail DbError { message:"failed to spawn ${argv[0]}: ${gate_map_error(kind)}" } }
+        }
+        LeasedChild { child:move child,cancel:-1 }
+    }
+    let now = std.sys.Clock.now()
+    let seconds = if minutes*60.0 > 1.0 { minutes*60.0 } else { 1.0 }
+    let deadline = if seconds >= (std.u64.MAX-now).to_f64()/1000000000.0 { std.u64.MAX }
+        else { now+(seconds*1000000000.0).to_u64() }
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let code: Option<i32> = .None
+    let io = try route_pump(mut held.child,prompt,deadline,mut stdout,mut stderr,true)
+    if io is .Err(err) {
+        leased_abort(move held)
+        if err.kind != .TimedOut { fail DbError { message:"harness I/O failed: ${gate_map_error(err.kind)}" } }
+    } else {
+        // close_exit drains to EOF again, which would undo the bounded drain.
+        let status = leased_wait(move held) catch {
+            std.sys.IoError { kind,.. } => { fail DbError { message:"harness wait failed: ${gate_map_error(kind)}" } }
+        }
+        code = match status { .Code { code:n } => .Some(n.to_i32()), _ => .Some(1) }
+    }
+    (code,loop_harness_output(std.text.from_utf8_lossy(stdout.view_of()),std.text.from_utf8_lossy(stderr.view_of())))
+}
+
+test "loop classifies subscription exhaustion before temporary throttling" {
+    for raw in ["429 usage limit","FIVE-HOUR LIMIT","5 hour limit","insufficient_quota","credit balance"] {
+        assert loop_classify_harness_failure(raw) == ("quota",.None)
+    }
+    assert loop_classify_harness_failure("HTTP 429 Retry-After: 2.75") == ("rate_limit",.Some(2.75))
+    assert loop_classify_harness_failure("retry after = 0") == ("rate_limit",.Some(0.0))
+    assert loop_classify_harness_failure("Too many requests") == ("rate_limit",.None)
+    assert loop_classify_harness_failure("error 14299") == ("other",.None)
+}
+
+test "loop harness arguments carry supported budgets and preserve shell quoting" {
+    let fields = Map.new<str,str>()
+    fields.insert("max_cost_usd","1.25")
+    assert loop_harness_command(fields,"claude","--model 'local test'")? == ["claude","-p","--max-budget-usd","1.25","--model","local test"]
+    assert loop_harness_command(fields,"omp","")? == ["omp","-p","--no-title","--auto-approve","--wait-async","--max-cost","1.25"]
+    assert loop_harness_command(fields,"codex","")? == ["codex","exec"]
+    assert loop_harness_command(fields,"agy","-q")? == ["agy","-p","-q"]
+    assert (try loop_harness_command(fields,"other","")) is .Err(_)
+    assert (try loop_harness_command(fields,"codex","'")) is .Err(_)
+    assert loop_harness_output("out\n","err\n") == "out\nerr"
+    assert loop_harness_output("","err\n") == "err\n"
+}

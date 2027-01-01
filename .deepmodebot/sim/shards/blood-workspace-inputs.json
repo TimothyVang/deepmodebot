@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The local build cache ignores workspace and comparison package edits, and the GitHub build only checks the runtime package directly.",
+    "domain": "cli",
+    "files": [
+      ".deepmodebot/ci.yml",
+      ".github/workflows/test.yml"
+    ],
+    "fixed": [
+      "workspace"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "workspace"
+    ],
+    "proposal_sha256": "56ab47f856467caa6faad4fa726e421f698fd7256970606b5c3dcb4171bbd228",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Invalidate local build results for either Blood package and explicitly check, lint and test the new CLI package in both workflows."
+  },
+  "name": "The local build cache ignores workspace and comparison package edits, and the GitHub build only checks the runtime package directly.",
+  "opened_round": 1,
+  "problem_id": "P-154c3725",
+  "proposal_id": "blood-workspace-inputs",
+  "schema_version": 1
+}

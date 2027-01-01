@@ -1,0 +1,98 @@
+namespace dmb
+
+// The session map owns the descriptors between ticks. Remove the session before
+// taking ownership, and retire both sockets on completion, expiry or shutdown.
+priv fn oauth_close(mut s:PvLogin) needs { std.sys.Net } {
+    if s.listener >= 0 { std.sys.Net.close_quiet(std.os.from_raw(s.listener)); s.listener = -1 }
+    if s.client >= 0 { std.sys.Net.close_quiet(std.os.from_raw(s.client)); s.client = -1 }
+    s.input = ""
+}
+priv fn oauth_close_all(mut logins:PvLogins) needs { std.sys.Net } {
+    let ids = logins.sessions.keys()
+    for id in ids {
+        let s = logins.sessions.remove(id) ?? { continue }
+        oauth_close(mut s)
+    }
+}
+priv fn oauth_finish(mut s:PvLogin,error:str) needs { std.sys.Net } {
+    oauth_close(mut s)
+    s.device_code = ""
+    s.verifier = ""
+    s.state = ""
+    s.public = tour_put(s.public,"status",cockpit_str(if error.is_empty() { "complete" } else { "error" }))
+    if !error.is_empty() { s.public = tour_put(s.public,"error",cockpit_str(error)) }
+}
+priv fn oauth_accept(mut s:PvLogin) needs { std.sys.Net,std.sys.Clock } {
+    let listener = std.os.from_raw(s.listener)
+    let result = try std.sys.Net.accept_nonblocking(listener)
+    s.listener = std.os.into_raw(move listener)
+    match move result {
+        .Ok(client) => {
+            s.client = std.os.into_raw(move client)
+            s.accepted = std.sys.Clock.now()
+            s.input = ""
+        }
+        .Err(_) => {}
+    }
+}
+priv fn oauth_callback_response(db:u64,mut s:PvLogin) -> HttpResponse
+    needs { Sqlite,std.Unsafe,std.sys.Net,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
+    if !s.input.starts_with("GET ") || !ghb_setup_unique(s.input) { return ghb_setup_html(400,"Invalid request") }
+    match pv_callback(s.input,s.path,s.state) {
+        .NotFound => ghb_setup_html(404,"Not found")
+        .BadRequest(_) => ghb_setup_html(400,"Invalid callback")
+        .Error(_) => { oauth_finish(mut s,"authorization declined"); ghb_setup_html(400,"Authorization declined") }
+        .Code(code) => {
+            oauth_exchange(db,s.rule,OAuthGrant {state:s.state.clone(),verifier:s.verifier.clone(),redirect:s.redirect.clone(),code}) catch {
+                DbError {message} => { oauth_finish(mut s,message); return ghb_setup_html(500,"Login failed") }
+            }
+            oauth_finish(mut s,"")
+            ghb_setup_html(200,"Login successful. You can close this window.")
+        }
+    }
+}
+priv fn oauth_callback_tick(db:u64,mut s:PvLogin)
+    needs { Sqlite,std.Unsafe,std.sys.Net,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
+    if s.client < 0 { oauth_accept(mut s) }
+    if s.client < 0 { return }
+    let fd = std.os.from_raw(s.client)
+    s.client = -1
+    if std.sys.Clock.now()-s.accepted > 5000000000 { std.sys.Net.close_quiet(move fd); return }
+    let buf = std.bytes.Bytes.new()
+    let n = std.sys.Net.recv_upto(fd,mut buf,8192) catch {
+        std.sys.IoError {kind:.WouldBlock,..} => { s.client = std.os.into_raw(move fd); return }
+        std.sys.IoError {..} => { std.sys.Net.close_quiet(move fd); return }
+    }
+    if n == 0 || s.input.len()+n > 32768 { std.sys.Net.close_quiet(move fd); return }
+    let part = buf.to_str() ?? { std.sys.Net.close_quiet(move fd); return }
+    s.input.push(part)
+    if !s.input.contains("\r\n\r\n") { s.client = std.os.into_raw(move fd); return }
+    let response = http_wire(oauth_callback_response(db,mut s),"",false)
+    std.sys.Net.send(fd,response.view_of()) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn oauth_pending(db:u64,mut s:PvLogin,age:u64) needs { Sqlite,std.Unsafe,std.sys.Net,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
+    if age >= 600 { oauth_finish(mut s,if s.device_code.is_empty() { "oauth login timed out" } else { "device authorization timed out" }) }
+    else if s.listener >= 0 { oauth_callback_tick(db,mut s) }
+    else if !s.device_code.is_empty() && std.sys.Clock.now() >= s.next_poll {
+        match try oauth_device_poll(db,mut s) {
+            .Ok(ready) => { if ready { oauth_finish(mut s,"") } }
+            .Err(err) => { oauth_finish(mut s,err.message) }
+        }
+    }
+}
+
+priv fn oauth_tick(mut server:StudioMcp)
+    needs { Sqlite,std.Unsafe,std.sys.Net,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock } {
+    let ids = server.logins.sessions.keys()
+    for id in ids {
+        let s = server.logins.sessions.remove(id) ?? { continue }
+        let age = (std.sys.Clock.now()-s.start)/1000000000
+        if age >= 900 { oauth_close(mut s); continue }
+        if board_display(s.public,"status") == "pending" {
+            oauth_pending(server.db,mut s,age)
+        }
+        server.logins.sessions.insert(id.clone(),move s)
+    }
+}

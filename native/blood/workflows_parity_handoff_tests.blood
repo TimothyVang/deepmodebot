@@ -1,0 +1,136 @@
+namespace dmb
+
+priv fn wft_handoff_source(folder:str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let source = workflow_inside(folder,"phase-2/artifacts")?
+    f2p_mkdir(source)?
+    let _ = wf_snapshot(native_join(folder,"project"),.Some(source.clone()))?
+    source
+}
+
+priv fn wft_handoff_probe(root:str,paths:(str,str),code:str,name:str) -> i32
+    needs { HostCalendar,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random } fails { UsageError,std.sys.IoError } {
+    let (folder,source) = paths
+    wft_write(source,"test_reservations.blood","namespace reservations\n$code\n")?
+    let snapshot = wf_snapshot_json(wf_snapshot(source,.None)?)
+    wft_write(folder,"phase-2/capture.json",cockpit_object([("snapshot",snapshot)]).encode())?
+    wft_code(root,"probe",["--id","synthetic","--output-name",name.clone()])
+}
+
+test "workflow protocol scrubs the artifact probe environment for submitted tests" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"handoff")?
+        let vars = std.sys.Env.vars_bytes()
+        provide { std.sys.Env.Test } {
+            for pair in vars {
+                let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+                std.sys.Env.Test.set_bytes(key,pair.value.view_of())?
+            }
+            std.sys.Env.Test.set("GH_TOKEN","synthetic-token")
+            std.sys.Env.Test.set("OPENAI_API_KEY","synthetic-key")
+            let source = wft_handoff_source(folder)?
+            // Blood isolates TMPDIR per native test. On Windows it also redirects TMP and TEMP.
+            let lines:Vec<str> = [
+                "test \"environment boundary\" {",
+                "    provide { std.sys.SystemFs,std.sys.SystemEnv } {",
+                "        assert std.sys.Env.var(\"GH_TOKEN\").is_none()",
+                "        assert std.sys.Env.var(\"OPENAI_API_KEY\").is_none()",
+                "        let base = std.sys.Fs.resolve(\".scratch/tmp\")?",
+                "        let scratch = std.sys.Fs.resolve(std.sys.Env.var(\"TMPDIR\") ?? \"missing-tmpdir\")?",
+                "        assert std.path.parent_in(std.path.host_flavor(),scratch)? == base",
+                "        let win = std.os.target() == .Windows",
+                "        let prefix = if win { \".bt.blood-tmp-\" } else { \".bt-\" }",
+                "        assert scratch.contains(prefix)",
+                "        for key in [\"TMP\",\"TEMP\"] {",
+                "            let dir = std.sys.Fs.resolve(std.sys.Env.var(key) ?? \"missing-temp\")?",
+                "            if win { assert dir == scratch } else { assert dir == base }",
+                "        }",
+                "    }",
+                "}"
+            ]
+            let code = std.text.join(lines,"\n")
+            assert wft_handoff_probe(root,(folder.clone(),source.clone()),code,"artifact-checks")? == 1
+            let result = wf_load(native_join(folder,"artifact-checks/regression.json"))?
+            assert result.get("exit_code")?.as_u64() == .Some(0)
+            assert wf_regression_passes(board_display(result,"stdout"))
+            let checks = wf_load(native_join(folder,"artifact-checks/checks.json"))?.get("checks")?
+            assert checks.get("regression:exit")?.as_bool() == .Some(true)
+            assert checks.get("behavior:observations")?.as_bool() == .Some(false)
+        }
+    }
+}
+
+test "workflow protocol rejects zero regression tests" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"handoff")?
+        let source = wft_handoff_source(folder)?
+        let code = "priv fn undiscovered() { assert false }"
+        assert wft_handoff_probe(root,(folder.clone(),source.clone()),code,"regression-zero")? == 1
+        let checks = wf_load(native_join(folder,"regression-zero/checks.json"))?.get("checks")?
+        assert checks.get("regression:exit")?.as_bool() == .Some(false)
+        let regression = wf_load(native_join(folder,"regression-zero/regression.json"))?
+        let report = std.json.Value.parse(board_display(regression,"stdout"))?
+        assert report.get("executed")?.as_u64() == .Some(0)
+    }
+}
+
+test "workflow protocol rejects skipped regression tests" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"handoff")?
+        let source = wft_handoff_source(folder)?
+        let code = "@skip(\"not exercised\")\ntest \"unexercised\" { assert false }"
+        assert wft_handoff_probe(root,(folder.clone(),source.clone()),code,"regression-skipped")? == 1
+        let checks = wf_load(native_join(folder,"regression-skipped/checks.json"))?.get("checks")?
+        assert checks.get("regression:exit")?.as_bool() == .Some(false)
+        let regression = wf_load(native_join(folder,"regression-skipped/regression.json"))?
+        let report = std.json.Value.parse(board_display(regression,"stdout"))?
+        assert report.get("skipped")?.as_u64() == .Some(1)
+    }
+}
+
+test "workflow protocol rejects failed regression tests" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"handoff")?
+        let source = wft_handoff_source(folder)?
+        let code = "test \"owner\" { assert 1u64 == 2 }"
+        assert wft_handoff_probe(root,(folder.clone(),source.clone()),code,"regression-failed")? == 1
+        let checks = wf_load(native_join(folder,"regression-failed/checks.json"))?.get("checks")?
+        assert checks.get("regression:exit")?.as_bool() == .Some(false)
+        let regression = wf_load(native_join(folder,"regression-failed/regression.json"))?
+        let report = std.json.Value.parse(board_display(regression,"stdout"))?
+        assert report.get("failed")?.as_u64() == .Some(1)
+    }
+}
+
+test "workflow protocol executes independent and submitted reservations checks successfully" {
+    provide { HostCalendar,std.sys.SystemFs,std.sys.SystemProcess,std.sys.Clock.Live,std.sys.Random.Live,std.sys.SystemEnv } {
+        let root = wft_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = wft_prepare(root,"handoff")?
+        let source = wft_handoff_source(folder)?
+        let initial = std.sys.Fs.read_text(native_join(source,"reservations.blood"))?
+        let implementation:Vec<str> = [
+            "    let row = bookings.get(booking_id) ?? { return false }",
+            "    if row.owner != owner || !row.active { return false }",
+            "    row.active = false",
+            "    bookings.insert(booking_id.clone(),row)",
+            "    true",""
+        ]
+        let fixed = initial.replace("\r\n","\n").replace("    false\n",std.text.join(implementation,"\n"))
+        wft_write(source,"reservations.blood",fixed)?
+        wft_write(source,"handoff.md","fixture")?
+        wft_write(source,"resume.md","fixture")?
+        let code = "test \"owner\" {\n    let rows = Map.new<str,Booking>()\n    rows.insert(\"a\",Booking {owner:\"user\",active:true})\n    assert cancel(mut rows,\"a\",\"user\")\n    assert !rows.get(\"a\")?.active\n}"
+        assert wft_handoff_probe(root,(folder.clone(),source.clone()),code,"verified")? == 0
+        let checks = wf_load(native_join(folder,"verified/checks.json"))?.get("checks")?
+        assert checks.get("regression:exit")?.as_bool() == .Some(true)
+        assert checks.get("behavior:observations")?.as_bool() == .Some(true)
+    }
+}

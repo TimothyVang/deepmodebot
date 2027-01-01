@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Rust prompt suggest repo scan and ranking is absent from Blood",
+    "domain": "cli",
+    "files": [
+      "native/blood/suggest.blood"
+    ],
+    "fixed": [
+      "suggest"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "suggest"
+    ],
+    "proposal_sha256": "62c9b7392607b1d339b609193c32e01735e06ba25f9fe4af8677ab81db25c854",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Generate prioritized prompts from project files, changes, test gaps and documentation evidence"
+  },
+  "name": "The Rust prompt suggest repo scan and ranking is absent from Blood",
+  "opened_round": 1,
+  "problem_id": "P-8737f68c",
+  "proposal_id": "r1-s1-62c9b73926",
+  "schema_version": 1
+}

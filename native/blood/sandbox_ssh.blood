@@ -1,0 +1,130 @@
+namespace dmb
+
+priv fn ssh_allowed() -> bool needs { std.sys.Fs,std.sys.Env } {
+    let opt = std.text.ascii_lower_str((std.sys.Env.var("DEEPMODE_STUDIO_ALLOW_SSH") ?? "").trim())
+    if ci_in(["1","true","yes"],opt) { return true }
+    // The fallback home can be ".". A project-local file must never opt in.
+    let home = deepmodebot_home()
+    if !std.path.OsPath.from_str(home).is_absolute() && !home.starts_with("/") { return false }
+    let file = native_join(home,"runtime.json")
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(file,1048576) ?? { return false }
+    let text = std.text.from_utf8_slice(raw.view_of()) ?? { return false }
+    mcp_bool(std.json.Value.parse(text) ?? .Null,"allow_ssh_sandbox")
+}
+
+priv fn ssh_valid_host(host:str) -> bool {
+    if host.is_empty() || host.starts_with("-") { return false }
+    let parts = host.split("@")
+    if parts.len() > 2 { return false }
+    if parts.len() == 2 {
+        if parts[0].is_empty() { return false }
+        for b in std.bytes.of_str(parts[0]) {
+            if !std.text.is_ascii_alnum(b) && b != 46 && b != 45 && b != 95 { return false }
+        }
+    }
+    let site = parts[parts.len()-1]
+    if site.is_empty() || site.len() > 253 || !std.text.is_ascii_alnum(site.byte(0)) { return false }
+    for b in std.bytes.of_str(site) {
+        if !std.text.is_ascii_alnum(b) && b != 46 && b != 45 { return false }
+    }
+    true
+}
+
+priv fn ssh_validate(host:str,dir:str) fails { DbError } {
+    if !ssh_valid_host(host) { fail DbError { message:"invalid ssh host \"$host\"" } }
+    if dir.is_empty() || dir.starts_with("-") || dir.contains("\n") || dir.contains("\r") || dir.contains("\u{0}") {
+        fail DbError { message:"invalid remote ssh directory" }
+    }
+}
+
+priv fn ssh_quote(text:str) -> str {
+    let escaped = text.replace("'","'\"'\"'")
+    "'$escaped'"
+}
+
+priv fn ssh_transport(host:str,script:str,seconds:u64) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command("ssh")
+    cmd.args = [
+        "-o","BatchMode=yes","-o","ConnectTimeout=$seconds","-o","StrictHostKeyChecking=yes",
+        "-o","ForwardAgent=no","-o","ClearAllForwardings=yes","--",host.clone(),script.clone(),
+    ]
+    cmd.env = .Some(sandbox_environment())
+    cmd
+}
+
+priv fn ssh_prepare(target:str,name:str) -> LiveSandbox needs { std.sys.Env,std.sys.Fs } fails { DbError } {
+    if !ssh_allowed() {
+        fail DbError { message:"ssh sandbox tier is disabled; set DEEPMODE_STUDIO_ALLOW_SSH=1 or allow_ssh_sandbox=true to opt in" }
+    }
+    if !box_valid_name(name) { fail DbError {message:"invalid sandbox name \"$name\""} }
+    let remote = target.trim().clone()
+    if remote.is_empty() { remote = (std.sys.Env.var("DMB_SSH_SANDBOX_HOST") ?? "").trim().clone() }
+    if remote.is_empty() {
+        fail DbError { message:"ssh tier requires repo_root/ssh_host (e.g. spark-10686.tail48ade4.ts.net or user@host:/dir)" }
+    }
+    let parts = std.text.splitn(remote,":",2)
+    let host = parts[0].clone()
+    let dir = parts.get(1) ?? "/tmp/dmb-sandboxes/$name"
+    ssh_validate(host,dir)?
+    LiveSandbox {root_path:dir,base_commit:"",ssh_host:host}
+}
+
+priv fn ssh_sandbox(target:str,name:str) -> LiveSandbox needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    let sb = ssh_prepare(target,name)?
+    let cmd = ssh_transport(sb.ssh_host,"mkdir -p ${ssh_quote(sb.root_path)}",2)
+    cmd.timeout_ns = 3000000000
+    // Creation is best effort as in Studio. Each actual invocation repeats
+    // mkdir and only runs its command after both mkdir and cd succeed.
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError {..} => { return sb }
+        std.sys.Nonzero {..} => { return sb }
+    }
+    sb
+}
+
+priv fn ssh_command(ws:StudioWorkspace,command:str) -> std.sys.Command needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    if ws.tier != "ssh" || !ssh_allowed() { fail DbError {message:"ssh sandbox tier is disabled"} }
+    ssh_validate(ws.ssh_host,ws.dir)?
+    if command.contains("\u{0}") { fail DbError {message:"invalid remote command"} }
+    let dir = ssh_quote(ws.dir)
+    ssh_transport(ws.ssh_host,"mkdir -p $dir && cd $dir && sh -c ${ssh_quote(command)}",10)
+}
+
+test "SSH sandbox opt in is explicit and independent of repository config" {
+    provide { std.sys.Env.Test,std.sys.MemFs,std.sys.Process.Test } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/home")
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.write_text("/home/.deepmodebot.json",r#"{"allow_ssh_sandbox":true}"#)?
+        assert (try ssh_sandbox("example.invalid","demo")).is_err()
+        std.sys.write_text("/home/runtime.json",r#"{"allow_ssh_sandbox":"yes"}"#)?
+        assert !ssh_allowed()
+        std.sys.write_text("/home/runtime.json",r#"{"allow_ssh_sandbox":true}"#)?
+        assert ssh_allowed()
+        std.sys.Env.Test.set("DMB_SSH_SANDBOX_HOST"," dev@example.invalid ")
+        let sb = ssh_sandbox("","demo")?
+        assert sb.ssh_host == "dev@example.invalid" && sb.root_path == "/tmp/dmb-sandboxes/demo"
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME",".")
+        assert !ssh_allowed()
+        std.sys.Env.Test.set("DEEPMODE_STUDIO_ALLOW_SSH"," YeS ")
+        assert ssh_allowed()
+        for target in [":dir","-not-a-host","a@@b","a@-b","host:","host:-dir","host:a\nb","a b","user@"] {
+            assert (try ssh_prepare(target,"demo")).is_err()
+        }
+        assert (try ssh_prepare("host","../bad")).is_err()
+    }
+}
+
+test "SSH sandbox builds a noninteractive command and rechecks permission before use" {
+    provide { std.sys.Env.Test,std.sys.MemFs } {
+        std.sys.Env.Test.set("DEEPMODE_STUDIO_ALLOW_SSH","1")
+        let sb = ssh_prepare("dev@build.invalid:/repo's dir:src","demo")?
+        let ws = StudioWorkspace {id:"id",name:"demo",tier:"ssh",thread:"",repo:"",base:"",created:"",
+            ssh_host:sb.ssh_host.clone(),dir:sb.root_path.clone()}
+        let cmd = ssh_command(ws,"printf 'hello'")?
+        assert cmd.args == ["-o","BatchMode=yes","-o","ConnectTimeout=10","-o","StrictHostKeyChecking=yes",
+            "-o","ForwardAgent=no","-o","ClearAllForwardings=yes","--","dev@build.invalid",
+            r#"mkdir -p '/repo'"'"'s dir:src' && cd '/repo'"'"'s dir:src' && sh -c 'printf '"'"'hello'"'"''"#]
+        std.sys.Env.Test.set("DEEPMODE_STUDIO_ALLOW_SSH","false")
+        assert (try ssh_command(ws,"pwd")).is_err()
+    }
+}

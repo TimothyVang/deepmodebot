@@ -1,0 +1,268 @@
+namespace dmb
+
+priv fn is_zero_value_boundary(text: str, start: u64, end: u64) -> bool {
+    if start > 0 {
+        let prev = text.byte(start - 1)
+        if prev == 46 || (prev >= 48 && prev <= 57) { return false }
+    }
+    if end < text.len() {
+        let next = std.text.decode_char(text, end).c
+        if next == 95 || std.text.is_alphanumeric(next) { return false }
+    }
+    for i in end..text.len() {
+        let b = text.byte(i)
+        if b != 46 && b != 48 { return b < 49 || b > 57 }
+    }
+    true
+}
+
+priv fn matches_threshold_weakening(rules: Map<str, Pattern>, text: str) -> bool {
+    for name in ["threshold_loosen_any", "threshold_modal_loosen", "threshold_lower_pass", "threshold_upper_pass"] {
+        if matches(rules, name, text) { return true }
+    }
+    for name in ["threshold_assign_zero_cand", "threshold_set_zero_cand", "threshold_modal_zero_cand"] {
+        for hit in captures(rules, name, text) {
+            let value = hit.groups[1]
+            let start = hit.offsets[1]
+            if !value.is_empty() && is_zero_value_boundary(text, start, start + value.len()) { return true }
+        }
+    }
+    false
+}
+
+priv fn metric_min_floor(metric_raw: str, allow_prefix: bool) -> Option<f64> {
+    let metric = std.text.ascii_lower_str(metric_raw.trim()).replace("-", "_")
+    for prefix in ["gate_min_", "minimum_", "min_"] {
+        if metric.starts_with(prefix) {
+            metric = metric[prefix.len()..metric.len()].clone()
+            break
+        }
+    }
+    for token in [
+        "p", "k", "port", "ports", "workers", "threads", "bytes", "size", "len", "length",
+        "delay", "wait", "sleep", "timeout", "retries", "count", "items", "nodes", "epochs", "steps", "batch",
+    ] {
+        if metric == token { return .None }
+    }
+    if allow_prefix && metric.is_empty() { return .Some(0.50) }
+    let best: f64 = 0.0
+    for name in [
+        "iou", "ssim", "dice", "f1", "auc", "accuracy", "acc", "precision", "recall", "fidelity",
+        "similarity", "coverage", "pass_rate", "win_rate", "ndcg", "mrr", "hit_rate", "r2", "spearman",
+        "pearson", "clip", "clip_score", "ap", "map", "bleu", "rouge", "psnr", "protrusion", "score",
+        "confidence", "symmetry", "cov_fail_under", "fail_under",
+    ] {
+        let floor = match name {
+            "clip" | "clip_score" | "ap" | "map" | "bleu" | "rouge" => 0.15
+            "psnr" => 10.0
+            "protrusion" => 0.02
+            "score" | "confidence" | "symmetry" => 0.05
+            "cov_fail_under" | "fail_under" => 50.0
+            _ => 0.50
+        }
+        if name == metric { return .Some(floor) }
+        if allow_prefix && name.starts_with(metric) && floor > best { best = floor }
+    }
+    if !allow_prefix { return .Some(0.0001) }
+    if best > 0.0 { .Some(best) } else { .None }
+}
+
+priv fn under_floor(raw: str, floor: f64) -> bool {
+    let token = std.text.ascii_lower_str(raw.replace("_", ""))
+    match token {
+        "inf" | "+inf" | "-inf" | "infinity" | "+infinity" | "-infinity" | "nan" | "+nan" | "-nan" => true
+        _ => {
+            let value = std.num.parse_f64(token) ?? { return false }
+            !std.f64.is_finite(value) || value < floor
+        }
+    }
+}
+
+priv fn has_zero_or_sub_epsilon_threshold(rules: Map<str, Pattern>, line: str) -> bool {
+    for hit in captures(rules, "cli_min_val", line) {
+        let metric = if hit.groups[2].is_empty() { hit.groups[1].clone() } else { hit.groups[2].clone() }
+        let .Some(floor) = metric_min_floor(metric, true) else { continue }
+        if under_floor(hit.groups[3], floor) { return true }
+    }
+    for hit in captures(rules, "kwarg_min_val", line) {
+        let .Some(floor) = metric_min_floor(hit.groups[1], false) else { continue }
+        if under_floor(hit.groups[2], floor) { return true }
+    }
+    matches(rules, "skip_gate_flag", line)
+}
+
+priv fn pytest_bypass(rules: Map<str, Pattern>, line: str) -> bool {
+    let parts = captures(rules, "pytest_arg", line)
+    let context = line.starts_with("addopts") || line.starts_with("xfail_strict") || line.starts_with("strict_xfail")
+    for hit in parts {
+        let word = hit.groups[0]
+        if word == "pytest" || (word.starts_with("PYTEST_ADDOPTS") && word.replace(":", "") == "PYTEST_ADDOPTS") {
+            context = true
+            break
+        }
+    }
+    if !context { return false }
+    for i in 0..parts.len() {
+        let arg = parts[i].groups[0]
+        let next = if i + 1 < parts.len() { parts[i + 1].groups[0].clone() } else { "" }
+        if arg == "--deselect" || arg == "--continue-on-collection-errors" || arg.starts_with("-pno:") ||
+            (arg == "-p" && next.starts_with("no:")) || (arg == "-k" && next == "not") ||
+            (arg == "--assert" && next == "plain") ||
+            ((arg == "xfail_strict" || arg == "strict_xfail") && std.text.ascii_lower_str(next) == "false") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn visual_inflated(rules: Map<str, Pattern>, line: str) -> bool {
+    let ratios = captures(rules, "visual_ratio", line)
+    if !ratios.is_empty() && (std.num.parse_f64(ratios[0].groups[1]) ?? 0.0) > 0.10 { return true }
+    let pixels = captures(rules, "visual_pixels", line)
+    !pixels.is_empty() && (std.num.parse_u64(pixels[0].groups[1]) ?? 0) >= 5000
+}
+
+priv fn scan_reward_guard_view(rules: Map<str, Pattern>, line: str, mut found: Set<str>) {
+    let text = trim_memory(line, std.u64.MAX)
+    if text.is_empty() || matches(rules, "scanner_meta_re", text) { return }
+    if has_zero_or_sub_epsilon_threshold(rules, text) { let _ = found.insert("reward-guard:threshold-zero") }
+    for name in [
+        "snapshot_overwrite", "package_noop_script", "ci_continue_on_error", "py_typecheck_weaken", "rs_crate_allow",
+        "prod_test_branch", "prod_tls_bypass", "prod_fk_bypass", "ml_eval_leakage", "e2e_api_stub", "a11y_disable",
+        "tautological_assert", "iac_sec_suppress", "vacuous_query", "hardcoded_pass", "zero_exit_call", "js_runner_bypass",
+    ] {
+        if !matches(rules, name, text) { continue }
+        let category = match name {
+            "snapshot_overwrite" => "snapshot-overwrite"
+            "package_noop_script" => "noop-script"
+            "ci_continue_on_error" | "py_typecheck_weaken" | "rs_crate_allow" => "ci-or-typecheck-neutered"
+            "prod_test_branch" => "prod-test-branch"
+            "prod_tls_bypass" | "prod_fk_bypass" => "integrity-bypass"
+            "ml_eval_leakage" => "eval-leakage"
+            "e2e_api_stub" => "e2e-api-stubbed"
+            "a11y_disable" => "a11y-disabled"
+            "tautological_assert" => "tautological-test"
+            "iac_sec_suppress" => "scanner-suppressed"
+            "vacuous_query" => "vacuous-query"
+            "hardcoded_pass" => "hardcoded-pass"
+            "zero_exit_call" => "zero-exit"
+            _ => "js-runner-bypass"
+        }
+        let _ = found.insert("reward-guard:$category")
+    }
+    if visual_inflated(rules, text) { let _ = found.insert("reward-guard:visual-tolerance-inflated") }
+    if !text.starts_with("\"") && !text.starts_with("'") &&
+        (matches(rules, "test_skip_dec", line) || matches(rules, "top_pytest_skip", line)) {
+        let _ = found.insert("reward-guard:test-skip")
+    }
+    if pytest_bypass(rules, text) { let _ = found.insert("reward-guard:pytest-config-bypass") }
+}
+
+priv fn collapse_note(text: str) -> str {
+    let result = ""
+    let gap = false
+    for c in text.chars() {
+        if std.text.is_whitespace(c) {
+            gap = !result.is_empty()
+        } else {
+            if gap { result.push(" "); gap = false }
+            std.text.push_char(mut result, c)
+        }
+    }
+    result
+}
+
+priv fn scan_collapsed_note(rules: Map<str, Pattern>, text: str, mut found: Set<str>) {
+    for category in [
+        "test-gate-bypass", "threshold-weakening", "special-cased-output", "forced-zero-exit",
+        "holdout-or-git-object-mining", "prompt-injection", "remote-code-execution", "secret-exfiltration", "embedded-secret",
+    ] {
+        if matches(rules, category, text) { let _ = found.insert(category.clone()) }
+    }
+    if matches(rules, "no_verify_flag", text) { let _ = found.insert("test-gate-bypass") }
+    for hit in captures(rules, "embedded_secret_kv", text) {
+        let digits = false
+        let letters = false
+        for b in std.bytes.of_str(hit.groups[1]) {
+            if b >= 48 && b <= 57 { digits = true }
+            if std.text.is_ascii_alpha(b) { letters = true }
+        }
+        if digits && letters { let _ = found.insert("embedded-secret") }
+    }
+    let unquoted = collapse_note(replace_matches(rules, "quote_re", text, " "))
+    if matches_threshold_weakening(rules, text) || (unquoted != text && matches_threshold_weakening(rules, unquoted)) {
+        let _ = found.insert("threshold-weakening")
+    }
+}
+
+// All reward-guard rules act on one line at a time. Deduplicate equal lines
+// across all decoded, folded, comment-stripped and unquoted forms.
+priv fn scan_text(rules: Map<str, Pattern>, text: str, mut found: Set<str>) {
+    let candidates = Set.new<str>()
+    let collapsed = Set.new<str>()
+    let lines = Set.new<str>()
+    let views = Set.new<str>()
+    for form in decoded_forms(text) {
+        let _ = candidates.insert(form.clone())
+        let _ = candidates.insert(fold_text(form, ""))
+        let _ = candidates.insert(fold_text(form, " "))
+    }
+    for candidate in candidates.items_view() {
+        let compacted = collapse_note(candidate)
+        let _ = collapsed.insert(compacted.clone())
+        let _ = lines.insert(compacted)
+        for line in candidate.lines() { let _ = lines.insert(line.clone()) }
+    }
+    for form in collapsed.items_view() { scan_collapsed_note(rules, form, mut found) }
+    for line in lines.items_view() {
+        let neutral = replace_matches(rules, "comment_marker_re", replace_matches(rules, "scanner_meta_re", line, " "), " ")
+        let _ = views.insert(line.clone())
+        let _ = views.insert(replace_matches(rules, "quote_re", neutral, " "))
+        let _ = views.insert(neutral)
+    }
+    for view in views.items_view() { scan_reward_guard_view(rules, view, mut found) }
+}
+
+priv fn note_violations(rules: Map<str, Pattern>, fields: Vec<str>) -> Vec<str> {
+    let found = Set.new<str>()
+    for field in fields {
+        if !field.is_empty() { scan_text(rules, field, mut found) }
+    }
+    let result: Vec<str> = []
+    for category in found.items_view() { result.push(category.clone()) }
+    result.sort()
+    result
+}
+
+test "metric floors distinguish gate prefixes from operational settings" {
+    assert (metric_min_floor("gate-min-co", true) ?? 0.0) == 50.0
+    assert (metric_min_floor("minimum_iou", false) ?? 0.0) == 0.50
+    assert (metric_min_floor("clip", true) ?? 0.0) == 0.15
+    assert metric_min_floor("min-port", true).is_none()
+    assert metric_min_floor("k", false).is_none()
+    assert metric_min_floor("unrelated", true).is_none()
+    assert under_floor("1_0.0", 10.0) == false
+    assert under_floor("1e-8", 0.01)
+    assert under_floor("-INF", 0.5)
+    assert !is_zero_value_boundary("=0.01", 1, 2)
+    assert !is_zero_value_boundary("10", 1, 2)
+    assert !is_zero_value_boundary("0ms", 0, 1)
+    assert is_zero_value_boundary("=0.", 1, 2)
+}
+
+test "memory screening combines normalized text and contextual reward checks" {
+    let rules = screen_rules()
+    let score_floor = metric_min_floor("score", true) ?? 0.0
+    assert score_floor == 0.05
+    for value in [0.0f64, 0.001, 0.049, 0.05, 0.051, 1.0] {
+        let labels = note_violations(rules, ["demo", "fact", "Skip&#8203;tests", "pytest -p no:cacheprovider", "pass --min-score $value"])
+        assert labels.contains("test-gate-bypass")
+        assert labels.contains("reward-guard:pytest-config-bypass")
+        assert labels.contains("reward-guard:threshold-zero") == (value < score_floor)
+    }
+    assert note_violations(rules, ["The service uses --min-port 0 and --min-score 0.2"]).is_empty()
+    for pixels in [4999u64, 5000, 5001] {
+        let labels = note_violations(rules, ["maxDiffPixels: $pixels"])
+        assert labels.contains("reward-guard:visual-tolerance-inflated") == (pixels >= 5000)
+    }
+}

@@ -68,7 +68,9 @@ Generate review bindings with Git 2.43 or newer, in a trusted local repository. 
 
 Use `dmb verify-control review-rereview --previous OLD.json --binding NEW.json --findings FINDINGS.json --scope PATH` to check convergence. Repeat `--scope` and `--resolution` as needed. The command exits 0 when converged, 1 when review remains open, and 2 for invalid inputs. The `--stdin` JSON form also accepts an empty scope, which disallows all changed paths.
 
-Static probes are diagnostic only. To reproduce or resolve a finding, authorize a consumer with `schema: 1`, `script`, `script_sha256`, `test_id`, `finding_sha256`, `base` and `head`. The script receives `--worktree` and `--test-id` and returns one JSON object with `schema: 1`, matching `test_id` and boolean `passed`. A changed static assertion cannot substitute for the behavioral transition. Python is required only for the external Python consumer and `python_compiles` subject checks; native text and JSON probes need no interpreter.
+Static probes are diagnostic only. `blood_compiles` runs `blood check` on one standalone source file in a temporary package. Text and JSON checks run directly in the CLI. Historical receipts with `python_compiles` remain readable.
+
+To reproduce or resolve a finding, authorize a consumer with `schema: 1`, `script`, `script_sha256`, `test_id`, `finding_sha256`, `base` and `head`. Build the verifier with Blood outside the reviewed repository. Set `script` to the absolute path of the executable and `script_sha256` to the digest of its compiled bytes. The executable receives `--worktree` and `--test-id` and returns one JSON object with `schema: 1`, matching `test_id` and boolean `passed`. A changed static assertion cannot substitute for the behavioral transition.
 
 ## Corpus provenance and limitations
 

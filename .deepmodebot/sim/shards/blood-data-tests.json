@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Research and metadata suites require Node for HTTP and command comparisons",
+    "domain": "testing",
+    "files": [
+      "test/cli/main.blood",
+      "test/cli/loopback.blood",
+      "test/cli/research.blood",
+      "test/cli/research_http.blood",
+      "test/cli/scrape.blood",
+      "native/blood/research.test.mjs",
+      "native/blood/scrape.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "research",
+      "scrape"
+    ],
+    "missed": [],
+    "passed": 9,
+    "policy": "parity",
+    "predicted": [
+      "research",
+      "scrape"
+    ],
+    "proposal_sha256": "120bf479de942297bb7a426015b788fbeef87a0952271916223a5fff5ee9e0eb",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 9,
+    "what": "Exercise research adapters, cache, and media metadata via Blood local fixtures"
+  },
+  "name": "Research and metadata suites require Node for HTTP and command comparisons",
+  "opened_round": 1,
+  "problem_id": "P-66171f95",
+  "proposal_id": "blood-data-tests",
+  "schema_version": 1
+}

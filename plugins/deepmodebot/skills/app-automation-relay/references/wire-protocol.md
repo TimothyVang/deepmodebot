@@ -1,6 +1,6 @@
 # Relay wire protocol
 
-`assets/relay_server.ts` defines `AppAdapter`, `Observation`, `ActRequest`, and both transports. The observation shape is adapted from omp's browser `tab-protocol.ts`; it is not a compatible CDP endpoint.
+The Blood adapter in `native/blood/relay_adapter.blood` supplies typed targets, observations, controls and actions. Both transports use the same mapping in `native/blood/relay_demo.blood`. The wire format is specific to this relay.
 
 | Local RPC `op` | `args` | Result |
 |---|---|---|
@@ -11,10 +11,37 @@
 
 ## Running the starter
 
-- `bun assets/relay_server.ts --mcp`: newline-delimited JSON-RPC on stdio. With no `DMB_RELAY_PORT`, the process owns its adapter. In the starter this is a demo form. Exposed tools end in `_targets`, `_observe`, `_act`, and `_wait`. `server/discover` supports the `2026-07-28` protocol; legacy clients can use `initialize`.
-- `bun assets/relay_server.ts --serve-relay`: provision a fresh shared secret in `DMB_RELAY_TOKEN` first. The daemon binds `127.0.0.1:0` and prints the URL and announcement path. The announcement contains the port, PID and app name, **not** the token. Never put the token in argv, tool arguments, or logs.
+- `dmb relay --mcp`: newline-delimited JSON-RPC on stdio. With no `DMB_RELAY_PORT`, the process owns its adapter. In the starter this is a demo form. Exposed tools end in `_targets`, `_observe`, `_act`, and `_wait`. `server/discover` supports the `2026-07-28` protocol; legacy clients can use `initialize`.
+- `dmb relay --serve-relay`: provision a fresh shared secret in `DMB_RELAY_TOKEN` first. The daemon binds `127.0.0.1:0` and prints the URL and announcement path. The announcement contains the port, PID and app name, **not** the token. Never put the token in argv, tool arguments, or logs.
 - For shared access, start `--mcp` with the selected `DMB_RELAY_PORT` and the same secret. Alternatively, POST `{"op":"targets","args":{}}` to `/rpc` with JSON content type and bearer authorization. Success returns `{ok:true,result}`; rejected operations return `{ok:false,error}`. `/healthz` also requires authentication. Stop the daemon you started after clients disconnect.
-- `--self-test` uses a private ephemeral port and secret, writes no discovery file, and checks the state from a separate MCP process. It needs only Bun; it does not install or register a plugin in a host app.
+- `dmb relay --self-test` uses a private ephemeral port and secret, writes no discovery file, and checks the state from a separate MCP process. It requires curl on PATH and leaves host app configuration unchanged.
+
+## Editing the Blood adapter
+
+To try the adapter outside a checkout, run these commands in an empty directory
+with Blood 0.0.24 and an installed Deepmode package. Use a shell that writes
+UTF-8 files when redirecting output.
+
+```sh
+printf '%s\n' 'Package { name: "dmb" }' > package.blood
+dmb relay --adapter-source > relay_adapter.blood
+blood check
+blood lint
+blood test
+```
+
+The standalone test exercises the in-memory form. Edit `relay_demo_targets`
+and `relay_demo_observe` to describe the selected app, `relay_demo_apply` to
+validate and dispatch actions, and `relay_demo_sample` to sample state once.
+The transport repeats samples until the requested state appears or the
+deadline expires. Blocking the adapter would prevent other clients from acting.
+
+To integrate changes, replace `native/blood/relay_adapter.blood` in a development
+checkout with the tested file. Keep its namespace and function signatures.
+Run `blood run dmb.main -- relay --self-test` from the checkout root while
+the demo contract is intact. For a different app, adapt the demo assertions
+in `relay_proof.blood` and test against an authorized instance. The installed
+binary never loads edited source at runtime.
 
 ## Porting to a shared native app
 

@@ -1,0 +1,166 @@
+namespace dmb
+
+priv struct HttpOptions {
+    repo: str = "",
+    addr: str = "",
+    no_open: bool = false,
+    if_not_running: bool = false,
+    help: bool = false,
+}
+
+priv fn http_value_option(mut opts:HttpOptions,arg:str,args:Vec<str>,mut i:u64) fails { UsageError } {
+    let pair = std.text.splitn(arg,"=",2)
+    let flag = match pair[0] {
+        "--addr" | "-addr" => "--addr"
+        "--repo" | "-repo" => "--repo"
+        _ => { fail UsageError { message: "unknown flag \"$arg\"" } }
+    }
+    let value = if pair.len() == 2 { pair[1].clone() } else {
+        let next = args.get(i) ?? { fail UsageError { message: "flag $flag requires a value" } }
+        i += 1
+        next
+    }
+    if flag == "--addr" { opts.addr = value.clone() } else { opts.repo = value.clone() }
+}
+
+priv fn http_options(args: Vec<str>) -> HttpOptions fails { UsageError } {
+    let opts = HttpOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        match arg {
+            "--no-open" | "-no-open" => opts.no_open = true
+            "--if-not-running" | "-if-not-running" => opts.if_not_running = true
+            "-h" | "--help" | "help" => { opts.help = true; return opts }
+            _ => {
+                http_value_option(mut opts,arg,args,mut i)?
+            }
+        }
+    }
+    if !opts.addr.is_empty() && !valid_studio_addr(opts.addr) {
+        fail UsageError { message: "invalid --addr \"${opts.addr}\"" }
+    }
+    opts
+}
+
+priv fn http_healthy(addr: str) -> bool needs { std.sys.Dns, std.sys.Net, std.sys.Clock } {
+    let request = "GET /ok HTTP/1.1\r\nHost: $addr\r\nConnection: close\r\n\r\n"
+    let head = studio_request(addr, request, 1500) ?? ""
+    head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
+}
+
+priv fn http_browser_url(url: str) -> bool {
+    let parsed = std.url.parse(url) ?? { return false }
+    if parsed.scheme != "http" && parsed.scheme != "https" { return false }
+    for b in std.bytes.of_str(url) {
+        if b <= 32 || b == 34 || b == 92 || b == 127 { return false }
+    }
+    !parsed.host.is_empty()
+}
+
+priv fn http_open_browser(url: str) needs { std.sys.Process } {
+    if !http_browser_url(url) { return }
+    let cmd = if std.os.target() == .Windows {
+        let start = std.sys.command("rundll32")
+        start.args = ["url.dll,FileProtocolHandler",url.clone()]
+        start
+    } else {
+        let start = std.sys.command(if std.os.target() == .MacOs { "open" } else { "xdg-open" })
+        start.args = [url.clone()]
+        start
+    }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null,
+        own_group: false, reset_sigpipe: true, detached: true,
+    }
+    let child = std.sys.spawn_io(cmd,options) ?? { return }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(error) => {
+            let std.sys.IoDetachError { child: failed, error: _ } = move error
+            std.sys.IoChild.abort(move failed)
+        }
+    }
+}
+
+// Keep the server token outside the serializable StudioConfig.
+priv fn http_server_token() -> str needs { std.sys.Env, std.sys.Fs } {
+    let value = std.sys.Env.var("DMB_STUDIO_TOKEN") ?? ""
+    if !value.is_empty() { return value }
+    let raw = std.sys.Fs.read_text(native_join(deepmodebot_home(),"runtime.json")) ?? { return "" }
+    let cfg = std.json.Value.parse(raw) ?? { return "" }
+    (cfg.get("auth_token") ?? .Null).as_str() ?? ""
+}
+
+priv fn http_cli(args: Vec<str>, open_ui: bool) -> u8 needs { std.sys.Random,Sqlite, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let sub = if open_ui { "studio" } else { "serve" }
+    let opts = http_options(args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-studio $sub: $message"); return 1 }
+    }
+    if opts.help {
+        std.sys.Stdio.write_out("Usage: dmb-studio $sub [--addr 127.0.0.1:8765] [--repo DIR] [--no-open] [--if-not-running] [--stdio]\n")?
+        return 0
+    }
+    let repo = if opts.repo.is_empty() { real_path(".") ?? "." } else { opts.repo.clone() }
+    let cfg = studio_config(repo)
+    if !opts.addr.is_empty() { cfg.bind_addr = opts.addr.clone() }
+    let addr = cfg.bind_addr.clone()
+    if !valid_studio_addr(addr) {
+        std.sys.Stdio.eprintln("dmb-studio $sub: invalid --addr \"$addr\"")
+        return 1
+    }
+    if (opts.if_not_running || open_ui) && http_healthy(addr) {
+        if opts.if_not_running { return 0 }
+        if !opts.no_open { http_open_browser("http://$addr") }
+        std.sys.Stdio.write_out("Deepmode Studio is already running at http://$addr\n")?
+        return 0
+    }
+    let token = http_server_token()
+    http_validate_bind(addr,token) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-studio $sub: $message"); return 1 }
+    }
+    let db = open_studio_db(cfg.db_path) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("dmb-studio $sub: $message"); return 1 }
+        std.sys.IoError { kind, path } => { fail std.sys.IoError { kind, path } }
+    }
+    defer { let _ = Sqlite.close(db) }
+    let server = StudioMcp { db, cfg }
+    http_listen(mut server, token, open_ui && !opts.no_open)?
+}
+
+test "HTTP CLI flags support aliases, overrides and equals in repo paths" {
+    let opts = http_options(["-addr","localhost:123","--repo=x=y","--addr=127.0.0.1:0","-no-open","--if-not-running"])?
+    assert opts.addr == "127.0.0.1:0" && opts.repo == "x=y"
+    assert opts.no_open && opts.if_not_running
+    assert http_options(["help"])?.help
+}
+
+test "HTTP CLI rejects invalid addresses and missing values" {
+    assert (try http_options(["-repo"])).is_err()
+    assert (try http_options(["--addr","localhost:65536"])).is_err()
+    assert (try http_options(["--addr","localhost:8\r\nX:0"])).is_err()
+    assert (try http_options(["--no-open=no"])).is_err()
+}
+
+test "HTTP CLI browser accepts web URLs only" {
+    assert http_browser_url("http://127.0.0.1:8765")
+    assert http_browser_url("https://localhost:8888/")
+    assert !http_browser_url("file:///etc/passwd")
+    assert !http_browser_url("http://localhost/\n")
+    assert !http_browser_url("javascript:alert(1)")
+}
+
+test "HTTP CLI environment overrides private runtime token without exposing it" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/home")
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.write_text("/home/runtime.json",r#"{"auth_token":"fixture-file","bind_addr":"localhost:7654"}"#)?
+        assert http_server_token() == "fixture-file"
+        std.sys.Env.Test.set("DMB_STUDIO_TOKEN","fixture-env")
+        assert http_server_token() == "fixture-env"
+        let cfg = studio_config("/repo")
+        assert cfg.bind_addr == "localhost:7654"
+        assert !std.json.encode(cfg).contains("fixture-")
+    }
+}

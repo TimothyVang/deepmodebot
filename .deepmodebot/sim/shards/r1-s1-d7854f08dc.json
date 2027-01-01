@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Local GitHub App administration still relies on Rust",
+    "domain": "cli",
+    "files": [
+      "native/blood/github_app.blood",
+      "native/blood/github_bot.blood",
+      "native/blood/github_update.blood",
+      "native/blood/github_cleanup.blood",
+      "native/blood/github_install.blood",
+      "native/blood/main.blood"
+    ],
+    "fixed": [
+      "github"
+    ],
+    "missed": [],
+    "passed": 9,
+    "policy": "parity",
+    "predicted": [
+      "github"
+    ],
+    "proposal_sha256": "d7854f08dc5e4a24b5946324c07c7e1a5d32d04322009220034c0a1350250cbe",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 9,
+    "what": "Port GitHub App local configuration, status, polling, installation and maintenance to Blood"
+  },
+  "name": "Local GitHub App administration still relies on Rust",
+  "opened_round": 1,
+  "problem_id": "P-55cef99b",
+  "proposal_id": "r1-s1-d7854f08dc",
+  "schema_version": 1
+}

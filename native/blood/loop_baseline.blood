@@ -1,0 +1,308 @@
+namespace dmb
+
+priv const LOOP_OTHERS: Vec<str> = ["ls-files","--others","--exclude-standard","-z"]
+priv const LOOP_STAGED: Vec<str> = ["diff","--cached","--name-only","--no-renames","-z"]
+
+priv fn loop_base_paths(root: str,args: Vec<str>) -> Vec<str> needs { std.sys.Env,std.sys.Process } {
+    loop_base_names(board_git(root,args) ?? "")
+}
+
+priv fn loop_base_names(raw: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    for path in raw.split("\u{0}") {
+        if !path.is_empty() { paths.push(path.clone()) }
+    }
+    loop_checkpoint_paths(paths)
+}
+
+priv fn loop_base_oid(raw: str) -> bool {
+    if raw.len() != 40 && raw.len() != 64 { return false }
+    for i in 0..raw.len() { if std.enc.hex_nibble(raw.byte(i)).is_none() { return false } }
+    true
+}
+
+priv fn loop_base_head(root: str) -> Option<str> needs { std.sys.Env,std.sys.Process } {
+    let raw = board_git(root,["rev-parse","--verify","HEAD"]) ?? { return .None }
+    if loop_base_oid(raw.trim()) { .Some(raw.trim().clone()) } else { .None }
+}
+
+priv fn loop_base_path(root: str,rel: str) -> str needs { std.sys.Fs } fails { DbError } {
+    let error = DbError { message:"refusing unsafe rollback path: $rel" }
+    if rel.is_empty() || rel.contains("\\") || rel != rules_norm(rel) { fail error }
+    for part in rel.split("/") {
+        if std.text.ascii_lower_str(part) == ".git" || part.is_empty() || part == "." || part == ".." { fail error }
+    }
+    board_check_link(root,"workspace")?
+    let path = rules_safe_target(root,rel,false) ?? { fail error }
+    let _ = board_contained(root,rel)?
+    path
+}
+
+priv fn loop_base_exact(root: str,rel: str) -> bool needs { std.sys.Fs } {
+    let probe = root.clone()
+    for part in rel.split("/") {
+        let found = for entry in std.sys.Fs.list(probe) ?? [] {
+            if entry.name == part { break true }
+        } else { false }
+        if !found { return false }
+        probe = native_join(probe,part)
+    }
+    true
+}
+
+priv fn loop_base_blobs(root: str,staged: Vec<str>) -> Map<str,Vec<str>> needs { std.sys.Env,std.sys.Process } {
+    let blobs = Map.new<str,Vec<str>>()
+    if staged.is_empty() { return blobs }
+    for entry in loop_base_paths(root,["ls-files","--stage","-z"]) {
+        let tab = entry.find("\t") ?? { continue }
+        let name = entry[tab+1..entry.len()].clone()
+        if !staged.contains(name) { continue }
+        let parts = entry[0..tab].clone().split(" ")
+        if parts.len() >= 2 { blobs.insert(name,[parts[0].clone(),parts[1].clone()]) }
+    }
+    blobs
+}
+
+priv fn loop_snapshot_dirty(root: str,candidates: Vec<str>,mut state: LoopBaselineFields) needs { std.sys.Fs } {
+    let remaining: u64 = 33554432
+    for rel in candidates {
+        if rel.starts_with(".scratch/") { continue }
+        let path = loop_base_path(root,rel) ?? { state.pre_oversized.push(rel.clone()); continue }
+        if !loop_base_exact(root,rel) {
+            state.pre_dirty_hex.insert(rel.clone(),.None)
+            continue
+        }
+        let meta = std.sys.Fs.lstat(path) ?? { state.pre_oversized.push(rel.clone()); continue }
+        if meta.kind != .File || meta.len > 16777216 || meta.len > remaining {
+            state.pre_oversized.push(rel.clone())
+            continue
+        }
+        let bytes = std.sys.Fs.read(path) ?? { state.pre_oversized.push(rel.clone()); continue }
+        if bytes.len() > remaining || bytes.len() > 16777216 { state.pre_oversized.push(rel.clone()); continue }
+        remaining -= bytes.len()
+        state.pre_dirty_hex.insert(rel.clone(),.Some(std.enc.hex_str(bytes.view_of())))
+    }
+}
+
+priv fn loop_baseline(root: str) -> std.json.Value needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks } {
+    let state = LoopBaselineFields { head_sha:loop_base_head(root),metrics:.Some(loop_measure(root)),
+        pre_untracked:[],pre_oversized:[] }
+    let untracked = board_git(root,LOOP_OTHERS)
+    let staged = board_git(root,LOOP_STAGED)
+    let changed = board_git(root,["diff","--name-only","--no-renames","-z","HEAD"])
+    // Empty is never a Git path. Preserve a failed snapshot across the legacy checkpoint format.
+    if untracked.is_none() || staged.is_none() || (state.head_sha.is_some() && changed.is_none()) {
+        state.pre_oversized.push("")
+    }
+    state.pre_untracked = loop_base_names(untracked ?? "")
+    state.pre_staged = loop_base_names(staged ?? "")
+    state.pre_staged_blobs = loop_base_blobs(root,state.pre_staged)
+    let candidates = loop_base_names(changed ?? "")
+    for rel in state.pre_untracked { candidates.push(rel.clone()) }
+    for rel in state.pre_staged { candidates.push(rel.clone()) }
+    loop_snapshot_dirty(root,loop_checkpoint_paths(candidates),mut state)
+    std.json.Value.parse(std.json.encode(state)) ?? .Null
+}
+
+priv fn loop_base_skip(rel: str,protected: Vec<str>,state: LoopBaselineFields) -> bool {
+    let key = std.text.ascii_lower_str(rel)
+    if key == ".deepmodebot/ratchet.json" || key.starts_with(".scratch/") || state.pre_oversized.contains(rel) { return true }
+    for path in protected {
+        let lower = std.text.ascii_lower_str(rules_norm(path))
+        if key == lower || key.starts_with("$lower/") { return true }
+    }
+    false
+}
+
+priv fn loop_base_restore_bytes(root: str,rel: str,encoded: str) -> bool needs { std.sys.Fs } fails { DbError } {
+    let path = loop_base_path(root,rel)?
+    let bytes = std.bytes.Bytes.new()
+    let _ = bytes.push_hex_decoded(encoded) ?? { fail DbError { message:"invalid saved bytes for $rel" } }
+    if loop_base_exact(root,rel) {
+        if (try std.sys.Fs.read(path)) is .Ok(current) {
+            if std.enc.hex_str(current.view_of()) == encoded { return false }
+        }
+    } else if file_exists(path) {
+        std.sys.Fs.remove(path) ?? { fail DbError { message:"cannot correct filename case for $rel" } }
+    }
+    rules_safe_write(root,rel,bytes) catch {
+        UsageError { message } => { fail DbError { message } }
+    }
+    true
+}
+
+priv fn loop_base_remove(root: str,rel: str) -> bool needs { std.sys.Fs } fails { DbError } {
+    let path = loop_base_path(root,rel)?
+    let info = std.sys.Fs.lstat(path) ?? { return false }
+    if info.kind != .File { return false }
+    std.sys.Fs.remove(path) ?? { fail DbError { message:"cannot remove $rel during rollback" } }
+    let parent = path.clone()
+    for _ in 1..rel.split("/").len() {
+        let next = std.path.parent_in(std.path.host_flavor(),parent) ?? { break }
+        if next == root || next.is_empty() { break }
+        let entries = std.sys.Fs.list(next) ?? { break }
+        if !entries.is_empty() { break }
+        std.sys.Fs.remove(next) ?? { break }
+        parent = next.clone()
+    }
+    true
+}
+
+priv fn loop_base_index(root: str,rel: str,state: LoopBaselineFields,exists: bool) needs { std.sys.Env,std.sys.Process } fails { DbError } {
+    if !state.pre_staged.contains(rel) { return }
+    if !exists {
+        let _ = board_git(root,["--literal-pathspecs","rm","-f","--cached","-q","--",rel.clone()])
+        return
+    }
+    if state.pre_staged_blobs.get_view(rel) is .Some(blob) {
+        let spec = "${blob[0]},${blob[1]},$rel"
+        if board_git(root,["update-index","--add","--cacheinfo",spec]).is_some() { return }
+    }
+    let _ = board_git(root,["--literal-pathspecs","add","-f","--",rel.clone()]) ?? {
+        fail DbError { message:"cannot restore index for $rel" }
+    }
+}
+
+priv fn loop_base_check(root: str,state: LoopBaselineFields) needs { std.sys.Fs } fails { DbError } {
+    if state.pre_oversized.contains("") { fail DbError { message:"incomplete Git snapshot; cannot safely roll back" } }
+    if state.head_sha is .Some(head) && !loop_base_oid(head) { fail DbError { message:"invalid saved commit" } }
+    for name in state.pre_staged_blobs.keys() {
+        let _ = loop_base_path(root,name)?
+        let blob = state.pre_staged_blobs.get(name) ?? []
+        if blob.len() != 2 || !loop_base_oid(blob[1]) || !ci_in(["100644","100755","120000","160000"],blob[0]) {
+            fail DbError { message:"invalid saved index entry for $name" }
+        }
+    }
+    for name in state.pre_dirty_hex.keys() {
+        let _ = loop_base_path(root,name)?
+        if (state.pre_dirty_hex.get(name) ?? .None) is .Some(raw) {
+            if raw.len() > 33554432 || (try std.enc.hex_decode_vec(raw)) is .Err(_) {
+                fail DbError { message:"invalid saved file for $name" }
+            }
+        }
+    }
+}
+
+priv fn loop_base_tracked(root: str,ref_sha: str,state: LoopBaselineFields,protected: Vec<str>) -> Vec<str>
+    needs { std.sys.Env,std.sys.Process,std.sys.Fs } fails { DbError } {
+    let candidates = loop_base_paths(root,["diff","--name-only","--no-renames","-z",ref_sha.clone()])
+    for name in loop_base_paths(root,LOOP_STAGED) { candidates.push(name.clone()) }
+    for name in state.pre_dirty_hex.keys() { candidates.push(name.clone()) }
+    for name in loop_base_paths(root,["ls-files","-z"]) {
+        if loop_base_skip(name,protected,state) { continue }
+        let path = loop_base_path(root,name) ?? { continue }
+        if file_exists(path) && !loop_base_exact(root,name) { candidates.push(name.clone()) }
+    }
+    let tracked: Vec<str> = []
+    for name in loop_checkpoint_paths(candidates) {
+        if loop_base_skip(name,protected,state) { continue }
+        let _ = loop_base_path(root,name)?
+        tracked.push(name.clone())
+    }
+    tracked
+}
+
+priv fn loop_base_reset(root: str,ref_sha: str,rel: str,in_tree: bool) needs { std.sys.Env,std.sys.Process } {
+    if in_tree { let _ = board_git(root,["--literal-pathspecs","reset","-q",ref_sha.clone(),"--",rel.clone()]) }
+    else { let _ = board_git(root,["--literal-pathspecs","rm","-f","--cached","-q","--",rel.clone()]) }
+}
+
+priv fn loop_baseline_ref(root:str,state:LoopBaselineFields) -> str needs { std.sys.Env,std.sys.Process,std.sys.Fs } fails { DbError } {
+    for key in ["GIT_DIR","GIT_COMMON_DIR","GIT_WORK_TREE","GIT_INDEX_FILE"] {
+        if std.sys.Env.var(key).is_some() { fail DbError { message:"cannot roll back with $key set" } }
+    }
+    board_check_link(root,"workspace")?
+    let top = board_git(root,["rev-parse","--show-toplevel"]) ?? { fail DbError { message:"rollback requires a Git workspace" } }
+    if board_real(top.trim())? != board_real(root)? { fail DbError { message:"rollback must run from the repository root" } }
+    loop_base_check(root,state)?
+    let ref_sha = state.head_sha.clone() ?? "HEAD"
+    if state.head_sha.is_some() && board_git(root,["cat-file","-e","$ref_sha^{commit}"]).is_none() {
+        fail DbError { message:"saved commit $ref_sha is unavailable" }
+    }
+    ref_sha
+}
+
+priv fn loop_restore_tracked(root:str,state:LoopBaselineFields,ref_sha:str,tracked:Vec<str>,present:Set<str>,mut reverted:Vec<str>) needs { std.sys.Env,std.sys.Process,std.sys.Fs } fails { DbError } {
+    for name in tracked {
+        let path = loop_base_path(root,name)?
+        if state.pre_dirty_hex.get_view(name) is .Some(saved) {
+            let .Some(encoded) = saved else { continue }
+            loop_base_reset(root,ref_sha,name,present.contains(name))
+            if loop_base_restore_bytes(root,name,encoded)? { reverted.push(name.clone()) }
+            loop_base_index(root,name,state,true)?
+        } else if present.contains(name) {
+            if file_exists(path) && !loop_base_exact(root,name) { std.sys.Fs.remove(path) ?? () }
+            let _ = board_git(root,["--literal-pathspecs","-c","core.autocrlf=false","checkout","-q",ref_sha.clone(),"--",name.clone()]) ?? {
+                fail DbError { message:"cannot restore $name from $ref_sha" }
+            }
+            reverted.push(name.clone())
+        }
+    }
+}
+
+priv fn loop_revert_to_baseline(root: str,baseline: std.json.Value,protected: Vec<str>) -> Vec<str>
+    needs { std.sys.Env,std.sys.Process,std.sys.Fs } fails { DbError } {
+    let state = std.json.decode<LoopBaselineFields>(baseline.encode()) ?? { fail DbError { message:"invalid rollback baseline" } }
+    let ref_sha = loop_baseline_ref(root,state)?
+    let tracked = loop_base_tracked(root,ref_sha,state,protected)?
+    if state.head_sha.is_some() && loop_base_head(root) is .Some(head) && head != ref_sha {
+        let _ = board_git(root,["reset","--mixed","-q",ref_sha.clone()]) ?? { fail DbError { message:"cannot reset to $ref_sha" } }
+    }
+    let reverted: Vec<str> = []
+    let present = Set.new<str>()
+    for name in tracked {
+        let in_tree = board_git(root,["cat-file","-e","$ref_sha:$name"]).is_some()
+        if in_tree { present.insert(name.clone()) }
+        if state.pre_dirty_hex.get_view(name) is .Some(saved) {
+            if saved.is_some() { continue }
+            loop_base_reset(root,ref_sha,name,in_tree)
+            loop_base_index(root,name,state,false)?
+        } else {
+            if in_tree { continue }
+            loop_base_reset(root,ref_sha,name,false)
+        }
+        if loop_base_remove(root,name)? { reverted.push(name.clone()) }
+    }
+    for name in loop_base_paths(root,LOOP_OTHERS) {
+        if loop_base_skip(name,protected,state) || state.pre_untracked.contains(name) { continue }
+        if (state.pre_dirty_hex.get(name) ?? .None).is_some() { continue }
+        if loop_base_remove(root,name)? { reverted.push(name.clone()) }
+    }
+    loop_restore_tracked(root,state,ref_sha,tracked,present,mut reverted)?
+    reverted
+}
+
+test "loop baseline captures binary files and deletions without touching protected paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/src")?
+        let state = LoopBaselineFields { pre_untracked:[],pre_oversized:[] }
+        assert loop_base_restore_bytes("/repo","src/file.bin","00ff")?
+        assert !loop_base_restore_bytes("/repo","src/file.bin","00ff")?
+        loop_snapshot_dirty("/repo",["src/file.bin","removed",".scratch/log"],mut state)
+        assert state.pre_dirty_hex.get("src/file.bin")? == .Some("00ff")
+        assert state.pre_dirty_hex.get("removed")?.is_none()
+        assert state.pre_dirty_hex.len() == 2
+        assert loop_base_skip("src/file.bin",["SRC"],state)
+        assert !loop_base_skip("src2/file.bin",["SRC"],state)
+        assert loop_base_skip(".deepmodebot/ratchet.json",[],state)
+        assert loop_base_remove("/repo","src/file.bin")?
+        assert !file_exists("/repo/src/file.bin")
+    }
+}
+
+test "loop rollback rejects control paths and links before any write" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.write_text("/other/data","untouched")?
+        std.sys.Fs.symlink("/other","/repo/link")?
+        std.sys.Fs.symlink("/other/data","/repo/file")?
+        for path in ["../other/data","/other/data","link/data","file","folder/../file",".git/config","D:/data","a//b"] {
+            assert (try loop_base_restore_bytes("/repo",path,"61")) is .Err(_)
+        }
+        let incomplete = LoopBaselineFields { pre_untracked:[],pre_oversized:[""] }
+        assert (try loop_base_check("/repo",incomplete)) is .Err(_)
+        assert std.sys.Fs.read_text("/other/data")? == "untouched"
+    }
+}
+

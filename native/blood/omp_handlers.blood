@@ -1,0 +1,157 @@
+namespace dmb
+
+priv fn omp_control(value: str) -> bool {
+    for c in value.chars() { if c == 0 || c == 13 || c == 10 { return true } }
+    false
+}
+
+priv fn omp_check_name(name: str, label: str, model: bool) fails { UsageError } {
+    if name.starts_with("-") { fail UsageError { message: "$label: must not start with `-`." } }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if std.text.is_ascii_alnum(c) || c == 95 || c == 45 || c == 46 || c == 58 || c == 47 { continue }
+        if model && (c == 64 || c == 43) { continue }
+        fail UsageError { message: "$label: contains disallowed shell or control characters." }
+    }
+}
+
+priv fn omp_model(args: std.json.Value) -> str fails { UsageError } {
+    let v = args.get("model") ?? .Null
+    if v is .Null { return "" }
+    let label = "Invalid `model` ${ordered_json(v)}"
+    let raw = v.as_str() ?? { fail UsageError { message: "$label: must be a string." } }
+    if omp_control(raw) { fail UsageError { message: "Invalid `model`: control characters are not allowed." } }
+    let model = raw.trim()
+    omp_check_name(model,label,true)?
+    model
+}
+
+priv fn omp_thinking(args: std.json.Value) -> str fails { UsageError } {
+    let v = args.get("thinking") ?? .Null
+    if v is .Null { return "" }
+    let raw = v.as_str() ?? ""
+    let value = raw.trim()
+    if omp_control(raw) || !OMP_VALID_THINKING.contains(value) {
+        fail UsageError { message: "Invalid `thinking` ${ordered_json(v)}." }
+    }
+    value
+}
+
+priv fn omp_tool_args(mut cli: Vec<str>, v: std.json.Value) fails { UsageError } {
+    if v is .Null { return }
+    let .List { items } = v else {
+        fail UsageError { message: "Invalid `tools` ${ordered_json(v)}: must be an array of tool names." }
+    }
+    let names: Vec<str> = []
+    for i in 0..items.len() {
+        let raw = items[i].as_str() ?? { fail UsageError { message: "Invalid `tools`: every entry must be a string." } }
+        if omp_control(raw) { fail UsageError { message: "Invalid `tools`: control characters are not allowed." } }
+        let name = raw.trim()
+        if name.is_empty() { fail UsageError { message: "Invalid `tools`: tool names must not be empty." } }
+        omp_check_name(name,"Invalid `tools` entry ${std.json.encode(name)}",false)?
+        names.push(name)
+    }
+    if names.is_empty() { cli.push("--no-tools") }
+    else { cli.push("--tools"); cli.push(std.text.join(names,",")) }
+}
+
+priv struct OmpCall {
+    cli: Vec<str>,
+    prompt: str,
+    cwd: str,
+    agent: str,
+    timeout: f64,
+}
+
+priv fn omp_role_options(args:std.json.Value,mut model:str,mut thinking:str) fails { UsageError } {
+    let v = args.get("role") ?? .Null
+    let role = v.as_str() ?? ""
+    if !(v is .Null) && !OMP_VALID_ROLES.contains(role) { fail UsageError { message: "Invalid `role` ${ordered_json(v)}." } }
+    thinking = omp_thinking(args)?
+    model = omp_model(args)?
+    if model.is_empty() && (role == "smol" || role == "slow" || role == "plan") { model = "@$role" }
+}
+
+priv fn omp_call(args: std.json.Value, task: bool) -> OmpCall fails { UsageError } {
+    let cli: Vec<str> = ["-p","--mode","json","--no-session"]
+    let cwd = stream_string(args,["cwd"])
+    let agent = ""
+    let prompt = stream_string(args,["prompt"])
+    let model = ""
+    let thinking = ""
+    let timeout = OMP_DEFAULT_TIMEOUT_SECONDS
+    if task {
+        agent = stream_string(args,["agent"]).trim()
+        let preset = omp_preset(agent) ?? { fail UsageError { message: "Unsupported agent ${std.json.encode(agent)}." } }
+        prompt = stream_string(args,["task"]).trim()
+        cwd = cwd.trim()
+        if prompt.is_empty() || cwd.is_empty() { fail UsageError { message: "`task` and `cwd` are required." } }
+        timeout = parse_timeout_seconds(.Some(args.get("timeoutSeconds") ?? .Null))?
+        model = omp_model(args)?
+        thinking = omp_thinking(args)?
+        cli.push("--append-system-prompt")
+        cli.push(preset.prompt)
+        if preset.tools is .Some(tools) { cli.push("--tools"); cli.push(std.text.join(tools,",")) }
+        if model.is_empty() { model = preset.model ?? "" }
+        if thinking.is_empty() { thinking = preset.thinking ?? "" }
+        let context = stream_string(args,["context"]).trim()
+        if !context.is_empty() { prompt = "# Context\n$context\n\n# Task\n$prompt" }
+    } else {
+        if prompt.trim().is_empty() { fail UsageError { message: "`prompt` is required." } }
+        if cwd.trim().is_empty() { fail UsageError { message: "`cwd` is required." } }
+        timeout = parse_timeout_seconds(.Some(args.get("timeoutSeconds") ?? .Null))?
+        omp_role_options(args,mut model,mut thinking)?
+    }
+    if !model.is_empty() { cli.push("--model"); cli.push(model) }
+    if !thinking.is_empty() { cli.push("--thinking"); cli.push(thinking) }
+    if !task {
+        omp_tool_args(mut cli,args.get("tools") ?? .Null)?
+        if mcp_bool(args,"noSkills") { cli.push("--no-skills") }
+    }
+    OmpCall { cli, prompt, cwd, agent, timeout }
+}
+
+priv fn omp_text(body: str, error: bool) -> str {
+    "{\"content\":[{\"text\":${std.json.encode(body)},\"type\":\"text\"}],\"isError\":$error}"
+}
+
+priv fn omp_summary_field(mut fields: Vec<str>, key: str, value: str) {
+    if !value.is_empty() { fields.push("\"$key\":${std.json.encode(value)}") }
+}
+
+priv fn omp_run_tool(args: std.json.Value, task: bool) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let call = omp_call(args,task) catch { UsageError { message } => { return omp_text(message,true) } }
+    let allow = std.text.ascii_lower_str((std.sys.Env.var("DMB_MCP_ALLOW_API_KEYS") ?? "").trim())
+    let opted_out = (args.get("useSubscription") ?? .Null).as_bool() == .Some(false)
+    let subscription = !(opted_out && (allow == "1" || allow == "true"))
+    let r = execute_omp(call.cli,omp_resolve_path(call.cwd),subscription,call.prompt,call.timeout)
+    let fields: Vec<str> = []
+    omp_summary_field(mut fields,"agent",call.agent)
+    omp_summary_field(mut fields,"errorMessage",r.error_message ?? "")
+    fields.push("\"exitCode\":${r.exit_code}")
+    if task { fields.push("\"findings\":${std.json.encode(r.response)}") }
+    omp_summary_field(mut fields,"model",r.model ?? "")
+    if !task {
+        omp_summary_field(mut fields,"provider",r.provider ?? "")
+        fields.push("\"response\":${std.json.encode(r.response)}")
+    }
+    if !r.ok { omp_summary_field(mut fields,"stderr",r.stderr) }
+    if !task { omp_summary_field(mut fields,"stopReason",r.stop_reason ?? "") }
+    if r.timed_out { fields.push("\"timedOut\":true") }
+    omp_text(pretty_json("{${std.text.join(fields,",")}}"),!r.ok)
+}
+
+test "omp role selects a default model and an empty tools list disables tools" {
+    let args = std.json.Value.parse("{\"cwd\":\".\",\"prompt\":\"hello\",\"role\":\"plan\",\"noSkills\":true,\"tools\":[]}")?
+    let call = omp_call(args,false)?
+    assert std.text.join(call.cli," ") == "-p --mode json --no-session --model @plan --no-tools --no-skills"
+    assert call.prompt == "hello"
+}
+
+test "omp validates CLI overrides before starting a child" {
+    for extra in ["\"tools\":[\"-v\"]","\"tools\":[1]","\"model\":\"a b\"","\"role\":\"unknown\"","\"thinking\":false"] {
+        let args = std.json.Value.parse("{\"cwd\":\".\",\"prompt\":\"hello\",$extra}")?
+        assert (try omp_call(args,false)).is_err()
+    }
+}
+

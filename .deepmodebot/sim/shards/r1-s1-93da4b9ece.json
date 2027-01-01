@@ -1,0 +1,47 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "persistent-loop",
+    "cause_key": "P-d8e8698a",
+    "domain": "coding",
+    "files": [
+      "native/blood/board_recovery.blood",
+      "native/blood/leased.blood",
+      "native/blood/loop_attempt.blood",
+      "native/blood/loop_cli.blood",
+      "native/blood/loop_context.blood",
+      "native/blood/loop_evolve.blood",
+      "native/blood/loop_execute.blood",
+      "native/blood/loop_gates.blood",
+      "native/blood/loop_harness.blood",
+      "native/blood/loop_run.blood",
+      "native/blood/loop_state.blood",
+      "native/blood/loop_status.blood",
+      "native/blood/loop_summary.blood",
+      "native/blood/loop_supervise.blood"
+    ],
+    "fixed": [
+      "P-d8e8698a",
+      "P-b26d4b4b"
+    ],
+    "missed": [],
+    "passed": 89,
+    "policy": "deepmodebot",
+    "predicted": [
+      "P-d8e8698a",
+      "P-b26d4b4b"
+    ],
+    "proposal_sha256": "93da4b9ece6ffb62b92a6589488249d9defab0f8f41c26e0092e9d082316b3ae",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 89,
+    "what": "Separate supervision checks and crash recovery from the loop, retain inherited worker lease and require matched held-out replay before tactic promotion"
+  },
+  "name": "Goal loops keep progress only in memory, so a crash, timeout, or leftover process loses or hangs the run",
+  "opened_round": 1,
+  "problem_id": "P-d8e8698a",
+  "proposal_id": "r1-s1-93da4b9ece",
+  "schema_version": 1
+}

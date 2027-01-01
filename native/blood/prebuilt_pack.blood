@@ -1,0 +1,137 @@
+namespace dmb
+
+// npm selects files according to its own pack rules. Validate the full plan
+// before copying anything, then check the final archive listing independently.
+priv fn pack_result(raw:str,version:str) -> std.json.Value fails {UsageError} {
+    let invalid = UsageError {message:"expected npm pack to report one deepmodebot archive for version $version"}
+    let .List {items} = std.json.Value.parse(raw) ?? .Null else { fail invalid }
+    if items.len() != 1 { fail invalid }
+    let name = board_display(items[0],"filename")
+    if name != "deepmodebot-$version.tgz" || !worker_relative(name) || name.contains("/") || name.contains("\\") || name.contains(":") { fail invalid }
+    items[0].clone()
+}
+
+priv fn pack_forbidden(path:str) -> bool {
+    let name = std.text.ascii_lower_str(structure_leaf(path))
+    if ci_in(["cargo.toml","cargo.lock","rust-toolchain","rust-toolchain.toml","pyproject.toml",
+        "pipfile","pipfile.lock","uv.lock","poetry.lock"],name) { return true }
+    for suffix in [".py",".pyc",".pyi",".pyw",".pyz",".ipynb",".rs"] {
+        if name.ends_with(suffix) { return true }
+    }
+    name.starts_with("requirements") && name.ends_with(".txt")
+}
+
+priv fn pack_paths(plan:std.json.Value) -> Vec<str> fails {UsageError} {
+    let paths:Vec<str> = []
+    let seen = Set.new<str>()
+    for entry in rules_rows(plan,"files") {
+        let path = hook_string(entry,"path") ?? ""
+        if !worker_relative(path) || path.contains("\\") || path.contains(":") || seen.contains(path) {
+            fail UsageError {message:"invalid or duplicate npm file: $path"}
+        }
+        if pack_forbidden(path) {
+            fail UsageError {message:"Rust or Python file in release: $path"}
+        }
+        seen.insert(path.clone())
+        paths.push(path)
+    }
+    if !seen.contains("package.json") { fail UsageError {message:"missing package.json in npm plan"} }
+    paths
+}
+
+priv fn pack_command() -> std.sys.Command needs {std.sys.Env,std.sys.Fs} fails {UsageError} {
+    let cli = std.sys.Env.var("npm_execpath") ?? ""
+    if cli.is_empty() && std.os.target() != .Windows { return std.sys.command("npm") }
+    let node = std.sys.which("node",.BinaryOnly) ?? { fail UsageError {message:"node is required for npm pack"} }
+    let cmd = std.sys.command(node)
+    let dir = std.path.parent_in(std.path.host_flavor(),node) ?? "."
+    let script = if cli.is_empty() { native_join(dir,"node_modules/npm/bin/npm-cli.js") } else { ws_absolute(cli) }
+    if !file_exists(script) { fail UsageError {message:"cannot locate npm-cli.js, set npm_execpath"} }
+    cmd.args.push(script)
+    cmd
+}
+
+priv fn pack_npm(root:str,destination:str,version:str) -> std.json.Value
+    needs {std.sys.Fs,std.sys.Env,std.sys.Process} fails {UsageError} {
+    let cmd = pack_command()?
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 120000000000
+    for flag in ["pack","--offline","--ignore-scripts","--json","--no-update-notifier"] { cmd.args.push(flag.clone()) }
+    if destination.is_empty() { cmd.args.push("--dry-run") }
+    else {
+        cmd.args.push("--pack-destination")
+        cmd.args.push(destination.clone())
+    }
+    let output = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero {output} => { fail UsageError {message:"npm pack failed: ${output.stderr.trim()}"} }
+        std.sys.IoError {kind,..} => { fail UsageError {message:"cannot run npm pack: ${gate_map_error(kind)}"} }
+    }
+    pack_result(output.stdout,version)?
+}
+
+priv fn pack_copy(root:str,source:str,paths:Vec<str>) needs {std.sys.Fs} fails {UsageError} {
+    for path in paths {
+        if path.starts_with("prebuilt/") { continue }
+        let src = native_join(root,path)
+        let dst = native_join(source,path)
+        if !install_plain(src) || !file_exists(src) { fail UsageError {message:"missing or linked npm file: $path"} }
+        let parent = std.path.parent_in(std.path.host_flavor(),dst) ?? { fail UsageError {message:"invalid package path: $path"} }
+        std.sys.Fs.make_dir_all(parent) ?? { fail UsageError {message:"cannot create $parent"} }
+        let _ = std.sys.Fs.copy_file_with(src,dst,std.sys.CopyOptions {overwrite:.FailIfExists}) ?? {
+            fail UsageError {message:"cannot stage npm file: $path"}
+        }
+    }
+}
+
+priv fn pack_local(root:str,source:str,version:str) needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Random} fails {UsageError} {
+    let binary = studio_executable() ?? { fail UsageError {message:"cannot locate the running Blood executable"} }
+    let paths = pack_paths(pack_npm(root,"",version)?)?
+    std.sys.Fs.create_dir_mode(source,448) ?? { fail UsageError {message:"cannot create $source"} }
+    pack_copy(root,source,paths)?
+    prebuilt_stage(source,binary,version,true)?
+}
+
+priv fn pack_archive(root:str,args:Vec<str>) -> str needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Random} fails {UsageError} {
+    let staged = args.len() == 3 && args[2] == "--staged"
+    if (!staged && args.len() != 2) || args[1].is_empty() {
+        fail UsageError {message:"usage: dmb prebuilt pack NEW_DIR [--staged]"}
+    }
+    let version = prebuilt_version(root)?
+    let dest = ws_absolute(args[1])
+    if !install_plain(dest) { fail UsageError {message:"refusing linked package destination"} }
+    if staged { prebuilt_run(root,["verify"])? }
+    std.sys.Fs.create_dir_mode(dest,448) ?? { fail UsageError {message:"expected a new directory: $dest"} }
+    errdefer { if !cq_symlink(dest) { std.sys.Fs.remove_tree(dest) ?? () } }
+    let source = if staged { root.clone() } else { native_join(dest,"source") }
+    if !staged { pack_local(root,source,version)? }
+    let result = pack_npm(source,dest,version)?
+    let paths = pack_paths(result)?
+    for path in ["native/data/regression/main.blood","native/data/regression/package.blood","prebuilt/manifest.json"] {
+        if !paths.contains(path) { fail UsageError {message:"missing release file: $path"} }
+    }
+    if !file_exists(native_join(dest,board_display(result,"filename"))) { fail UsageError {message:"missing npm archive"} }
+    if !staged { std.sys.Fs.remove_tree(source) ?? { fail UsageError {message:"cannot clean package staging directory"} } }
+    result.encode()
+}
+
+test "npm plans reject path escapes, legacy source files and duplicate entries" {
+    let good = r#"{"files":[{"path":"package.json"},{"path":"bin/cli.mjs"},{"path":"native/blood/main.blood"}]}"#
+    let files = pack_paths(std.json.Value.parse(good)?)?
+    assert files == ["package.json","bin/cli.mjs","native/blood/main.blood"]
+    for bad in ["../outside","/file","a/../file","a//b","C:/file","a\\b","a/./b","package.json",
+        "native/lib.rs","code.PY","mod.pyi","a.pyc","data.ipynb","Cargo.lock","tools/Cargo.toml","pyproject.toml","requirements-dev.txt"] {
+        let plan = std.json.Value.parse("{\"files\":[{\"path\":\"package.json\"},{\"path\":${std.json.encode(bad)}}]}")?
+        assert (try pack_paths(plan)) is .Err(_)
+    }
+    for raw in ["{}","null",r#"{"files":[]}"#,r#"{"files":[{}]}"#] {
+        assert (try pack_paths(std.json.Value.parse(raw)?)) is .Err(_)
+    }
+}
+
+test "a release plan must describe one archive inside the destination" {
+    let plan = pack_result(r#"[{"filename":"deepmodebot-1.2.3.tgz"}]"#,"1.2.3")?
+    assert board_display(plan,"filename") == "deepmodebot-1.2.3.tgz"
+    for raw in ["[]","[{},{}]","null",r#"[{"filename":"../deepmodebot-1.2.3.tgz"}]"#,r#"[{"filename":"deepmodebot-0.1.0.tgz"}]"#] {
+        assert (try pack_result(raw,"1.2.3")) is .Err(_)
+    }
+}

@@ -1,0 +1,45 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Workspace mapping and task start still require the Rust executable",
+    "domain": "cli",
+    "files": [
+      "native/blood/ws_repo.blood",
+      "native/blood/ws_index.blood",
+      "native/blood/ws_state.blood",
+      "native/blood/ws_worktrees.blood",
+      "native/blood/ws_prs.blood",
+      "native/blood/ws_overview.blood",
+      "native/blood/ws_schema.blood",
+      "native/blood/ws_sync.blood",
+      "native/blood/ws_cli.blood",
+      "native/blood/ws_query.blood",
+      "native/blood/main.blood",
+      "native/blood/ws.test.mjs",
+      "native/blood/start.blood",
+      "native/blood/start.test.mjs"
+    ],
+    "fixed": [
+      "workspace-map"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "parity",
+    "predicted": [
+      "workspace-map"
+    ],
+    "proposal_sha256": "89665e5de39159e57a9fbbbbba18fb5141cf1b9ea6001dd87c863d9ac8346faf",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Synchronize the workspace map and build Deepwork startup context from Blood"
+  },
+  "name": "Workspace mapping and task start still require the Rust executable",
+  "opened_round": 1,
+  "problem_id": "P-c70e0e39",
+  "proposal_id": "r1-s1-89665e5de3",
+  "schema_version": 1
+}

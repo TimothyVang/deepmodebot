@@ -15,10 +15,12 @@ after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDel
 // The stand-in agent performs the nth step of `plan.json` on its nth launch.
 const AGENT = `
 const fs = require("node:fs");
-fs.readFileSync(0);
+const prompt = fs.readFileSync(0, "utf8");
+fs.appendFileSync(".scratch/worker-pids", process.pid + "\\n");
 fs.appendFileSync(".scratch/launches", process.argv.slice(2).join(" ") + "\\n");
 const n = fs.readFileSync(".scratch/launches", "utf8").trim().split("\\n").length;
 const step = JSON.parse(fs.readFileSync(".scratch/plan.json", "utf8"))[n - 1] ?? {};
+fs.writeFileSync(".scratch/prompt-" + n, prompt);
 if (step.write) fs.writeFileSync(step.write, String(n));
 if (step.cost) console.log(JSON.stringify({ total_cost_usd: step.cost }));
 if (step.say) console.log(step.say);
@@ -45,6 +47,7 @@ function project(name, plan, fields = {}) {
   git("commit", "-qm", "init");
   const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH");
   const env = { ...process.env, [pathKey]: bin + delimiter + process.env[pathKey] };
+  delete env.DMB_PUBLIC_RESEARCH_QUERY;
   const state = join(root, ".scratch", "loop", "goal", "run-state.json");
   return {
     root,
@@ -56,6 +59,190 @@ function project(name, plan, fields = {}) {
     summary: () => JSON.parse(readFileSync(join(root, ".scratch", "loop", "goal", "latest-summary.json"), "utf8")),
   };
 }
+
+function supervised(name, plan, fields = {}, extra = []) {
+  const p = project(name, plan, { requirements: "implement", manifest: "scope.json", ...fields });
+  writeFileSync(join(p.root, "scope.json"), JSON.stringify({
+    product: "joined workflow",
+    slices: [{ id: "first", title: "implementation", check: "test -f first.txt" }],
+    inventory: [{ id: "implement", status: "included", slice: "first" }, ...extra],
+  }));
+  return p;
+}
+
+async function waitForLoop(predicate, message) {
+  for (let i = 0; i < 300; i++) {
+    if (predicate()) return;
+    await sleep(100);
+  }
+  assert.fail(message);
+}
+
+test("supervision retries premature success, changes tactics and requires the joined check", () => {
+  const p = supervised("joined", [
+    { cost: 1, say: '{"usage":{"input_tokens":10,"output_tokens":5},"peak_rss_bytes":1234}' },
+    { cost: 1, write: "first.txt" },
+    { cost: 1, write: "done.txt" },
+  ]);
+  const r = p.loop("supervise", "goal.md", "--harness", "claude");
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(p.launches().length, 3);
+  const { trials } = JSON.parse(p.loop("replay", "goal.md").stdout);
+  assert.equal(trials[0].tokens, 15);
+  assert.equal(trials[0].peak_rss_bytes, 1234);
+  assert.notEqual(trials[0].strategy, trials[1].strategy);
+  assert.deepEqual(trials.map(t => t.completed), [false, false, true]);
+  assert.deepEqual(trials.map(t => t.research.outcome), ["unresolved", "slice_verified", "goal_verified"]);
+  assert.deepEqual(trials[0].research.requirements, ["implement"]);
+  assert.match(trials[1].research.prior[0], /unresolved/);
+  assert.deepEqual(trials[1].after, ["first"]);
+  assert.deepEqual(trials[0].unmet, ["implement"]);
+  assert.deepEqual(trials[1].unmet, []);
+  assert.match(readFileSync(join(p.root, ".scratch/prompt-2"), "utf8"), /Trace the failure backwards/);
+  assert.equal(trials[2].stage, "check");
+});
+
+test("supervision rejects missing coverage, mutable scope and reused sessions", () => {
+  for (const [name, fields] of Object.entries({
+    missing: { requirements: "implement, omitted" },
+    reused: { harness_args: "--resume=previous" },
+    repeated: { check: "test -f first.txt" },
+    selfValidation: { strategy_validation: "goal.md" },
+  })) {
+    const p = supervised(name, [], fields);
+    assert.notEqual(p.loop("supervise", "goal.md", "--dry-run").status, 0);
+    assert.ok(!existsSync(p.state));
+  }
+  const p = supervised("tampered-goal", [{ cost: 1, write: "goal.md" }]);
+  assert.equal(p.loop("supervise", "goal.md").status, 4);
+  assert.equal(p.launches().length, 1);
+});
+
+test("supervision researches stalled work, clears checked blockers and reopens regressions", () => {
+  const p = supervised("investigate", [
+    { cost: 1 }, { cost: 1 }, { cost: 1 }, { cost: 1, write: "first.txt" }, { cost: 1, write: "done.txt" },
+  ], { requirements: "implement, build" }, [
+    { id: "build", status: "blocked", evidence: "artifact absent", unblock: "restore build", resolve_by_slice: "first" },
+  ]);
+  const goal = join(p.root, "goal.md");
+  writeFileSync(goal, readFileSync(goal, "utf8").replace("stall_after: 9\n", ""));
+  writeFileSync(join(p.root, "manual.md"), "Guide\nimplementation private-text-never-copy\n");
+  assert.equal(spawnSync("git", ["-C", p.root, "add", "manual.md"]).status, 0);
+  const r = p.loop("supervise", "goal.md");
+  assert.equal(r.status, 0, r.stderr);
+  const { trials } = JSON.parse(p.loop("replay", "goal.md").stdout);
+  assert.deepEqual(trials[2].unmet, ["implement", "build"]);
+  assert.deepEqual(trials[3].unmet, []);
+  const probe = trials[3].research;
+  assert.equal(probe.search, "local_only");
+  assert.equal(probe.action, "independent_probe");
+  assert.equal(probe.prior.length, 3);
+  assert.deepEqual(probe.requirements, ["implement", "build"]);
+  assert.equal(probe.outcome, "slice_verified");
+  assert.equal(probe.reading.attempted, 0);
+  assert.deepEqual(probe.local, ["manual.md:2"]);
+  const prompt = readFileSync(join(p.root, ".scratch/prompt-4"), "utf8");
+  assert.match(prompt, /manual\.md:2/);
+  assert.doesNotMatch(prompt, /private-text-never-copy/);
+  assert.deepEqual(p.status().scope.resolved_inventory, ["build"]);
+  assert.equal(p.summary().stage, "passed");
+  rmSync(join(p.root, "first.txt"));
+  const check = p.loop("check", "goal.md", "--json");
+  assert.notEqual(check.status, 0);
+  const { manifest } = JSON.parse(check.stdout);
+  assert.deepEqual(manifest.blocked_inventory, ["build"]);
+  assert.deepEqual(manifest.resolved_inventory, []);
+});
+
+test("supervision rejects invalid resolution links and respects explicit stall limits", () => {
+  const p = supervised("bad-link", [], { requirements: "implement, build" }, [
+    { id: "build", status: "blocked", evidence: "absent", unblock: "restore", resolve_by_slice: "unknown" },
+  ]);
+  assert.match(p.loop("supervise", "goal.md", "--dry-run").stderr, /resolve_by_slice/);
+  const limited = supervised("explicit-stall", [{ cost: 1 }], { stall_after: 1 });
+  assert.equal(limited.loop("supervise", "goal.md").status, 3);
+  assert.equal(limited.launches().length, 1);
+});
+
+test("supervision works past blocked inventory but never declares it delivered", () => {
+  const p = supervised("blocked", [{ cost: 1, write: "first.txt" }], { requirements: "implement, approval" },
+    [{ id: "approval", status: "blocked", evidence: "awaiting owner", unblock: "get approval" }]);
+  const r = p.loop("supervise", "goal.md");
+  assert.equal(r.status, 6, r.stderr);
+  assert.equal(p.launches().length, 1);
+  assert.equal(p.summary().exit_reason, "inventory_gate");
+  assert.deepEqual(JSON.parse(p.loop("replay", "goal.md").stdout).trials[0].unmet, ["approval"]);
+});
+
+test("supervised goals never raise a configured cap", () => {
+  const p = supervised("supervised-cap", [{ cost: 1 }], { max_iterations: 1 });
+  const r = p.loop("supervise", "goal.md", "--max-iterations", "5");
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(p.launches().length, 1);
+  assert.match(p.status().resume_command, /loop supervise/);
+});
+
+test("watchdog owns one supervisor, recovers its interrupted run and honors cancellation", async () => {
+  const p = supervised("watchdog", [{ hangMs: 30000 }, { hangMs: 2500, cost: 1 }], { max_cost_usd: "" });
+  const r = p.loop("supervise", "goal.md", "--background", "--fresh");
+  assert.equal(r.status, 0, r.stderr);
+  const launches = join(p.root, ".scratch", "launches");
+  await waitForLoop(() => existsSync(launches), "worker not started");
+  const original = JSON.parse(readFileSync(p.state, "utf8"));
+  assert.notEqual(p.loop("supervise", "goal.md", "--background").status, 0);
+  assert.equal(p.launches().length, 1);
+  process.kill(original.pid, "SIGKILL");
+  await waitForLoop(() => p.launches().length === 2, "supervisor did not recover");
+  const recovered = JSON.parse(readFileSync(p.state, "utf8"));
+  assert.equal(recovered.run_id, original.run_id);
+  assert.notEqual(recovered.pid, original.pid);
+  assert.equal(recovered.iteration, 2);
+  const oldWorker = Number(readFileSync(join(p.root, ".scratch/worker-pids"), "utf8").split("\n")[0]);
+  assert.throws(() => process.kill(oldWorker, 0), { code: "ESRCH" });
+  assert.equal(p.loop("cancel", "goal.md").status, 0);
+  await waitForLoop(() => !existsSync(p.state), "cancel did not stop supervision");
+  assert.equal(p.summary().exit_reason, "cancelled");
+  assert.equal(p.launches().length, 2);
+});
+
+test("interrupted supervision never reuses an unknown dollar balance", async () => {
+  const p = supervised("budget-crash", [{ hangMs: 30000 }]);
+  assert.equal(p.loop("supervise", "goal.md", "--background").status, 0);
+  await waitForLoop(() => existsSync(join(p.root, ".scratch/launches")), "worker not started");
+  process.kill(JSON.parse(readFileSync(p.state, "utf8")).pid, "SIGKILL");
+  await waitForLoop(() => !existsSync(p.state), "unknown balance did not pause the run");
+  assert.equal(p.summary().exit_reason, "unknown_cost");
+  assert.equal(p.launches().length, 1);
+});
+
+test("supervised strategy promotion requires independent validation, then rolls back", () => {
+  const say = '{"usage":{"input_tokens":10,"output_tokens":5},"peak_rss_bytes":1234}';
+  const pair = [{ cost: 1, hangMs: 750, say }, { write: "done.txt", cost: 1, say }];
+  const p = supervised("evolve", [
+    pair[0], { cost: 1, write: "heldout.txt", say }, ...pair, ...pair, { cost: 1 },
+  ], { strategy_validation: "validation.md" });
+  writeFileSync(join(p.root, "validation.md"), "---\ngoal: separate acceptance\nrequirements: verify\nmanifest: validation.json\nprotect: guard.txt\ncheck: test -f heldout.txt\nmax_iterations: 2\n---\nVerify the heldout workflow.\n");
+  writeFileSync(join(p.root, "validation.json"), JSON.stringify({
+    product: "heldout", slices: [{ id: "prereq", title: "prerequisite", check: "test -f guard.txt" }],
+    inventory: [{ id: "verify", status: "included", slice: "prereq" }],
+  }));
+  writeFileSync(join(p.root, "first.txt"), "ready");
+  const validate = p.loop("supervise", "validation.md");
+  assert.equal(validate.status, 0, validate.stderr);
+  const replay = () => JSON.parse(p.loop("replay", "goal.md").stdout);
+  for (let i = 0; i < 2; i++) {
+    const result = p.loop("supervise", "goal.md");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(replay().incumbent, i);
+    rmSync(join(p.root, "done.txt"));
+  }
+  assert.equal(replay().trials.at(-1).validation_wins, 1);
+  assert.equal(p.loop("supervise", "goal.md", "--max-iterations", "1").status, 2);
+  assert.equal(replay().incumbent, 0);
+  assert.equal(replay().trials.at(-1).decision, "rollback");
+  writeFileSync(join(p.root, "validation.md"), readFileSync(join(p.root, "validation.md"), "utf8") + "Changed scope.");
+  assert.equal(p.loop("supervise", "goal.md", "--dry-run").status, 4);
+});
 
 async function killDuringLaunch(p, n) {
   const child = p.start("run", "goal.md", "--harness", "claude");

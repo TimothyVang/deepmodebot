@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pure Rust Claude Code hook wrapper: delegates directly to `dmb hook claude` (zero Python).
+# Claude Code hook wrapper for Blood: delegates directly to `dmb hook claude` (zero Python).
 set -euo pipefail
 mode="${1:-enforce}"
 shift || true

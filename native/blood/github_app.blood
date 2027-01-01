@@ -1,0 +1,33 @@
+namespace dmb
+
+priv fn ghb_cli(args:Vec<str>) -> u8
+    needs { std.sys.Dns,std.tasks.Tasks,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Env,std.sys.Net,std.sys.Stdio,std.sys.Random,Sqlite,CiVolumes,std.Unsafe } fails { std.sys.IoError } {
+    let cmd = args.get(0) ?? "help"
+    let rest = if args.is_empty() { args.clone() } else { args.slice(1,args.len()) }
+    let brand = ghb_brand()
+    match cmd {
+        "webhook" => { return gh_webhook(rest)? }
+        "brand" => { return ghb_brand_cli(rest)? }
+        "review-context" => { return rv_context_cli(rest)? }
+        "install" => { return ghb_install(rest)? }
+        "setup" => { return ghb_setup(brand,rest)? }
+        "token" | "whoami" => { return ghb_auth(brand,cmd,rest)? }
+        "once" | "watch" | "status" | "preflight" | "install-autostart" | "uninstall-autostart" | "update" | "cleanup" => {
+            ghb_validate_bot_options(cmd,rest) catch {
+                UsageError { message } => { return ghb_bot_invalid(message)? }
+            }
+            if cmd == "update" { return ghb_update(ghb_cache_dir(brand),rest)? }
+            if cmd == "cleanup" {
+                let items = ghb_items(native_join(ghb_config_dir(brand),"bot-state.json"))
+                return ghb_cleanup(ghb_cache_dir(brand),items,rest)?
+            }
+            if cmd.ends_with("autostart") { return ghb_autostart(brand,cmd,rest)? }
+            return ghb_bot(brand,cmd,rest)?
+        }
+        _ => {}
+    }
+    let known = cmd == "help" || cmd == "-h" || cmd == "--help"
+    if !known { std.sys.Stdio.eprintln("github-app: unknown subcommand ${sim_debug(cmd)}") }
+    std.sys.Stdio.write_out("dmb github-app — GitHub App bot, identity, setup, local updates, review context, and workspace cleanup\nUsage:\ndmb github-app brand [--name NAME] [--mention M] [--json]\ndmb github-app setup [--name NAME] [--org ORG] [--port P] [--timeout S] [--no-browser] [--force]\ndmb github-app token --repo OWNER/REPO\ndmb github-app whoami\ndmb github-app install [--check] [--yes] [--no-autostart] [--brand NAME] [--homepage URL] [--author A] [--reviewer R]\ndmb github-app once [--repo OWNER/REPO] [--item pr:N|issue:N] [--backlog] [--dry-run]\ndmb github-app watch [--interval 120]\ndmb github-app update --target DIR [--prefix SUBDIR] [--source DIR] [--dry-run] [--json]\ndmb github-app cleanup [--repo OWNER/REPO] [--apply] [--json]\ndmb github-app status [--json]\ndmb github-app preflight [--json]   Check configured reviewer/verifier models locally without dispatch\ndmb github-app install-autostart | uninstall-autostart\ndmb github-app webhook [--addr 127.0.0.1:8787] [--secret-env DMB_WEBHOOK_SECRET]\ndmb github-app review-context --repo DIR --base OID --head OID [--max-files N] [--max-file-bytes N] [--max-total-bytes N]\n")?
+    if known { 0 } else { 2 }
+}

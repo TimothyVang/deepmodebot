@@ -1,0 +1,16 @@
+{
+  "regions": [
+    {
+      "name": "Manager",
+      "path": "tmState"
+    },
+    {
+      "name": "r1",
+      "path": "rmState.r1"
+    },
+    {
+      "name": "r2",
+      "path": "rmState.r2"
+    }
+  ]
+}

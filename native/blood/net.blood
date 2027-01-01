@@ -1,0 +1,27 @@
+namespace dmb
+
+priv fn net_research(cmd:str,rest:Vec<str>,ranked:bool) -> u8 needs { std.sys.Net,std.sys.Dns,std.sys.Fs,std.sys.Process,std.tasks.Tasks,std.sys.Env,std.sys.Clock,std.sys.Stdio,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    let output = try { if cmd == "research" { research_execute(rest,ranked)? } else { fetch_papers_cli(rest)? } } catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-net $cmd: $message"); return 1 }
+    }
+    std.sys.Stdio.write_out(output)?
+    0
+}
+
+priv fn net_cli(args: Vec<str>) -> u8 needs { std.sys.Net,std.sys.Dns,std.sys.Fs,std.sys.Process,std.tasks.Tasks,std.sys.Env,std.sys.Clock,std.sys.Stdio,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    let cmd = args.get(0) ?? "help"
+    let rest: Vec<str> = if args.is_empty() { [] } else { args.slice(1,args.len()) }
+    match cmd {
+        "help" | "-h" | "--help" => { std.sys.Stdio.write_out("Usage: dmb-net <research|sources|route|guard|cache-stats|trending|pr-overlap|fetch-papers|webhook> [args...]\n")?; 0 }
+        "-V" | "--version" => { std.sys.Stdio.write_out("dmb-net $DMB_VERSION\n")?; 0 }
+        "research" | "fetch-papers" => net_research(cmd,rest,false)?
+        "route" | "sources" => research_cli(cmd,rest)?
+        "trending" => trending_net_cli(rest)
+        "pr-overlap" => overlap_net_cli(rest)?
+        "webhook" => gh_webhook(rest)?
+        "guard" => net_guard_cli(rest)?
+        "cache-stats" => net_cache_cli(rest)?
+        _ => { std.sys.Stdio.eprintln("dmb-net: unknown subcommand ${std.json.encode(cmd)}"); 2 }
+    }
+}
+

@@ -1,0 +1,387 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct InvestigationAttempt {
+    stalls: u64 = 0, observation: str = "", hypothesis: str = "",
+    alternative: bool = false, target: str = "",
+}
+
+@derive(std.Json)
+priv struct Investigation {
+    objective: str = "", last_prompt: str = "", reported_accounts: Vec<str> = [], ambiguous_account: bool = false,
+    user_visible: bool = false, expected_account: str = "", confirmed_account: bool = false,
+    capabilities: bool = false, contradiction: bool = false, integration: bool = false,
+    outcome_required: bool = false, nudged: bool = false, revision: u64 = 1,
+    attempts: Map<str,InvestigationAttempt> = Map.new<str,InvestigationAttempt>(),
+    questions: Map<str,u64> = Map.new<str,u64>(), results: Vec<str> = [],
+}
+
+priv struct InvestigationCall {
+    mark: str, root: str, sid: str, mode: str,
+    event: std.json.Value, tool: str = "", input: std.json.Value = .Null, prompt: str = "",
+}
+
+priv struct InvestigationReply { active: bool = false, reason: str = "", note: str = "" }
+
+priv struct InvestigationFiles { state: str, key: str }
+
+priv struct InvestigationStrategy { key: str, target: str = "", browser: bool = false, discovery: bool = false }
+
+priv fn investigation_has(text: str,needles: Vec<str>) -> bool {
+    for needle in needles { if text.contains(needle) { return true } }
+    false
+}
+
+priv fn investigation_print(key: str,text: str) -> str {
+    let full = std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(key),std.bytes.of_str(text)))
+    full[0..24].clone()
+}
+
+priv fn investigation_mail_byte(b: u8) -> bool { b == 46 || b == 43 || b == 45 || b == 95 || b == 64 }
+
+priv fn investigation_account(key: str,text: str) -> str {
+    let start: u64 = 0
+    for i in 0..text.len()+1 {
+        let keep = i < text.len() && (std.text.is_ascii_alnum(text.byte(i)) || investigation_mail_byte(text.byte(i)))
+        if keep { continue }
+        if start == i { start = i+1; continue }
+        let part = text[start..i]
+        start = i+1
+        let at = part.find("@") ?? { continue }
+        if at == 0 || !part[at+1..part.len()].contains(".") { continue }
+        while part.ends_with(".") { part = part[0..part.len()-1] }
+        return investigation_print(key,part)
+    }
+    ""
+}
+
+priv fn investigation_observed(key: str,output: str) -> str {
+    let found = output.clone()
+    if output.starts_with("{") {
+        found = board_display(std.json.Value.parse(output) ?? { return "" },"account")
+    } else if (try output.find("signed in as ")) is .Ok(at) {
+        found = std.text.split_whitespace(output[at+13..output.len()]).get(0) ?? ""
+    }
+    found = found.trim()
+    if found.is_empty() || std.text.split_whitespace(found).len() != 1 || investigation_has(found,["[","]","<",">",":"]) { return "" }
+    investigation_account(key,found)
+}
+
+priv fn investigation_first(args: std.json.Value,keys: Vec<str>) -> str {
+    for key in keys {
+        let value = board_display(args,key)
+        if !value.is_empty() { return value }
+    }
+    ""
+}
+
+priv fn investigation_question(secret: str,text: str) -> str {
+    if investigation_has(text,["sign in","signed in","log in","login","logged in","authenticate"]) { return "authentication" }
+    if investigation_has(text,["which account","what account","which mailbox","email address"]) { return "identity" }
+    if investigation_has(text,["which tab","open the tab","open the browser","what browser","which browser"]) { return "visibility" }
+    investigation_print(secret,std.text.join(std.text.split_whitespace(text)," "))
+}
+
+priv fn investigation_strategy(secret: str,tool: str,args: std.json.Value) -> InvestigationStrategy {
+    let name = tool.lower()
+    let command = investigation_first(args,["command","CommandLine","code","cmd"])
+    let lower = command.lower()
+    let browser = name.contains("browser") || investigation_has(lower,["browser.","browser ","playwright ","chrome-devtools"])
+    let discovery = investigation_has(name,["list_tabs","list_pages","targets","capabilities","list_tools","list_resources"]) ||
+        investigation_has(lower,["browser.targets","browser.tabs","list-tabs","list_tabs","list-pages","list-targets","list tools"])
+    let words = std.text.split_whitespace(command)
+    let path = investigation_first(args,["path","file_path","AbsolutePath","target","url"])
+    if path.is_empty() {
+        for i in 1..words.len() {
+            if words[i].starts_with("-") { continue }
+            path = words[i].replace("\"","").replace("'","")
+            break
+        }
+    }
+    path = path.strip_prefix("./") ?? path
+    let target = if path.is_empty() { "" } else { investigation_print(secret,path) }
+    if ci_in(["ask","askuserquestion","request_user_input","ask_user"],name) {
+        return InvestigationStrategy { key:"ask:${investigation_question(secret,args.encode().lower())}",target,browser,discovery }
+    }
+    if browser && discovery {
+        let app = "${board_display(args,"app").lower()} $lower"
+        let kind = if investigation_has(app,["tern","auto"]) { "tern" } else if app.contains("cdp") { "cdp" } else { "relay" }
+        return InvestigationStrategy { key:"browser:$kind",target,browser,discovery }
+    }
+    let reads = ci_in(["read","read_file","view_file"],name) || ci_in(["cat","type","Get-Content"],words.get(0) ?? "")
+    let detail = if reads { "read:$path" } else if !words.is_empty() { std.text.join(words," ") }
+        else { "$name:${if path.is_empty() { args.encode() } else { path }}" }
+    InvestigationStrategy { key:investigation_print(secret,detail),target,browser,discovery }
+}
+
+priv fn investigation_failed(event: std.json.Value) -> bool {
+    if board_display(event,"hook_event_name") == "PostToolUseFailure" { return true }
+    for part in [event.clone(),event.get("tool_response") ?? .Null,event.get("details") ?? .Null,event.get("toolResult") ?? .Null] {
+        if mcp_bool(part,"isError") || mcp_bool(part,"is_error") { return true }
+        if (part.get("success") ?? .Null).as_bool() == .Some(false) { return true }
+        let error = part.get("error") ?? .Null
+        if !(error is .Null) && error.as_bool() != .Some(false) && error.as_str() != .Some("") { return true }
+        for key in ["exitCode","exit_code"] {
+            if ((part.get(key) ?? .Null).as_i64() ?? 0) != 0 { return true }
+        }
+    }
+    false
+}
+
+priv fn investigation_output(event: std.json.Value) -> str {
+    for key in ["tool_response","content","output","toolResult"] {
+        let value = event.get(key) ?? { continue }
+        if value.as_str() is .Some(text) { return text.trim().lower() }
+        let parts: Vec<str> = []
+        for item in rules_rows(event,key) {
+            if board_display(item,"type") == "text" { parts.push(board_display(item,"text")) }
+        }
+        return if parts.is_empty() { value.encode().lower() } else { std.text.join(parts,"\n").trim().lower() }
+    }
+    ""
+}
+
+priv fn investigation_conflict(state: Investigation) -> str {
+    if state.ambiguous_account {
+        return "Conflicting account reports. Keep both; treat neither as the intended one until the user says 'use account <address>'. "
+    }
+    if state.contradiction { return "Tool visibility conflicts with the reported view or account. Trust the user's observation; do not infer absence. " }
+    ""
+}
+
+priv fn investigation_explored(state: Investigation) -> bool {
+    if !state.capabilities { return false }
+    for (_,attempt) in state.attempts.entries() { if attempt.alternative { return true } }
+    false
+}
+
+priv fn investigation_accounts(mut state: Investigation,secret: str,text: str) {
+    for label in ["account ","mailbox ","inbox for ","signed in as "] {
+        let at: u64 = 0
+        while (try text[at..text.len()].find(label)) is .Ok(offset) {
+            let begin = at+offset
+            at = begin+label.len()
+            let account = investigation_account(secret,std.text.split_whitespace(text[at..text.len()]).get(0) ?? "")
+            if account.is_empty() { continue }
+            if !state.reported_accounts.contains(account) { state.reported_accounts.push(account.clone()) }
+            if state.expected_account != account {
+                state.ambiguous_account = !state.expected_account.is_empty()
+                state.confirmed_account = false
+                state.expected_account = account
+            }
+            let before = std.text.split_whitespace(text[0..begin])
+            if !before.is_empty() && before[before.len()-1] == "use" { state.ambiguous_account = false }
+        }
+    }
+}
+
+priv fn investigation_wanted(text: str) -> bool {
+    investigation_has(text,["mailbox","inbox","signed-in tab","signed in tab","browser session","signed in as "])
+}
+
+priv fn investigation_prompt(mut state: Investigation,secret: str,text: str) {
+    let seen = investigation_print(secret,text)
+    if text.is_empty() || state.last_prompt == seen { return }
+    state.last_prompt = seen.clone()
+    if state.objective.is_empty() { state.objective = seen }
+    state.revision += 1
+    state.user_visible = state.user_visible || investigation_has(text,["i see ","i can see","it's open","it is open","signed in","logged in"])
+    investigation_accounts(mut state,secret,text)
+    if !investigation_wanted(text) { return }
+    state.integration = true
+    if investigation_has(text,["draft ","forward ","retrieve ","extract ","deliver ","create ","send "]) {
+        state.outcome_required = true
+        state.nudged = false
+    }
+}
+
+priv fn investigation_before(mut state: Investigation,key: str) -> str {
+    if !key.starts_with("ask:") { return "" }
+    if (state.questions.get(key) ?? 0) == state.revision {
+        return "Already asked, and nothing has changed since. Use the user's earlier answer and keep working."
+    }
+    if state.integration && state.outcome_required && !investigation_explored(state) &&
+        ci_in(["ask:identity","ask:visibility","ask:authentication"],key) {
+        return "Before asking, check the available capabilities and try another authorized interface. Never request credentials or bypass consent."
+    }
+    state.questions.insert(key.clone(),state.revision)
+    ""
+}
+
+priv fn investigation_replay(mut state: Investigation,secret: str,event: std.json.Value) -> bool {
+    let id = investigation_first(event,["toolCallId","tool_use_id","tool_call_id"])
+    if id.is_empty() { id = board_display(event.get("toolCall") ?? .Null,"id") }
+    if id.is_empty() { return false }
+    let mark = investigation_print(secret,id)
+    if state.results.contains(mark) { return true }
+    state.results.push(mark)
+    if state.results.len() > 64 { state.results = state.results.slice(state.results.len()-64,state.results.len()) }
+    false
+}
+
+priv fn investigation_classify(mut state: Investigation,secret: str,plan: InvestigationStrategy,error: bool,output: str) -> str {
+    if error { return "execution_failure" }
+    if plan.discovery && ci_in(["[]","null","{}","no targets","no tabs"],output) { return "interface_cannot_see_target" }
+    if !plan.browser { return "" }
+    if investigation_has(output,["login required","sign in to","not signed in","logged out"]) {
+        state.confirmed_account = false
+        return "authentication_required"
+    }
+    let observed = investigation_observed(secret,output)
+    if state.expected_account.is_empty() || observed.is_empty() { return "" }
+    state.confirmed_account = observed == state.expected_account
+    state.contradiction = !state.confirmed_account
+    if state.confirmed_account { "" } else { "wrong_account" }
+}
+
+priv fn investigation_alternative(mut state: Investigation,plan: InvestigationStrategy) {
+    if plan.discovery { state.capabilities = true }
+    let keys: Vec<str> = []
+    for (key,attempt) in state.attempts.entries() {
+        let same = if plan.browser { plan.discovery && key.starts_with("browser:") } else { !plan.target.is_empty() && plan.target == attempt.target }
+        if key != plan.key && same { keys.push(key.clone()) }
+    }
+    for key in keys {
+        let attempt = state.attempts.get(key) ?? { continue }
+        attempt.alternative = true
+        state.attempts.insert(key.clone(),attempt)
+    }
+}
+
+priv fn investigation_related(state: Investigation,plan: InvestigationStrategy) -> bool {
+    if state.attempts.contains(plan.key) { return true }
+    if plan.target.is_empty() { return false }
+    for (_,attempt) in state.attempts.entries() { if attempt.target == plan.target { return true } }
+    false
+}
+
+priv fn investigation_result(mut state: Investigation,secret: str,plan: InvestigationStrategy,event: std.json.Value) -> str {
+    if investigation_replay(mut state,secret,event) || plan.key.starts_with("ask:") { return "" }
+    let error = investigation_failed(event)
+    let output = investigation_output(event)
+    if !error && (output.is_empty() || (!plan.browser && !plan.discovery && !investigation_related(state,plan))) { return "" }
+    let kind = investigation_classify(mut state,secret,plan,error,output)
+    if plan.browser {
+        state.integration = true
+        state.contradiction = state.contradiction || (state.user_visible && !kind.is_empty())
+    }
+    if kind.is_empty() { investigation_alternative(mut state,plan) }
+    investigation_record(mut state,plan,kind,investigation_print(secret,output))
+}
+
+priv fn investigation_record(mut state: Investigation,plan: InvestigationStrategy,kind: str,seen: str) -> str {
+    let attempt = state.attempts.get(plan.key) ?? InvestigationAttempt {}
+    attempt.target = plan.target.clone()
+    let repeated = kind.is_empty() && plan.discovery && attempt.observation == seen &&
+        (attempt.hypothesis.is_empty() || attempt.hypothesis == "unchanged_readback")
+    let note = ""
+    if repeated || !kind.is_empty() {
+        attempt.hypothesis = if repeated { "unchanged_readback" } else { kind.clone() }
+        attempt.stalls += 1
+        if attempt.stalls == 2 && !attempt.alternative {
+            note = "This approach has now stalled twice. ${investigation_conflict(state)}Try a different authorized interface or tool instead of repeating it."
+        }
+        if attempt.stalls >= 2 && plan.browser { state.outcome_required = true }
+    } else if attempt.observation != seen || !attempt.hypothesis.is_empty() {
+        attempt.stalls = 0
+        attempt.hypothesis = ""
+        state.revision += 1
+    }
+    attempt.observation = seen.clone()
+    state.attempts.insert(plan.key.clone(),attempt)
+    note
+}
+
+priv fn investigation_verified(state: Investigation,root: str,sid: str,spec: str) -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Process,Sqlite,std.Unsafe } {
+    if state.ambiguous_account || (!state.expected_account.is_empty() && !state.confirmed_account) { return false }
+    let slug = board_resolve(root,.None,.Some(sid.clone())) ?? { return false }
+    let board = board_evaluate(root,slug,false) ?? { return false }
+    if board.session_id != sid || !board.passed || board.paused { return false }
+    for row in board.specs { if row.id == spec && row.proof_kind == "test" { return true } }
+    false
+}
+
+priv fn investigation_stop(mut state: Investigation,root: str,sid: str) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process,Sqlite,std.Unsafe } {
+    if !state.outcome_required {
+        let stalled = false
+        for (_,attempt) in state.attempts.entries() { stalled = stalled || attempt.stalls > 0 }
+        if !stalled { state = Investigation {} }
+        return ""
+    }
+    let spec = "I${state.objective[0..12]}"
+    if investigation_verified(state,root,sid,spec) { state = Investigation {}; return "" }
+    if state.nudged { return "" }
+    state.nudged = true
+    let next = if investigation_explored(state) { "" } else { "Inspect capabilities and try an authorized alternative. " }
+    "${investigation_conflict(state)}${next}The requested result has not been verified yet. Keep working: bind test: spec $spec to session $sid and run dmb prove against the result itself, not just access or file existence. Never claim success without it."
+}
+
+priv fn investigation_files(call: InvestigationCall) -> Option<InvestigationFiles> {
+    if call.sid.is_empty() || call.sid == "omp-default" || call.mark.is_empty() { return .None }
+    let dir = std.path.parent_in(std.path.host_flavor(),call.mark) ?? { return .None }
+    let id = std.enc.hex_32(std.crypto.sha256("${call.root}\0${call.sid}"))
+    let stem = "investigation-${id[0..24]}"
+    .Some(InvestigationFiles {
+        state:native_join(native_join(dir,"investigations"),"$stem.json"),
+        key:native_join(native_join(dir,"investigation-keys"),"$stem.key"),
+    })
+}
+
+priv fn investigation_lock(path: str) -> Option<std.os.Fd> needs { std.sys.Fs,std.sys.Clock } {
+    let fd = std.sys.Fs.open("$path.lock",.ReadWriteCreateNoFollow) ?? { return .None }
+    for _ in 0..40 {
+        if (try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)) is .Ok(_) { return .Some(fd) }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    std.sys.Fs.close(fd) ?? ()
+    .None
+}
+
+priv fn investigation_secret(path: str,create: bool) -> Option<str> needs { std.sys.Fs,std.sys.Clock,std.sys.Random } {
+    if !create {
+        let text = std.sys.Fs.read_text(path) ?? { return .None }
+        return if text.len() == 64 { .Some(text) } else { .None }
+    }
+    let parent = std.path.parent_in(std.path.host_flavor(),path) ?? { return .None }
+    std.sys.Fs.make_dir_all(parent) ?? { return .None }
+    let secret = std.enc.hex_32(std.crypto.sha256(std.sys.Random.bytes(32) ?? { return .None }))
+    board_replace(path,secret) ?? { return .None }
+    .Some(secret)
+}
+
+priv fn investigation(call: InvestigationCall) -> InvestigationReply
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,Sqlite,std.Unsafe } {
+    let files = investigation_files(call) ?? { return InvestigationReply {} }
+    let text = call.prompt.trim().lower()
+    let exists = file_exists(files.state)
+    if !exists && (call.mode != "prompt" || !investigation_wanted(text)) { return InvestigationReply {} }
+    let parent = std.path.parent_in(std.path.host_flavor(),files.state) ?? { return InvestigationReply {} }
+    std.sys.Fs.make_dir_all(parent) ?? { return InvestigationReply {} }
+    let fd = investigation_lock(files.state) ?? { return InvestigationReply {} }
+    defer { std.sys.Fs.close(fd) ?? () }
+    let raw = std.sys.Fs.read_text(files.state) ?? ""
+    let state = std.json.decode<Investigation>(raw) ?? Investigation {}
+    if !exists {
+        for path in [files.state.clone(),files.key.clone()] {
+            hook_prune_old_files(std.path.parent_in(std.path.host_flavor(),path) ?? { continue },86400)
+        }
+    }
+    let secret = investigation_secret(files.key,state.objective.is_empty()) ?? { return InvestigationReply {} }
+    let reply = InvestigationReply {}
+    match call.mode {
+        "prompt" => {
+            if text == "/deep cancel investigation" { state = Investigation {} } else { investigation_prompt(mut state,secret,text) }
+        }
+        "before" => { reply.reason = investigation_before(mut state,investigation_strategy(secret,call.tool,call.input).key) }
+        "after" => { reply.note = investigation_result(mut state,secret,investigation_strategy(secret,call.tool,call.input),call.event) }
+        _ => { reply.reason = investigation_stop(mut state,call.root,call.sid) }
+    }
+    if state.objective.is_empty() {
+        std.sys.Fs.remove(files.state) ?? ()
+        std.sys.Fs.remove(files.key) ?? ()
+        return reply
+    }
+    board_replace(files.state,std.json.encode(state)) ?? { return reply }
+    reply.active = true
+    reply
+}

@@ -1,0 +1,480 @@
+namespace dmb
+
+/// How often clashing jobs may start ahead of a waiting job before its files are kept for it.
+const JOB_MAX_PASSES: u64 = 3
+
+const JOB_READY: str = "ready"
+const JOB_WORKING: str = "working"
+/// Finished in its worktree and waiting to land.
+const JOB_BUILT: str = "built"
+const JOB_LANDED: str = "landed"
+const JOB_PARKED: str = "parked"
+
+@derive(std.Json)
+struct WorkJob {
+    id: str,
+    title: str,
+    /// What a worker has to know beyond the title.
+    details: str = "",
+    needs: Vec<str>,
+    /// Paths or globs the job expects to change.
+    files: Vec<str>,
+    /// Paths Git says the job has changed.
+    touched: Vec<str>,
+    minutes: u64,
+    state: str,
+    /// Sent back after a failed check, so nearly finished.
+    fix: bool,
+    owner: str,
+    /// Why the job was sent back or set aside.
+    note: str,
+    worktree: str,
+    /// Unix seconds of the last sign of progress.
+    progress: i64,
+    /// Times a clashing job started while this one was waiting.
+    passed_over: u64,
+    /// The commit whose merge was undone, so that it does not count as landed again.
+    undone: str = "",
+    /// How often a worker ended without a result.
+    failed: u64 = 0,
+    /// How often the merge queue sent it back. That is progress.
+    returned: u64 = 0,
+    /// The head commit the job had when it landed.
+    head: str = "",
+    /// The commit that put the job on the trunk, empty when unknown.
+    trunk_commit: str = "",
+}
+
+@derive(std.Json)
+struct JobClash { a: str, b: str, files: Vec<str> }
+
+struct JobPlan {
+    /// Jobs in one group can run side by side. A group starts after the groups its jobs need.
+    groups: Vec<Vec<str>>,
+    /// The longest chain of jobs that need each other. Only shortening it finishes everything sooner.
+    longest_chain: Vec<str>,
+    longest_chain_minutes: u64,
+    clashes: Vec<JobClash>,
+    /// The job that clashes with the most others, and how many.
+    most_connected: Option<(str,u64)>,
+}
+
+priv struct JobTail { minutes: u64, next: str }
+
+priv fn job_open(job: WorkJob) -> bool { job.state != JOB_LANDED && job.state != JOB_PARKED }
+
+priv fn job_occupies(job: WorkJob) -> bool { job.state == JOB_WORKING || job.state == JOB_BUILT }
+
+priv fn job_stalled(job: WorkJob, now: i64, stall_after: i64) -> bool {
+    job.state == JOB_WORKING && now-job.progress > stall_after
+}
+
+priv fn job_literal_prefix(glob: str) -> str {
+    for i in 0..glob.len() {
+        let c = glob.byte(i)
+        if c == 42 || c == 63 || c == 91 || c == 123 { return glob[0..i].clone() }
+    }
+    glob.clone()
+}
+
+priv fn job_paths_overlap(a: str, b: str) -> bool {
+    let left = job_literal_prefix(a)
+    let right = job_literal_prefix(b)
+    let exact_a = left.len() == a.len()
+    let exact_b = right.len() == b.len()
+    if exact_a && exact_b { return a == b }
+    if exact_b { return hook_seg_match(a,b) || slop_glob(a,b) }
+    if exact_a { return hook_seg_match(b,a) || slop_glob(b,a) }
+    left.starts_with(right) || right.starts_with(left)
+}
+
+priv fn job_scope(job: WorkJob) -> Vec<str> {
+    let all = job.files.clone()
+    for file in job.touched { all.push(file.clone()) }
+    all.sort()
+    let out: Vec<str> = []
+    for file in all {
+        if out.is_empty() || out[out.len()-1] != file { out.push(file.clone()) }
+    }
+    out
+}
+
+priv fn job_shared_files(a: WorkJob, b: WorkJob) -> Vec<str> {
+    let theirs = job_scope(b)
+    let out: Vec<str> = []
+    for mine in job_scope(a) {
+        for other in theirs {
+            if job_paths_overlap(mine,other) {
+                out.push(mine.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn job_index(jobs: Vec<WorkJob>, id: str) -> Option<u64> {
+    for i in 0..jobs.len() {
+        if jobs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn job_placeable(jobs: Vec<WorkJob>, placed: Vec<bool>, at: u64) -> bool {
+    if placed[at] { return false }
+    for need in jobs[at].needs { if !placed[job_index(jobs,need) ?? at] { return false } }
+    true
+}
+
+priv fn job_first_placeable(jobs: Vec<WorkJob>, placed: Vec<bool>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..jobs.len() {
+        if !job_placeable(jobs,placed,i) { continue }
+        if best is .Some(b) { if jobs[b].id <= jobs[i].id { continue } }
+        best = .Some(i)
+    }
+    best
+}
+
+/// Positions of the jobs in the order their needs allow, or the reason there is no such order.
+priv fn jobs_ordered(jobs: Vec<WorkJob>) -> Vec<u64> fails { DbError } {
+    for job in jobs {
+        for need in job.needs {
+            if job_index(jobs,need) is .None { fail DbError { message:"job ${job.id} needs unknown job $need" } }
+        }
+    }
+    let placed = Vec.filled<bool>(jobs.len(),false)
+    let order: Vec<u64> = []
+    while order.len() < jobs.len() {
+        let .Some(next) = job_first_placeable(jobs,placed) else {
+            let left: Vec<str> = []
+            for i in 0..jobs.len() { if !placed[i] { left.push(jobs[i].id.clone()) } }
+            left.sort()
+            fail DbError { message:"these jobs need each other in a circle: ${std.text.join(left,", ")}" }
+        }
+        placed[next] = true
+        order.push(next)
+    }
+    order
+}
+
+/// Minutes from the start of each open job to the end of the longest chain that needs it.
+priv fn jobs_remaining(jobs: Vec<WorkJob>, order: Vec<u64>) -> Map<str,JobTail> {
+    let tail = Map.new<str,JobTail>()
+    for back in 0..order.len() {
+        let job = jobs[order[order.len()-1-back]]
+        if !job_open(job) { continue }
+        let after: u64 = 0
+        let next = ""
+        for other in jobs {
+            if !job_open(other) || !ci_in(other.needs,job.id) { continue }
+            let minutes = job_tail(tail,other.id)
+            if next.is_empty() || minutes > after || (minutes == after && other.id < next) {
+                after = minutes
+                next = other.id.clone()
+            }
+        }
+        tail.insert(job.id.clone(),JobTail { minutes:job.minutes+after,next:next })
+    }
+    tail
+}
+
+priv fn job_tail(tail: Map<str,JobTail>, id: str) -> u64 {
+    let t = tail.get(id) ?? { return 0 }
+    t.minutes
+}
+
+priv fn job_clashes(open: Vec<WorkJob>) -> Vec<JobClash> {
+    let found: Vec<JobClash> = []
+    for i in 0..open.len() {
+        for k in i+1..open.len() {
+            let files = job_shared_files(open[i],open[k])
+            if !files.is_empty() { found.push(JobClash { a:open[i].id.clone(),b:open[k].id.clone(),files:files }) }
+        }
+    }
+    found
+}
+
+priv fn job_meets(clashes: Vec<JobClash>, group: Vec<str>, id: str) -> bool {
+    for c in clashes {
+        if (c.a == id && ci_in(group,c.b)) || (c.b == id && ci_in(group,c.a)) { return true }
+    }
+    false
+}
+
+priv fn job_groups(open: Vec<WorkJob>, clashes: Vec<JobClash>) -> Vec<Vec<str>> {
+    let groups: Vec<Vec<str>> = []
+    for job in open {
+        let at: u64 = 0
+        for i in 0..groups.len() {
+            for id in groups[i] { if ci_in(job.needs,id) { at = i+1 } }
+        }
+        while at < groups.len() && job_meets(clashes,groups[at],job.id) { at += 1 }
+        if at < groups.len() { groups[at].push(job.id.clone()) }
+        else { groups.push([job.id.clone()]) }
+    }
+    groups
+}
+
+priv fn job_longest(open: Vec<WorkJob>, tail: Map<str,JobTail>) -> str {
+    let cursor = ""
+    for job in open {
+        let minutes = job_tail(tail,job.id)
+        let best = job_tail(tail,cursor)
+        if cursor.is_empty() || minutes > best || (minutes == best && job.id < cursor) { cursor = job.id.clone() }
+    }
+    cursor
+}
+
+priv fn job_most_connected(open: Vec<WorkJob>, clashes: Vec<JobClash>) -> Option<(str,u64)> {
+    let most: Option<(str,u64)> = .None
+    for job in open {
+        let count: u64 = 0
+        for c in clashes { if c.a == job.id || c.b == job.id { count += 1 } }
+        if count == 0 { continue }
+        if most is .Some(m) {
+            if m.1 > count || (m.1 == count && m.0 < job.id) { continue }
+        }
+        most = .Some((job.id.clone(),count))
+    }
+    most
+}
+
+priv fn jobs_plan(jobs: Vec<WorkJob>) -> JobPlan fails { DbError } {
+    let order = jobs_ordered(jobs)?
+    let tail = jobs_remaining(jobs,order)
+    let open: Vec<WorkJob> = []
+    for i in order { if job_open(jobs[i]) { open.push(jobs[i].clone()) } }
+    let clashes = job_clashes(open)
+    let cursor = job_longest(open,tail)
+    let minutes = job_tail(tail,cursor)
+    let chain: Vec<str> = []
+    while !cursor.is_empty() {
+        chain.push(cursor.clone())
+        let t = tail.get(cursor) ?? { break }
+        cursor = t.next.clone()
+    }
+    let most = job_most_connected(open,clashes)
+    JobPlan { groups:job_groups(open,clashes),longest_chain:chain,longest_chain_minutes:minutes,clashes:clashes,most_connected:most }
+}
+
+priv fn job_unmet(job: WorkJob, jobs: Vec<WorkJob>) -> Vec<str> {
+    let out: Vec<str> = []
+    for need in job.needs {
+        let landed = false
+        for other in jobs { if other.id == need && other.state == JOB_LANDED { landed = true } }
+        if !landed { out.push(need.clone()) }
+    }
+    out
+}
+
+/// Whether nothing on the board can move any more: every job has landed, is set aside, or waits for one
+/// that is set aside.
+priv fn jobs_settled(jobs: Vec<WorkJob>) -> bool {
+    let dead: Vec<str> = []
+    for job in jobs { if job.state == JOB_PARKED { dead.push(job.id.clone()) } }
+    let grew = true
+    while grew {
+        grew = false
+        for job in jobs {
+            if job.state != JOB_READY || ci_in(dead,job.id) { continue }
+            for need in job.needs {
+                if ci_in(dead,need) {
+                    dead.push(job.id.clone())
+                    grew = true
+                    break
+                }
+            }
+        }
+    }
+    for job in jobs { if job.state != JOB_LANDED && !ci_in(dead,job.id) { return false } }
+    true
+}
+
+/// Why a ready job cannot start now, or `None` when it can.
+priv fn job_held_back(job: WorkJob, jobs: Vec<WorkJob>) -> Option<str> {
+    let unmet = job_unmet(job,jobs)
+    if !unmet.is_empty() { return .Some("needs ${std.text.join(unmet,", ")}") }
+    // Returned work already changed its files and is nearly done, so waiting could only make it older.
+    if job.fix { return .None }
+    for other in jobs {
+        if other.id == job.id || !job_occupies(other) { continue }
+        let files = job_shared_files(job,other)
+        if !files.is_empty() { return .Some("changes the same files as ${other.id}: ${std.text.join(files,", ")}") }
+    }
+    if job.passed_over >= JOB_MAX_PASSES { return .None }
+    for other in jobs {
+        if other.id != job.id && other.state == JOB_READY && other.passed_over >= JOB_MAX_PASSES &&
+            job_unmet(other,jobs).is_empty() && !job_shared_files(job,other).is_empty() {
+            return .Some("lets ${other.id} go first, which has waited ${other.passed_over} times")
+        }
+    }
+    .None
+}
+
+/// True when starting `job` before the jobs it clashes with finishes everything sooner.
+priv fn job_better_first(job: WorkJob, rivals: Vec<WorkJob>, tail: Map<str,JobTail>) -> bool {
+    if rivals.is_empty() { return true }
+    let rival_tail: u64 = 0
+    let rival_minutes: u64 = 0
+    for rival in rivals {
+        rival_tail = std.num.max<u64>(rival_tail,job_tail(tail,rival.id))
+        rival_minutes = std.num.max<u64>(rival_minutes,rival.minutes)
+    }
+    let own = job_tail(tail,job.id)
+    std.num.max<u64>(own,job.minutes+rival_tail) < std.num.max<u64>(rival_tail,rival_minutes+own)
+}
+
+priv fn job_rivals(job: WorkJob, free: Vec<WorkJob>) -> Vec<WorkJob> {
+    let rivals: Vec<WorkJob> = []
+    for other in free {
+        if other.id != job.id && !job_shared_files(job,other).is_empty() { rivals.push(other.clone()) }
+    }
+    rivals
+}
+
+priv fn job_rank(job: WorkJob, rivals: Vec<WorkJob>, tail: Map<str,JobTail>, total: u64) -> Vec<u64> {
+    let started: u64 = if job.fix { 2 } else if job.state == JOB_WORKING { 1 } else { 0 }
+    let waited: u64 = if job.passed_over >= JOB_MAX_PASSES { 1 } else { 0 }
+    let first: u64 = if job_better_first(job,rivals,tail) { 1 } else { 0 }
+    [started,waited,first,total-rivals.len(),job_tail(tail,job.id)]
+}
+
+priv fn job_outranks(rank: Vec<u64>, id: str, best: Vec<u64>, pick: str) -> bool {
+    if pick.is_empty() { return true }
+    for i in 0..rank.len() { if rank[i] != best[i] { return rank[i] > best[i] } }
+    id < pick
+}
+
+/// The job a free worker should take: work sent back first, then work another worker left behind,
+/// then the job that keeps the most other workers busy.
+priv fn jobs_next(jobs: Vec<WorkJob>, now: i64, stall_after: i64) -> Option<str> fails { DbError } {
+    let tail = jobs_remaining(jobs,jobs_ordered(jobs)?)
+    let free: Vec<WorkJob> = []
+    for job in jobs { if job.state == JOB_READY && job_held_back(job,jobs) is .None { free.push(job.clone()) } }
+    let choices = free.clone()
+    for job in jobs { if job_stalled(job,now,stall_after) { choices.push(job.clone()) } }
+    let best: Vec<u64> = []
+    let pick = ""
+    for job in choices {
+        let rank = job_rank(job,job_rivals(job,free),tail,jobs.len())
+        if job_outranks(rank,job.id,best,pick) {
+            best = rank
+            pick = job.id.clone()
+        }
+    }
+    if pick.is_empty() { .None } else { .Some(pick) }
+}
+
+/// Records which waiting jobs were passed over because `started` changes the same files.
+priv fn jobs_count_passed_over(mut jobs: Vec<WorkJob>, started: str) {
+    let at = job_index(jobs,started) ?? { return }
+    let snapshot = jobs.clone()
+    for i in 0..jobs.len() {
+        if jobs[i].state == JOB_READY && i != at && job_unmet(snapshot[i],snapshot).is_empty() &&
+            !job_shared_files(snapshot[i],snapshot[at]).is_empty() { jobs[i].passed_over += 1 }
+    }
+}
+
+priv fn job_new(id: str, title: str, minutes: u64, needs: Vec<str>, files: Vec<str>) -> WorkJob {
+    WorkJob { id:id.clone(),title:title.clone(),needs:needs.clone(),files:files.clone(),touched:[],minutes:minutes,
+        state:JOB_READY.clone(),fix:false,owner:"",note:"",worktree:"",progress:0,passed_over:0 }
+}
+
+priv fn job_covers(a: str, b: str) -> bool {
+    !job_shared_files(job_new("a","",1,[],[a.clone()]),job_new("b","",1,[],[b.clone()])).is_empty()
+}
+
+test "one blocking job is named and the rest still run together" {
+    let jobs: Vec<WorkJob> = [job_new("guilds","",60,[],["sim/folk.ts","sim/market.ts","sim/factions.ts"]),
+        job_new("guards","",20,[],["sim/folk.ts"]),job_new("prices","",20,[],["sim/market.ts"]),
+        job_new("killers","",20,[],["sim/factions.ts"])]
+    let plan = jobs_plan(jobs)?
+    assert plan.most_connected == .Some(("guilds",3))
+    let groups: Vec<Vec<str>> = [["guards","killers","prices"],["guilds"]]
+    assert plan.groups == groups
+    assert (jobs_next(jobs,0,60)? ?? "") != "guilds"
+}
+
+test "a clashing job starts first when a long chain waits for it" {
+    let jobs: Vec<WorkJob> = [job_new("root","",10,[],["a.rs"]),job_new("chain","",190,["root"],["b.rs"]),
+        job_new("small","",30,[],["a.rs"])]
+    assert (jobs_next(jobs,0,60)? ?? "") == "root"
+}
+
+test "a big job is not passed over forever" {
+    let jobs: Vec<WorkJob> = [job_new("big","",90,[],["a.rs","b.rs","c.rs"]),job_new("a","",5,[],["a.rs"]),
+        job_new("b","",5,[],["b.rs"]),job_new("c","",5,[],["c.rs"])]
+    for i in 1..4 {
+        let want = jobs[i].id.clone()
+        assert (jobs_next(jobs,0,60)? ?? "") == want
+        jobs[i].state = JOB_WORKING.clone()
+        jobs_count_passed_over(mut jobs,want)
+    }
+    for i in 1..4 { jobs[i].state = JOB_LANDED.clone() }
+    jobs.push(job_new("late","",5,[],["a.rs"]))
+    assert (job_held_back(jobs[4],jobs) ?? "").contains("lets big go first")
+    assert (jobs_next(jobs,0,60)? ?? "") == "big"
+}
+
+test "the longest chain counts minutes not jobs" {
+    let jobs: Vec<WorkJob> = [job_new("a","",5,[],[]),job_new("b","",5,["a"],[]),job_new("c","",5,["b"],[]),
+        job_new("slow","",40,[],[]),job_new("end","",1,["c","slow"],[])]
+    let plan = jobs_plan(jobs)?
+    assert std.text.join(plan.longest_chain," ") == "slow end"
+    assert plan.longest_chain_minutes == 41
+    assert (jobs_next(jobs,0,60)? ?? "") == "slow"
+}
+
+test "job globs clash with the paths they cover and with overlapping globs" {
+    assert job_covers("src/ui/**","src/ui/menu.ts")
+    assert job_covers("src/**","src/ui/*.ts")
+    assert job_covers("*.ts","src/ui/menu.ts")
+    assert job_covers("src/[ab].ts","src/a.ts")
+    assert !job_covers("src/ui/**","src/sim/folk.ts")
+    assert !job_covers("src/sim/folk.ts","src/sim/folk.tsx")
+}
+
+test "a circle or an unknown job need is refused by name" {
+    match try jobs_plan([job_new("a","",1,["b"],[]),job_new("b","",1,["a"],[]),job_new("c","",1,[],[])]) {
+        .Err(DbError { message }) => { assert message.ends_with(": a, b") }
+        _ => { assert false }
+    }
+    match try jobs_plan([job_new("a","",1,["gone"],[])]) {
+        .Err(DbError { message }) => { assert message.contains("unknown job gone") }
+        _ => { assert false }
+    }
+}
+
+test "returned work goes before left work and both before new work" {
+    let jobs: Vec<WorkJob> = [job_new("new","",90,[],[]),job_new("left","",5,[],[]),job_new("returned","",5,[],[])]
+    jobs[1].state = JOB_WORKING.clone()
+    jobs[2].fix = true
+    assert (jobs_next(jobs,100,60)? ?? "") == "returned"
+    jobs[2].state = JOB_LANDED.clone()
+    assert (jobs_next(jobs,100,60)? ?? "") == "left"
+    assert (jobs_next(jobs,30,60)? ?? "") == "new"
+}
+
+test "returned work never waits for a job that started later" {
+    let jobs: Vec<WorkJob> = [job_new("big","",90,[],["a.rs"]),job_new("returned","",5,[],["a.rs"]),
+        job_new("other","",5,[],["a.rs"])]
+    jobs[0].state = JOB_WORKING.clone()
+    jobs[1].fix = true
+    assert job_held_back(jobs[1],jobs) is .None
+    assert job_held_back(jobs[2],jobs) is .Some(_)
+    assert (jobs_next(jobs,0,60)? ?? "") == "returned"
+}
+
+test "a built job holds its files until it lands" {
+    let jobs: Vec<WorkJob> = [job_new("first","",1,[],["a.rs"]),job_new("second","",1,[],["a.rs"])]
+    jobs[0].state = JOB_BUILT.clone()
+    assert (job_held_back(jobs[1],jobs) ?? "").contains("first")
+    jobs[0].state = JOB_LANDED.clone()
+    assert job_held_back(jobs[1],jobs) is .None
+}
+
+test "a job written by an older board still reads" {
+    let old = std.json.decode<WorkJob>("{\"id\":\"a\",\"title\":\"A\",\"needs\":[],\"files\":[],\"touched\":[],\"minutes\":5,\"state\":\"ready\",\"fix\":false,\"owner\":\"\",\"note\":\"\",\"worktree\":\"\",\"progress\":0,\"passed_over\":0}")?
+    assert old.returned == 0 && old.head.is_empty()
+}

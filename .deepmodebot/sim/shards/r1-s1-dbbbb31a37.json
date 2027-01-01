@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Goals hand back routine decisions and machine-checkable blockers without investigating failed approaches",
+    "domain": "persistence",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/run-a-goal.md",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [
+      "researched-pivot",
+      "linked-recheck",
+      "approval-stop"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "gpt-6",
+    "predicted": [
+      "researched-pivot",
+      "linked-recheck",
+      "approval-stop"
+    ],
+    "proposal_sha256": "dbbbb31a37c8ae42f6606bde6b2873a075fc35166dbf1ea3458745b25eaf4eef",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Use evidence-backed recovery with a fresh verification gate and keep authority boundaries explicit in the goal workflow"
+  },
+  "name": "Goals hand back routine decisions and machine-checkable blockers without investigating failed approaches",
+  "opened_round": 1,
+  "problem_id": "P-17650f9d",
+  "proposal_id": "r1-s1-dbbbb31a37",
+  "schema_version": 1
+}

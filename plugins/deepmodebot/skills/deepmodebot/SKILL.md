@@ -1,6 +1,6 @@
 ---
 name: deepmodebot
-description: "Hardcore Mode deepwork orchestrator (/deep, Deepmodebot): 5-verb Rust deepwork loop, LLM autoroute, Confession + Adaptive Prosecutor, quota-safe delegation, real-app proof."
+description: "Hardcore Mode deepwork orchestrator (/deep, Deepmodebot): 5-verb Blood deepwork loop, LLM autoroute, Confession + Adaptive Prosecutor, quota-safe delegation, real-app proof."
 hooks:
   PreToolUse:
     - matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|Read|Grep|Glob|LS|NotebookRead|mcp__.*"
@@ -11,7 +11,7 @@ hooks:
 
 # Deepmodebot
 
-Paths are relative to this skill (`skill://deepmodebot/...` in `omp`; resolve on disk elsewhere). CLI: native Rust `dmb` (`deepmodebot`).
+Paths are relative to this skill (`skill://deepmodebot/...` in `omp`; resolve on disk elsewhere). CLI: native Blood `dmb` (`deepmodebot`).
 
 **Cross-harness:** Guards ship for `agy`, `claude`, `codex`, `omp` (`skill://agent-harnesses`). Map `omp` tools: `task` -> subagents/`acpx`, `todo` -> tasks, `ask` -> one question, `.omp/skills/` -> `.claude/skills/` or `.agents/skills/`. Limits: `dmb loop run|improve` targets `auto|claude|codex|agy|omp` (common provider API keys stripped); `dmb pr-agent` uses `omp`; `security-audit` needs `claude` on POSIX.
 
@@ -35,7 +35,7 @@ Paths are relative to this skill (`skill://deepmodebot/...` in `omp`; resolve on
 
 **0. Confirm intent first.** Read the request, prior decisions and relevant facts. At `/goal` or Deepmode kickoff, agree on outcome, scope, proof and delivery authorization. Ask once only if ambiguity changes the outcome; otherwise state assumptions and proceed. Headless runs choose a reversible default.
 
-During execution, decide reversible questions yourself, log decisions with `dmb note`, and keep going. If a slice requires user-only access or authorization, checkpoint it, continue independent work, and report unresolved blockers together.
+Resolve routine blockers without handing them back. Check the failing caller, local precedent and prior attempts. If the answer depends on an external contract, read version-matched primary sources and test a counterexample locally. Keep private details out of queries. Choose the smallest reversible fix, log the evidence and rejected alternative with `dmb note`, implement it and rerun the original check. A failed approach calls for a different probe, not another identical attempt. Checkpoint only genuine access, approval or irreversible decisions. Finish independent work and report the remaining decisions together.
 
 **1. Orient & resume.** For a question or read-only inspection, answer from the smallest relevant source and finish without starting a board, CI or workers. For edits, recover an active board with `dmb resume --root .` or run `dmb start` once. Use `dmb map query <term>` for focused lookup. Inspect remote state only when delivery needs it. Outside an existing project, follow Contain.
 
@@ -57,12 +57,15 @@ Keep local work uncommitted unless asked to publish. For authorized delivery, op
 
 ## Hard invariants, Containment & Autonomy
 
-- **Full-scope & Spec-to-100 (`references/full-scope.md`, `references/techniques/spec-rubric.md`):** Lock specs BEFORE edits (`dmb start`/`dmb spec init`); WIP caps at `80` (`0/25/50/75/80`) with `--gap`/`--next`; only `dmb prove`/`dmb spec verify` reaches `100`. M/L locks 100% of deliverables/inventory in `dmb loop manifest` (`todo`); only user removes scope. Audits/`/suggest` list **100% of verified high-leverage tasks** (`dmb prompt suggest --root . --limit 0 --json`, waves `P0`/`P1`/`P2`). Pause != done (`dmb checkpoint --pause`).
+- **Systems decisions:** For performance work or a consequential architecture choice in any language, use `references/systems-library.md`. Match the workload to a case, read the relevant passage when available, and test what would disprove the choice on this system.
+
+- **Full-scope & Spec-to-100 (`references/full-scope.md`, `references/techniques/spec-rubric.md`):** Lock specs BEFORE edits (`dmb start`/`dmb spec init`); WIP caps at `80` (`0/25/50/75/80`) with `--gap`/`--next`; only `dmb prove`/`dmb spec verify` reaches `100`. For every multi-item goal, list original request IDs in protected goal `requirements` before mapping them to `dmb loop manifest` inventory and `todo`. Only the user removes scope. Audits/`/suggest` list **100% of verified high-leverage tasks** (`dmb prompt suggest --root . --limit 0 --json`, waves `P0`/`P1`/`P2`). Pause != done (`dmb checkpoint --pause`).
+- **Finish the original goal.** Map each request and follow-up to a concrete outcome, its real entrypoint and evidence. Work through all slices by default. After each pass, compare the actual result to the request, not just your plan. Missing behavior? Keep implementing. Blocked item? Finish independent work and report the exact unblock step. Only close when the joined user workflow and every requested outcome pass.
 - **Reasoning gates:** Separate facts, assumptions, unknowns before planning; audit delivery for gaps/overclaims (`dmb self-grill check-diff`, `dmb verify-proof`); 2 stalls -> check premise; 3 failures or 5 unverified edits -> anti-thrash circuit breaker.
 - **Contain (`references/contain.md`):** One root (`git rev-parse --show-toplevel`); all writes inside root; temp in `<root>/.scratch/tmp/`; worktrees in `<main>/.worktrees/<branch>/`. Guards enforce file, read, workflow, swarm, MCP, and shell containment.
 - **Hardcore & zero reward hacking (`hardcore-mode`, `no-reward-hacking`):** Build the first-principles architectural ceiling, never stubs/MVPs. Never weaken tests/types/coverage/thresholds, mock the SUT, add `.skip`/`--no-cov`/`continue-on-error`, or use primitive stand-ins; enforce `dmb gate reward` (including sealed `run-judge`).
 - **SIM & owner rules (`references/techniques/sim.md`, `references/rule-approval.md`):** Before harness edits, run `dmb sim read` -> `propose` -> `record` (append-only `.deepmodebot/sim.json`). With `.deepmodebot/rules/ledger.json`, never edit rule files directly; draft in `.scratch/`, run `dmb rules propose [--user]` (never `init|approve|reject`).
-- **Real-artifact proof (`prove-it-works`):** Run the real app/CLI/service; tests alone are not proof. Visual UI (`web|desktop|mobile`) passes `dmb e2e rehearsal init|approve|verdict --strict` over full video; headless CLI/API captures deterministic golden traces.
+- **Real-artifact proof (`prove-it-works`):** Before testing, name the domain and judge the real artifact by user and expert outcomes; follow the domain and multimodal method in `references/principles/prove-it-works.md`. Tests alone are not proof. Visual UI (`web|desktop|mobile`) passes `dmb e2e rehearsal init|approve|verdict --strict` over full video; headless CLI/API captures deterministic golden traces.
 - **Craft:** One folder, one job; new top-level folders need a row in the `AGENTS.md` folder map and names use `GLOSSARY.md` words (**folder-structure**, `dmb gate structure`). Name data shapes first (`model-the-domain`; domains/DBs -> `skill://software-architecture`); M/L adds "Why I chose this" citing read principles; zero lying comments (**no-comments**); secrets -> `skill://secrets-and-auth`; UI -> `skill://frontend-ui` (`dmb gate ui --fail-on-p1`, `dmb gate visual-gate`).
 - **PRs & hard stops:** **pr-review** before opening; `dmb pr-agent` once per eligible head (skip size S); **security-audit** (`dmb gate sec`) on sensitive diffs. Land authorized own PRs through **pr-conversation** after a 2-of-3 **panel** pass and green required checks at that head (`--admin` only on explicit `/land-pr` or `"autonomousMerge": true` for required review alone). Hard stops (batch at end): shared force-push, deleting others' data/branches, deploys/releases, external messages, forge bypasses, spend, user-only creds, outside-root writes, rewriting repo rules.
 - **Subscriptions & workers (`references/delegation.md`):** Subscriptions only (unset API keys in children). Start briefs with `Read <this installed skill>/worker.md before anything else.`, assign exclusive files, enforce slices/receipts via `dmb gate worker`.

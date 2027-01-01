@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood is missing verify-control impact evaluations",
+    "domain": "cli",
+    "files": [
+      "native/blood/impact_cli.blood",
+      "native/blood/impact_summary.blood",
+      "native/blood/impact_grade.blood",
+      "native/blood/impact_schedule.blood",
+      "native/blood/impact_failures.blood",
+      "native/blood/impact_shadow.blood"
+    ],
+    "fixed": [
+      "impact"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "impact"
+    ],
+    "proposal_sha256": "938f47ad985e344b3029f98649a0097daf4170873ef6e1673c796822d515e2ca",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Port verify-control impact analytics, grading and schedule management to Blood"
+  },
+  "name": "Blood is missing verify-control impact evaluations",
+  "opened_round": 1,
+  "problem_id": "P-89c2c0d6",
+  "proposal_id": "r1-s1-938f47ad98",
+  "schema_version": 1
+}

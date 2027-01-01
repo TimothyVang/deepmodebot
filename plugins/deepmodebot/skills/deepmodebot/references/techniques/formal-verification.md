@@ -6,7 +6,7 @@
 
 1. **Pick the highest-risk invariant or theorem.** State the property/claim and its failure harm in one plain sentence each.
    Done when the target files, symbols, invariant/theorem sentence, and failure harm are written down.
-2. **Falsify on small cases first ("Checking beats believing").** Before spending proof search or TLA+/Lean cycles, run a quick Python (`sympy`, exact `Fraction`/`int`, or property-based `Plausible`) probe over $n=0,1,2,3,4$, degenerate inputs, and sign/equality boundaries to catch false subgoals in seconds (`alphabeta` guard).
+2. **Falsify on small cases first ("Checking beats believing").** Before spending proof search or TLA+/Lean cycles, run a quick exact-arithmetic or property-based probe over $n=0,1,2,3,4$, degenerate inputs, and sign/equality boundaries to catch false subgoals in seconds (`alphabeta` guard); follow the test-language rule in `references/principles/prove-it-works.md`.
    Done when small-$n$ / boundary falsification passes or refutes the conjecture upfront.
 3. **Let the question pick the tool (backed by `dmb verify-proof`):**
    - **Event/step order or distributed state** → **TLA+ / TLC** over a faithful model, plus a user-POV **Mermaid statechart** (max 6 boxes per view, marking broken rules and shortest path).

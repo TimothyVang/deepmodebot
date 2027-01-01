@@ -1,0 +1,341 @@
+namespace dmb
+
+priv fn guard_toml_entry(line:str,ln:u64,mut multiline:str,mut skip:bool) -> Option<str> {
+    if line.starts_with("[") {
+        skip = true
+        return guard_toml_header(line,ln)
+    }
+    let eq = line.find("=") ?? { return .Some("expected key = value at line $ln") }
+    if line[0..eq].trim().is_empty() { return .Some("empty key at line $ln") }
+    let value = line[eq+1..line.len()].trim()
+    if value.starts_with("\"\"\"") || value.starts_with("'''") {
+        let delim = value[0..3].clone()
+        if !value[3..value.len()].contains(delim) { multiline = delim }
+        skip = true
+    }
+    .None
+}
+
+priv fn guard_toml_header(line:str,ln:u64) -> Option<str> {
+    let header = line.split("#")[0].trim()
+    if !header.ends_with("]") { return .Some("unclosed table header at line $ln") }
+    let n: u64 = if header.starts_with("[[") && header.ends_with("]]") { 2 } else { 1 }
+    if header[n..header.len()-n].trim().is_empty() { return .Some("empty table header at line $ln") }
+    .None
+}
+
+priv fn guard_toml_line(line:str,ln:u64,mut depth:i32) -> Option<str> {
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        i += 1
+        if quote != 0 {
+            if quote == 34 && b == 92 && i < line.len() { i += 1; continue }
+            if b == quote { quote = 0 }
+        } else if b == 35 { break }
+        else if b == 34 || b == 39 { quote = b }
+        else if b == 91 || b == 123 { depth += 1 }
+        else if b == 93 || b == 125 {
+            depth -= 1
+            if depth < 0 { return .Some("unexpected closing bracket at line $ln") }
+        }
+    }
+    if quote != 0 { return .Some("unterminated string literal at line $ln") }
+    .None
+}
+
+priv fn guard_toml_error(text: str) -> Option<str> {
+    let multiline = ""
+    let depth: i32 = 0
+    let ln: u64 = 0
+    for raw in text.lines() {
+        ln += 1
+        if !multiline.is_empty() {
+            if raw.contains(multiline) { multiline = "" }
+            continue
+        }
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if depth == 0 {
+            let skip = false
+            if guard_toml_entry(line,ln,mut multiline,mut skip) is .Some(err) { return .Some(err) }
+            if skip { continue }
+        }
+        if guard_toml_line(line,ln,mut depth) is .Some(err) { return .Some(err) }
+    }
+    if !multiline.is_empty() || depth != 0 { return .Some("unterminated multiline string or bracket") }
+    .None
+}
+
+priv fn guard_pending(doc: std.json.Value) -> Vec<str> {
+    if doc.get_view("slices").is_none() { return [] }
+    let .List { items } = doc.get("inventory") ?? .Null else { return [] }
+    let pending: Vec<str> = []
+    for i in 0..items.len() {
+        if ((items[i].get("status") ?? .Null).as_str() ?? "") == "pending" {
+            pending.push((items[i].get("id") ?? .Null).as_str() ?? "?")
+            if pending.len() == 5 { break }
+        }
+    }
+    pending
+}
+
+// Validate delimiters in flow-style YAML values. Literal and folded blocks
+// may contain arbitrary text and are exempt from collection syntax.
+priv fn guard_yaml_quoted(line:str,b:u8,mut quote:u8,mut i:u64) -> bool {
+    if quote != 0 {
+        if b == 92 && quote == 34 && i < line.len() { i += 1; return true }
+        if b == quote {
+            if b == 39 && i < line.len() && line.byte(i) == 39 { i += 1; return true }
+            quote = 0
+        }
+        return true
+    }
+    false
+}
+
+priv fn guard_yaml_value_start(b:u8,i:u64,flow:bool) -> bool {
+    b == 58 || (b == 45 && i == 1) || (b == 44 && flow)
+}
+
+priv fn guard_yaml_comment(line:str,b:u8,i:u64) -> bool {
+    b == 35 && (i == 1 || line.byte(i-2) == 32)
+}
+
+priv fn guard_yaml_line(line:str,ln:u64,indent:u64,mut quote:u8,mut block:Option<u64>,mut closers:Vec<u8>) -> Option<str> {
+    let i: u64 = 0
+    let value_start = true
+    while i < line.len() {
+        let b = line.byte(i)
+        i += 1
+        if guard_yaml_quoted(line,b,mut quote,mut i) { continue }
+        if b == 32 || b == 9 { continue }
+        if guard_yaml_comment(line,b,i) { break }
+        if value_start {
+            match b {
+                34 | 39 => { quote = b }
+                124 | 62 => { block = .Some(indent); break }
+                91 | 123 => { closers.push(if b == 91 { 93 } else { 125 }); continue }
+                _ => {}
+            }
+        }
+        if !closers.is_empty() && (b == 93 || b == 125) && (closers.pop() ?? 0) != b {
+            return .Some("mismatched flow delimiter at line $ln column $i")
+        }
+        value_start = guard_yaml_value_start(b,i,!closers.is_empty())
+    }
+    .None
+}
+
+priv fn guard_yaml_flow(text: str) -> Option<str> {
+    if text.contains("\n---") { return .None }
+    let closers: Vec<u8> = []
+    let quote: u8 = 0
+    let block: Option<u64> = .None
+    let ln: u64 = 0
+    for raw in text.lines() {
+        ln += 1
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let indent: u64 = 0
+        while indent < raw.len() && raw.byte(indent) == 32 { indent += 1 }
+        if block is .Some(base) {
+            if indent > base { continue }
+            block = .None
+        }
+        if guard_yaml_line(line,ln,indent,mut quote,mut block,mut closers) is .Some(err) { return .Some(err) }
+    }
+    if quote != 0 { return .Some("unterminated quoted scalar at line $ln") }
+    if !closers.is_empty() { return .Some("unterminated flow collection at line $ln") }
+    .None
+}
+
+priv fn guard_yaml_data(rel:str,text:str,catalog:Vec<GuardRule>,mut out:Vec<SlopFinding>) {
+    let ln: u64 = 0
+    for raw in text.lines() {
+        ln += 1
+        if raw.starts_with("\t") {
+            out.push(guard_finding(catalog,"ai085",rel,ln,"YAML indentation cannot start with tabs."))
+            break
+        }
+    }
+    if out.is_empty() {
+        if guard_yaml_flow(text) is .Some(err) { out.push(guard_finding(catalog,"ai085",rel,1,"Invalid YAML syntax: $err.")) }
+    }
+}
+
+priv fn guard_config_data(rel: str, ext: str, text: str, catalog: Vec<GuardRule>) -> Vec<SlopFinding> {
+    let out: Vec<SlopFinding> = []
+    if ext == "json" && !is_jsonc_path(rel) {
+        let doc = match try std.json.Value.parse(text) {
+            .Err(err) => { return [guard_finding(catalog,"ai085",rel,1,"Invalid JSON syntax: ${guard_json_error(text,err)}.")] }
+            .Ok(value) => value
+        }
+        let pending = guard_pending(doc)
+        if !pending.is_empty() {
+            out.push(guard_finding(catalog,"ai084",rel,1,"Manifest has unresolved pending inventory items: ${std.text.join(pending,", ")}."))
+        }
+    } else if ext == "toml" {
+        if guard_toml_error(text) is .Some(err) { return [guard_finding(catalog,"ai085",rel,1,"Invalid TOML syntax: $err.")] }
+    } else if ext == "yaml" || ext == "yml" {
+        guard_yaml_data(rel,text,catalog,mut out)
+    }
+    let parts = rel.replace("\\","/").split("/")
+    let name = std.text.ascii_lower_str(parts[parts.len()-1])
+    if !name.contains(".example.") && !name.contains(".sample.") && !name.contains("template") {
+        let placeholder = compile_rule(r#"(?i)['"]\s*(?:CHANGEME|TODO_REPLACE|YOUR_API_KEY_HERE|INSERT_SECRET_HERE|REPLACE_ME)\s*['"]"#)
+        let ln: u64 = 0
+        for raw in text.lines() {
+            ln += 1
+            if find_rule(placeholder,raw,0).is_some() {
+                out.push(guard_finding(catalog,"ai086",rel,ln,"Placeholder secret/config token left in live config."))
+            }
+        }
+    }
+    out
+}
+
+priv fn guard_godot_root(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let top = real_path(root) ?? { return .None }
+    let current = real_path(native_join(root,rel)) ?? { return .None }
+    while current != top {
+        let dir = std.path.parent_in(std.path.host_flavor(),current) ?? { break }
+        if dir == current || !(inside(dir,top) ?? false) { break }
+        if file_exists(native_join(dir,"project.godot")) { return .Some(dir.clone()) }
+        current = dir.clone()
+    }
+    .None
+}
+
+priv fn guard_resources(root: str, rel: str, text: str, catalog: Vec<GuardRule>) -> Vec<SlopFinding> needs { std.sys.Fs } {
+    let .Some(project) = guard_godot_root(root,rel) else { return [] }
+    let ext_res = compile_rule(r#"^\[ext_resource\b[^\]]*\bpath="res://([^"]+)""#)
+    let out: Vec<SlopFinding> = []
+    let ln: u64 = 0
+    for raw in text.lines() {
+        ln += 1
+        let .Some(hit) = find_rule(ext_res,raw.trim(),0) else { continue }
+        let resource = hit.groups[1]
+        let candidate = native_join(project,percent_unquote(resource))
+        if !(inside(candidate,project) ?? false) || !(std.sys.Fs.exists(candidate) ?? false) {
+            out.push(guard_finding(catalog,"ai097",rel,ln,"Missing or escaped Godot resource `res://$resource`."))
+        }
+    }
+    out
+}
+
+priv fn guard_gd_tick(raw:str,gd_def:Pattern,mut tick:Option<u64>) {
+    if find_rule(gd_def,raw,0) is .Some(hit) {
+        tick = .Some(hit.groups[1].len())
+    } else if tick is .Some(indent) {
+        if !raw.trim().is_empty() && !raw.trim().starts_with("#") {
+            let i: u64 = 0
+            while i < raw.len() && (raw.byte(i) == 32 || raw.byte(i) == 9) { i += 1 }
+            if i <= indent { tick = .None }
+        }
+    }
+}
+
+priv fn guard_cs_tick(raw:str,cs_def:Pattern,mut update:bool,mut depth:i32) {
+    if find_rule(cs_def,raw,0).is_some() { update = true }
+    if update {
+        for c in raw.chars() {
+            if c == 123 { depth += 1 }
+            if c == 125 { depth -= 1 }
+        }
+        if depth <= 0 && raw.contains("}") { update = false; depth = 0 }
+    }
+}
+
+priv fn guard_game_source(rel: str, ext: str, text: str, catalog: Vec<GuardRule>) -> Vec<SlopFinding> {
+    let gd_def = compile_rule(r"^(\s*)func\s+_(?:process|physics_process)\s*\(")
+    let gd_empty = compile_rule(r"^\s*func\s+_(?:process|physics_process)\s*\([^)]*\)\s*(?:->\s*\w+\s*)?:\s*pass\s*(?:#.*)?$")
+    let gd_hot = compile_rule(r#"(?:\bResourceLoader\.load\s*\(|\bload\s*\(\s*['"]res://|\bget_nodes_in_group\s*\()"#)
+    let cs_def = compile_rule(r"\bvoid\s+Update\s*\(\s*\)")
+    let cs_empty = compile_rule(r"\bvoid\s+Update\s*\(\s*\)\s*\{\s*\}")
+    let suppress = compile_rule(r"(?:@warning_ignore\s*\(|#\s*pragma\s+warning\s*\(\s*disable|#\s*pragma\s+warning\s+disable\b|//\s*ReSharper\s+disable\b)")
+    let cast = compile_rule(r"\bconst_cast\s*<")
+    let tick: Option<u64> = .None
+    let update = false
+    let depth: i32 = 0
+    let out: Vec<SlopFinding> = []
+    let ln: u64 = 0
+    for raw in text.lines() {
+        ln += 1
+        if ext == "gd" {
+            guard_gd_tick(raw,gd_def,mut tick)
+            if find_rule(gd_empty,raw,0).is_some() {
+                out.push(guard_finding(catalog,"ai096",rel,ln,"Empty GDScript `_process`/`_physics_process` stub."))
+            } else if tick.is_some() && find_rule(gd_hot,raw,0).is_some() {
+                out.push(guard_finding(catalog,"ai098",rel,ln,"Per-frame resource load or group scan inside `_process`."))
+            }
+        } else if ext == "cs" {
+            guard_cs_tick(raw,cs_def,mut update,mut depth)
+            if find_rule(cs_empty,raw,0).is_some() {
+                out.push(guard_finding(catalog,"ai096",rel,ln,"Empty C# `Update()` lifecycle stub."))
+            } else if update && raw.contains("FindObjectOfType") {
+                out.push(guard_finding(catalog,"ai098",rel,ln,"Per-frame `FindObjectOfType` scan inside `Update()`."))
+            }
+        }
+        if find_rule(suppress,raw,0).is_some() {
+            out.push(guard_finding(catalog,"ai095",rel,ln,"Engine/compiler warning suppression directive."))
+        }
+        if ext != "cs" && ext != "gd" && find_rule(cast,raw,0).is_some() {
+            out.push(guard_finding(catalog,"ai032",rel,ln,"Unsafe `const_cast` in C/C++ production source."))
+        }
+    }
+    out
+}
+
+priv fn guard_config(root: str, rel: str, text: str, catalog: Vec<GuardRule>) -> Vec<SlopFinding> needs { std.sys.Fs } {
+    if is_test_path(rel) { return [] }
+    let parts = rel.replace("\\","/").split("/")
+    let name = std.text.ascii_lower_str(parts[parts.len()-1])
+    let segments = name.split(".")
+    if segments.len() == 1 || (segments.len() == 2 && segments[0].is_empty()) { return [] }
+    let ext = segments[segments.len()-1]
+    match ext {
+        "toml" | "json" | "yaml" | "yml" => guard_config_data(rel,ext,text,catalog)
+        "tscn" | "tres" => guard_resources(root,rel,text,catalog)
+        "gd" | "cs" | "cpp" | "cc" | "cxx" | "c" | "h" | "hpp" => guard_game_source(rel,ext,text,catalog)
+        _ => []
+    }
+}
+
+test "guard validates TOML structure and YAML collections" {
+    assert guard_toml_error("[bad\n") == .Some("unclosed table header at line 1")
+    assert guard_toml_error("a = '''hello\nunclosed") == .Some("unterminated multiline string or bracket")
+    assert guard_toml_error("a = [\n  \"#[]\", 1,\n]\n").is_none()
+    assert guard_yaml_flow("name: [one, two").is_some()
+    assert guard_yaml_flow("name: [one, two]\nexample: |\n  [literal\n").is_none()
+}
+
+test "guard checks pending manifests and config examples" {
+    let manifest = r#"{"slices":[],"inventory":[{"status":"pending","id":"S1"},{"status":"pending"}]}"#
+    assert std.text.join(guard_pending(std.json.Value.parse(manifest)?),",") == "S1,?"
+    let sample = "token = 'CHANGEME'"
+    assert guard_config_data("a.toml","toml",sample,[]).len() == 1
+    assert guard_config_data("a.example.toml","toml",sample,[]).is_empty()
+}
+
+test "guard tracks tick scopes and game diagnostics" {
+    let gd = "func _process(dt):\n    load('res://actor')\nfunc init():\n    load('res://actor')\nfunc _physics_process(dt): pass"
+    let issues = guard_game_source("actor.gd","gd",gd,[])
+    assert issues.len() == 2 && issues[0].line == 2 && issues[1].line == 5
+    let cs = "void Update() {\n FindObjectOfType<X>();\n}\nFindObjectOfType<X>();\nvoid Update() {}"
+    assert guard_game_source("actor.cs","cs",cs,[]).len() == 2
+    assert guard_game_source("a.cpp","cpp","#pragma warning(disable:1234)\nconst_cast<X>(ptr)",[]).len() == 2
+}
+
+test "guard checks Godot project resources and encoded paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/root/game/levels")?
+        std.sys.write_text("/root/game/project.godot","")?
+        std.sys.write_text("/root/game/a b.png","")?
+        std.sys.write_text("/root/out.png","")?
+        let scene = "[ext_resource path=\"res://a%20b.png\"]\n[ext_resource path=\"res://%2e%2e/out.png\"]\n[ext_resource path=\"res://missing.png\"]"
+        let issues = guard_resources("/root","game/levels/one.tscn",scene,[])
+        assert issues.len() == 2 && issues[0].line == 2 && issues[1].line == 3
+    }
+}

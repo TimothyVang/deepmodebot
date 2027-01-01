@@ -1,0 +1,179 @@
+namespace dmb
+
+priv struct GrillRank {
+    rel: str,
+    sensitive: bool,
+    flagged: bool,
+    code: bool,
+    lines: u64,
+}
+
+priv fn grill_rank_order(a: GrillRank, b: GrillRank) -> Ordering {
+    if a.sensitive != b.sensitive { return if a.sensitive { .Less } else { .Greater } }
+    if a.flagged != b.flagged { return if a.flagged { .Less } else { .Greater } }
+    if a.code != b.code { return if a.code { .Less } else { .Greater } }
+    if a.lines != b.lines { return if a.lines > b.lines { .Less } else { .Greater } }
+    if a.rel < b.rel { return .Less }
+    if a.rel > b.rel { return .Greater }
+    .Equal
+}
+
+// Validate before counting and again when reading the selected files. Refuse
+// symlinks in parent directories even if they point back into the repository.
+priv fn grill_window_file(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    if rel.is_empty() || rel.contains("\u{0}") || diff_outside(rel) { return .None }
+    let probe = root.clone()
+    let path = if std.os.target() == .Windows { rel.replace("\\","/") } else { rel.clone() }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return .None }
+        if std.os.target() == .Windows && (part.contains(":") || part.ends_with(".") || part.ends_with(" ")) { return .None }
+        probe = native_join(probe,part)
+        let info = std.sys.Fs.lstat(probe) ?? { return .None }
+        if info.kind == .Symlink { return .None }
+    }
+    if !file_exists(probe) || !(inside(probe,root) ?? false) { return .None }
+    .Some(probe)
+}
+
+priv fn grill_ranked(root: str, report: std.json.Value) -> Vec<GrillRank> needs { std.sys.Fs } {
+    let sensitive = Set.new<str>()
+    for rel in visual_strings(report,"sensitive_paths") { sensitive.insert(rel.clone()) }
+    let flagged = Set.new<str>()
+    for (bucket,key) in [("workaround_smells","path"),("toy_shortcuts","path"),("added_comments","path"),
+                         ("backend_perf_findings","file"),("proof_escapes","file"),("reward_hacks","file")] {
+        for row in rules_rows(report,bucket) { flagged.insert(stream_string(row,[key.clone()])) }
+    }
+    let rules = prompt_diff_rules()
+    let ranked: Vec<GrillRank> = []
+    for rel in visual_strings(report,"files") {
+        let ext = std.text.ascii_lower_str(std.path.extension(rel) ?? "")
+        let code = (PROMPT_CODE_EXTS.contains(ext) || PROOF_EXTS.contains(ext)) && !matches(rules,"test_path",rel)
+        let lines = if grill_window_file(root,rel).is_some() { diff_untracked(root,rel).added } else { 0 }
+        ranked.push(GrillRank { rel:rel.clone(), sensitive:sensitive.contains(rel), flagged:flagged.contains(rel), code, lines })
+    }
+    ranked.sort_by(grill_rank_order)
+    ranked
+}
+
+priv fn grill_patch_window(root: str, rel: str, report: std.json.Value) -> str needs { std.sys.Process } {
+    if !mcp_bool(report,"in_git") { return "" }
+    let base = stream_string(report,["base"])
+    let head = (report.get("head_sha") ?? .Null).as_str().is_some()
+    let refs: Vec<str> = []
+    if !base.is_empty() {
+        if (try grill_validate_base(base)) is .Err(_) { return "" }
+        refs.push(base)
+    } else if head {
+        refs.push("HEAD")
+    } else {
+        refs.push("--cached")
+        refs.push("")
+    }
+    let patches: Vec<str> = []
+    for spec in refs {
+        let args: Vec<str> = ["--no-optional-locks","--literal-pathspecs","-c","core.quotePath=false",
+                              "diff","--relative","--no-ext-diff","--no-textconv","-U0"]
+        if !spec.is_empty() { args.push(spec.clone()) }
+        args.push("--")
+        args.push(rel.clone())
+        let (ok,patch,_) = coverage_git(root,args)
+        if ok && !patch.is_empty() { patches.push(patch) }
+    }
+    first_chars(std.text.join(patches,"\n"),18000).trim()
+}
+
+priv fn grill_numbered(lines: Vec<str>, start: u64, end: u64) -> str {
+    let numbered: Vec<str> = []
+    for i in start..end { numbered.push("${i+1}: ${lines[i]}") }
+    std.text.join(numbered,"\n")
+}
+
+priv fn grill_whole_file(rel: str, n: u64) -> bool {
+    let ext = std.text.ascii_lower_str(std.path.extension(rel) ?? "")
+    n <= 450 || (n <= 900 && PROOF_EXTS.contains(ext))
+}
+
+priv fn grill_file_section(rel: str, lines: Vec<str>, patch: str) -> str {
+    let n = lines.len()
+    if grill_whole_file(rel,n) {
+        let body = grill_numbered(lines,0,n)
+        return "\n==================== FILE: $rel ($n lines) ====================\n$body"
+    }
+    if !patch.is_empty() {
+        return "\n==================== FILE (HUNK WINDOW, $n total lines — read full ranges if needed): $rel ====================\n$patch"
+    }
+    let head = grill_numbered(lines,0,220)
+    let tail = grill_numbered(lines,n-120,n)
+    "\n==================== FILE (UNTRACKED WINDOW, $n total lines — read elided middle if needed): $rel ====================\n$head\n... [${n-340} lines elided; read $rel:221-${n-120} on disk] ...\n$tail"
+}
+
+priv fn grill_windows(root: str, report: std.json.Value, mut sections: Vec<str>)
+    needs { std.sys.Fs,std.sys.Process } {
+    let ranked = grill_ranked(root,report)
+    if ranked.len() > 25 {
+        let preview: Vec<str> = []
+        for i in 25..std.num.min<u64>(ranked.len(),55) { preview.push(ranked[i].rel.clone()) }
+        sections.push("- Additional changed files outside top-25 bundle (${ranked.len()-25} — read directly if relevant): \u{60}${sim_debug_list(preview)}\u{60}")
+    }
+    for i in 0..std.num.min<u64>(ranked.len(),25) {
+        let rel = ranked[i].rel
+        let .Some(path) = grill_window_file(root,rel) else { continue }
+        let text = std.sys.Fs.read_text(path) ?? { continue }
+        let lines = text.lines()
+        let patch = if grill_whole_file(rel,lines.len()) { "" } else { grill_patch_window(root,rel,report) }
+        sections.push(grill_file_section(rel,lines,patch))
+    }
+}
+
+test "self-grill windows order by sensitivity, flags, code, line count then name" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        for file in ["a.rs","c.rs","b.lean","t.md","rules.md","notes.md"] { std.sys.write_text("/repo/$file","one")? }
+        std.sys.write_text("/repo/c.rs","one\ntwo")?
+        std.sys.write_text("/repo/binary.rs","\u{0}\nline\nline\n")?
+        let data = std.json.Value.parse(r#"{"files":["a.rs","t.md","b.lean","c.rs","rules.md","notes.md","binary.rs"],"sensitive_paths":["rules.md"],"reward_hacks":[{"file":"notes.md"}]}"#)?
+        let names: Vec<str> = []
+        for row in grill_ranked("/repo",data) { names.push(row.rel.clone()) }
+        assert names == ["rules.md","notes.md","c.rs","a.rs","b.lean","binary.rs","t.md"]
+    }
+}
+
+test "self-grill windows skip outside and symlink paths and preserve proof budgets" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.write_text("/other/private","not for the bundle")?
+        std.sys.Fs.symlink("/other","/repo/sub")?
+        std.sys.Fs.symlink("/other/private","/repo/alias")?
+        let text = ""
+        for i in 0..451 { text.push("row ${i+1}\r\n") }
+        std.sys.write_text("/repo/topic.lean",text)?
+        std.sys.write_text("/repo/long.rs",text)?
+        let report = std.json.Value.parse(r#"{"files":["../other/private","sub/private","alias","long.rs","topic.lean"]}"#)?
+        let sections: Vec<str> = []
+        grill_windows("/repo",report,mut sections)
+        assert sections.len() == 2
+        assert sections[0].contains("220: row 220\n... [111 lines elided; read long.rs:221-331 on disk] ...\n332: row 332")
+        assert sections[1].contains("FILE: topic.lean (451 lines)")
+        assert sections[1].ends_with("451: row 451")
+        let hunk = grill_file_section("long.rs",text.lines(),"@@ -1 +1 @@")
+        assert hunk.contains("HUNK WINDOW, 451 total lines") && hunk.ends_with("\n@@ -1 +1 @@")
+    }
+}
+
+test "self-grill windows limit omitted paths to the next thirty after selection" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let files: Vec<str> = []
+        for i in 100..158 {
+            files.push("${i}.md")
+            std.sys.write_text("/repo/${i}.md","sample")?
+        }
+        let paths = std.json.Value.parse(std.json.encode(files))?
+        let sections: Vec<str> = []
+        grill_windows("/repo",cockpit_object([("files",paths)]),mut sections)
+        assert sections.len() == 26
+        assert sections[0].contains("(33 —") && sections[0].contains("154.md") && !sections[0].contains("155.md")
+        assert sections[25].contains("FILE: 124.md")
+    }
+}

@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Prior runtime-only scans missed evaluation programs and fixture dependency files.",
+    "domain": "runtime",
+    "files": [
+      "native/blood/runtime_inventory_tests.blood",
+      ".deepmodebot/ci.yml",
+      ".github/workflows/test.yml"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "Prevent reintroduction of Python files",
+    "predicted": [],
+    "proposal_sha256": "1e481e1b6333a8879aed6772746579e27699b45bb1972479a629713cfc21fc82",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Enforce repository-wide Python source and dependency exclusions in the Blood suite and exercise native evaluation tests."
+  },
+  "name": "Prior runtime-only scans missed evaluation programs and fixture dependency files.",
+  "opened_round": 1,
+  "problem_id": "P-bf34b43c",
+  "proposal_id": "r1-s1-1e481e1b63",
+  "schema_version": 1
+}

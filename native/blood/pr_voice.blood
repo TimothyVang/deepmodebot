@@ -1,0 +1,137 @@
+namespace dmb
+
+priv const PT_AGENTS: Vec<str> = ["omp","claude","codex","gemini","cursor","copilot","opencode","qwen","kimi","droid","kiro","pi","iflow","auggie","goose","amp","bot.py"]
+
+priv fn pt_identity(voice: str,head: str) -> std.json.Value {
+    let parts = voice.split("·")
+    let role = parts[0].trim().clone()
+    let words = std.text.split_whitespace(role)
+    let kind = if role == "trunk check" { "verifier" } else { words.get(0) ?? "" }
+    let number: std.json.Value = .Null
+    if kind == "verifier" && role != "trunk check" {
+        let n = std.num.parse_u64(words.get(1) ?? "") ?? 256
+        if n < 256 { number = cockpit_num(n) }
+    }
+    let lens: std.json.Value = .Null
+    let agent: std.json.Value = .Null
+    let model: std.json.Value = .Null
+    let modeled = compile_rule(r"^(\S+) \((.+)\)$")
+    for i in 1..parts.len() {
+        let label = parts[i].trim().clone()
+        if label.is_empty() { continue }
+        if find_rule(modeled,label,0) is .Some(hit) {
+            agent = cockpit_str(hit.groups[1])
+            model = cockpit_str(hit.groups[2])
+        } else if PT_AGENTS.contains(label) {
+            agent = cockpit_str(label)
+        } else {
+            lens = cockpit_str(label)
+        }
+    }
+    cockpit_object([("role",cockpit_str(role)),("voice",cockpit_str(voice)),("kind",cockpit_str(kind)),
+        ("number",number),("lens",lens),("agent",agent),("model",model),("head",cockpit_str(head))])
+}
+
+priv fn pt_signature(line: str) -> Option<std.json.Value> {
+    let rule = compile_rule(r"^\*\*\S+ ((?:author|reviewer|verifier \d|panel|coordinator|trunk check)\b[^*]*)\*\*\s*·\s*(.*)$")
+    let .Some(hit) = find_rule(rule,line.trim(),0) else { return .None }
+    let head = hit.groups[2].replace("head","").replace("`","")
+    .Some(pt_identity(hit.groups[1].trim(),head.trim()))
+}
+
+priv fn pt_is_pr_agent(body: str) -> bool {
+    body.contains("PR Reviewer Guide") || body.contains("PR Code Suggestions")
+}
+
+priv fn pt_may_speak(comment: std.json.Value) -> bool {
+    board_display(comment.get("user") ?? .Null,"type") == "Bot" ||
+        ci_in(["OWNER","MEMBER","COLLABORATOR"],board_display(comment,"author_association"))
+}
+
+priv fn pt_voice(comment: std.json.Value,limit: Option<u64>) -> Option<std.json.Value> {
+    if !pt_may_speak(comment) { return .None }
+    let body = board_display(comment,"body")
+    let trimmed = body.trim()
+    let first = trimmed.find("\n") ?? trimmed.len()
+    let who = pt_signature(trimmed[0..first]) ?? {
+        if !pt_is_pr_agent(body) { return .None }
+        pt_identity("pr-agent","")
+    }
+    let objects = pt_json_objects(body)
+    let gist = pt_gist(body,board_display(who,"kind"),limit,objects)
+    let fields = decision_fields(who)
+    fields.insert("id",cockpit_num((comment.get("id") ?? .Null).as_u64() ?? 0))
+    fields.insert("html_url",cockpit_str(board_display(comment,"html_url")))
+    fields.insert("time",cockpit_str(board_display(comment,"created_at")))
+    fields.insert("gist",std.json.Value.parse(std.json.encode(gist)) ?? .Null)
+    fields.insert("findings",pt_finding_texts(objects))
+    fields.insert("body",cockpit_str(body))
+    .Some(rules_obj(fields))
+}
+
+priv fn pt_printable(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c <= 8 || (c >= 11 && c <= 31) || (c >= 127 && c <= 159) { continue }
+        std.text.push_char(mut out,c)
+    }
+    out
+}
+
+priv fn pt_hhmm(time: str) -> str {
+    let at: u64 = 0
+    let value = ""
+    for c in time.chars() {
+        if at >= 11 { std.text.push_char(mut value,c) }
+        at += 1
+        if at == 16 { return value }
+    }
+    ""
+}
+
+priv fn pt_digest(found: Vec<std.json.Value>,full: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in found {
+        let hhmm = pt_hhmm(board_display(v,"time"))
+        let head = board_display(v,"head")
+        let suffix = if head.is_empty() { "" } else { "  @ $head" }
+        let id = (v.get("id") ?? .Null).as_u64() ?? 0
+        out.push(pt_printable("\n$hhmm  ${board_display(v,"voice")}$suffix  (#$id)"))
+        if !full {
+            for line in cockpit_strings(v,"gist") { out.push(pt_printable("    $line")) }
+        } else {
+            let skip = board_display(v,"kind") != "pr-agent"
+            let body = board_display(v,"body")
+            for line in body.trim().lines() {
+                if skip { skip = false; continue }
+                out.push(pt_printable("    $line"))
+            }
+        }
+    }
+    out
+}
+
+test "pr thread voices require authorized comments and parse reviewer signatures" {
+    let comment = std.json.Value.parse(r#"{"id":31,"created_at":"2026-02-09T12:34:59Z","body":"**dmb verifier 2 · tests · omp (model)** · head `12345`\nChecked sum.\n"}"#)?
+    assert pt_voice(comment,.None).is_none()
+    let voice = pt_voice(tour_put(comment,"author_association",cockpit_str("MEMBER")),.None) ?? .Null
+    assert board_display(voice,"kind") == "verifier"
+    assert (voice.get("number") ?? .Null).as_u64() == .Some(2)
+    assert board_display(voice,"agent") == "omp" && board_display(voice,"model") == "model"
+    assert board_display(voice,"lens") == "tests"
+    let digest = pt_digest([voice],true)
+    assert digest.len() == 2 && digest[0] == "\n12:34  verifier 2 · tests · omp (model)  @ 12345  (#31)"
+    assert digest[1] == "    Checked sum."
+}
+
+test "pr thread PR reviewer guides retain first line and trunk checks have no number" {
+    let comment = std.json.Value.parse(r#"{"user":{"type":"Bot"},"body":"PR Reviewer Guide\nDetails"}"#)?
+    let voice = pt_voice(comment,.Some(32)) ?? .Null
+    assert board_display(voice,"kind") == "pr-agent"
+    let digest = pt_digest([voice],true)
+    assert digest.len() == 3 && digest[1] == "    PR Reviewer Guide"
+    let trunk = pt_signature("**dmb trunk check · codex** · head x") ?? .Null
+    assert board_display(trunk,"kind") == "verifier" && (trunk.get("number") ?? .Null) is .Null
+    assert pt_signature("**dmb verifier 12** · head x").is_none()
+    assert pt_printable("a\r\n\tb") == "a\n\tb"
+}

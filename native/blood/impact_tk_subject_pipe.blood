@@ -1,0 +1,106 @@
+namespace dmb
+
+// The trusted factory and this fixed bridge run in tclsh. Every operation and
+// observation arrives as data, including locator and value strings.
+priv const TK_SUBJECT_BRIDGE:str = r#"
+fconfigure stdout -translation lf -buffering line
+fconfigure stdin -translation lf
+proc encode {v} {binary encode base64 -maxlen 0 [encoding convertto utf-8 $v]}
+proc decode {v} {encoding convertfrom utf-8 [binary decode base64 $v]}
+proc widget {path} {
+    set w [decode $path]
+    if {![string match .* $w] || ![winfo exists $w]} {error "unknown Tk widget: $w"}
+    return $w
+}
+proc act {op w value} {
+    set kind [winfo class $w]
+    if {$op eq "invoke" && $kind in {Button Checkbutton Radiobutton}} {
+        if {[$w cget -state] eq "disabled"} {error "cannot invoke disabled widget"}
+        if {[catch {$w invoke} problem]} {error "Tk subject callback failed: $problem"}
+    } elseif {$op eq "fill" && $kind eq "Entry"} {
+        $w delete 0 end
+        $w insert 0 $value
+    } elseif {$op eq "select" && $kind eq "Listbox"} {
+        if {![regexp {^[0-9]+$} $value]} {error "invalid list index"}
+        set index [string trimleft $value 0]
+        if {$index eq ""} {set index 0}
+        if {$index >= [$w size]} {error "list selection outside visible rows"}
+        $w selection clear 0 end
+        $w selection set $index
+    } else {error "named widget does not support allowed native operation"}
+}
+proc observe {prop w} {
+    set kind [winfo class $w]
+    if {$prop eq "text"} {return [$w cget -text]}
+    if {$prop eq "enabled"} {return [expr {[$w cget -state] ne "disabled"}]}
+    if {$prop eq "value" && $kind eq "Entry"} {return [$w get]}
+    if {$prop eq "count" && $kind eq "Listbox"} {return [$w size]}
+    if {$prop eq "checked" && $kind eq "Checkbutton"} {
+        return [expr {[uplevel #0 [list set [$w cget -variable]]] eq [$w cget -onvalue]}]
+    }
+    error "unsupported observable property for named widget"
+}
+proc step {line} {
+    set fields [split $line |]
+    lassign $fields op path value
+    if {$op ne "initial"} {act $op [widget $path] [decode $value]}
+    update idletasks
+    set result OK
+    foreach {prop name} [lrange $fields 3 end] {
+        append result | [encode [observe $prop [widget $name]]]
+    }
+    puts $result
+}
+if {[catch {
+    package require Tk 8.6
+    wm withdraw .
+    source -encoding utf-8 trusted_subject.tcl
+    if {![llength [info procs ::create_app]]} {error "trusted Tk entrypoint must export create_app"}
+    if {[create_app] ne "." || ![winfo exists .]} {error "create_app must return a Tk root"}
+    wm withdraw .
+    while {[gets stdin line] >= 0} {step $line}
+    destroy .
+} problem]} {
+    puts "ERR|[encode $problem]"
+    exit 1
+}
+exit 0
+"#
+
+priv fn tk_subject_setup(spec:std.json.Value,dir:str) needs { std.sys.Fs } fails { UsageError } {
+    let bytes = wf_snapshot_bytes(board_display(spec,"entry"),1048576)?
+    if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != board_display(spec,"sha256") {
+        fail UsageError {message:"subject entry identity changed"}
+    }
+    let source = bytes.to_str() ?? { fail UsageError {message:"expected UTF-8 Tcl/Tk source"} }
+    for (file,text) in [("trusted_subject.tcl",source),("bridge.tcl",TK_SUBJECT_BRIDGE)] {
+        let path = native_join(dir,file)
+        let fd = std.sys.Fs.open(path,.CreateNew) ?? { fail UsageError {message:"cannot create $file"} }
+        defer { std.sys.Fs.close(fd) ?? () }
+        std.sys.Fs.write_all(fd,text) ?? { fail UsageError {message:"cannot write $file"} }
+    }
+}
+
+priv fn tk_subject_exchange(mut child:std.sys.IoChild,line:str,deadline:u64) -> str
+    needs { std.sys.Clock } fails { UsageError } {
+    let input = std.bytes.of_str(line)
+    let pos:u64 = 0
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail UsageError {message:"Tk subject timed out"} }
+        if pos < input.len() {
+            pos += route_write_pipe(mut child,input[pos..]) ?? { fail UsageError {message:"Tk input failed"} }
+        }
+        let wait = std.num.min<u64>(deadline-now,if pos < input.len() { 1000000 } else { 25000000 })
+        let eof = route_read_pipe(mut child,mut chunk,mut out,wait,false,8388608) ?? { fail UsageError {message:"Tk read failed"} }
+        let _ = route_read_pipe(mut child,mut chunk,mut err,0,true,8192) ?? { fail UsageError {message:"Tk diagnostics exceeded limit"} }
+        if out.len() > 0 && out.view_of()[out.len()-1] == 10 {
+            let text = out.to_str() ?? { fail UsageError {message:"invalid Tk response"} }
+            return text.trim().clone()
+        }
+        if eof { fail UsageError {message:err.to_str() ?? "Tk subject closed its output"} }
+    }
+}

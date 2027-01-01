@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Loop CLI does not yet evaluate project gates",
+    "domain": "cli",
+    "files": [
+      "native/blood/loop_cli.blood",
+      "native/blood/loop_feedback.blood"
+    ],
+    "fixed": [
+      "loopcheck"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "parity",
+    "predicted": [
+      "loopcheck"
+    ],
+    "proposal_sha256": "980997f7db4473eb4f5e7af16256ebcc6bec5f8ca99c78f2f2e33aa489ccb760",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Implement loop status and check with protected verification and holdout checks"
+  },
+  "name": "Loop CLI does not yet evaluate project gates",
+  "opened_round": 1,
+  "problem_id": "P-c72fe017",
+  "proposal_id": "r1-s1-980997f7db",
+  "schema_version": 1
+}

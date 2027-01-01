@@ -1,0 +1,51 @@
+namespace dmb
+
+priv struct ChartRegionMove { source:str, target:str, label:str, sources:Vec<u64> = [] }
+
+priv fn chart_region_moves(data:ChartRegionData,r:u64) -> Vec<ChartRegionMove> {
+    let moves:Vec<ChartRegionMove> = []
+    let positions = Map.new<str,u64>()
+    for j in data.sorted {
+        let source = data.keys[r][data.sources[j]]
+        let target = data.keys[r][data.targets[j]]
+        if source == target && !chart_region_loop(data,j) { continue }
+        let label = data.labels[j].as_str() ?? ""
+        let id = model_list([source.clone(),target.clone(),label.clone()]).encode()
+        let at = positions.get(id) ?? moves.len()
+        if at == moves.len() {
+            positions.insert(id,at)
+            moves.push(ChartRegionMove { source:source.clone(),target:target.clone(),label })
+        }
+        if data.names.len() > 1 { moves[at].sources.push(data.sources[j]) }
+    }
+    moves
+}
+
+priv fn chart_region_arrows(data:ChartRegionData,r:u64) -> (Vec<std.json.Value>,Vec<std.json.Value>) fails { UsageError } {
+    let groups = Map.new<str,Vec<u64>>()
+    if data.names.len() > 1 {
+        for i in data.order {
+            let key = data.keys[r][i]
+            let members = groups.remove(key) ?? []
+            members.push(i)
+            groups.insert(key.clone(),members)
+        }
+    }
+    let arrows:Vec<std.json.Value> = []
+    let steps:Vec<std.json.Value> = []
+    for edge in chart_region_moves(data,r) {
+        let members = groups.get(edge.source) ?? []
+        let (condition,phrase) = chart_region_condition(data,r,members,edge.sources)?
+        let arrow = cockpit_object([("from",cockpit_str(edge.source)),("to",cockpit_str(edge.target)),
+            ("label",cockpit_str(edge.label)),("condition",condition)])
+        let step = cockpit_object([("from",model_list(chart_unkey(edge.source)?)),
+            ("to",model_list(chart_unkey(edge.target)?)),("label",cockpit_str(edge.label))])
+        if !phrase.is_empty() {
+            arrow = tour_put(arrow,"when",cockpit_str(phrase))
+            if !edge.label.ends_with("]") { step = tour_put(step,"when",cockpit_str(phrase)) }
+        }
+        arrows.push(arrow)
+        steps.push(step)
+    }
+    (arrows,steps)
+}

@@ -1,0 +1,193 @@
+namespace dmb
+
+// Match the seeded MT19937 shuffle and 53-bit unit draws used by the
+// original trial schedules. Wider intermediates keep each word modulo 2^32.
+priv struct ImpactRandom { words: Vec<u64>,next: u64 = 624 }
+
+priv fn impact_seed_magnitude(seed: std.json.Value) -> u64 fails { UsageError } {
+    if seed.as_u64() is .Some(n) { return n }
+    let value = seed.as_i64() ?? { fail UsageError { message:"impact seed must be a 64-bit integer" } }
+    if value < 0 { return (-(value+1)).to_u64()+1 }
+    value.to_u64()
+}
+
+priv fn impact_random(seed: std.json.Value) -> ImpactRandom fails { UsageError } {
+    let value = impact_seed_magnitude(seed)?
+    let low = value & 0xffffffff
+    let high = value >> 32
+    let words = Vec.filled<u64>(624,0)
+    words[0] = 19650218
+    for i in 1..624 {
+        let prev = words[i-1]
+        words[i] = ((prev ^ (prev >> 30))*1812433253+i) & 0xffffffff
+    }
+    let i: u64 = 1
+    for j in 0..1247 {
+        let prev = words[i-1]
+        let x = prev ^ (prev >> 30)
+        if j < 624 {
+            let add = if high == 0 || j%2 == 0 { low } else { high+1 }
+            words[i] = ((words[i] ^ (x*1664525))+add) & 0xffffffff
+        } else {
+            words[i] = ((words[i] ^ (x*1566083941))+4294967296-i) & 0xffffffff
+        }
+        i += 1
+        if i == 624 { words[0] = words[623]; i = 1 }
+    }
+    words[0] = 0x80000000
+    ImpactRandom { words }
+}
+
+priv fn impact_word(mut rng: ImpactRandom) -> u64 {
+    if rng.next == 624 {
+        for i in 0..624 {
+            let bits = (rng.words[i] & 0x80000000) | (rng.words[(i+1)%624] & 0x7fffffff)
+            let twist: u64 = if (bits & 1) == 0 { 0 } else { 0x9908b0df }
+            rng.words[i] = rng.words[(i+397)%624] ^ (bits >> 1) ^ twist
+        }
+        rng.next = 0
+    }
+    let x = rng.words[rng.next]
+    rng.next += 1
+    x = x ^ (x >> 11)
+    x = x ^ ((x << 7) & 0x9d2c5680)
+    x = x ^ ((x << 15) & 0xefc60000)
+    x ^ (x >> 18)
+}
+
+priv fn impact_below(mut rng: ImpactRandom,upper: u64) -> u64 {
+    let shift: u64 = 32
+    let n = upper
+    while n > 0 { shift -= 1; n = n >> 1 }
+    loop {
+        let value = impact_word(mut rng) >> shift
+        if value < upper { return value }
+    }
+}
+
+priv fn impact_index(mut rng: ImpactRandom,len: u64) -> u64 {
+    let high = impact_word(mut rng) >> 5
+    let low = impact_word(mut rng) >> 6
+    let unit = ((high << 26) | low).to_f64()/9007199254740992.0
+    (unit*len.to_f64()).to_u64()
+}
+
+priv fn impact_assignments(tasks: Vec<std.json.Value>,seed: std.json.Value) -> std.json.Value fails { UsageError } {
+    let rng = impact_random(seed)?
+    let names: Vec<str> = []
+    for task in tasks { names.push(task.as_str() ?? { fail UsageError { message:"expected task ID" } }) }
+    if names.len() > 4294967295/3 { fail UsageError { message:"too many impact trial pairs" } }
+    names.sort()
+    let pairs: Vec<(str,u64)> = []
+    for trial in 1..4 { for name in names { pairs.push((name.clone(),trial)) } }
+    let n = pairs.len()
+    while n > 1 {
+        let j = impact_below(mut rng,n)
+        n -= 1
+        pairs.swap(n,j)
+    }
+    let arms = ["baseline","candidate"]
+    let rows: Vec<std.json.Value> = []
+    for (task,trial) in pairs {
+        let first = impact_below(mut rng,2)
+        let _ = impact_below(mut rng,1)
+        for side in [first,1-first] {
+            let number = rows.len()+1
+            let id = if number < 10 { "a00$number" } else if number < 100 { "a0$number" } else { "a$number" }
+            rows.push(cockpit_object([("arm",cockpit_str(arms[side])),("attempt",cockpit_str(id)),
+                ("task",cockpit_str(task)),("trial",cockpit_num(trial))]))
+        }
+    }
+    tour_rows(rows)
+}
+
+// The Rust fixed-point sum is thirds*floor(2^54/3) + whole.
+// Keep these coefficients separate so a large sample never overflows i64.
+@derive(Copy)
+priv struct ImpactTotal { thirds: i64 = 0,whole: i64 = 0 }
+
+priv fn impact_accumulate(mut total: ImpactTotal,delta: i64) {
+    total.thirds += delta
+    if delta == 3 { total.whole += 1 }
+    else if delta == -3 { total.whole -= 1 }
+}
+
+priv fn impact_mean(sum: ImpactTotal,count: u64) -> f64 {
+    if sum.thirds == 0 && sum.whole == 0 { return 0.0 }
+    let negative = sum.thirds < 0 || (sum.thirds == 0 && sum.whole < 0)
+    let sign: i64 = if negative { -1 } else { 1 }
+    // One unit is 2^54. Compute (thirds + (3*whole-thirds)/unit) / (3*count).
+    let unit: i64 = 18014398509481984
+    let head = sum.thirds*sign
+    let tail = (3*sum.whole-sum.thirds)*sign
+    if tail < 0 { head -= 1; tail += unit }
+    let denominator = 3*count.to_i64()
+    let scale:f64 = 1.0
+    let bits: u64 = 0
+    let mantissa: u64 = 0
+    while bits < 53 {
+        mantissa = mantissa << 1
+        if head >= denominator { mantissa += 1; head -= denominator }
+        if mantissa != 0 { bits += 1 }
+        head = head*2+(tail >> 53)
+        tail = (tail*2) & (unit-1)
+        if bits < 53 { scale = scale*0.5 }
+    }
+    // head:tail is twice the remainder. Round a halfway value to even.
+    if head > denominator || (head == denominator && (tail != 0 || (mantissa & 1) != 0)) { mantissa += 1 }
+    let magnitude = mantissa.to_f64()*scale
+    if negative { -magnitude } else { magnitude }
+}
+
+priv fn impact_paired_delta(differences: Vec<i64>,seed: std.json.Value) -> std.json.Value fails { UsageError } {
+    let rng = impact_random(seed)?
+    let n = differences.len()
+    if n == 0 { fail UsageError { message:"impact bootstrap requires at least one task" } }
+    let total = ImpactTotal {}
+    for delta in differences {
+        if delta < -3 || delta > 3 { fail UsageError { message:"impact bootstrap requires three trials per task and arm" } }
+        impact_accumulate(mut total,delta)
+    }
+    let samples: Vec<ImpactTotal> = []
+    for _ in 0..2000 {
+        let sample = ImpactTotal {}
+        for _ in 0..n {
+            let index = impact_index(mut rng,n)
+            impact_accumulate(mut sample,differences[index])
+        }
+        samples.push(sample)
+    }
+    samples.sort_by(|a,b| {
+        if a.thirds != b.thirds { if a.thirds < b.thirds { .Less } else { .Greater } }
+        else if a.whole < b.whole { .Less } else if a.whole > b.whole { .Greater } else { .Equal }
+    })
+    let interval = tour_rows([dl_real(impact_mean(samples[49],n)),dl_real(impact_mean(samples[1949],n))])
+    cockpit_object([("pass_rate_delta",dl_real(impact_mean(total,n))),("task_bootstrap_95",interval)])
+}
+
+test "impact assignments match the seeded reference shuffle and arm draws" {
+    let rows = impact_assignments([cockpit_str("b"),cockpit_str("a")],cockpit_num(7))?
+    let .List { items } = rows else { assert false; return }
+    assert items.len() == 12
+    let order: Vec<str> = []
+    for i in 0..items.len() {
+        let task = board_display(items[i],"task")
+        let arm = board_display(items[i],"arm")
+        let trial = items[i].get("trial")?.as_u64() ?? 0
+        order.push("$task$trial-$arm")
+    }
+    assert board_display(items[0],"attempt") == "a001" && board_display(items[11],"attempt") == "a012"
+    assert std.text.join(order,",") == "a3-baseline,a3-candidate,a1-candidate,a1-baseline,b3-baseline,b3-candidate,b2-baseline,b2-candidate,b1-candidate,b1-baseline,a2-baseline,a2-candidate"
+}
+
+test "impact paired intervals preserve positive, negative and wide seeds" {
+    for raw in ["0","7","-7","4294967311","18446744073709551615"] {
+        let report = impact_paired_delta([-3,0,2,1,-1,3,-2,0,1],std.json.Value.parse(raw)?)?
+        let bounds = rules_rows(report,"task_bootstrap_95")
+        let lower = if raw == "0" || raw == "4294967311" { -0.37037037037037035 } else { -0.3333333333333333 }
+        assert report.get("pass_rate_delta")?.as_f64() == .Some(0.037037037037037035)
+        assert bounds[0].as_f64() == .Some(lower) && bounds[1].as_f64() == .Some(0.4074074074074074)
+    }
+    assert (try impact_paired_delta([],cockpit_num(0))) is .Err(_)
+    assert (try impact_paired_delta([4],cockpit_num(0))) is .Err(_)
+}

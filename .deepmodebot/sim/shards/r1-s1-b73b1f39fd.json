@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood HTTP server lacks the passive session watcher",
+    "domain": "studio",
+    "files": [
+      "native/blood/ingest.blood",
+      "native/blood/http_server.blood"
+    ],
+    "fixed": [
+      "session-ingest"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "session-ingest"
+    ],
+    "proposal_sha256": "b73b1f39fd47d27384e7f5c425ef56ff83e197ea8aeab21322c59faa9b951b10",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Import recent local CLI session metadata into Studio on startup and every 45 seconds"
+  },
+  "name": "Blood HTTP server lacks the passive session watcher",
+  "opened_round": 1,
+  "problem_id": "P-58e342c9",
+  "proposal_id": "r1-s1-b73b1f39fd",
+  "schema_version": 1
+}

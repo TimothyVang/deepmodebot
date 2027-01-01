@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The impact operator still requires Python for native summary actions",
+    "domain": "runtime",
+    "files": [
+      "native/blood/control_impact.blood",
+      "native/blood/impact_operator.blood"
+    ],
+    "fixed": [
+      "impact"
+    ],
+    "missed": [],
+    "passed": 1280,
+    "policy": "blood",
+    "predicted": [
+      "impact"
+    ],
+    "proposal_sha256": "9ddc8fda87e3f07f8e377591990bba8b57ba942907edda24634fc107ba8f4a2e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1280,
+    "what": "Run frozen impact report and effort commands directly in Blood with validated input"
+  },
+  "name": "The impact operator still requires Python for native summary actions",
+  "opened_round": 1,
+  "problem_id": "P-20601fbb",
+  "proposal_id": "r1-s1-9ddc8fda87",
+  "schema_version": 1
+}

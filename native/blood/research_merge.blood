@@ -1,0 +1,142 @@
+namespace dmb
+
+priv fn rh_richness(hit:std.json.Value) -> u64 {
+    let score = std.num.min<u64>(visual_strings(hit,"authors").len(),3)
+    if !board_display(hit,"doi").is_empty() { score += 3 }
+    if !visual_strings(hit,"institutions").is_empty() { score += 3 }
+    if (hit.get("citations") ?? .Null).as_u64().is_some() { score += 2 }
+    if mcp_bool(hit,"peer_reviewed") { score += 2 }
+    if !board_display(hit,"pdf_url").is_empty() { score += 1 }
+    score
+}
+
+priv fn rh_rank_key(hit:std.json.Value) -> str {
+    let doi = std.text.ascii_lower_str(board_display(hit,"doi").trim())
+    for prefix in ["https://doi.org/","http://doi.org/","https://dx.doi.org/","http://dx.doi.org/","doi:"] {
+        if (try doi.strip_prefix(prefix)) is .Ok(id) { doi = id.trim(); break }
+    }
+    if !doi.is_empty() { return "doi:$doi" }
+    let source = board_display(hit,"source")
+    let id = board_display(hit,"id")
+    if ci_in(["github-repos","github-issues","npm","pypi","crates","deps-dev"],source) && !id.is_empty() {
+        return "$source:$id"
+    }
+    let words = rh_words(board_display(hit,"title"))
+    if !words.is_empty() { return "title:${std.text.join(words," ")}" }
+    "$source:$id:${board_display(hit,"url")}"
+}
+
+priv fn rh_dedup_key(hit:std.json.Value) -> str {
+    let doi = board_display(hit,"doi")
+    if !doi.is_empty() { return "doi:${std.text.ascii_lower_str(doi)}" }
+    let norm = "title:"
+    for c in board_display(hit,"title").chars() {
+        if std.text.is_alphanumeric(c) { std.text.push_char(mut norm,c) }
+    }
+    std.text.ascii_lower_str(norm)
+}
+
+priv fn rh_merge_details(mut fields:Map<str,std.json.Value>,preferred:std.json.Value,other:std.json.Value,ranked:bool) {
+    if !ranked { return }
+    for key in ["title","summary","url"] {
+        if board_display(preferred,key).is_empty() { rh_optional(mut fields,key,board_display(other,key)) }
+    }
+}
+
+priv fn rh_merge_duplicate(existing:std.json.Value,incoming:std.json.Value,ranked:bool) -> std.json.Value {
+    let prefer_new = rh_richness(incoming) > rh_richness(existing)
+    let preferred = if prefer_new { incoming } else { existing }
+    let other = if prefer_new { existing } else { incoming }
+    let fields = decision_fields(preferred)
+    rh_merge_details(mut fields,preferred,other,ranked)
+    if mcp_bool(other,"retracted") { fields.insert("retracted",.Bool { value:true }) }
+    for key in ["code_urls","institutions"] {
+        let values = visual_strings(preferred,key)
+        for item in visual_strings(other,key) {
+            if !values.contains(item) { values.push(item.clone()) }
+        }
+        if !values.is_empty() { fields.insert(key.clone(),model_list(values)) }
+    }
+    rules_obj(fields)
+}
+
+priv fn rh_eligible(hit:std.json.Value,peer:bool,since:Option<u32>) -> bool {
+    if peer && !mcp_bool(hit,"peer_reviewed") { return false }
+    let .Some(minimum) = since else { return true }
+    let .Some(year) = (hit.get("year") ?? .Null).as_u64() else { return true }
+    year >= minimum.to_u64()
+}
+
+priv fn rh_merge(hits:Vec<std.json.Value>,peer:bool,since:Option<u32>,query:str = "") -> Vec<std.json.Value> {
+    let indices = Map.new<str,u64>()
+    let positions = Map.new<str,u64>()
+    let votes:Vec<RhVotes> = []
+    let ranked = !query.is_empty()
+    let out: Vec<std.json.Value> = []
+    for hit in hits {
+        if !rh_eligible(hit,peer,since) { continue }
+        let key = if ranked { rh_rank_key(hit) } else { rh_dedup_key(hit) }
+        let index = indices.get(key) ?? out.len()
+        if index == out.len() {
+            indices.insert(key,index)
+            out.push(hit.clone())
+            if ranked { votes.push(RhVotes {}) }
+        } else {
+            let merged = rh_merge_duplicate(out[index],hit,ranked)
+            out[index] = merged
+        }
+        if ranked { rh_vote(mut votes[index],mut positions,board_display(hit,"source")) }
+    }
+    if ranked { rh_rank(out,votes,query) } else { out }
+}
+
+priv fn rh_quarantine(hits:Vec<std.json.Value>) -> (Vec<std.json.Value>,Vec<std.json.Value>) {
+    let (clean,blocked) = net_filter_hits(hits)
+    let records: Vec<std.json.Value> = []
+    for hit in blocked {
+        records.push(cockpit_object([
+            ("source",cockpit_str(hit.source)), ("id",cockpit_str(hit.id)),
+            ("url",cockpit_str(hit.url)), ("rules",model_list(hit.rules))
+        ]))
+    }
+    (clean,records)
+}
+
+test "research merge keeps the richer DOI record in first position and unions provenance" {
+    let hits = std.json.Value.parse(r#"[
+        {"doi":"10/A","id":"first","institutions":["Lab","Other"],"retracted":true,"code_urls":["abc"]},
+        {"title":"Other","id":"second"},
+        {"doi":"10/a","id":"new","institutions":["Main","Lab"],"citations":0,"code_urls":["def","abc"]},
+        {"doi":"10/a","id":"tie","institutions":["Lab"],"peer_reviewed":true}
+    ]"#)?
+    let merged = rh_merge(sim_shard_values(hits),false,.None)
+    assert merged.len() == 2 && board_display(merged[1],"id") == "second"
+    assert board_display(merged[0],"id") == "new" && mcp_bool(merged[0],"retracted")
+    assert std.text.join(visual_strings(merged[0],"institutions"),",") == "Main,Lab,Other"
+    assert std.text.join(visual_strings(merged[0],"code_urls"),",") == "def,abc"
+}
+
+test "research filters precede title normalization and preserve undated records" {
+    let hits = std.json.Value.parse(r#"[
+        {"title":"Test Δ","peer_reviewed":true,"year":2019,"retracted":true},
+        {"title":"Test Δ","id":"unreviewed","citations":4},
+        {"title":"TEST-Δ","id":"accepted","peer_reviewed":true,"year":2020},
+        {"title":"test Δ","id":"same","peer_reviewed":true},
+        {"title":"test δ","id":"undated","peer_reviewed":true},
+        {"title":"test Δ","doi":"10/A","peer_reviewed":true}
+    ]"#)?
+    let merged = rh_merge(sim_shard_values(hits),true,.Some(2020))
+    assert merged.len() == 3 && board_display(merged[0],"id") == "accepted"
+    assert !mcp_bool(merged[0],"retracted") && board_display(merged[1],"id") == "undated"
+    assert board_display(merged[2],"doi") == "10/A"
+}
+
+test "research quarantine exposes only sanitized identifiers and rule names" {
+    let hits = std.json.Value.parse(r#"[{"title":"Example"},{"source":"test","id":"<|system|>","summary":"<|im_start|>","url":"example"}]"#)?
+    let (clean,bad) = rh_quarantine(sim_shard_values(hits))
+    assert clean.len() == 1 && bad.len() == 1
+    assert decision_fields(bad[0]).len() == 4 && board_display(bad[0],"source") == "test"
+    assert board_display(bad[0],"url") == "example" && board_display(bad[0],"id","missing").is_empty()
+    assert visual_strings(bad[0],"rules").contains("chat-template-delimiter")
+    assert !std.json.encode(bad).contains("<|")
+}

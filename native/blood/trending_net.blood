@@ -1,0 +1,187 @@
+namespace dmb
+
+priv const TRENDING_API: str = "https://api.github.com"
+priv const TRENDING_DEFAULT: str = "deep-learning,reinforcement-learning,rust"
+
+@derive(std.Json)
+priv struct TrendingResponse {
+    engine:str = "blood",
+    count:u64 = 0,
+    errors:Vec<str> = [],
+    repos:Vec<std.json.Value> = [],
+}
+
+priv struct TrendingRequest {
+    base:str = TRENDING_API,
+    topics:Vec<str> = [],
+    orgs:Vec<str> = [],
+    limit:u64 = 5,
+}
+
+priv fn trending_csv(raw:str) -> Vec<str> {
+    let out:Vec<str> = []
+    for part in raw.split(",") {
+        let term = part.trim()
+        if !term.is_empty() { out.push(term) }
+    }
+    out
+}
+
+priv fn trending_org(raw:str) -> str {
+    let name = raw.trim()
+    for prefix in ["https://github.com/orgs/","https://github.com/","orgs/"] {
+        if (try name.strip_prefix(prefix)) is .Ok(clean) { name = clean.clone() }
+    }
+    name.split("/")[0].trim()
+}
+
+priv fn trending_form(query:str) -> str {
+    let hex = "0123456789ABCDEF"
+    let bytes = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(query) {
+        if std.text.is_ascii_alpha(b) || (b >= 48 && b <= 57) || b == 42 || b == 45 || b == 46 || b == 95 {
+            bytes.push_byte(b)
+        } else if b == 32 { bytes.push_byte(43) }
+        else {
+            bytes.push_byte(37)
+            bytes.push_byte(hex.byte(b.to_u64()/16))
+            bytes.push_byte(hex.byte(b.to_u64()%16))
+        }
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+priv fn trending_stars(row:std.json.Value) -> i64 { (row.get("stargazers_count") ?? .Null).as_i64() ?? 0 }
+
+priv fn trending_net_item(row:std.json.Value,topic:str) -> std.json.Value fails { UsageError } {
+    let name = hook_string(row,"full_name") ?? { fail UsageError { message:"missing full_name" } }
+    let obj = Map.new<str,std.json.Value>()
+    obj.insert("full_name",cockpit_str(name))
+    if (try row.get("id")) is .Ok(id) && id.as_i64().is_some() { obj.insert("id",id) }
+    obj.insert("stargazers_count",std.json.Value.parse("${trending_stars(row)}") ?? .Null)
+    for field in ["language","description","html_url","created_at","pushed_at"] {
+        let value = hook_string(row,field) ?? ""
+        if (field == "created_at" || field == "pushed_at") && value.is_empty() { continue }
+        obj.insert(field.clone(),cockpit_str(value))
+    }
+    if !topic.is_empty() { obj.insert("topic",cockpit_str(topic)) }
+    rules_obj(obj)
+}
+
+priv fn trending_item_order(a:std.json.Value,b:std.json.Value) -> Ordering {
+    let x = trending_stars(a)
+    let y = trending_stars(b)
+    if x != y { return if x > y { .Less } else { .Greater } }
+    let left = board_display(a,"full_name")
+    let right = board_display(b,"full_name")
+    if left == right { return .Equal }
+    if left < right { .Less } else { .Greater }
+}
+
+priv struct TrendingJob { request:RepoRequest,tag:str,label:str }
+
+priv fn trending_prepare(req:TrendingRequest,term:str,org:bool) -> TrendingJob
+    needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    let name = if org { trending_org(term) } else { term.clone() }
+    if org && name.is_empty() { fail UsageError { message:"empty org name" } }
+    let tag = if org { "org:$name" } else { name.clone() }
+    let label = if org { "org $name" } else { "topic $name" }
+    let query = trending_form(if org { "$tag stars:>10 archived:false" } else { "topic:$tag stars:>100" })
+    let path = "/search/repositories?q=$query&sort=stars&order=desc&per_page=${req.limit}"
+    TrendingJob { request:repo_get_prepare(req.base,path)?,tag,label }
+}
+
+priv fn trending_fetch_one(job:TrendingJob) -> Vec<std.json.Value> needs { std.sys.Process } fails { UsageError } {
+    let label = job.label
+    let data = repo_get_execute(job.request) catch {
+        UsageError { message } => { fail UsageError { message:"$message for $label" } }
+    }
+    let items:Vec<std.json.Value> = []
+    for row in rules_rows(data,"items") { items.push(trending_net_item(row,job.tag)?) }
+    items
+}
+
+priv fn trending_fetch(req:TrendingRequest) -> TrendingResponse needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock } {
+    let output = TrendingResponse {}
+    let seen = Set.new<str>()
+    let deadline = std.sys.Clock.now()+20000000000
+    let total = req.topics.len()+req.orgs.len()
+    let start:u64 = 0
+    while start < total {
+        if std.sys.Clock.now() >= deadline { output.errors.push("trending request timed out after 20s"); break }
+        let jobs:Vec<TrendingJob> = []
+        let end = std.num.min(start+4,total)
+        for i in start..end {
+            let org = i >= req.topics.len()
+            let term = if org { req.orgs[i-req.topics.len()] } else { req.topics[i] }
+            let job = trending_prepare(req,term,org) catch {
+                UsageError { message } => { output.errors.push(message); continue }
+            }
+            jobs.push(job)
+        }
+        start = end
+        let pages = std.tasks.par_map(jobs,|job| try trending_fetch_one(job))
+        for page in pages {
+            let rows = match page {
+                .Ok(items) => items
+                .Err(err) => { output.errors.push(err.message.clone()); continue }
+            }
+            for row in rows {
+                let key = board_display(row,"full_name")
+                if seen.contains(key) { continue }
+                seen.insert(key)
+                output.repos.push(row.clone())
+            }
+        }
+    }
+    output.repos.sort_by(trending_item_order)
+    output.count = output.repos.len()
+    output.errors.sort()
+    output
+}
+
+priv fn trending_show(output:TrendingResponse,count:u64,json:bool) -> str {
+    if json { return pretty_json(std.json.encode(output)) }
+    let lines:Vec<str> = ["dmb-net trending: ${output.count} repo(s) across $count topic(s)"]
+    for row in output.repos {
+        let stars = "${trending_stars(row)}"
+        while stars.len() < 6 { stars = " $stars" }
+        let lang = pad_field(board_display(row,"language"),12)
+        let desc = board_display(row,"description")
+        let short = first_chars(desc,68)
+        if short != desc { short.push("...") }
+        lines.push("  $stars* | $lang | ${board_display(row,"full_name")} — $short")
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn trending_net_output(args:Vec<str>) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock } fails { UsageError } {
+    let opts = net_flags(args,["topics","orgs","limit","api-base"],["json"])?
+    if option_value(opts,"help") == "true" {
+        return "Usage: dmb-net trending [--topics deep-learning,reinforcement-learning,rust] [--orgs cloudflare,vercel] [--limit 5] [--json] [--api-base https://api.github.com]"
+    }
+    let raw = opts.get("limit") ?? "5"
+    let limit = std.num.parse_u64(raw) ?? { fail UsageError { message:"invalid integer value ${std.json.encode(raw)} for flag --limit" } }
+    if limit == 0 { fail UsageError { message:"limit must be >= 1" } }
+    let orgs = trending_csv(opts.get("orgs") ?? "")
+    let topics = trending_csv(opts.get("topics") ?? (if orgs.is_empty() { TRENDING_DEFAULT } else { "" }))
+    let base = opts.get("api-base") ?? TRENDING_API
+    let local = std.text.ascii_lower_str((std.sys.Env.var("DMB_ALLOW_LOCAL_API_BASE") ?? "").trim())
+    if !repo_base_allowed(base,local == "1" || local == "true") { fail UsageError { message:"unsupported GitHub API URL" } }
+    let req = TrendingRequest { base,topics,orgs,limit }
+    trending_show(trending_fetch(req),req.topics.len(),(opts.get("json") ?? "") == "true")
+}
+
+priv fn trending_net_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock,std.sys.Stdio } {
+    let output = trending_net_output(args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-net trending: $message"); return 1 }
+    }
+    rules_print(output)
+    0
+}
+
+test "trending search encodes the query and normalizes organizations" {
+    assert trending_form("topic:c++ stars:>100") == "topic%3Ac%2B%2B+stars%3A%3E100"
+    assert trending_org("https://github.com/orgs/Example/repositories") == "Example"
+}
+

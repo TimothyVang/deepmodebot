@@ -1,0 +1,187 @@
+namespace dmb
+
+priv const CODEX_PATCH_HEADERS: Vec<str> = ["*** Add File: ","*** Update File: ","*** Delete File: ","*** Move to: "]
+priv const CODEX_UNPARSED_PATCH: str = "deepmodebot: apply_patch input had no parseable `*** Add File:`, `*** Update File:`, `*** Delete File:` or `*** Move to:` target; blocking fail-closed."
+
+priv struct CodexWrite {
+    targets: Vec<str> = [],
+    text: str = "",
+    lines: u64 = 0,
+}
+
+priv struct CodexCall {
+    session: HookCodexSession,
+    state: HookSessionMark,
+    active: bool,
+    enforced: bool,
+    worker: bool,
+}
+
+priv fn codex_texts(input: std.json.Value, key: str) -> Vec<str> {
+    if hook_string(input,key) is .Some(s) { return [s.clone()] }
+    visual_strings(input,key)
+}
+
+priv fn codex_parse_write(input: std.json.Value) -> CodexWrite {
+    let chunks: Vec<str> = []
+    for key in ["command","patch","input"] {
+        for chunk in codex_texts(input,key) { chunks.push(chunk.clone()) }
+    }
+    let edit = CodexWrite { text:std.text.join(chunks,"\n") }
+    for line in edit.text.lines() {
+        if line.starts_with("+") { edit.lines += 1 }
+        let trimmed = line.trim()
+        for header in CODEX_PATCH_HEADERS {
+            if trimmed.starts_with(header) {
+                let path = trimmed[header.len()..trimmed.len()].trim()
+                if !path.is_empty() && !edit.targets.contains(path) { edit.targets.push(path.clone()) }
+                break
+            }
+        }
+    }
+    let file = (hook_string(input,"file_path") ?? "").trim()
+    if !file.is_empty() && !edit.targets.contains(file) { edit.targets.push(file.clone()) }
+    if edit.text.trim().is_empty() {
+        edit.text = hook_string(input,"content") ?? hook_string(input,"new_string") ?? ""
+        for _ in edit.text.lines() { edit.lines += 1 }
+    }
+    edit
+}
+
+priv fn codex_record(call: CodexCall, edited: bool, signal: HookThrashSignal) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Clock } {
+    if call.session.mark.is_empty() || !(call.active || call.enforced) { return codex_allow() }
+    let state = call.state.clone()
+    state.edited_repo = state.edited_repo || edited
+    let note = hook_record_thrash_signal(mut state.thrash,signal)
+    hook_write_mark(call.session.mark,state)
+    if note is .Some(text) { return codex_context("PreToolUse",[text.clone()]) }
+    codex_allow()
+}
+
+priv fn codex_shell_reason(call: CodexCall, command: str) -> Option<str> needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe,CiVolumes } {
+    let session = call.session
+    let rule = hook_rule_deny_reason(session.cwd,[],command)
+    if rule.is_some() { return rule }
+    if call.active || call.worker {
+        if hook_holdout_command_hit(command,session.cwd,false) is .Some(hit) {
+            return .Some(hook_holdout_reason_backticked(hit))
+        }
+    }
+    let fence = hook_session_shell_deny_reason(session.cwd,call.state.gates.roots,.Some(command.clone()))
+    if fence.is_some() { return fence }
+    let slice = hook_worker_slice_shell_deny_reason(command)
+    if slice.is_some() { return slice }
+    if !(call.active || call.enforced) { return .None }
+    if hook_find_shell_reward_hack(command) is .Some(bad) {
+        return .Some("deepmodebot anti-reward-hacking guard blocked `$bad`: $HOOK_REWARD_HACK_SUFFIX_AGY_CLAUDE")
+    }
+    if !hook_is_ship_command(command) { return .None }
+    hook_target_ship(call.state.gates,session.roots[0],session.sid,call.state.spec_enforced || call.enforced,call.state.edited_repo,command)
+}
+
+priv fn hook_absolute(target: str, cwd: str) -> str needs { std.sys.Env } {
+    let path = expand_home(target)
+    let full = if std.path.OsPath.from_str(path).is_absolute() { path.clone() } else { native_join(cwd,path) }
+    std.path.normalize_in(std.path.host_flavor(),full)
+}
+
+priv fn codex_write_reason(call: CodexCall, target: str, edit: CodexWrite) -> Option<str>
+    needs { std.sys.Fs,std.sys.Env } {
+    let root = call.session.roots[0]
+    let abs = hook_absolute(target,call.session.cwd)
+    let resolved = ws_real(abs)
+    if call.active || call.worker {
+        let input = cockpit_object([("file_path",cockpit_str(target))])
+        if hook_holdout_tool_hit("Write",input,call.session.cwd) is .Some(hit) {
+            return .Some(hook_holdout_reason_backticked(hit))
+        }
+    } else if !call.enforced {
+        let tamper = hook_anti_tamper_write_deny_reason(target,abs,resolved)
+        if tamper.is_some() { return tamper }
+        return hook_rust_only_no_python_deny_reason(root,resolved,target)
+    }
+    if call.worker {
+        let slice = hook_slice_deny_reason(root,abs)
+        if slice.is_some() { return slice }
+    }
+    let allowed = call.session.roots.clone()
+    for extra in hook_extra_write_roots_for(call.session.roots) { allowed.push(extra.clone()) }
+    if hook_path_inside_any(resolved,allowed) {
+        let contract = hook_ui_or_motion_contract_deny_reason(root,resolved,target,edit.lines,edit.text)
+        if contract.is_some() { return contract }
+        let python = hook_rust_only_no_python_deny_reason(root,resolved,target)
+        if python.is_some() { return python }
+    } else if call.active { return .Some(hook_containment_deny_reason(root,target)) }
+    hook_anti_tamper_write_deny_reason(target,abs,resolved)
+}
+
+priv fn codex_capture(mut call: CodexCall, targets: Vec<str>) -> bool needs { std.sys.Fs,std.sys.Process,std.sys.Env,Sqlite,std.Unsafe } fails { DbError } {
+    let edited = false
+    for target in targets {
+        let abs = hook_absolute(target,call.session.cwd)
+        let root = hook_target_capture(mut call.state.gates,ws_real(abs),call.session.roots) ?? {
+            fail DbError { message:hook_containment_deny_reason(call.session.roots[0],target) }
+        }
+        if call.worker || !hook_is_non_scratch_repo_write(root,abs) { continue }
+        edited = true
+        if call.enforced {
+            let pre = hook_spec_hook_check(root,"pre-write",call.session.sid,false,true,abs)
+            if pre.block {
+                fail DbError { message:if pre.reason.is_empty() { "Spec-to-100 board required before editing" } else { pre.reason.clone() } }
+            }
+        }
+    }
+    edited
+}
+
+priv fn codex_write(call: CodexCall, tool: str, input: std.json.Value) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe } {
+    let edit = codex_parse_write(input)
+    if edit.targets.is_empty() {
+        if tool == "apply_patch" && !edit.text.trim().is_empty() { return codex_deny(CODEX_UNPARSED_PATCH) }
+        return codex_allow()
+    }
+    if hook_rule_deny_reason(call.session.cwd,edit.targets,"") is .Some(reason) { return codex_deny(reason) }
+    for target in edit.targets {
+        if codex_write_reason(call,target,edit) is .Some(reason) { return codex_deny(reason) }
+    }
+    if !(call.active || call.worker || call.enforced) { return codex_allow() }
+    let next = call.clone()
+    let captured = try codex_capture(mut next,edit.targets)
+    hook_write_mark(next.session.mark,next.state)
+    match captured {
+        .Ok(edited) => codex_record(next,edited,.Edit(hook_absolute(edit.targets[0],next.session.cwd)))
+        .Err(err) => codex_deny(err.message)
+    }
+}
+
+priv fn codex_tool(session: HookCodexSession, event: std.json.Value, enforce: bool) -> std.json.Value needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe,CiVolumes } {
+    let input = event.get("tool_input") ?? .Null
+    if !input.is_object() { return codex_allow() }
+    let tool = hook_string(event,"tool_name") ?? ""
+    let worker = !(std.sys.Env.var("DEEPMODEBOT_WORKER_ID") ?? "").is_empty()
+    if tool == "spawn_agent" || tool == "Agent" {
+        if (hook_is_nested_env(false) || worker) && !hook_allow_nested_subagents(input.encode()) {
+            return codex_deny(HOOK_AGY_NESTED_REASON)
+        }
+        return codex_allow()
+    }
+    let mode = hook_spec_rubric_mode(session.roots[0])
+    let saved = codex_read_mark(session.mark)
+    let fresh = saved.is_none()
+    let state = saved ?? HookSessionMark {}
+    let active = enforce || state.active
+    let enforced = mode != .Off && (mode == .Always || state.spec_enforced)
+    if fresh { state.active = active; state.spec_enforced = enforced }
+    let call = CodexCall { session:session.clone(),state,active,enforced,worker }
+    if tool == "Bash" {
+        let command = std.text.join(codex_texts(input,"command")," ")
+        if codex_shell_reason(call,command) is .Some(reason) { return codex_deny(reason) }
+        return codex_record(call,false,.Shell(command))
+    }
+    if ci_in(["apply_patch","Edit","Write","MultiEdit"],tool) { return codex_write(call,tool,input) }
+    if active || worker {
+        if hook_holdout_tool_hit(tool,input,session.cwd) is .Some(hit) { return codex_deny(hook_holdout_reason_backticked(hit)) }
+    }
+    codex_allow()
+}

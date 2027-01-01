@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Node refuses to strip types from installed modules including workers",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/statechart.mjs",
+      "plugins/deepmodebot/skills/statechart/scripts/statechart",
+      "plugins/deepmodebot/skills/statechart/scripts/load-driver.mjs",
+      "plugins/deepmodebot/skills/statechart/SKILL.md"
+    ],
+    "fixed": [
+      "installed-chart"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "installed-chart"
+    ],
+    "proposal_sha256": "b6e7e1477d0af7ee8a697e84f01a6f302b1cb0a71dfb84f96a9c9b65ad4bf792",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Enable the shipped statechart driver to start inside an npm installation"
+  },
+  "name": "Node refuses to strip types from installed modules including workers",
+  "opened_round": 1,
+  "problem_id": "P-eef45ba5",
+  "proposal_id": "r1-s1-b6e7e1477d",
+  "schema_version": 1
+}

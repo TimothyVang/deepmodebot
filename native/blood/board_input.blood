@@ -1,0 +1,215 @@
+namespace dmb
+
+priv struct BoardInput {
+    id: str, title: str, proof_kind: str, proof_cmd: str,
+    subchecks: Vec<BoardCheck> = [], gap_to_100: str, next_action: str,
+}
+
+priv fn board_safe_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 48 || !std.text.is_ascii_alnum(id.byte(0)) { return false }
+    for c in std.bytes.of_str(id) {
+        if !std.text.is_ascii_alnum(c) && c != 46 && c != 95 && c != 45 { return false }
+    }
+    true
+}
+
+priv fn board_multi(args: Vec<str>, flag: str) -> Vec<str> {
+    let values: Vec<str> = []
+    let i: u64 = 0
+    let prefix = "$flag="
+    while i < args.len() {
+        if args[i] == flag {
+            if i+1 < args.len() { values.push(args[i+1].clone()) }
+            i += 2
+            continue
+        }
+        if args[i].starts_with(prefix) { values.push(args[i][prefix.len()..args[i].len()].clone()) }
+        i += 1
+    }
+    values
+}
+
+// Only split the leading fields. Pipes in the last field belong to the proof.
+priv fn board_parts(raw: str, limit: u64) -> Vec<str> {
+    let fields: Vec<str> = []
+    let at: u64 = 0
+    while fields.len()+1 < limit {
+        let n = raw[at..raw.len()].find("|") ?? { break }
+        fields.push(raw[at..at+n].trim())
+        at += n+1
+    }
+    fields.push(raw[at..raw.len()].trim())
+    fields
+}
+
+priv fn board_validate_label(id: str, title: str) fails { DbError } {
+    if !board_safe_id(id) { fail DbError { message: "invalid spec id ${std.json.encode(id)}" } }
+    if title.len() < 3 { fail DbError { message: "spec $id title is too short" } }
+}
+
+priv fn board_proof_target(id: str, kind: str, command: str, json: bool) -> str fails { DbError } {
+    if kind == "cmd" || kind == "test" { return board_validate_cmd(command)? }
+    if kind != "artifact" && kind != "critic" {
+        let field = if json { "proof_kind" } else { "proof kind" }
+        fail DbError { message: "spec $id $field ${std.json.encode(kind)} must be one of [\"cmd\", \"test\", \"artifact\", \"critic\"]" }
+    }
+    if command.is_empty() {
+        let field = if json { "proof_cmd/target" } else { "target path/criteria" }
+        fail DbError { message: "spec $id $kind proof requires a non-empty $field" }
+    }
+    command.clone()
+}
+
+priv fn board_parse_spec(raw: str) -> BoardInput fails { DbError } {
+    let fields = board_parts(raw,3)
+    if fields.len() < 3 {
+        fail DbError { message: "invalid --spec ${std.json.encode(raw)}; expected 'ID|Title|cmd:<command>' or 'ID|Title|artifact:<path>'" }
+    }
+    let id = fields[0].clone()
+    let title = fields[1].clone()
+    board_validate_label(id,title)?
+    let proof = fields[2]
+    let colon = proof.find(":") ?? {
+        fail DbError { message: "spec $id proof ${std.json.encode(proof)} must start with cmd:, artifact:, or critic:" }
+    }
+    let kind = std.text.ascii_lower_str(proof[0..colon].trim())
+    let target = board_proof_target(id,kind,proof[colon+1..proof.len()].trim(),false)?
+    let gap = "Not implemented yet; satisfy '$title' and pass $kind:$target"
+    let next = "Implement $id ($title) and verify with $kind:$target"
+    BoardInput { id, title, proof_kind: kind, proof_cmd: target, gap_to_100: gap, next_action: next }
+}
+
+priv fn board_subproof(kind: str, command: str) -> str fails { DbError } {
+    if kind.is_empty() && command.is_empty() { return "" }
+    if kind != "cmd" && kind != "test" { fail DbError { message: "subcheck proof requires cmd: or test:" } }
+    board_validate_cmd(command)?
+}
+
+priv fn board_json_checks(id: str, obj: std.json.Value) -> Vec<BoardCheck> fails { DbError } {
+    let raw = obj.get("subchecks") ?? { return [] }
+    let .List { items } = raw else { fail DbError { message: "spec $id subchecks must be an array" } }
+    let checks: Vec<BoardCheck> = []
+    let ids = Set.new<str>()
+    for i in 0..items.len() {
+        let label = if items[i].as_str() is .Some(text) { text.trim() }
+            else if items[i] is .Object { board_display(items[i],"label").trim() }
+            else { fail DbError { message: "spec $id has invalid subcheck entry" } }
+        let cid = board_display(items[i],"id").trim()
+        if cid.is_empty() { cid = "c${i+1}" }
+        if !board_safe_id(cid) || ids.contains(cid) || label.len() < 2 {
+            fail DbError { message: "spec $id has invalid or duplicate subcheck ${std.json.encode(cid)}" }
+        }
+        ids.insert(cid.clone())
+        let kind = board_display(items[i],"proof_kind").trim()
+        let cmd = board_subproof(kind,board_display(items[i],"proof_cmd").trim())?
+        checks.push(BoardCheck { id: cid, label, passed: false, proof_kind: kind, proof_cmd: cmd })
+    }
+    checks
+}
+
+priv fn board_normalize_spec(obj: std.json.Value) -> BoardInput fails { DbError } {
+    if !(obj is .Object) { fail DbError { message: "each spec entry must be a JSON object" } }
+    let id = board_display(obj,"id").trim()
+    let title = board_display(obj,"title").trim()
+    board_validate_label(id,title)?
+    let kind = std.text.ascii_lower_str(board_display(obj,"proof_kind","cmd").trim())
+    let proof = obj.get("proof_cmd") ?? (obj.get("proof") ?? (obj.get("check") ?? .Null))
+    let target = board_proof_target(id,kind,(proof.as_str() ?? "").trim(),true)?
+    let checks = board_json_checks(id,obj)?
+    let gap = board_display(obj,"gap_to_100").trim()
+    if gap.is_empty() { gap = "Not implemented yet; satisfy '$title' and pass $kind:$target" }
+    let next = board_display(obj,"next_action").trim()
+    if next.is_empty() { next = "Implement $id ($title) and run verify" }
+    BoardInput { id, title, proof_kind: kind, proof_cmd: target, subchecks: checks, gap_to_100: gap, next_action: next }
+}
+
+priv fn board_add_checks(mut specs: Vec<BoardInput>, args: Vec<str>) fails { DbError } {
+    let indices = Map.new<str,u64>()
+    for i in 0..specs.len() {
+        if indices.contains(specs[i].id) { fail DbError { message: "duplicate spec id: ${specs[i].id}" } }
+        indices.insert(specs[i].id.clone(),i)
+    }
+    for raw in board_multi(args,"--subcheck") {
+        let fields = board_parts(raw,4)
+        if fields.len() < 3 || !board_safe_id(fields[1]) || fields[2].len() < 2 {
+            fail DbError { message: "invalid --subcheck ${std.json.encode(raw)}" }
+        }
+        let idx = indices.get(fields[0]) ?? { fail DbError { message: "subcheck references unknown spec ${fields[0]}" } }
+        for check in specs[idx].subchecks {
+            if check.id == fields[1] { fail DbError { message: "duplicate subcheck ${fields[1]} for ${fields[0]}" } }
+        }
+        let kind = ""
+        let command = ""
+        if fields.len() == 4 {
+            let colon = fields[3].find(":") ?? { fail DbError { message: "subcheck proof requires cmd: or test:" } }
+            kind = fields[3][0..colon].clone()
+            command = board_subproof(kind,fields[3][colon+1..fields[3].len()])?
+        }
+        specs[idx].subchecks.push(BoardCheck { id: fields[1].clone(), label: fields[2].clone(),
+            passed: false, proof_kind: kind, proof_cmd: command })
+    }
+}
+
+priv fn board_read_specs(mut specs: Vec<BoardInput>, text: str, source: str) fails { DbError } {
+    let obj = std.json.Value.parse(text) catch {
+        bad => { fail DbError { message: guard_json_error(text,bad) } }
+    }
+    let list = obj.get("specs") ?? obj
+    let .List { items } = list else { fail DbError { message: "$source must be an array or object with 'specs'" } }
+    for i in 0..items.len() { specs.push(board_normalize_spec(items[i])?) }
+}
+
+priv fn board_inputs(args: Vec<str>) -> Vec<BoardInput> needs { std.sys.Fs, std.sys.Stdio } fails { DbError } {
+    let specs: Vec<BoardInput> = []
+    let path = board_option(args,"--specs-json") ?? ""
+    if !path.is_empty() {
+        let text = std.sys.Fs.read_text(path) catch {
+            std.Malformed { .. } => { fail DbError { message: "read $path: stream did not contain valid UTF-8" } }
+            std.sys.IoError { kind, .. } => { fail DbError { message: "read $path: ${gate_map_error(kind)}" } }
+        }
+        board_read_specs(mut specs,text,"specs-json")?
+    }
+    if args.contains("--stdin") {
+        let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch {
+            std.sys.IoError { kind, .. } => { fail DbError { message: gate_map_error(kind) } }
+        }
+        let text = bytes.to_str() ?? { fail DbError { message: "stream did not contain valid UTF-8" } }
+        board_read_specs(mut specs,text,"stdin JSON")?
+    }
+    for raw in board_multi(args,"--spec") { specs.push(board_parse_spec(raw)?) }
+    if specs.is_empty() { fail DbError { message: "init requires at least one spec via --spec, --specs-json, or --stdin" } }
+    board_add_checks(mut specs,args)?
+    specs
+}
+
+test "board inputs combine file stdin and flags before attaching subchecks" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("/specs.json",r#"{"specs":[{"id":" A ","title":" Report ","proof_kind":"Artifact","proof":"doc.txt","subchecks":["file exists",{"id":"format","label":"formatted","passed":true}]}]}"#)?
+        std.sys.Stdio.Capture.feed_text(r#"[{"id":"B","title":"Review","proof_kind":"critic","check":"useful","gap_to_100":" issue ","next_action":" inspect " }]"#)
+        let specs = board_inputs(["--spec","C | Third | critic: x|y:z","--stdin","--specs-json=/specs.json","--spec=D|Fourth|artifact:path",
+            "--subcheck=A|last|last check","--subcheck","C|c3|test output|cmd:git status --short"])?
+        assert specs.len() == 4
+        assert specs[0].id == "A" && specs[0].proof_kind == "artifact" && specs[0].proof_cmd == "doc.txt"
+        assert specs[0].subchecks.len() == 3 && specs[0].subchecks[0].id == "c1"
+        assert !specs[0].subchecks[1].passed && specs[0].subchecks[2].id == "last"
+        assert specs[0].next_action == "Implement A (Report) and run verify"
+        assert specs[1].id == "B" && specs[1].gap_to_100 == "issue" && specs[1].next_action == "inspect"
+        assert specs[2].id == "C" && specs[2].proof_cmd == "x|y:z"
+        assert specs[2].subchecks[0].proof_cmd == "git status --short"
+        assert specs[3].next_action == "Implement D (Fourth) and verify with artifact:path"
+    }
+}
+
+test "board inputs reject duplicate ids, invalid proofs and unknown parents" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let one = "--spec=S1|Report|artifact:out"
+        assert (try board_inputs([one.clone(),one.clone()])) is .Err(_)
+        assert (try board_inputs([one.clone(),"--subcheck=S1|x|first","--subcheck=S1|x|second"])) is .Err(_)
+        assert (try board_inputs([one.clone(),"--subcheck=MISSING|x|first"])) is .Err(_)
+        assert (try board_inputs([one,"--subcheck=S1|x|first|artifact:out"])) is .Err(_)
+        assert (try board_parse_spec("_id|Report|critic:check")) is .Err(_)
+        assert (try board_parse_spec("S1|Report|artifact: ")) is .Err(_)
+        assert (try board_parse_spec("S1|Report|invalid:value")) is .Err(_)
+        assert (try board_inputs([])) is .Err(_)
+    }
+}

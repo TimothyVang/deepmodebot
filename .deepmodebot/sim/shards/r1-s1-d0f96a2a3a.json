@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Lifecycle events need shared local project policy checks before integration",
+    "domain": "cli",
+    "files": [
+      "native/blood/hook_cli.blood",
+      "native/blood/hook_holdout.blood"
+    ],
+    "fixed": [
+      "hookcommon"
+    ],
+    "missed": [],
+    "passed": 837,
+    "policy": "parity",
+    "predicted": [
+      "hookcommon"
+    ],
+    "proposal_sha256": "d0f96a2a3aa42dc14eb990374183459a9bc3e9aefd264f41ef2679cc926b2d42",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 837,
+    "what": "Port shared lifecycle hook checks for project scope, holdout isolation and verification state"
+  },
+  "name": "Lifecycle events need shared local project policy checks before integration",
+  "opened_round": 1,
+  "problem_id": "P-5cc0f602",
+  "proposal_id": "r1-s1-d0f96a2a3a",
+  "schema_version": 1
+}

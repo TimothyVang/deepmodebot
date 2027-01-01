@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood cannot compile or evaluate loop goals",
+    "domain": "cli",
+    "files": [
+      "native/blood/loop_cli.blood",
+      "native/blood/loop_goal.blood",
+      "native/blood/loop_manifest.blood",
+      "native/blood/loop_plan.blood"
+    ],
+    "fixed": [
+      "plan"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "plan"
+    ],
+    "proposal_sha256": "18a3f701601c52981bc6466a48550ceaddfe363d74436fbdd40e786a9d1da55b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Port the plan compiler, goal contracts, loop audit and manifest workflow"
+  },
+  "name": "Blood cannot compile or evaluate loop goals",
+  "opened_round": 1,
+  "problem_id": "P-f183c04f",
+  "proposal_id": "r1-s1-18a3f70160",
+  "schema_version": 1
+}

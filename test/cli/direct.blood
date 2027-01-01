@@ -1,0 +1,244 @@
+namespace parity
+
+priv fn direct_reply(api:str,tools:bool) -> str {
+    let args = [r#"{"path":"notes.txt","start_line":2,"end_line":2}"#,r#"{"pattern":"*notes.txt"}"#,
+        r#"{"query":"purple marker"}"#,r#"{"path":"../outside-fixture.txt"}"#]
+    let names = ["read_file","glob","grep","read_file"]
+    let rows:Vec<str> = []
+    for i in 0..args.len() {
+        let name = names[i]
+        let input = args[i]
+        let params = "\"name\":\"$name\",\"arguments\":${std.json.encode(input)}"
+        rows.push(match api {
+            "openai-completions" => "{\"type\":\"function\",\"id\":\"step-$i\",\"function\":{$params}}"
+            "openai-responses" => "{\"type\":\"function_call\",\"call_id\":\"step-$i\",$params}"
+            "anthropic-messages" => "{\"type\":\"tool_use\",\"id\":\"step-$i\",\"name\":\"$name\",\"input\":$input}"
+            _ => "{\"functionCall\":{\"name\":\"$name\",\"args\":$input}}"
+        })
+    }
+    let calls = "[${std.text.join(rows,",")}]"
+    let usage = r#""usage":{"input_tokens":10,"output_tokens":4}"#
+    match api {
+        "openai-completions" => {
+            let message = if tools { "\"content\":null,\"tool_calls\":$calls" } else { r#""content":"Local answer.""# }
+            "{\"choices\":[{\"message\":{\"role\":\"assistant\",$message}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}"
+        }
+        "openai-responses" => {
+            let output = if tools { calls } else { r#"[{"type":"message","content":[{"type":"output_text","text":"Local answer."}]}]"# }
+            "{\"output\":$output,$usage}"
+        }
+        "anthropic-messages" => {
+            let content = if tools { calls } else { r#"[{"type":"text","text":"Local answer."}]"# }
+            "{\"content\":$content,$usage}"
+        }
+        _ => {
+            let parts = if tools { calls } else { r#"[{"text":"Local answer."}]"# }
+            "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":$parts}}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":4}}"
+        }
+    }
+}
+
+priv fn direct_outputs(api:str,body:std.json.Value) -> Vec<str> fails {Failure} {
+    let output:Vec<str> = []
+    if api == "openai-completions" {
+        let items = array_of(field(body,"messages")?)?
+        for i in 0..items.len() {
+            let item = items[i]
+            if field(item,"role")?.as_str() == .Some("tool") {
+                output.push(field(item,"content")?.as_str() ?? "")
+            }
+        }
+        return output
+    }
+    if api == "openai-responses" {
+        let items = array_of(field(body,"input")?)?
+        for i in 0..items.len() {
+            let item = items[i]
+            let kind = item.get("type") ?? { continue }
+            if kind.as_str() == .Some("function_call_output") {
+                output.push(field(item,"output")?.as_str() ?? "")
+            }
+        }
+        return output
+    }
+    if api == "anthropic-messages" {
+        let messages = array_of(field(body,"messages")?)?
+        require(messages.len() > 0,"missing messages")?
+        let items = array_of(field(messages[messages.len()-1],"content")?)?
+        for i in 0..items.len() {
+            let item = items[i]
+            output.push(field(item,"content")?.as_str() ?? "")
+        }
+        return output
+    }
+    if api == "google-generative-ai" {
+        let contents = array_of(field(body,"contents")?)?
+        require(contents.len() > 0,"missing contents")?
+        let items = array_of(field(contents[contents.len()-1],"parts")?)?
+        for i in 0..items.len() {
+            let item = items[i]
+            output.push(field(field(field(item,"functionResponse")?,"response")?,"result")?.as_str() ?? "")
+        }
+        return output
+    }
+    fail Failure {message:"unknown provider $api"}
+}
+
+test "direct provider payloads preserve plain and tool turns" {
+    for api in ["openai-completions","openai-responses","anthropic-messages","google-generative-ai"] {
+        let plain = parse(direct_reply(api,false))?
+        let tools = parse(direct_reply(api,true))?
+        let (answer,calls) = match api {
+            "openai-completions" => {
+                let msg = field(first_of(plain,"choices")?,"message")?
+                let turn = field(first_of(tools,"choices")?,"message")?
+                (field(msg,"content")?,field(turn,"tool_calls")?)
+            }
+            "openai-responses" => {
+                let content = first_of(first_of(plain,"output")?,"content")?
+                (field(content,"text")?,field(tools,"output")?)
+            }
+            "anthropic-messages" => (field(first_of(plain,"content")?,"text")?,field(tools,"content")?)
+            _ => {
+                let msg = field(first_of(plain,"candidates")?,"content")?
+                let turn = field(first_of(tools,"candidates")?,"content")?
+                (field(first_of(msg,"parts")?,"text")?,field(turn,"parts")?)
+            }
+        }
+        assert answer.as_str() == .Some("Local answer.")
+        let entries = array_of(calls)?
+        assert entries.len() == 4
+        let names = ["read_file","glob","grep","read_file"]
+        for i in 0..entries.len() {
+            let call = match api {
+                "openai-completions" => field(entries[i],"function")?
+                "google-generative-ai" => field(entries[i],"functionCall")?
+                _ => entries[i].clone()
+            }
+            assert field(call,"name")?.as_str() == .Some(names[i].clone())
+        }
+        let expected:Vec<str> = ["purple marker","notes.txt","notes.txt:2:purple marker","ERROR: path ../outside-fixture.txt rejected: outside repository"]
+        let request = if api == "openai-completions" {
+            parse(r#"{"messages":[{"role":"tool","content":"purple marker"},{"role":"tool","content":"notes.txt"},{"role":"tool","content":"notes.txt:2:purple marker"},{"role":"tool","content":"ERROR: path ../outside-fixture.txt rejected: outside repository"}]}"#)?
+        } else if api == "openai-responses" {
+            parse(r#"{"input":[{"role":"system","content":"Read"},{"type":"function_call_output","output":"purple marker"},{"type":"function_call_output","output":"notes.txt"},{"type":"function_call_output","output":"notes.txt:2:purple marker"},{"type":"function_call_output","output":"ERROR: path ../outside-fixture.txt rejected: outside repository"}]}"#)?
+        } else if api == "anthropic-messages" {
+            parse(r#"{"messages":[{"role":"user","content":"Read"},{"role":"user","content":[{"type":"tool_result","content":"purple marker"},{"type":"tool_result","content":"notes.txt"},{"type":"tool_result","content":"notes.txt:2:purple marker"},{"type":"tool_result","content":"ERROR: path ../outside-fixture.txt rejected: outside repository"}]}]}"#)?
+        } else {
+            parse(r#"{"contents":[{"parts":[{"functionResponse":{"response":{"result":"purple marker"}}},{"functionResponse":{"response":{"result":"notes.txt"}}},{"functionResponse":{"response":{"result":"notes.txt:2:purple marker"}}},{"functionResponse":{"response":{"result":"ERROR: path ../outside-fixture.txt rejected: outside repository"}}}]}]}"#)?
+        }
+        assert direct_outputs(api,request)? == expected
+    }
+}
+
+priv struct DirectRecord {
+    result:std.json.Value, trace:Vec<std.json.Value>, bodies:Vec<std.json.Value>,
+    auth:Vec<str>, versions:Vec<Option<str>>
+}
+
+priv fn direct_trace(db:str,result:std.json.Value,tools:bool) -> Vec<std.json.Value>
+    needs {FixtureDb,std.Unsafe} fails {Failure} {
+    let thread = field(result,"thread_id")?
+    let run_id = field(result,"run_id")?
+    let rows = array_of(snapshot_query(db,"SELECT json_group_array(json_object('thread',thread_id,'id',id,'answer',json_extract(outputs_json,'$.answer'),'trace',json_object('name',name,'run_type',run_type,'status',status,'harness',harness,'model',model,'provider',provider,'prompt_tokens',prompt_tokens,'completion_tokens',completion_tokens,'total_tokens',total_tokens))) FROM (SELECT * FROM runs ORDER BY rowid)")?)?
+    let trace:Vec<std.json.Value> = []
+    let root = false
+    let calls:u64 = 0
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if field(row,"thread")? != thread { continue }
+        let entry = field(row,"trace")?
+        if field(row,"id")? == run_id {
+            require(field(entry,"status")?.as_str() == .Some("success"),"unsuccessful direct run")?
+            require(field(row,"answer")? == field(result,"answer")? && field(entry,"total_tokens")? == field(result,"total_tokens")?,"direct trace disagrees with result")?
+            root = true
+        }
+        if field(entry,"run_type")?.as_str() == .Some("tool") { calls += 1 }
+        trace.push(entry)
+    }
+    require(root && calls == (if tools { 4 } else { 0 }),"wrong direct run trace")?
+    trace
+}
+
+priv fn direct_turn(listener:std.os.Fd,local:GitFixture,exe:str,api:str,endpoint:str,tools:bool) -> DirectRecord
+    needs {FixtureDb,std.Unsafe,std.sys.Process,std.sys.Net,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let prompt = if tools { "Read the local notes." } else { "Give a short answer." }
+    let server = LocalServer {api:api.clone(),second:tools}
+    let args:Vec<str> = ["run","--no-route","--sandbox","local","--repo",local.repo.clone(),"--harness","direct","--max-attempts","1","--model","fixture/notes","--json",prompt.clone()]
+    let r = local_run(listener,mut server,local,exe,args,60000000000)?
+    require(r.status == 0 && r.err.is_empty(),"$api direct run failed: ${r.err} ${r.out}")?
+    let result = parse(r.out)?
+    require(field(result,"ok")?.as_bool() == .Some(true) && field(result,"answer")?.as_str() == .Some("Local answer."),"wrong $api answer: ${r.out}")?
+    require(field(result,"harness")?.as_str() == .Some("direct") && field(result,"worktree_path")?.as_str() == .Some(local.repo.clone()),"wrong $api worktree or harness")?
+    require(server.requests.len() == (if tools { 2 } else { 1 }),"unexpected $api request count")?
+    count(result,"total_tokens",if tools { 28 } else { 14 })?
+    let bodies:Vec<std.json.Value> = []
+    let auth:Vec<str> = []
+    let versions:Vec<Option<str>> = []
+    for req in server.requests {
+        require(req.method == "POST" && req.target == "/local$endpoint","wrong $api endpoint ${req.target}")?
+        let key = local_header(req,"authorization") ?? (local_header(req,"x-api-key") ?? (local_header(req,"x-goog-api-key") ?? ""))
+        require(key == "local-dummy-key" || key == "Bearer local-dummy-key","unexpected $api fixture header")?
+        auth.push(key)
+        versions.push(local_header(req,"anthropic-version"))
+        let body = parse(req.body)?
+        let encoded = body.encode()
+        require(encoded.contains(prompt) && !encoded.contains("Outside marker"),"wrong $api prompt or file boundary")?
+        bodies.push(body)
+    }
+    if tools {
+        let values = direct_outputs(api,bodies[1])?
+        require(values.len() == 4 && values[0] == "purple marker" && values[1] == "notes.txt" && values[2] == "notes.txt:2:purple marker","unexpected $api tool outputs ${std.json.encode(values)}")?
+        require(values[3].starts_with("ERROR: path ") && values[3].contains(" rejected:"),"missing $api path rejection")?
+    }
+    let trace = direct_trace(join(local.home,"studio.sqlite"),result,tools)?
+    DirectRecord {result,trace,bodies,auth,versions}
+}
+
+priv fn direct_compare(a:DirectRecord,b:DirectRecord,api:str) fails {Failure} {
+    let .Object {keys,..} = a.result else { fail Failure {message:"missing $api result"} }
+    let .Object {keys:other,..} = b.result else { fail Failure {message:"missing $api reference result"} }
+    require(keys.len() == other.len() && a.auth == b.auth && a.versions == b.versions,"different $api fields or headers")?
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if key == "run_id" || key == "thread_id" || key == "worktree_path" { continue }
+        require(equivalent(field(a.result,key)?,field(b.result,key)?),"different $api result field $key")?
+    }
+    require(a.trace.len() == b.trace.len() && a.bodies.len() == b.bodies.len(),"different $api trace length")?
+    for i in 0..a.trace.len() { require(equivalent(a.trace[i],b.trace[i]),"different $api trace row $i")? }
+    for i in 0..a.bodies.len() { require(equivalent(a.bodies[i],b.bodies[i]),"different $api request body $i")? }
+}
+
+priv fn direct_suite(pair:Pair,base:str)
+    needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Net,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let listener = local_listener()?
+    defer { std.sys.Net.close_quiet(move listener) }
+    let port = std.sys.Net.local_port(listener)?
+    for (api,endpoint) in [("openai-completions","/chat/completions"),("openai-responses","/responses"),
+        ("anthropic-messages","/v1/messages"),("google-generative-ai","/models/notes:generateContent")] {
+        let expected:Vec<DirectRecord> = []
+        for exe in [pair.reference.clone(),pair.candidate.clone()] {
+            let side = if exe == pair.reference { "reference" } else { "candidate" }
+            let local = git_fixture(fixture(base,"$api-$side")?)?
+            let dir = join(local.home,".omp/agent")
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text(join(dir,"models.yml"),"providers:\n  fixture:\n    baseUrl: http://127.0.0.1:$port/local\n    api: $api\n    apiKey: local-dummy-key\n    models:\n      - id: notes\n        name: Notes\n")?
+            let db = std.json.encode(join(local.home,"studio.sqlite"))
+            let trees = std.json.encode(join(local.home,"worktrees"))
+            std.sys.write_text(join(local.home,"runtime.json"),"{\"db_path\":$db,\"worktrees_dir\":$trees,\"default_sandbox\":\"local\",\"allowed_harnesses\":[\"direct\"],\"default_harness\":\"direct\",\"harness_priority\":[\"direct\"],\"omp_agent_dir\":${std.json.encode(dir)},\"max_iterations\":1,\"enable_blinded_judge\":false}")?
+            std.sys.write_text(join(local.home,"outside-fixture.txt"),"Outside marker\n")?
+            std.sys.write_text(join(local.repo,"notes.txt"),"One\npurple marker\nThree\n")?
+            let _ = commit_fixture(local,"Fixture notes")?
+            for tools in [false,true] {
+                let record = direct_turn(listener,local,exe,api,endpoint,tools)?
+                if exe == pair.reference { expected.push(record) }
+                else {
+                    let index:u64 = if tools { 1 } else { 0 }
+                    direct_compare(record,expected[index],api)?
+                }
+            }
+            require(git_output(local,["status","--porcelain","--untracked-files=no"])?.is_empty(),"direct harness changed tracked files")?
+        }
+        std.sys.Stdio.write_out("ok: direct $api plain and read-only tool turns\n")?
+    }
+}

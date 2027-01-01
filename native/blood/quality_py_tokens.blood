@@ -1,0 +1,326 @@
+namespace dmb
+
+@derive(Copy, Eq)
+priv enum PyTokKind { Ident, StringLit, FString, NumberLit, Op, Newline, Indent, Dedent }
+priv struct PyTok {
+    kind: PyTokKind,
+    line: u64,
+    text: str = "",
+    exprs: Vec<Vec<PyTok>> = [],
+}
+
+priv fn py_is_ident(t: PyTok, expected: str) -> bool { t.kind == .Ident && t.text == expected }
+priv fn py_is_op(t: PyTok, expected: str) -> bool { t.kind == .Op && t.text == expected }
+priv fn py_as_ident(t: PyTok) -> Option<str> {
+    if t.kind == .Ident { .Some(t.text.clone()) } else { .None }
+}
+priv fn py_as_op(t: PyTok) -> Option<str> {
+    if t.kind == .Op { .Some(t.text.clone()) } else { .None }
+}
+
+priv const PY_NON_CALL_KEYWORDS: Vec<str> = [
+    "if","elif","else","for","while","return","yield","raise","assert","del","and",
+    "or","not","in","is","lambda","with","except","finally","try","class","def",
+    "async","await","import","from","as","global","nonlocal","pass","break","continue",
+]
+
+priv fn py_quote(c: u8) -> bool { c == 34 || c == 39 }
+priv fn py_bracket_open(c: u8) -> bool { c == 40 || c == 91 || c == 123 }
+priv fn py_bracket_close(c: u8) -> bool { c == 41 || c == 93 || c == 125 }
+
+priv fn py_tok_triple(text: str, start: u64) -> bool {
+    start+2 < text.len() && text.byte(start+1) == text.byte(start) && text.byte(start+2) == text.byte(start)
+}
+
+priv fn py_escape_end(text: str, start: u64, mut lines: u64) -> Option<u64> {
+    let pos = start+1
+    if pos == text.len() { return .None }
+    if text.byte(pos) == 13 && pos+1 < text.len() && text.byte(pos+1) == 10 { pos += 1 }
+    if text.byte(pos) == 10 { lines += 1 }
+    .Some(pos)
+}
+
+priv fn py_scan_string(text: str, start: u64) -> Option<(u64,u64)> {
+    let triple = py_tok_triple(text,start)
+    let pos = start + if triple { 3 } else { 1 }
+    let lines: u64 = 0
+    while pos < text.len() {
+        let c = text.byte(pos)
+        if c == 92 {
+            pos = py_escape_end(text,pos,mut lines) ?? { return .None }
+        } else if c == 10 {
+            if !triple { return .None }
+            lines += 1
+        } else if c == text.byte(start) {
+            if !triple { return .Some((pos+1,lines)) }
+            if py_tok_triple(text,pos) { return .Some((pos+3,lines)) }
+        }
+        pos += 1
+    }
+    .None
+}
+
+priv fn py_field_tokens(raw: str, depth: u64) -> Vec<PyTok> {
+    let src = raw.trim()
+    if src.ends_with("=") && !src.ends_with("==") && !src.ends_with("!=") && !src.ends_with("<=") && !src.ends_with(">=") && !src.ends_with(":=") {
+        src = src[0..src.len()-1].trim()
+    }
+    if src.is_empty() { return [] }
+    let .Some(tokens) = tokenize_python_depth(src,depth+1) else { return [] }
+    let cleaned: Vec<PyTok> = []
+    for t in tokens {
+        if t.kind != .Indent && t.kind != .Dedent && t.kind != .Newline { cleaned.push(t.clone()) }
+    }
+    cleaned
+}
+
+priv fn py_field_bounds(inner: str, start: u64) -> (Option<u64>,u64) {
+    let i = start
+    let stop: Option<u64> = .None
+    let nesting: u64 = 0
+    while i < inner.len() {
+        let c = inner.byte(i)
+        if py_quote(c) {
+            if py_scan_string(inner,i) is .Some(pair) { i = pair.0; continue }
+        } else if py_bracket_open(c) {
+            nesting += 1
+        } else if py_bracket_close(c) {
+            if c == 125 && nesting == 0 { return (.Some(stop ?? i),i+1) }
+            if nesting > 0 { nesting -= 1 }
+        } else if nesting == 0 && stop.is_none() {
+            // A top-level conversion or format spec ends the expression. Keep
+            // scanning to skip nested fields inside the format specification.
+            let conversion = c == 33 && i+1 < inner.len() && inner.byte(i+1) != 61
+            if c == 58 || conversion { stop = .Some(i) }
+        }
+        i += 1
+    }
+    (stop,i)
+}
+
+priv fn py_fstring_exprs(raw: str, depth: u64) -> Vec<Vec<PyTok>> {
+    if depth >= 8 || raw.len() < 2 { return [] }
+    let delim: u64 = if raw.len() >= 6 && py_tok_triple(raw,0) { 3 } else { 1 }
+    let inner = raw[delim..raw.len()-delim]
+    let exprs: Vec<Vec<PyTok>> = []
+    let i: u64 = 0
+    while i < inner.len() {
+        let b = inner.byte(i)
+        i += 1
+        if (b == 123 || b == 125) && i < inner.len() && inner.byte(i) == b { i += 1; continue }
+        if b != 123 { continue }
+        let start = i
+        let (end,next) = py_field_bounds(inner,start)
+        i = next
+        if end is .Some(stop) {
+            let tokens = py_field_tokens(inner[start..stop],depth)
+            if !tokens.is_empty() { exprs.push(tokens) }
+        }
+    }
+    exprs
+}
+
+priv fn py_op_width(text: str, pos: u64) -> u64 {
+    if pos+1 >= text.len() || text.byte(pos+1) >= 128 { return 1 }
+    if pos+2 < text.len() && text.byte(pos+2) < 128 {
+        match text[pos..pos+3] {
+            "**=" | "//=" | "<<=" | ">>=" | "..." => { return 3 }
+            _ => {}
+        }
+    }
+    match text[pos..pos+2] {
+        "==" | "!=" | "<=" | ">=" | "**" | "//" | "<<" | ">>" | "->" | ":=" |
+        "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "@=" => 2
+        _ => 1
+    }
+}
+
+priv fn py_newline(mut tokens: Vec<PyTok>, line: u64) {
+    if !tokens.is_empty() && tokens[tokens.len()-1].kind != .Newline { tokens.push(PyTok { kind:.Newline,line:line }) }
+}
+
+priv fn tokenize_python(text: str) -> Option<Vec<PyTok>> { tokenize_python_depth(text,0) }
+
+priv struct PyCursor {
+    pos: u64,
+    line: u64 = 1,
+    at_start: bool = true,
+    brackets: u64 = 0,
+    indents: Vec<u64> = [0],
+    tokens: Vec<PyTok> = [],
+}
+
+priv fn py_lex_indent(text: str, mut s: PyCursor) -> bool {
+    let column: u64 = 0
+    while s.pos < text.len() {
+        match text.byte(s.pos) {
+            32 => { column += 1 }
+            9 => { column = ((column/8)+1)*8 }
+            12 => {}
+            _ => { break }
+        }
+        s.pos += 1
+    }
+    if s.pos == text.len() { return true }
+    let first = text.byte(s.pos)
+    if first == 35 || first == 13 || first == 10 { return true }
+    s.at_start = false
+    if column > s.indents[s.indents.len()-1] {
+        s.indents.push(column)
+        s.tokens.push(PyTok { kind:.Indent,line:s.line })
+        return true
+    }
+    while s.indents[s.indents.len()-1] > column {
+        let _ = s.indents.pop() ?? 0
+        s.tokens.push(PyTok { kind:.Dedent,line:s.line })
+    }
+    s.indents[s.indents.len()-1] == column
+}
+
+priv fn py_lex_line_break(text: str, mut s: PyCursor) {
+    let b = text.byte(s.pos)
+    s.pos += 1
+    if b == 92 {
+        let after = s.pos
+        if after < text.len() && text.byte(after) == 13 { after += 1 }
+        if after < text.len() && text.byte(after) == 10 { s.pos = after+1; s.line += 1 }
+        return
+    }
+    if b == 13 && s.pos < text.len() && text.byte(s.pos) == 10 { s.pos += 1 }
+    if s.brackets == 0 {
+        if !s.at_start { py_newline(mut s.tokens,s.line) }
+        s.at_start = true
+    }
+    s.line += 1
+}
+
+priv fn py_lex_string(text: str, depth: u64, mut s: PyCursor, formatted: bool) -> bool {
+    let .Some((next,added)) = py_scan_string(text,s.pos) else { return false }
+    let exprs: Vec<Vec<PyTok>> = if formatted { py_fstring_exprs(text[s.pos..next],depth) } else { [] }
+    let kind: PyTokKind = if exprs.is_empty() { .StringLit } else { .FString }
+    s.tokens.push(PyTok { kind,line:s.line,exprs })
+    s.line += added
+    s.pos = next
+    true
+}
+
+priv fn py_lex_word(text: str, depth: u64, mut s: PyCursor) -> bool {
+    let start = s.pos
+    for ch in text[start..text.len()].chars() {
+        let width: u64 = if ch < 128 { 1 } else if ch < 2048 { 2 } else if ch < 65536 { 3 } else { 4 }
+        if ch != 95 && !std.text.is_alphanumeric(ch) {
+            if s.pos == start { s.pos += width; return true }
+            break
+        }
+        s.pos += width
+    }
+    let word = text[start..s.pos].clone()
+    if s.pos < text.len() && py_quote(text.byte(s.pos)) && word.len() <= 2 {
+        match std.text.ascii_lower_str(word) {
+            "r" | "u" | "b" | "rb" | "br" => { return py_lex_string(text,depth,mut s,false) }
+            "f" | "rf" | "fr" => { return py_lex_string(text,depth,mut s,true) }
+            _ => {}
+        }
+    }
+    s.tokens.push(PyTok { kind:.Ident,line:s.line,text:word })
+    true
+}
+
+priv fn py_lex_number(text: str, mut s: PyCursor) {
+    s.pos += 1
+    while s.pos < text.len() {
+        let c = text.byte(s.pos)
+        let exp = (c == 43 || c == 45) && (text.byte(s.pos-1) == 101 || text.byte(s.pos-1) == 69)
+        if !std.text.is_ascii_alnum(c) && c != 95 && c != 46 && !exp { break }
+        s.pos += 1
+    }
+    s.tokens.push(PyTok { kind:.NumberLit,line:s.line })
+}
+
+priv fn py_lex_operator(text: str, mut s: PyCursor) {
+    let b = text.byte(s.pos)
+    if py_bracket_open(b) { s.brackets += 1 }
+    if py_bracket_close(b) && s.brackets > 0 { s.brackets -= 1 }
+    let end = s.pos+py_op_width(text,s.pos)
+    s.tokens.push(PyTok { kind:.Op,line:s.line,text:text[s.pos..end].clone() })
+    s.pos = end
+}
+
+priv fn py_lex_next(text: str, depth: u64, mut s: PyCursor) -> bool {
+    let b = text.byte(s.pos)
+    match b {
+        32 | 9 | 12 => { s.pos += 1 }
+        35 => {
+            while s.pos < text.len() && text.byte(s.pos) != 10 { s.pos += 1 }
+        }
+        92 | 13 | 10 => py_lex_line_break(text,mut s)
+        _ => {
+            if py_quote(b) { return py_lex_string(text,depth,mut s,false) }
+            if std.text.is_ascii_alpha(b) || b == 95 || b >= 128 { return py_lex_word(text,depth,mut s) }
+            let fraction = b == 46 && s.pos+1 < text.len() && std.text.is_ascii_digit(text.byte(s.pos+1))
+            if std.text.is_ascii_digit(b) || fraction { py_lex_number(text,mut s) }
+            else { py_lex_operator(text,mut s) }
+        }
+    }
+    true
+}
+
+priv fn tokenize_python_depth(text: str, depth: u64) -> Option<Vec<PyTok>> {
+    let s = PyCursor { pos:if text.starts_with("\u{feff}") { 3 } else { 0 } }
+    while s.pos < text.len() {
+        if s.at_start && s.brackets == 0 {
+            if !py_lex_indent(text,mut s) { return .None }
+            if s.pos == text.len() { break }
+        }
+        if !py_lex_next(text,depth,mut s) { return .None }
+    }
+    if s.brackets != 0 { return .None }
+    py_newline(mut s.tokens,s.line)
+    while s.indents.len() > 1 {
+        let _ = s.indents.pop() ?? 0
+        s.tokens.push(PyTok { kind:.Dedent,line:s.line })
+    }
+    .Some(s.tokens)
+}
+
+test "quality Python indentation and logical line tracking" {
+    let .Some(t) = tokenize_python("\u{feff}if café:\r\n\t# note\r\n\tx = (\n\t 1e-3)\n\treturn x") else { assert false; return }
+    assert py_is_ident(t[1],"café") && t[4].kind == .Indent && t[4].line == 3
+    assert t[8].kind == .NumberLit && t[8].line == 4 && t[10].kind == .Newline
+    assert t[t.len()-1].kind == .Dedent && t[t.len()-1].line == 5
+    assert tokenize_python("if x:\n  y\n z").is_none()
+    assert tokenize_python("call(").is_none() && tokenize_python("'oops\n").is_none()
+}
+
+test "quality Python formatted values respect conversions debug syntax and quoting" {
+    let .Some(t) = tokenize_python(r#"rf"{{literal}} {f('}')!r:10} {x != y=} {n:{width}}""#) else { assert false; return }
+    assert t[0].kind == .FString && t[0].exprs.len() == 3
+    assert t[0].exprs[0].len() == 4 && t[0].exprs[0][2].kind == .StringLit
+    assert t[0].exprs[1].len() == 3 && py_is_op(t[0].exprs[1][1],"!=")
+    assert t[0].exprs[2].len() == 1 && py_is_ident(t[0].exprs[2][0],"n")
+    let .Some(plain) = tokenize_python("f'{{x}}'") else { assert false; return }
+    assert plain[0].kind == .StringLit
+}
+
+test "quality Python explicit continuations suppress layout and retain physical lines" {
+    let .Some(t) = tokenize_python("x = .5E+2 + \\\r\n    1_000\n# blank\n\ny //= 2\n") else { assert false; return }
+    assert t.len() == 10 && t[2].kind == .NumberLit && t[4].kind == .NumberLit
+    assert t[4].line == 2 && t[5].kind == .Newline && t[5].line == 2
+    assert py_is_ident(t[6],"y") && t[6].line == 5 && py_is_op(t[7],"//=")
+}
+
+test "quality Python multiline strings and raw prefixes preserve token boundaries" {
+    let .Some(t) = tokenize_python("Br'''a\nb''' 'x\\\r\ny' Rf'{a[1:3]!s}' foo'x'") else { assert false; return }
+    assert t.len() == 6 && t[0].kind == .StringLit && t[1].line == 2
+    assert t[2].line == 3 && t[2].kind == .FString && t[2].exprs[0].len() == 6
+    assert py_is_ident(t[3],"foo") && t[4].kind == .StringLit
+    assert tokenize_python("f'''missing").is_none() && tokenize_python("r'trailing\\").is_none()
+    assert py_fstring_exprs("'{x}'",8).is_empty()
+}
+
+test "quality Python dedents successive levels before the next statement" {
+    let .Some(t) = tokenize_python("if a:\n if b:\n  pass\nx\n  ") else { assert false; return }
+    assert t.len() == 16 && t[12].kind == .Dedent && t[13].kind == .Dedent
+    assert t[12].line == 4 && py_is_ident(t[14],"x") && t[15].kind == .Newline
+}
+

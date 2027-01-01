@@ -1,0 +1,151 @@
+namespace dmb
+
+priv const DEFAULT_ARXIV_API:str = "https://export.arxiv.org/api/query"
+priv const FP_TIMEOUT:str = "arxiv fetch timed out after 20s"
+priv const FP_HELP:str = "Usage: dmb-net fetch-papers [--ids 2106.06981,2301.05062] [--query \"reinforcement learning\"] [--sources openalex,arxiv,...] [--university \"MIT\"] [--peer-reviewed] [--since 2024] [--limit 10] [--json] [--api-base https://export.arxiv.org/api/query]\n"
+
+priv fn fp_url(base:str,ids:str,query:str,limit:u64) -> str {
+    let url = base[0..(base.find("#") ?? base.len())].clone()
+    if !url.contains("?") { url.push("?") }
+    else if !url.ends_with("?") { url.push("&") }
+    if !ids.is_empty() { url.push("id_list=${trending_form(ids)}&") }
+    if !query.is_empty() { url.push("search_query=${trending_form(query)}&") }
+    url.push("max_results=$limit")
+    url
+}
+
+priv fn fp_urls(base:str,csv:str,query:str,limit:u64) -> Vec<str> fails { UsageError } {
+    let ids = trending_csv(csv)
+    let urls:Vec<str> = []
+    let start:u64 = 0
+    while start < ids.len() {
+        let end = std.num.min(start+10,ids.len())
+        urls.push(fp_url(base,std.text.join(ids.slice(start,end),","),"",limit))
+        start = end
+    }
+    if !query.trim().is_empty() { urls.push(fp_url(base,"",query.trim(),limit)) }
+    if urls.is_empty() { fail UsageError { message:"provide --ids or --query" } }
+    urls
+}
+
+priv fn fp_request(url:str,timeout_ms:u64) -> Vec<ArxivPaper>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let (status,text) = net_get(url,8388608,timeout_ms) catch {
+        UsageError { message } => { fail UsageError { message:"arxiv request failed: $message" } }
+    }
+    if status != 200 { fail UsageError { message:"arxiv status $status" } }
+    fp_parse(text)?
+}
+
+priv fn fp_timed_request(url:str,deadline:u64) -> Vec<ArxivPaper>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail UsageError { message:FP_TIMEOUT } }
+    let budget = std.num.min<u64>(18000,(deadline-now+999999)/1000000)
+    let papers = fp_request(url,budget) catch {
+        UsageError { message } => {
+            if std.sys.Clock.now() >= deadline { fail UsageError { message:FP_TIMEOUT } }
+            fail UsageError { message:message.clone() }
+        }
+    }
+    if std.sys.Clock.now() >= deadline { fail UsageError { message:FP_TIMEOUT } }
+    papers
+}
+
+priv fn fp_parallel_request(url:str,deadline:u64,env:std.sys.EnvMap) -> Vec<ArxivPaper>
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    provide { std.sys.Env.Fixed(env.clone()) } { fp_timed_request(url,deadline)? }
+}
+
+priv fn fp_fetch(urls:Vec<str>) -> Vec<ArxivPaper>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns,std.tasks.Tasks } fails { UsageError } {
+    let deadline = std.sys.Clock.now()+20000000000
+    if urls.len() == 1 { return fp_timed_request(urls[0],deadline)? }
+    let seen = Set.new<str>()
+    let papers:Vec<ArxivPaper> = []
+    let env = std.sys.Env.snapshot()
+    let start:u64 = 0
+    while start < urls.len() {
+        let end = std.num.min(start+4,urls.len())
+        let jobs = urls.slice(start,end)
+        let pages = std.tasks.par_map(jobs,|url| try fp_parallel_request(url,deadline,env))
+        for page in pages {
+            let rows = match page {
+                .Ok(items) => items
+                .Err(err) => { fail UsageError { message:err.message.clone() } }
+            }
+            for paper in rows {
+                if seen.insert(paper.id.clone()) { papers.push(paper.clone()) }
+            }
+        }
+        start = end
+    }
+    papers
+}
+
+priv fn fp_hit(p:ArxivPaper) -> std.json.Value {
+    rh_hit(RhHit { source:"arxiv",id:"arxiv:${p.id}",title:p.title.clone(),authors:p.authors.clone(),venue:std.text.join(p.categories,", "),
+        year:rh_year_from_str(p.date),published:p.date.clone(),url:"https://arxiv.org/abs/${p.id}",pdf_url:p.pdf_url.clone(),
+        peer_reviewed:.Some(false),evidence_hint:"preprint",summary:p.summary.clone(),code_urls:p.code_urls.clone() })
+}
+
+priv fn rh_arxiv(url:str,query:str,limit:u64,timeout_ms:u64) -> Vec<std.json.Value>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let base = net_validate_egress_url(url)?
+    let urls = fp_urls(base,"",query,limit)?
+    let hits:Vec<std.json.Value> = []
+    for paper in fp_request(urls[0],timeout_ms)? { hits.push(fp_hit(paper)) }
+    hits
+}
+
+priv fn fp_json(p:ArxivPaper) -> std.json.Value {
+    let fields:Vec<(str,std.json.Value)> = [("id",cockpit_str(p.id)),("date",cockpit_str(p.date))]
+    if !p.published.is_empty() { fields.push(("published",cockpit_str(p.published))) }
+    fields.push(("title",cockpit_str(p.title)))
+    fields.push(("authors",model_list(p.authors)))
+    if !p.categories.is_empty() { fields.push(("categories",model_list(p.categories))) }
+    if !p.pdf_url.is_empty() { fields.push(("pdf_url",cockpit_str(p.pdf_url))) }
+    if !p.code_urls.is_empty() { fields.push(("code_urls",model_list(p.code_urls))) }
+    fields.push(("summary",cockpit_str(p.summary)))
+    std.json.Value.parse(outcome_judge_object(fields)) ?? .Null
+}
+
+@derive(std.Json)
+priv struct ArxivOutput {
+    engine:str = "blood", count:u64, papers:Vec<std.json.Value>,
+}
+
+priv fn fp_render(papers:Vec<ArxivPaper>,json:bool) -> str {
+    if json {
+        let rows:Vec<std.json.Value> = []
+        for p in papers { rows.push(fp_json(p)) }
+        let data = ArxivOutput { count:papers.len(),papers:rows }
+        return "${pretty_json(std.json.encode(data))}\n"
+    }
+    let text = "dmb-net fetch-papers: ${papers.len()} paper(s)\n"
+    for p in papers {
+        let authors = std.text.join(p.authors,", ")
+        text.push("  [${p.id}] (${p.date}) ${p.title} — $authors\n")
+    }
+    text
+}
+
+priv fn fetch_papers_cli(args:Vec<str>) -> str
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns,std.tasks.Tasks,Sqlite,std.Unsafe } fails { UsageError } {
+    for arg in args {
+        if ci_in(["--sources","--preset","--university","--peer-reviewed","--since"],arg.split("=")[0]) {
+            return research_execute(args)?
+        }
+    }
+    let opts = net_flags(args,["ids","query","limit","api-base"],["json"])?
+    if option_value(opts,"help") == "true" { return FP_HELP }
+    let ids = option_value(opts,"ids")
+    let query = option_value(opts,"query")
+    let raw = opts.get("limit") ?? "10"
+    let limit = std.num.parse_u64(raw) ?? { fail UsageError { message:"invalid integer value ${sim_debug(raw)} for flag --limit" } }
+    if limit == 0 { fail UsageError { message:"limit must be >= 1" } }
+    if ids.trim().is_empty() && query.trim().is_empty() { fail UsageError { message:"provide --ids or --query" } }
+    let base = net_validate_egress_url(opts.get("api-base") ?? DEFAULT_ARXIV_API)?
+    fp_render(fp_fetch(fp_urls(base,ids,query,limit)?)?,option_value(opts,"json") == "true")
+}
+

@@ -1,0 +1,313 @@
+/// `dmb work`: keeps AI workers busy with the jobs of the work board. One thread looks after all of
+/// them: each worker either waits for a time or has one agent running.
+namespace dmb
+
+const WORK_USAGE: str = "Usage: dmb work (--model PROVIDER/MODEL | --agent COMMAND)... [OPTIONS]\n\nKeeps workers busy with the jobs of the work board until every job has landed or is set aside. Each\nworker takes the best free job, starts the agent in the job's own worktree, and hands the committed\nresult to the merge queue (dmb land --watch). A job that comes back is done again. Asks no one.\n\n  --model MODEL    Works with omp and this model, for example anthropic/claude-sonnet-5-5. Starts it\n                   without skills and other extras, which makes every step several times smaller\n  --agent COMMAND  Starts any other AI worker. It gets the job on its standard input, for example\n                   \"claude -p\" or \"codex exec -\"\n                   Give several, cheapest first: the next one takes over when a job failed, or when\n                   the one before it cannot work, as at a usage limit\n  --tokens N       Most tokens one try with --model may use, in thousands (default: 3000)\n  --workers N      How many work at once (default: 3)\n  --tries N        How often a worker may end without a result before the job is set aside (default: 8).\n                   A job that comes back from the merge queue (review comments, conflict, failed check)\n                   is progress and does not count; after 25 times back it is set aside as well. An agent\n                   that cannot work, as at a usage limit, also does not count: the next one goes on\n                   from what is in the worktree\n  --minutes N      How long one try may take (default: 90)\n  --root DIR       Any folder of the repository (default: .)\n\nEach try is logged in .scratch/work/. A try with --model also says how many tokens it used."
+const WORK_SECOND: u64 = 1000000000
+const WORK_LOOK_EVERY: u64 = 10000000000
+const WORK_COUNT_EVERY: u64 = 5000000000
+const WORK_BEAT_EVERY: u64 = 60000000000
+const WORK_FIRST_PAUSE: u64 = 30000000000
+const WORK_LONGEST_PAUSE: u64 = 900000000000
+
+struct WorkOptions { root: str, agents: Vec<Worker>, tokens: u64, workers: u64, tries: u64, minutes: u64 }
+
+/// An agent that could not work, and when.
+@derive(Copy)
+struct WorkRest { agent: u64, since: u64 }
+
+/// A worker between two agents: it looks for a job again at `wake`.
+struct WorkHand { owner: str, pause: u64, wake: u64, rested: Vec<WorkRest>, busy: bool, done: bool }
+
+/// One try of one agent. Its process is at the same place in the list of processes.
+struct WorkTry { hand: u64, agent: u64, job: WorkJob, log: str, sessions: str, started: u64, counted: u64, beaten: u64 }
+
+struct WorkPlace { board: WorkBoard, logs: str, too_short: u64 }
+
+priv fn work_number(flag: str, text: str, most: u64) -> u64 fails { UsageError } {
+    let number = std.num.parse_u64(text) ?? 0
+    if number < 1 || number > most { fail UsageError { message:"$flag needs a number from 1 to $most" } }
+    number
+}
+
+priv fn work_options(args: Vec<str>) -> WorkOptions fails { UsageError } {
+    let options = WorkOptions { root:".",agents:[],tokens:3000000,workers:3,tries:8,minutes:90 }
+    let known: Vec<str> = ["--root","--agent","--model","--tokens","--workers","--tries","--minutes"]
+    let at: u64 = 0
+    while at < args.len() {
+        let flag = args[at].clone()
+        if !ci_in(known,flag) { fail UsageError { message:"unexpected argument $flag" } }
+        if at+1 >= args.len() || args[at+1].starts_with("--") { fail UsageError { message:"$flag needs a value" } }
+        let value = args[at+1].clone()
+        match flag {
+            "--root" => { options.root = value }
+            "--tokens" => { options.tokens = work_number(flag,value,1000000)?*1000 }
+            "--workers" => { options.workers = work_number(flag,value,1000)? }
+            "--tries" => { options.tries = work_number(flag,value,1000)? }
+            "--minutes" => { options.minutes = work_number(flag,value,1000)? }
+            _ => { options.agents.push(worker_given(flag,value)?) }
+        }
+        at += 2
+    }
+    if options.agents.is_empty() { fail UsageError { message:"say who works with --model or --agent" } }
+    options
+}
+
+/// Whether the end of the log says that a usage limit stopped the agent.
+priv fn work_limit_reached(log: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(log) ?? { return false }
+    let from = if bytes.len() > 2000 { bytes.len()-2000 } else { 0 }
+    let text = std.text.from_utf8_lossy(bytes.slice(from,bytes.len())).lower()
+    for word in ["usage_limit_reached","usage limit","rate limit","quota","at capacity"] {
+        if text.contains(word) { return true }
+    }
+    false
+}
+
+/// The last thing a worker said, which is its reason when it gave up.
+priv fn work_last_line(log: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(log) ?? { return "it said nothing" }
+    let last = ""
+    for line in std.text.from_utf8_lossy(bytes).split("\n") { if !line.trim().is_empty() { last = line.trim().clone() } }
+    if last.is_empty() { "it said nothing" } else { first_chars(last,500) }
+}
+
+priv fn work_failed(why: str, counts: bool) -> Option<WorkFailure> { .Some(WorkFailure { why:why.clone(),counts:counts }) }
+
+/// Starts an agent in the job's worktree, with the job on its standard input.
+priv fn work_start(lock: view std.os.Fd, command: str, brief: str, folder: str, log: str) -> LeasedChild
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(log,"")?
+    let opts = std.sys.SpawnOptions { stdin:.Pipe,stdout:.File { path:log.clone(),append:true },stderr:.File { path:log.clone(),append:true },own_group:true,reset_sigpipe:true,detached:false }
+    let child = leased_spawn(lock,board_shell(folder,command),opts)?
+    std.sys.IoChild.write_all(mut child.child,std.bytes.of_str(brief)) ?? ()
+    std.sys.IoChild.close_stdin(mut child.child)
+    move child
+}
+
+/// Why a running agent has to be stopped, if it has to. Tells the board every minute that it is alive.
+priv fn work_over_limit(options: WorkOptions, board: WorkBoard, owner: str, mut attempt: WorkTry) -> Option<WorkFailure>
+    needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now > attempt.started+options.minutes*60*WORK_SECOND { return work_failed("it took longer than ${options.minutes} minutes",true) }
+    if now > attempt.counted+WORK_COUNT_EVERY {
+        attempt.counted = now
+        let tokens = work_used(attempt.sessions).tokens
+        if tokens > options.tokens { return work_failed("it used ${tokens/1000} thousand tokens, and ${options.tokens/1000} are allowed",true) }
+    }
+    if now > attempt.beaten+WORK_BEAT_EVERY {
+        attempt.beaten = now
+        let _ = jobs_change(board.db,.Beat { id:attempt.job.id.clone(),owner:owner.clone(),now:jobs_now() }) catch {
+            DbError { message } => { return work_failed(message,true) }
+        }
+    }
+    .None
+}
+
+priv fn work_exit_text(status: std.sys.Exit) -> str {
+    match status {
+        .Code { code } => if std.os.target() == .Windows { world_windows_status(code.to_u32()) } else { "exit status: $code" }
+        .Signal { number } => "signal: $number"
+        _ => "unknown exit status"
+    }
+}
+
+/// What came of an agent that ended by itself.
+priv fn work_ended(place: WorkPlace, name: str, attempt: WorkTry, status: std.sys.Exit) -> Option<WorkFailure>
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    let used = work_used(attempt.sessions)
+    if used.steps > 0 { rules_print("${attempt.job.id}: $name used ${used.tokens/1000} thousand tokens in ${used.steps} steps") }
+    let good = match status {
+        .Code { code } => code == 0
+        _ => false
+    }
+    let last = work_last_line(attempt.log)
+    if !good {
+        let short = std.sys.Clock.now() < attempt.started+place.too_short*WORK_SECOND
+        return work_failed("the agent failed (${work_exit_text(status)}): $last",!short && !work_limit_reached(attempt.log))
+    }
+    let clean = (jobs_git(attempt.job.worktree,["status","--porcelain"]) ?? "").trim().is_empty()
+    if clean && work_has_commits(place.board.root,attempt.job) { return .None }
+    let what = if clean { "ended without a commit" } else { "left uncommitted changes, which are still in the worktree" }
+    work_failed("the agent $what. Its last words: $last",true)
+}
+
+/// Says what became of a job and when the worker looks again. Trouble only makes it pause, longer each time.
+priv fn work_next(mut hand: WorkHand, agents: u64, agent: u64, result: std.Result<WorkStep,DbError>)
+    needs { std.sys.Clock,std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    let owner = hand.owner.clone()
+    hand.busy = false
+    hand.wake = now
+    let calm = false
+    match result {
+        .Ok(.Finished) => { hand.done = true; return }
+        .Ok(.Idle) => { hand.wake = now+WORK_LOOK_EVERY; return }
+        .Ok(.Start { .. }) => { return }
+        .Ok(.Built { id }) => { rules_print("$id: finished by $owner, waits to land"); calm = true }
+        .Ok(.GaveBack { id,why }) => { rules_print("$id: not done by $owner, will be tried again: $why"); calm = true }
+        .Ok(.SetAside { id,why }) => { rules_print("$id: set aside, $why"); calm = true }
+        .Ok(.NoAgent { id,why }) => {
+            rules_print("$id: $owner pauses, $why")
+            if hand.rested.len()+1 < agents { hand.rested.push(WorkRest { agent:agent,since:now }); return }
+        }
+        .Err(err) => { rules_print("$owner pauses, ${err.message}") }
+    }
+    if calm { hand.pause = WORK_FIRST_PAUSE; return }
+    hand.rested = []
+    hand.wake = now+hand.pause
+    hand.pause = std.num.min<u64>(WORK_LONGEST_PAUSE,hand.pause*2)
+}
+
+priv fn work_resting(mut hand: WorkHand, now: u64) -> Vec<u64> {
+    let rested: Vec<WorkRest> = []
+    let resting: Vec<u64> = []
+    for rest in hand.rested { if now < rest.since+WORK_LONGEST_PAUSE { rested.push(rest); resting.push(rest.agent) } }
+    hand.rested = rested
+    resting
+}
+
+/// Gives a free worker its next job and starts the agent on it.
+priv fn work_give(options: WorkOptions, place: WorkPlace, lock: view std.os.Fd, n: u64, mut hand: WorkHand, mut tries: Vec<WorkTry>, mut kids: Vec<LeasedChild>)
+    needs { LeaseHost,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    if hand.busy || hand.done || hand.wake > now { return }
+    let count = options.agents.len()
+    let resting = work_resting(mut hand,now)
+    let owner = hand.owner.clone()
+    let taken = try work_take(place.board,owner)
+    let .Ok(.Start { job }) = taken else { work_next(mut hand,count,0,taken); return }
+    let agent = worker_choose(count,job.failed,resting)
+    let stem = native_join(place.logs,"${job.id}-${jobs_now()}")
+    let begun: std.Result<LeasedChild,std.sys.IoError> = try {
+        let command = worker_command(options.agents[agent],false,place.logs,"$stem.sessions")?
+        work_start(lock,command,work_brief(job),job.worktree,"$stem.log")?
+    }
+    match move begun {
+        .Ok(child) => {
+            let start = std.sys.Clock.now()
+            kids.push(move child)
+            tries.push(WorkTry { hand:n,agent:agent,job:job.clone(),log:"$stem.log",sessions:"$stem.sessions",started:start,counted:start,beaten:start })
+            hand.busy = true
+        }
+        .Err(err) => {
+            let why = work_failed("cannot run the agent: ${gate_map_error(err.kind)}",false)
+            work_next(mut hand,count,agent,try work_settle(place.board,owner,job,why,options.tries))
+        }
+    }
+}
+
+/// How an agent's run ended; both are empty while it still works.
+priv fn work_poll(options: WorkOptions, place: WorkPlace, owner: str, mut attempt: WorkTry, mut kid: LeasedChild) -> (Option<std.sys.Exit>,Option<WorkFailure>)
+    needs { LeaseHost,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    match try std.sys.IoChild.try_wait(mut kid.child) {
+        .Ok(.Some(exit)) => (.Some(exit),.None)
+        .Ok(.None) => (.None,work_over_limit(options,place.board,owner,mut attempt))
+        .Err(err) => (.None,work_failed("cannot watch the agent: ${gate_map_error(err.kind)}",false))
+    }
+}
+
+priv fn work_any_open(hands: Vec<WorkHand>) -> bool {
+    for hand in hands { if !hand.done { return true } }
+    false
+}
+
+/// Works until nothing is left that any worker could take.
+priv fn work_all(options: WorkOptions, place: WorkPlace, lock: view std.os.Fd)
+    needs { LeaseHost,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    let hands: Vec<WorkHand> = []
+    for n in 0..options.workers { hands.push(WorkHand { owner:"worker-${n+1}",pause:WORK_FIRST_PAUSE,wake:0,rested:[],busy:false,done:false }) }
+    let tries: Vec<WorkTry> = []
+    let kids: Vec<LeasedChild> = []
+    let count = options.agents.len()
+    loop {
+        for n in 0..hands.len() { work_give(options,place,lock,n,mut hands[n],mut tries,mut kids) }
+        let at: u64 = 0
+        while at < tries.len() {
+            let owner = hands[tries[at].hand].owner.clone()
+            let (status,ended) = work_poll(options,place,owner,mut tries[at],mut kids[at])
+            if status is .None && ended is .None { at += 1; continue }
+            // This also ends what the agent left running.
+            match move (try kids.remove(at)) {
+                .Ok(child) => leased_abort(move child)
+                .Err(_) => ()
+            }
+            let attempt = tries.remove(at) ?? { break }
+            if status is .Some(exit) { ended = work_ended(place,options.agents[attempt.agent].name,attempt,exit) }
+            work_next(mut hands[attempt.hand],count,attempt.agent,try work_settle(place.board,owner,attempt.job,ended,options.tries))
+        }
+        if !work_any_open(hands) { break }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    kids.drain_with(leased_abort)
+}
+
+priv fn work_report(jobs: Vec<WorkJob>) -> (u8,str) {
+    let open: Vec<str> = []
+    for job in jobs {
+        if job.state == JOB_LANDED { continue }
+        open.push("  ${job.id}: ${if job.state == JOB_PARKED { job.note } else { "waits for ${std.text.join(job.needs,", ")}" }}")
+    }
+    if open.is_empty() { (0,"Every job has landed.") } else { (1,"Not landed:\n${std.text.join(open,"\n")}") }
+}
+
+priv fn work_run(options: WorkOptions) -> u8
+    needs { LeaseHost,CiVolumes,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio }
+    fails { UsageError,DbError,std.sys.IoError } {
+    let board = jobs_open(options.root)?
+    defer { Sqlite.close(board.db) }
+    let scratch = scratch_dir(board.root)?
+    let only = std.sys.Fs.open(native_join(scratch,"work.lock"),.ReadWriteCreateNoFollow)?
+    defer { std.sys.Fs.close(move only) ?? () }
+    if (try std.sys.Fs.lock(only,.ExclusiveNonBlocking)) is .Err(_) { fail UsageError { message:"workers already run for this repository" } }
+    let logs = native_join(scratch,"work")
+    std.sys.Fs.make_dir_all(logs)?
+    load_bind_children()
+    let too_short = std.num.parse_u64(std.sys.Env.var("DMB_WORK_TOO_SHORT_SECS") ?? "") ?? 300
+    work_all(options,WorkPlace { board:board.clone(),logs,too_short },only)
+    let (code,text) = work_report(jobs_read(board.db)?)
+    rules_print(text)
+    code
+}
+
+priv fn work_cli(args: Vec<str>) -> u8
+    needs { LeaseHost,CiVolumes,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    for arg in args { if arg == "--help" || arg == "-h" { rules_print(WORK_USAGE); return 0 } }
+    let options = work_options(args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("work: $message\n$WORK_USAGE"); return 2 }
+    }
+    work_run(options) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("work: $message"); 2 }
+        DbError { message } => { std.sys.Stdio.eprintln("work: $message"); 2 }
+        std.sys.IoError { kind,.. } => { std.sys.Stdio.eprintln("work: ${gate_map_error(kind)}"); 2 }
+    }
+}
+
+priv fn work_refuses(args: Vec<str>) -> str {
+    let _ = work_options(args) catch { UsageError { message } => { return message } }
+    ""
+}
+
+test "work refuses what it cannot use" {
+    assert work_refuses([]) == "say who works with --model or --agent"
+    assert work_refuses(["--agent"]) == "--agent needs a value" && work_refuses(["--agent","--tries"]) == "--agent needs a value"
+    assert work_refuses(["--agent"," "]) == "--agent needs a command" && work_refuses(["--fast"]) == "unexpected argument --fast"
+    assert work_refuses(["--tries","0"]) == "--tries needs a number from 1 to 1000"
+    assert work_refuses(["--tokens","1000001"]) == "--tokens needs a number from 1 to 1000000"
+    let options = work_options(["--model","a/b","--agent","claude -p","--tokens","2"])?
+    assert options.tokens == 2000 && options.agents.len() == 2 && options.agents[0].model && !options.agents[1].model
+}
+
+test "a usage limit at the end of the log is found in any letter case" {
+    provide { std.sys.MemFs } {
+        for word in ["usage_limit_reached","Usage Limit reached","RATE LIMIT","Quota exceeded","model is at capacity"] {
+            std.sys.Fs.write_atomic("/log","${"x".repeat(5000)}\n$word\n")?
+            assert work_limit_reached("/log") && work_last_line("/log") == word
+        }
+        for text in ["the tests failed\n","usage limit\n${"x".repeat(2001)}",""] {
+            std.sys.Fs.write_atomic("/log",text)?
+            assert !work_limit_reached("/log")
+        }
+        assert work_last_line("/log") == "it said nothing" && work_last_line("/none") == "it said nothing"
+    }
+}

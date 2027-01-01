@@ -1,0 +1,154 @@
+namespace dmb
+
+priv fn board_dependencies_ready(dependencies: Set<u64>, done: Set<u64>) -> bool {
+    for dep in dependencies.items_view() {
+        if !done.contains(dep) { break false }
+    } else { true }
+}
+
+priv fn board_batch(plan: BoardPlan, done: Set<u64>, jobs: u64) -> Vec<u64> {
+    let batch: Vec<u64> = []
+    let used = Set.new<str>()
+    for index in plan.order {
+        if done.contains(index) { continue }
+        let task = plan.tasks[index]
+        if !board_dependencies_ready(task.dependencies,done) { continue }
+        if task.exclusive {
+            if batch.is_empty() { batch.push(index) }
+            break
+        }
+        let conflict = for resource in task.resources.items_view() {
+            if used.contains(resource) { break true }
+        } else { false }
+        if conflict { continue }
+        for resource in task.resources.items_view() { let _ = used.insert(resource.clone()) }
+        batch.push(index)
+        if batch.len() >= jobs { break }
+    }
+    batch
+}
+
+priv fn board_prerequisite_ok(plan: BoardPlan, dep: u64, test_proof: bool, cache: BoardCache) -> bool {
+    let .Some(result) = cache.results.get_view(plan.tasks[dep].command) else { return false }
+    result.0 == 0 && (!test_proof || board_test_output_passed(result.1))
+}
+
+priv fn board_can_run(plan: BoardPlan, index: u64, cache: BoardCache) -> bool {
+    let task = plan.tasks[index]
+    for dep in task.require_success.items_view() {
+        if !board_prerequisite_ok(plan,dep,false,cache) { return false }
+    }
+    for chain in task.consumers {
+        let pass = for (dep,test_proof) in chain {
+            if !board_prerequisite_ok(plan,dep,test_proof,cache) { break false }
+        } else { true }
+        if pass { return true }
+    }
+    false
+}
+
+priv fn board_run_batch(root: str, commands: Vec<str>, timeout: u64) -> Vec<(i32,str)>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.tasks.Tasks } {
+    if commands.is_empty() { return [] }
+    if commands.len() == 1 { return [board_process(root,commands[0],timeout)] }
+    // Resolve the environment on the owning thread before starting read-only workers.
+    let prepared: Vec<std.sys.Command> = []
+    for text in commands { prepared.push(board_shell(root,text)) }
+    std.tasks.par_map(prepared,|cmd| board_execute_shell(cmd,timeout))
+}
+
+priv fn board_inputs_match(snapshot: BoardSnapshot, tree: str, rows: Vec<BoardSpec>) -> bool {
+    if rows.is_empty() { return snapshot.tree == tree }
+    for row in rows { if board_stamp(snapshot,row) != row.current_proof_sha { return false } }
+    true
+}
+
+priv fn board_check_tree(root: str, tree: str, rows: Vec<BoardSpec>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { DbError } {
+    if !board_inputs_match(board_snapshot(root),tree,rows) {
+        fail DbError { message:"tree changed during proof execution; evidence discarded" }
+    }
+}
+
+priv fn board_schedule(root: str, rows: Vec<BoardSpec>, options: BoardOptions, tree: str) -> BoardCache
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.tasks.Tasks } fails { DbError } {
+    let plan = board_plan(rows,options.declarations)?
+    let cache = BoardCache { requested: plan.requested }
+    let captured: u64 = 0
+    let done = Set.new<u64>()
+    while done.len() < plan.tasks.len() {
+        board_check_tree(root,tree,rows)?
+        let ready = board_batch(plan,done,options.jobs)
+        if ready.is_empty() { fail DbError { message: "proof dependency scheduler made no progress" } }
+        let batch: Vec<u64> = []
+        let commands: Vec<str> = []
+        for index in ready {
+            let command = plan.tasks[index].command
+            if board_can_run(plan,index,cache) {
+                batch.push(index)
+                commands.push(command.clone())
+            } else {
+                let _ = done.insert(index)
+                cache.results.insert(command.clone(),(125,"proof prerequisite failed; command not executed"))
+            }
+        }
+        let results = board_run_batch(root,commands,options.timeout)
+        board_check_tree(root,tree,rows)?
+        for i in 0..batch.len() {
+            let (code,output) = results[i]
+            captured += output.len()
+            if captured > 134217728 {
+                fail DbError { message: "proof output cache exceeded 128 MiB; reduce captured proof output" }
+            }
+            let _ = done.insert(batch[i])
+            cache.results.insert(commands[i].clone(),(code,output.clone()))
+        }
+    }
+    cache
+}
+
+test "board scheduler respects normalized resource names, job limits and exclusive barriers" {
+    let plan = BoardPlan {}
+    for command in ["check a","check b","check c","check d","check e"] {
+        let prior: Vec<(u64,bool)> = []
+        board_consume(mut plan,command,false,mut prior)?
+    }
+    board_apply_policy(mut plan,[
+        BoardDeclaration { command: "check a", effect: "read-only", resources: [" DB "] },
+        BoardDeclaration { command: "check b", effect: "read-only", resources: ["db"] },
+        BoardDeclaration { command: "check c", effect: "read-only" },
+        BoardDeclaration { command: "check e", effect: "read-only" },
+    ])?
+    board_plan_order(mut plan)?
+    let done = Set.new<u64>()
+    assert std.json.encode(board_batch(plan,done,1)) == "[0]"
+    assert std.json.encode(board_batch(plan,done,5)) == "[0,2]"
+    let _ = done.insert(0)
+    let _ = done.insert(2)
+    assert std.json.encode(board_batch(plan,done,5)) == "[1]"
+    let _ = done.insert(1)
+    assert std.json.encode(board_batch(plan,done,5)) == "[3]"
+    let _ = done.insert(3)
+    assert std.json.encode(board_batch(plan,done,5)) == "[4]"
+}
+
+test "board scheduler deduplicates evidence without merging consumer test requirements" {
+    let plan = BoardPlan {}
+    let prior: Vec<(u64,bool)> = []
+    board_consume(mut plan,"cargo test",true,mut prior)?
+    board_consume(mut plan,"check shared",false,mut prior)?
+    board_consume(mut plan,"check last",false,mut prior)?
+    let independent: Vec<(u64,bool)> = []
+    board_consume(mut plan,"check shared",false,mut independent)?
+    board_apply_policy(mut plan,[BoardDeclaration { command: "check last", depends_on: ["check shared"] }])?
+    board_plan_order(mut plan)?
+    assert plan.requested == 4 && plan.tasks.len() == 3
+    let cache = BoardCache {}
+    cache.results.insert("cargo test",(0,"no tests"))
+    assert board_can_run(plan,1,cache)
+    cache.results.insert("check shared",(0,"ok"))
+    assert !board_can_run(plan,2,cache)
+    cache.results.insert("cargo test",(0,"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"))
+    assert board_can_run(plan,2,cache)
+    cache.results.insert("check shared",(1,"failed"))
+    assert !board_can_run(plan,2,cache)
+}

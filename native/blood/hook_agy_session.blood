@@ -1,0 +1,187 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct AgyMark {
+    active: bool = false,
+    mapInjected: bool = false,
+    specInjected: bool = false,
+    resumeInjected: bool = false,
+    specEnforced: bool = false,
+    editedRepo: bool = false,
+    thrash: HookThrashState = HookThrashState {},
+    gates: HookTargetGates = HookTargetGates {},
+}
+
+priv struct AgySession {
+    sid: str,
+    mark: str,
+    cwd: str,
+    roots: Vec<str>,
+    state: AgyMark,
+    marked: bool,
+    active: bool = false,
+    worker: bool = false,
+    enforced: bool = false,
+}
+
+priv fn agy_data() -> str needs { std.sys.Env } {
+    let dir = std.sys.Env.var("PLUGIN_DATA") ?? ""
+    if !dir.is_empty() { return dir }
+    native_join(home_dir(),".gemini/antigravity/deepmodebot-guard")
+}
+
+priv fn agy_mark(id: str) -> str needs { std.sys.Env } {
+    let sid = hook_sanitize_id(id)
+    if sid.is_empty() { return "" }
+    native_join(native_join(agy_data(),"active-sessions"),sid)
+}
+
+priv fn agy_read_mark(path: str) -> Option<AgyMark> needs { std.sys.Fs } {
+    if path.is_empty() || cq_symlink(path) { return .None }
+    let raw = std.sys.Fs.read_text(path) ?? { return .None }
+    // A legacy marker may be empty or have only a subset of the current fields.
+    let obj = std.json.Value.parse(raw.trim()) ?? .Null
+    .Some(AgyMark {
+        active:(obj.get("active") ?? .Null).as_bool() ?? true,
+        mapInjected:mcp_bool(obj,"mapInjected"),specInjected:mcp_bool(obj,"specInjected"),
+        resumeInjected:mcp_bool(obj,"resumeInjected"),specEnforced:mcp_bool(obj,"specEnforced"),
+        editedRepo:mcp_bool(obj,"editedRepo"),
+        thrash:std.json.decode<HookThrashState>(std.json.encode(obj.get("thrash") ?? .Null)) ?? HookThrashState {},
+        gates:std.json.decode<HookTargetGates>(std.json.encode(obj.get("gates") ?? .Null)) ?? HookTargetGates {},
+    })
+}
+
+priv fn agy_save(path: str,state: AgyMark,prune: bool = false) needs { std.sys.Fs,std.sys.Clock } {
+    if path.is_empty() { return }
+    let dir = std.path.parent_in(std.path.host_flavor(),path) ?? { return }
+    if cq_symlink(dir) || cq_symlink(path) { return }
+    std.sys.Fs.make_dir_all(dir) ?? { return }
+    if prune { hook_prune_old_files(dir,HOOK_MARK_MAX_AGE_SECS) }
+    std.sys.Fs.write_atomic(path,std.json.encode(state)) ?? ()
+}
+
+priv fn agy_session(event: std.json.Value) -> AgySession needs { std.sys.Fs,std.sys.Env } {
+    let sid = hook_sanitize_id(agy_first(event,["conversationId","session_id"]))
+    let mark = agy_mark(sid)
+    let prior = agy_read_mark(mark)
+    let cwd = hook_cwd(event,"")
+    if cwd.is_empty() {
+        for path in visual_strings(event,"workspacePaths") {
+            if !path.trim().is_empty() { cwd = path.trim().clone(); break }
+        }
+    }
+    cwd = if cwd.is_empty() { std.sys.Fs.resolve(".") ?? "." } else { hook_expand_user_path(cwd) }
+    let roots = hook_resolve_project_roots(cwd)
+    let marked = prior.is_some()
+    AgySession { sid,mark,cwd,roots,marked,state:prior ?? AgyMark {} }
+}
+
+priv fn agy_step(kind: str,message: str) -> std.json.Value {
+    let metadata = cockpit_object([("source",cockpit_str("deepmodebot")),("kind",cockpit_str(kind))])
+    cockpit_object([("systemMessage",cockpit_object([("systemMessage",cockpit_str(message)),("metadata",metadata)]))])
+}
+
+priv fn agy_claim_notice(sid: str,fresh: bool) -> bool needs { std.sys.Env,std.sys.Fs,std.sys.Clock } {
+    if sid.is_empty() { return fresh }
+    let dir = native_join(agy_data(),"rules-notice")
+    let path = native_join(dir,sid)
+    if file_exists(path) || cq_symlink(dir) || cq_symlink(path) { return false }
+    std.sys.Fs.make_dir_all(dir) ?? { return true }
+    hook_prune_old_files(dir,HOOK_MARK_MAX_AGE_SECS)
+    std.sys.write_text(path,"") ?? ()
+    true
+}
+
+priv fn agy_activation(prompt: str) -> (bool,bool) {
+    let active = compile_rule(r"^\s*/(?:deepmodebot:)?(?:deep|deepmodebot|suggest|research|tournament|review-pr|land-pr|pr-thread|contribute|project-brief)\b")
+    let read = compile_rule(r"^\s*/(?:deepmodebot:)?(?:review-pr|pr-thread)\b")
+    (find_rule(active,prompt,0).is_some(),find_rule(read,prompt,0).is_some())
+}
+
+priv fn agy_rules_notice(session:AgySession,fresh:bool,mut steps:Vec<std.json.Value>) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,Sqlite,std.Unsafe } {
+    if agy_claim_notice(session.sid,fresh) {
+        if rules_watch_notice(session.cwd,"agy") is .Some(raw) {
+            let msg = board_display(std.json.Value.parse(raw) ?? .Null,"systemMessage")
+            if !msg.is_empty() { steps.push(agy_step("rules-notice",msg)) }
+        }
+    }
+}
+
+priv fn agy_activation_steps(session:AgySession,activated:bool,quiet:bool,enforce:bool,mut state:AgyMark,mut steps:Vec<std.json.Value>) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
+    if activated && !state.mapInjected {
+        if hook_build_workspace_overview(session.cwd,quiet) is .Some(overview) {
+            state.mapInjected = true
+            agy_save(session.mark,state)
+            steps.push(agy_step("workspace-map","deepmodebot workspace-map (auto-injected):\n$overview"))
+        }
+    }
+    if enforce && !state.specInjected && !quiet {
+        state.specInjected = true
+        agy_save(session.mark,state)
+        steps.push(agy_step("spec-rubric",hook_spec_rubric_directive(session.sid,.Agy)))
+    }
+    if activated && !quiet && cq_enabled(session.cwd) { steps.push(agy_step("code-quality",hook_code_quality_directive())) }
+}
+
+priv fn agy_invocation(event: std.json.Value,session: AgySession) -> std.json.Value needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
+    let steps: Vec<std.json.Value> = []
+    let root = session.roots[0]
+    let mode = hook_spec_rubric_mode(root)
+    let fresh = ((event.get("invocationNum") ?? .Null).as_i64() ?? 1) <= 1
+    agy_rules_notice(session,fresh,mut steps)
+    let prompt = agy_first(event,["lastUserInput","prompt"])
+    let (activated,read) = agy_activation(prompt)
+    let quiet = hook_quiet_context(read,mode,prompt)
+    let state = session.state.clone()
+    let enabled = activated || mode == .Always || state.active
+    let enforce = mode != .Off && !read
+    if enabled {
+        state.active = activated || state.active
+        state.specEnforced = enforce || state.specEnforced
+        if fresh { state.thrash = HookThrashState {} }
+        agy_save(session.mark,state,true)
+    }
+    if fresh && mode != .Off && !quiet && !state.resumeInjected {
+        if hook_unfinished_board_resume_message(root,session.sid) is .Some(msg) {
+            state.resumeInjected = true
+            agy_save(session.mark,state)
+            steps.push(agy_step("spec-resume",msg))
+        }
+    }
+    if fresh && enabled {
+        agy_activation_steps(session,activated,quiet,enforce,mut state,mut steps)
+    }
+    if steps.is_empty() { return cockpit_object([]) }
+    cockpit_object([("injectSteps",tour_rows(steps))])
+}
+
+priv fn agy_stop(session: AgySession) -> std.json.Value needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe } {
+    let state = session.state.clone()
+    let verdict = hook_target_stop(mut state.gates,session.roots[0],session.sid)
+    agy_save(session.mark,state)
+    let .Some(reason) = verdict else { return cockpit_object([]) }
+    cockpit_object([("decision",cockpit_str("continue")),("reason",cockpit_str(reason))])
+}
+
+test "AGY activation distinguishes read-only slash commands from unrelated prompts" {
+    assert agy_activation(" /deepmodebot:review-pr 3") == (true,true)
+    assert agy_activation("/suggest") == (true,false)
+    assert agy_activation("/deepmodebot:unknown") == (true,false)
+    assert agy_activation("/deeper") == (false,false)
+    assert agy_activation("/PR-THREAD") == (false,false)
+}
+
+test "AGY legacy marker defaults and per-field fallback" {
+    provide { std.sys.MemFs } {
+        let path = "/marker"
+        assert agy_read_mark(path).is_none()
+        for text in ["","invalid",r#"{"thrash":0}"#] {
+            std.sys.write_text(path,text)?
+            assert (agy_read_mark(path) ?? AgyMark {}).active
+        }
+        std.sys.write_text(path,r#"{"active":false,"specEnforced":true,"thrash":false,"editedRepo":true}"#)?
+        let mark = agy_read_mark(path) ?? AgyMark {}
+        assert !mark.active && mark.specEnforced && mark.editedRepo
+        assert mcp_bool(std.json.Value.parse(std.json.encode(mark))?,"specEnforced")
+    }
+}

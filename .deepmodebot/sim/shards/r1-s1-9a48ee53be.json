@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The original scoring module also validates native review admission before provider dispatch.",
+    "domain": "evaluation",
+    "files": [
+      "native/blood/review_scoring_parity_tests.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 31,
+    "policy": "blood",
+    "predicted": [],
+    "proposal_sha256": "9a48ee53bef40d0820065509214998cbd558b4ce0878731084001b2164117928",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 31,
+    "what": "Port corpus identity, split and review admission checks against the pinned review corpus, preserving rejection semantics."
+  },
+  "name": "The original scoring module also validates native review admission before provider dispatch.",
+  "opened_round": 1,
+  "problem_id": "P-14581e4a",
+  "proposal_id": "r1-s1-9a48ee53be",
+  "schema_version": 1
+}

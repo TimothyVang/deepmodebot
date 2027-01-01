@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood manifests skipped by audit and doctor requires Node without JS",
+    "domain": "runtime",
+    "files": [
+      "native/blood/doctor.blood",
+      "native/blood/loop_audit.blood",
+      "native/blood/loop_workspace.blood"
+    ],
+    "fixed": [
+      "discovery"
+    ],
+    "missed": [],
+    "passed": 16,
+    "policy": "blood",
+    "predicted": [
+      "discovery"
+    ],
+    "proposal_sha256": "c217599cfa547a14c11f9c70efe254541d8789ed620b389fd53352cd847f1ffc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 16,
+    "what": "Discover Blood package verification and required tools"
+  },
+  "name": "Blood manifests skipped by audit and doctor requires Node without JS",
+  "opened_round": 1,
+  "problem_id": "P-2e6699ce",
+  "proposal_id": "blood-project-checks",
+  "schema_version": 1
+}

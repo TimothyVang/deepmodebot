@@ -1,0 +1,130 @@
+namespace dmb
+
+test "Blood test scopes keep production flags visible and test fixtures inert" {
+    let source = r##"namespace sample
+priv fn cmd() -> str { "verify --skip-gates" }
+/* test "fake" { */
+test "nested" {
+    let arg = r#"unbalanced }"#
+    assert reject("verify --skip-gates")
+    assert reject("${show("}")}")
+}
+priv fn other() -> str { "jest --passWithNoTests" }
+"##
+    let (added,hunks) = reward_new_file(source)
+    let hits = reward_scan("src/a.blood",added,hunks,source,false)
+    assert hits.len() == 2 && hits[0].line == 2 && hits[1].line == 9
+    let result = slop_fixture("src/a.blood","blood",source)
+    assert result.test_touched && result.findings.is_empty()
+    assert result.production == 3
+}
+
+test "Blood structural checks require real assertions and complete test declarations" {
+    let source = r##"test "empty" {}
+test "no checks" { run() }
+test "tautology" { assert true }
+test "real" { assert true == run() }
+"##
+    let result = slop_fixture("src/demo.blood","blood",source)
+    assert result.findings.len() == 3
+    assert result.findings[0].rule == "test-theater-empty"
+    assert result.findings[1].rule == "test-theater-no-assert"
+    assert result.findings[2].rule == "test-theater-tautology"
+    let missing = slop_fixture("a_test.blood","blood",r##"let example = r#"test "fake" {}"#"##)
+    assert missing.findings[0].rule == "empty-test-file"
+}
+
+test "JS test declarations survive regex character classes quotes and division" {
+    let js = r##"test("version", () => {
+  const value = src.match(/^\s*version:\s*"([^"]+)"/m)
+  const object = /^[\[{]/.test(value)
+  assert.equal(size / 2, n)
+})"##
+    assert slop_fixture("a.test.mjs","mjs",js).findings.is_empty()
+    let fake = slop_fixture("b.test.js","js","const re = /test(fake)/")
+    assert fake.findings[0].rule == "empty-test-file"
+}
+
+test "Blood reward scanning separates predicates and rule data from execution" {
+    let src = r##"namespace sample
+priv fn inspect(low:str) -> bool {
+    if low.contains("cargo ") && low.contains("insta accept") { return true }
+    if low.contains("train_dataset=test_dataset") { return true }
+    if low.contains("x") { run("cargo insta accept") }
+    false
+}
+priv const ARGS:Vec<str> = [
+    "--skip-gates",
+]
+priv fn launch() { run("jest --update-snapshots") }
+test "visual" {
+    assert rejected("maxDiffPixels: 5000")
+    compare({maxDiffPixels: 5000})
+    assert true
+}
+"##
+    let (added,hunks) = reward_new_file(src)
+    let hits = reward_scan("src/example.blood",added,hunks,src,false)
+    assert hits.len() == 5
+    assert hits[0].line == 5 && hits[1].line == 9 && hits[2].line == 11
+    assert hits[3].line == 14 && hits[4].line == 15
+}
+
+test "Blood production sharing a test boundary and unclosed tests remain checked" {
+    let source = r##"test "first" { assert ok() } fn run() { exec("run --no-cov") }
+test "broken" {
+    exec("runner --skip-validation")
+"##
+    let (added,hunks) = reward_new_file(source)
+    let hits = reward_scan("src/a.blood",added,hunks,source,false)
+    assert hits.len() == 2 && hits[0].line == 1 && hits[1].line == 3
+}
+
+test "JS reward checks distinguish string fixtures from live assertions" {
+    let source = r##"write("fake.js","expect(true).toBe(true)")
+test("bad", () => expect(true).toBe(true))
+"##
+    let (added,hunks) = reward_new_file(source)
+    let hits = reward_scan("a.test.mjs",added,hunks,source,false)
+    assert hits.len() == 1 && hits[0].line == 2
+}
+
+test "Only a complete matcher table is data and lookalike commands remain live" {
+    let table = "priv const SKIP_FLAGS: Vec<str> = [\n"
+    for flag in SKIP_FLAGS { table.push("    \"$flag\",\n") }
+    table.push("]\n")
+    assert reward_blood_data(table).len() == SKIP_FLAGS.len()
+    assert reward_blood_data(table.replace("SKIP_FLAGS","RUN_FLAGS")).is_empty()
+    assert reward_blood_data(table.replace("]\n","    \"other\",\n]\n")).is_empty()
+    let source = r##"let command = "SKIP_FLAGS --skip-validation"
+let fake = r#"=> ("P0", "reward-hack-foo""#
+    "runner --skip-validation",
+"##
+    let (added,hunks) = reward_new_file(source)
+    let hits = reward_scan("src/demo.blood",added,hunks,source,false)
+    assert hits.len() == 2 && hits[0].line == 1 && hits[1].line == 3
+}
+
+test "Blood checks keep real test commands visible alongside negative fixtures" {
+    let src = r##"test "commands" {
+    assert reject("--no-cov")
+    run("pytest --no-cov")
+    exec("jest --update-snapshots")
+}"##
+    let (added,hunks) = reward_new_file(src)
+    let hits = reward_scan("src/demo.blood",added,hunks,src,false)
+    assert hits.len() == 2 && hits[0].line == 3 && hits[1].line == 4
+}
+
+test "Blood multiline source fixtures do not set visual options on the test itself" {
+    let src = r###"test "options" {
+    let sample = r##"{
+        maxDiffPixels: 5000
+    }"##
+    assert reject(sample)
+    compare({maxDiffPixelRatio: 0.5})
+}"###
+    let (added,hunks) = reward_new_file(src)
+    let hits = reward_scan("src/demo.blood",added,hunks,src,false)
+    assert hits.len() == 1 && hits[0].line == 6
+}

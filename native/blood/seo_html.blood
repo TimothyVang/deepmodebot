@@ -1,0 +1,299 @@
+namespace dmb
+
+priv const VAGUE_LINK_TEXT: Vec<str> = ["click here","here","read more","learn more","more","link"]
+
+priv struct HtmlInspector {
+    has_lang: bool = false,
+    titles: Vec<str> = [],
+    metas: Vec<Map<str,str>> = [],
+    canonicals: Vec<str> = [],
+    headings: Vec<(u64,str)> = [],
+    ld_blocks: Vec<str> = [],
+    imgs_missing_alt: u64 = 0,
+    imgs_missing_dims: u64 = 0,
+    vague_links: u64 = 0,
+    label_fors: Set<str> = Set.new<str>(),
+    inputs_needing_label: Vec<(str,bool)> = [],
+}
+
+priv fn seo_quote(b: u8) -> bool { b == 34 || b == 39 }
+
+priv fn seo_braced_attr(raw: str, open: u64) -> (str,u64) {
+    let i = open+1
+    let start = i
+    let depth: u64 = 1
+    while i < raw.len() && depth > 0 {
+        if raw.byte(i) == 123 { depth += 1 }
+        else if raw.byte(i) == 125 { depth -= 1 }
+        i += 1
+    }
+    let end = if depth == 0 { i-1 } else { i }
+    let value = raw[start..end].trim()
+    let a: u64 = 0
+    let b = value.len()
+    while a < b && seo_quote(value.byte(a)) { a += 1 }
+    while b > a && seo_quote(value.byte(b-1)) { b -= 1 }
+    return (value[a..b].clone(),i)
+}
+
+priv fn seo_attr_value(raw: str, pos: u64) -> (str,u64) {
+    let i = pos
+    while i < raw.len() && reward_ascii_space(raw.byte(i)) { i += 1 }
+    if i == raw.len() { return ("",i) }
+    let first = raw.byte(i)
+    if seo_quote(first) {
+        i += 1
+        let start = i
+        while i < raw.len() && raw.byte(i) != first { i += 1 }
+        let value = raw[start..i].clone()
+        if i < raw.len() { i += 1 }
+        return (value,i)
+    }
+    if first == 123 {
+        return seo_braced_attr(raw,i)
+    }
+    let start = i
+    while i < raw.len() && !reward_ascii_space(raw.byte(i)) && raw.byte(i) != 62 { i += 1 }
+    (raw[start..i].clone(),i)
+}
+
+priv fn seo_parse_attrs(raw: str) -> Map<str,str> {
+    let attrs = Map.new<str,str>()
+    let i: u64 = 0
+    while i < raw.len() {
+        let start = i
+        while i < raw.len() {
+            let b = raw.byte(i)
+            if reward_ascii_space(b) || b == 61 || b == 47 || b == 62 { break }
+            i += 1
+        }
+        if i == start { i += 1; continue }
+        let name = std.text.ascii_lower_str(raw[start..i].clone())
+        while i < raw.len() && reward_ascii_space(raw.byte(i)) { i += 1 }
+        if i < raw.len() && raw.byte(i) == 61 {
+            let (value,next) = seo_attr_value(raw,i+1)
+            attrs.insert(name,value)
+            i = next
+        } else { attrs.insert(name,"") }
+    }
+    attrs
+}
+
+// JSX expressions and quoted text can both contain a greater-than sign.
+priv fn seo_tag_end(text: str, start: u64) -> Option<u64> {
+    let i = start
+    let quote: u8 = 0
+    let depth: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if quote != 0 {
+            if b == 92 && i+1 < text.len() { i += 2; continue }
+            if b == quote { quote = 0 }
+        } else if seo_quote(b) { quote = b }
+        else if b == 123 { depth += 1 }
+        else if b == 125 && depth > 0 { depth -= 1 }
+        else if b == 62 && depth == 0 { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv struct SeoCapture {
+    in_title: bool = false,
+    title: str = "",
+    level: u64 = 0,
+    heading: str = "",
+    in_ld: bool = false,
+    ld: str = "",
+    in_anchor: bool = false,
+    anchor: str = "",
+    aria: str = "",
+}
+
+priv fn seo_link_punctuation(b: u8) -> bool {
+    b == 32 || b == 46 || b == 33 || b == 63 || b == 58 || b == 59
+}
+
+priv fn seo_vague_link(raw: str) -> bool {
+    let a: u64 = 0
+    let b = raw.len()
+    while a < b && seo_link_punctuation(raw.byte(a)) { a += 1 }
+    while b > a && seo_link_punctuation(raw.byte(b-1)) { b -= 1 }
+    VAGUE_LINK_TEXT.contains(std.text.ascii_lower_str(raw[a..b].clone()))
+}
+
+priv fn seo_close_tag(tag: str, mut capture: SeoCapture, mut ins: HtmlInspector) {
+    match tag {
+        "title" => {
+            if capture.in_title {
+                capture.in_title = false
+                ins.titles.push(capture.title.trim().clone())
+                capture.title = ""
+            }
+        }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            if capture.level > 0 {
+                ins.headings.push((capture.level,std.text.join(std.text.split_whitespace(capture.heading)," ")))
+                capture.level = 0
+                capture.heading = ""
+            }
+        }
+        "a" => {
+            if capture.in_anchor {
+                let label = if capture.aria.is_empty() { std.text.join(std.text.split_whitespace(capture.anchor)," ") }
+                    else { capture.aria.clone() }
+                if seo_vague_link(label) { ins.vague_links += 1 }
+                capture.in_anchor = false
+                capture.anchor = ""
+                capture.aria = ""
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn seo_link(attrs: Map<str,str>, mut ins: HtmlInspector) {
+    for rel in std.text.split_whitespace(attrs.get("rel") ?? "") {
+        if std.text.ascii_lower_str(rel) == "canonical" {
+            ins.canonicals.push((attrs.get("href") ?? "").trim().clone())
+            break
+        }
+    }
+}
+
+priv fn seo_input(attrs: Map<str,str>, mut ins: HtmlInspector) {
+    let kind = std.text.ascii_lower_str(attrs.get("type") ?? "text")
+    match kind {
+        "hidden" | "submit" | "reset" | "button" | "image" => {}
+        _ => {
+            let labeled = !(attrs.get("aria-label") ?? "").trim().is_empty() ||
+                !(attrs.get("aria-labelledby") ?? "").trim().is_empty()
+            ins.inputs_needing_label.push(((attrs.get("id") ?? "").trim().clone(),labeled))
+        }
+    }
+}
+
+priv fn seo_open_tag(inner: str, mut capture: SeoCapture, mut ins: HtmlInspector) {
+    let paired = !inner.ends_with("/")
+    let i: u64 = 0
+    while i < inner.len() && !reward_ascii_space(inner.byte(i)) && inner.byte(i) != 47 { i += 1 }
+    let tag = std.text.ascii_lower_str(inner[0..i].clone())
+    let attrs = seo_parse_attrs(inner[i..inner.len()])
+    match tag {
+        "html" => {
+            if !(attrs.get("lang") ?? "").trim().is_empty() { ins.has_lang = true }
+        }
+        "title" => {
+            if paired { capture.in_title = true; capture.title = "" }
+        }
+        "meta" => { ins.metas.push(attrs) }
+        "link" => {
+            seo_link(attrs,mut ins)
+        }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            if paired { capture.level = std.num.parse_u64(tag[1..2]) ?? 0; capture.heading = "" }
+        }
+        "script" => {
+            if paired && std.text.ascii_lower_str((attrs.get("type") ?? "").trim()) == "application/ld+json" {
+                capture.in_ld = true
+                capture.ld = ""
+            }
+        }
+        "img" => {
+            if attrs.get_view("alt").is_none() { ins.imgs_missing_alt += 1 }
+            if (attrs.get("width") ?? "").trim().is_empty() || (attrs.get("height") ?? "").trim().is_empty() {
+                ins.imgs_missing_dims += 1
+            }
+        }
+        "a" => {
+            if paired {
+                capture.in_anchor = true
+                capture.anchor = ""
+                capture.aria = (attrs.get("aria-label") ?? "").trim().clone()
+            }
+        }
+        "label" => {
+            let id = (attrs.get("for") ?? (attrs.get("htmlfor") ?? "")).trim()
+            if !id.is_empty() { let _ = ins.label_fors.insert(id.clone()) }
+        }
+        "input" | "select" | "textarea" => {
+            seo_input(attrs,mut ins)
+        }
+        _ => {}
+    }
+}
+
+priv fn seo_capture_text(rest: str, mut capture: SeoCapture) -> u64 {
+    let n = rest.find("<") ?? rest.len()
+    let chunk = rest[0..n]
+    if capture.in_title { capture.title.push(chunk) }
+    if capture.level > 0 { capture.heading.push(chunk) }
+    if capture.in_ld { capture.ld.push(chunk) }
+    if capture.in_anchor { capture.anchor.push(chunk) }
+    n
+}
+
+priv fn seo_inspect_html(text: str) -> HtmlInspector {
+    let ins = HtmlInspector {}
+    let capture = SeoCapture {}
+    let i: u64 = 0
+    while i < text.len() {
+        let rest = text[i..text.len()]
+        if text.byte(i) != 60 {
+            i += seo_capture_text(rest,mut capture)
+        } else if rest.starts_with("<!--") {
+            let end = rest[4..rest.len()].find("-->") ?? { break }
+            i += end + 7
+        } else if rest.starts_with("<!") || rest.starts_with("<?") {
+            let end = rest.find(">") ?? { break }
+            i += end + 1
+        } else if capture.in_ld {
+            if rest.len() >= 9 && rest.byte(8) == 62 && std.text.ascii_lower_str(rest[0..9].clone()) == "</script>" {
+                capture.in_ld = false
+                ins.ld_blocks.push(capture.ld.clone())
+                capture.ld = ""
+                i += 9
+            } else {
+                capture.ld.push("<")
+                i += 1
+            }
+        } else {
+            let gt = seo_tag_end(text,i+1) ?? { break }
+            let inner = text[i+1..gt].trim()
+            i = gt+1
+            if inner.starts_with("/") {
+                let tag = std.text.split_whitespace(inner[1..inner.len()]).get(0) ?? ""
+                seo_close_tag(std.text.ascii_lower_str(tag),mut capture,mut ins)
+            } else if !inner.is_empty() {
+                seo_open_tag(inner,mut capture,mut ins)
+            }
+        }
+    }
+    ins
+}
+
+test "SEO attribute parsing keeps incomplete JSX and UTF-8 intact" {
+    assert seo_parse_attrs("alt={").get("alt")? == ""
+    assert seo_parse_attrs("alt={café").get("alt")? == "café"
+    let attrs = seo_parse_attrs("alt={\"hero\"} width={400} FLAG /data={{x: 1}}")
+    assert attrs.get("alt")? == "hero" && attrs.get("width")? == "400"
+    assert attrs.get("flag")? == "" && attrs.get("data")? == "{x: 1}"
+}
+
+test "SEO inspects markup, nested headings and structured data without scanning commented tags" {
+    let html = "<!doctype html><HTML LANG='fr'><Title>  Café  </title><!--<title>ignore</title>-->\n<meta NAME=description content='a > b'><link rel='prev CANONICAL' href=' /home '><H2>Hello <span> world </span>!</H2><script type='Application/LD+JSON'>{\"name\":\"<img> café\"}</SCRIPT><img alt='' width={size > 0 ? size : 1} height={2}/><img>"
+    let ins = seo_inspect_html(html)
+    assert ins.has_lang && ins.titles.len() == 1 && ins.titles[0] == "Café"
+    assert ins.metas[0].get("content")? == "a > b" && ins.canonicals[0] == "/home"
+    assert ins.headings[0].0 == 2 && ins.headings[0].1 == "Hello world !"
+    assert ins.ld_blocks[0] == "{\"name\":\"<img> café\"}"
+    assert ins.imgs_missing_alt == 1 && ins.imgs_missing_dims == 1
+}
+
+test "SEO recognizes accessible links and form controls" {
+    let ins = seo_inspect_html("<a>Read <em>more</em>!</a><a aria-label='About us'>here</a><a aria-label='Link?'>docs</a><label htmlFor='email'>Mail</label><input id='email'><input type=HIDDEN><select aria-labelledby='name'></select><textarea></textarea>")
+    assert ins.vague_links == 2 && ins.label_fors.contains("email")
+    assert ins.inputs_needing_label.len() == 3 && ins.inputs_needing_label[0].0 == "email"
+    assert !ins.inputs_needing_label[0].1 && ins.inputs_needing_label[1].1 && !ins.inputs_needing_label[2].1
+}
+

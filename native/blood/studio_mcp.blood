@@ -1,0 +1,105 @@
+namespace dmb
+
+priv fn studio_tools() -> str {
+    let entries: Vec<str> = [
+        "{\"description\":\"Create a durable Deepmode Studio thread with optional isolated git worktree sandbox.\",\"inputSchema\":{\"properties\":{\"harness\":{\"description\":\"auto|agy|claude|codex|omp|direct\",\"type\":\"string\"},\"model\":{\"type\":\"string\"},\"repo_root\":{\"type\":\"string\"},\"sandbox_tier\":{\"description\":\"worktree|docker|none\",\"type\":\"string\"}},\"type\":\"object\"},\"name\":\"thread_create\"}",
+        "{\"description\":\"Run a guarded turn on a durable thread using user subscription CLIs or omp OAuth/Maven providers.\",\"inputSchema\":{\"properties\":{\"force_code_gates\":{\"type\":\"boolean\"},\"harness\":{\"type\":\"string\"},\"model\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"},\"thread_id\":{\"type\":\"string\"}},\"required\":[\"thread_id\",\"prompt\"],\"type\":\"object\"},\"name\":\"thread_run\"}",
+        "{\"description\":\"Time-travel fork an existing thread (optionally switching harness or model).\",\"inputSchema\":{\"properties\":{\"checkpoint_id\":{\"type\":\"string\"},\"harness\":{\"type\":\"string\"},\"model\":{\"type\":\"string\"},\"thread_id\":{\"type\":\"string\"}},\"required\":[\"thread_id\"],\"type\":\"object\"},\"name\":\"thread_fork\"}",
+        "{\"description\":\"Query local LangSmith/Deepmode Studio traces with optional FTS5 full-text search.\",\"inputSchema\":{\"properties\":{\"harness\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"query\":{\"type\":\"string\"},\"thread_id\":{\"type\":\"string\"}},\"type\":\"object\"},\"name\":\"trace_query\"}",
+        "{\"description\":\"List connected omp OAuth, custom models.yml (Maven/Spark/Qwen), and local Deepmode Studio providers (secrets redacted).\",\"inputSchema\":{\"properties\":{\"connected_only\":{\"type\":\"boolean\"}},\"type\":\"object\"},\"name\":\"providers_list\"}",
+        "{\"description\":\"Run a shell command inside a named local Deepmode sandbox.\",\"inputSchema\":{\"properties\":{\"command\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"required\":[\"name\",\"command\"],\"type\":\"object\"},\"name\":\"sandbox_exec\"}",
+    ]
+    "{\"tools\":[${std.text.join(entries,",")}]}"
+}
+
+priv fn rpc_error(id: str, code: i32, message: str) -> str {
+    "{\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}},\"id\":$id,\"jsonrpc\":\"2.0\"}"
+}
+
+priv fn rpc_success(id: str, result: str) -> str {
+    "{\"id\":$id,\"jsonrpc\":\"2.0\",\"result\":$result}"
+}
+
+priv fn mcp_reply(mut server: StudioMcp, raw: str) -> Option<str> needs { Sqlite, std.Unsafe, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let req = std.json.Value.parse(raw) ?? { return .Some(rpc_error("null",-32700,"Parse error: invalid JSON")) }
+    if !req.is_object() { return .Some(rpc_error("null",-32700,"Parse error: expected request object")) }
+    let id = req.get("id") ?? { return .None }
+    if id is .Null { return .None }
+    mcp_dispatch(mut server,req,id)
+}
+
+priv fn mcp_dispatch(mut server: StudioMcp, req: std.json.Value, id: std.json.Value) -> Option<str> needs { Sqlite, std.Unsafe, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let key = ordered_json(id)
+    let method = stream_string(req,["method"])
+    let payload = match method {
+        "initialize" => "{\"capabilities\":{\"tools\":{}},\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"deepmodebot-studio\",\"version\":\"$DMB_VERSION\"}}"
+        "ping" => "{}"
+        "tools/list" => studio_tools()
+        "tools/call" => {
+            let params = req.get("params") ?? .Null
+            let name = stream_string(params,["name"])
+            if name.is_empty() { return .Some(rpc_error(key,-32602,"missing tool name")) }
+            let args = params.get("arguments") ?? .Null
+            let json = studio_tool(mut server,name,args) catch {
+                DbError { message } => {
+                    let failure = "{\"content\":[{\"text\":${std.json.encode(message)},\"type\":\"text\"}],\"isError\":true}"
+                    return .Some(rpc_success(key,failure))
+                }
+            }
+            let ordered = if (try std.json.Value.parse(json)) is .Ok(doc) { ordered_json(doc) } else { json }
+            let text = pretty_json(ordered)
+            "{\"content\":[{\"text\":${std.json.encode(text)},\"type\":\"text\"}]}"
+        }
+        _ => { return .Some(rpc_error(key,-32601,"method not found: $method")) }
+    }
+    .Some(rpc_success(key,payload))
+}
+
+priv fn studio_stdio(repo: str) needs { Sqlite, std.Unsafe, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { DbError } {
+    let server = StudioMcp { cfg: studio_config(repo) }
+    defer { if server.db != 0 { let _ = Sqlite.close(server.db) } }
+    let reader = FrameReader {}
+    loop {
+        let frame = next_frame(mut reader) catch {
+            DbError { message } => { fail DbError { message: "stdio read: $message" } }
+        }
+        let .Some(input) = frame else { break }
+        if mcp_reply(mut server,input.raw) is .Some(reply) {
+            send_frame(reply,input.headers) catch {
+                DbError { message } => { fail DbError { message: "stdio write: $message" } }
+            }
+        }
+    }
+}
+
+priv fn studio_mcp_cli(args: Vec<str>) -> u8 needs { Sqlite, std.Unsafe, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let repo = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        let pair = std.text.splitn(arg,"=",2)
+        let key = pair[0]
+        if key == "--repo" || key == "-repo" || key == "--addr" || key == "-addr" {
+            let is_repo = key.ends_with("repo")
+            let flag = if is_repo { "--repo" } else { "--addr" }
+            let value = if pair.len() == 2 { pair[1].clone() } else {
+                let next = args.get(i) ?? { std.sys.Stdio.eprintln("dmb-studio serve: flag $flag requires a value"); return 1 }
+                i += 1
+                next
+            }
+            if is_repo { repo = value.clone() }
+            continue
+        }
+        match arg {
+            "--stdio" | "-stdio" | "--if-not-running" | "-if-not-running" | "--no-open" | "-no-open" => {}
+            "--help" | "-h" | "help" => { std.sys.Stdio.write_out("Usage: dmb-studio serve --stdio [--repo DIR]\n")?; return 0 }
+            _ => { std.sys.Stdio.eprintln("dmb-studio serve: unknown flag \"$arg\""); return 1 }
+        }
+    }
+    studio_stdio(repo) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("dmb-studio serve: $message"); return 1 }
+    }
+    0
+}
+

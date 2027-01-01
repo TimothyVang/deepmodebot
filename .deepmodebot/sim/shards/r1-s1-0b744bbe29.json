@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Disposable app plans, replays and reports depend on the checkout CLI",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_workflow.blood",
+      "native/blood/impact_subject.blood",
+      "native/blood/impact_workflow_run.blood",
+      "native/blood/impact_workflow_cli.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_operator.blood",
+      "native/blood/workflow_apps.test.mjs"
+    ],
+    "fixed": [
+      "workflows"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "runtime",
+    "predicted": [
+      "workflows"
+    ],
+    "proposal_sha256": "0b744bbe2958dc4e94a023bedfe7fa658fe93a8bed29df2ead4fc68815e3b27c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Port seeded app workflow plans, approval checks, worker supervision and replay journals to Blood while retaining Tk and Playwright adapter compatibility"
+  },
+  "name": "Disposable app plans, replays and reports depend on the checkout CLI",
+  "opened_round": 1,
+  "problem_id": "P-ef3d0012",
+  "proposal_id": "r1-s1-0b744bbe29",
+  "schema_version": 1
+}

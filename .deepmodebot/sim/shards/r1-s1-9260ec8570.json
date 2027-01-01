@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Code structure parsing contains deeply nested loops for test body and suppression rules",
+    "domain": "blood",
+    "files": [
+      "native/blood/slop.blood",
+      "native/blood/slop_lines.blood",
+      "native/blood/slop_linters.blood",
+      "native/blood/slop_structure.blood",
+      "native/blood/slop_suppression.blood",
+      "native/blood/slop_tokens.blood"
+    ],
+    "fixed": [
+      "source"
+    ],
+    "missed": [],
+    "passed": 1313,
+    "policy": "runtime",
+    "predicted": [
+      "source"
+    ],
+    "proposal_sha256": "9260ec8570f2fb5d01e9d872d2d7adf51fc261ee1acd6c9bdf0170b5acde14f7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1313,
+    "what": "Separate lexical decisions and test body traversal, preserving diagnostics without changing any gate policies"
+  },
+  "name": "Code structure parsing contains deeply nested loops for test body and suppression rules",
+  "opened_round": 1,
+  "problem_id": "P-35f1b99c",
+  "proposal_id": "r1-s1-9260ec8570",
+  "schema_version": 1
+}

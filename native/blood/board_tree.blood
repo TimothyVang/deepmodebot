@@ -1,0 +1,245 @@
+namespace dmb
+
+priv fn board_digest(path: str) -> str needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat(path) ?? { return "missing" }
+    if info.kind != .File { return "nonfile" }
+    file_content_digest(path)
+}
+
+priv fn file_content_digest(path: str) -> str needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path,.Read) ?? { return "missing" }
+    defer { std.sys.Fs.close(fd) ?? () }
+    let hash = std.crypto.Sha256.new()
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let n = std.sys.Fs.read_some_max(fd,mut chunk,65536) ?? { return "missing" }
+        if n == 0 { break }
+        hash.update(chunk.view_of())
+    }
+    std.enc.hex_32(hash.finish())
+}
+
+priv fn board_git(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C",root.clone()]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let env: Vec<str> = ["GIT_OPTIONAL_LOCKS=0"]
+    for pair in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+        if child_key(key) == child_key("GIT_OPTIONAL_LOCKS") { continue }
+        let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { continue }
+        env.push("$key=$value")
+    }
+    cmd.env = .Some(env)
+    let output = std.sys.Process.run(cmd) ?? { return .None }
+    if output.status != (.Code { code: 0 }) { return .None }
+    .Some(output.stdout)
+}
+
+priv fn board_linked_worktree(root: str, path: str) -> bool needs { std.sys.Fs } {
+    if !path.starts_with(".worktrees/") || !path.ends_with("/") || path.len() <= 12 { return false }
+    let name = path[11..path.len()-1]
+    if name.contains("/") { return false }
+    let dir = native_join(root,".worktrees/$name")
+    let pointer = (std.sys.Fs.read_text(native_join(dir,".git")) ?? "").trim()
+    if !pointer.starts_with("gitdir:") { return false }
+    let gitdir = native_join(dir,pointer[7..pointer.len()].trim())
+    for file in ["commondir","HEAD"] {
+        let info = std.sys.Fs.stat(native_join(gitdir,file)) ?? { return false }
+        if info.kind != .File { return false }
+    }
+    true
+}
+
+priv fn board_tree_ignored(path: str) -> bool {
+    path == ".scratch" || path.starts_with(".scratch/") || path.contains("__pycache__")
+}
+
+priv fn board_modes(root: str, index: str, status: str) -> Map<str,str> needs { std.sys.Fs } {
+    let modes = Map.new<str,str>()
+    for record in index.split("\u{0}") {
+        let tab = record.find("\t") ?? { continue }
+        let path = record[tab+1..record.len()]
+        if board_tree_ignored(path) { continue }
+        let mode = std.text.split_whitespace(record[0..tab]).get(0) ?? ""
+        modes.insert(path.clone(),mode)
+    }
+    let source = false
+    for row in status.split("\u{0}") {
+        if source { source = false; continue }
+        if row.len() < 4 { continue }
+        let code = row[0..2]
+        source = code.contains("R") || code.contains("C")
+        let path = row[3..row.len()]
+        if board_tree_ignored(path) || (code == "??" && board_linked_worktree(root,path)) { continue }
+        if modes.get_view(path).is_none() { modes.insert(path.clone(),"") }
+    }
+    modes
+}
+
+priv struct BoardScope {
+    command: str, patterns: Vec<str>, hash: std.crypto.Sha256,
+}
+
+priv struct BoardHashes {
+    full: std.crypto.Sha256, owned: Vec<str> = [], scopes: Vec<BoardScope> = [],
+}
+
+priv struct BoardSnapshot {
+    tree: str, proofs: Map<str,str>,
+}
+
+priv fn board_scopes(root: str, header: str, mut hashes: BoardHashes) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(native_join(root,".deepmodebot/ci.yml")) ?? { return }
+    if !text.contains("proof-command:") { return }
+    let wf = ci_parse(text)
+    ci_validate(wf) ?? { return }
+    let commands = Map.new<str,Vec<str>>()
+    for id in wf.jobs.keys_view() {
+        let job = wf.jobs.get_view(id) ?? { return }
+        hashes.owned.append_cloned(job.inputs)
+        if job.proof_command.is_empty() { continue }
+        if job.inputs.is_empty() || !job.needs.is_empty() { return }
+        let inputs = commands.get(job.proof_command) ?? []
+        inputs.append_cloned(job.inputs)
+        commands.insert(job.proof_command.clone(),inputs)
+    }
+    for command in commands.keys_view() {
+        let hash = std.crypto.Sha256.new()
+        hash.update("proof-inputs-v1:$header:${std.enc.hex_32(std.crypto.sha256(text))}:${std.json.encode(command)}\n")
+        hashes.scopes.push(BoardScope { command:command.clone(),patterns:commands.get(command) ?? [],hash })
+    }
+}
+
+priv fn board_hash_entry(mut hashes: BoardHashes, path: str, blob: str) {
+    hashes.full.update("F:$path:$blob\n")
+    if hashes.scopes.is_empty() { return }
+    let shared = ci_shared_config(path) || !ci_matches(hashes.owned,path)
+    for i in 0..hashes.scopes.len() {
+        if shared || ci_matches(hashes.scopes[i].patterns,path) {
+            hashes.scopes[i].hash.update("F:${std.json.encode(path)}:$blob\n")
+        }
+    }
+}
+
+priv fn board_git_hash(root: str, modes: Map<str,str>, mut hashes: BoardHashes) needs { std.sys.Fs } {
+    let paths = modes.keys()
+    paths.sort()
+    for path in paths {
+        let full = native_join(root,path)
+        let info = std.sys.Fs.lstat(full) ?? { continue }
+        let blob = if info.kind == .Symlink {
+            let target = std.sys.Fs.read_link(full) ?? { continue }
+            "120000 ${std.enc.hex_32(std.crypto.sha256(target))}"
+        } else if info.kind != .File { "nonfile" }
+        else {
+            let mode = if std.os.target() == .Windows {
+                let indexed = modes.get(path) ?? ""
+                if indexed.is_empty() { "100644" } else { indexed }
+            } else if (info.mode & 73u16) != 0u16 { "100755" } else { "100644" }
+            "$mode ${board_digest(full)}"
+        }
+        board_hash_entry(mut hashes,path,blob)
+    }
+}
+
+priv fn board_walk_hash(root: str, mut hashes: BoardHashes) needs { std.sys.Fs } {
+    let skip: Vec<str> = [".git",".scratch",".worktrees","__pycache__","node_modules",".venv","venv","target","dist","build",".next",".nuxt","vendor","out"]
+    let stack: Vec<str> = [""]
+    let files: Vec<str> = []
+    while !stack.is_empty() {
+        let dir = stack.pop() ?? { break }
+        let entries = if dir.is_empty() { std.sys.Fs.list(root) ?? [] } else { std.sys.Fs.list(native_join(root,dir)) ?? [] }
+        for entry in entries {
+            let rel = if dir.is_empty() { entry.name.clone() } else { "$dir/${entry.name}" }
+            if entry.kind == .Dir {
+                if !skip.contains(entry.name) { stack.push(rel) }
+            } else if entry.kind == .File {
+                // Rust PathBuf orders components separately, so "a/b" precedes "a.txt".
+                files.push(rel.replace("/","\u{0}"))
+            }
+        }
+    }
+    files.sort()
+    for key in files {
+        let rel = key.replace("\u{0}","/")
+        let name = rel.replace("\\","/")
+        board_hash_entry(mut hashes,name,board_digest(native_join(root,rel)))
+    }
+}
+
+priv fn board_snapshot(root: str, scoped: bool = true) -> BoardSnapshot needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let hashes = BoardHashes { full:std.crypto.Sha256.new() }
+    let header = std.json.encode(real_path(root) ?? root.clone())
+    hashes.full.update("ROOT:$header\n")
+    if scoped { board_scopes(root,header,mut hashes) }
+    let git = false
+    if std.sys.Fs.exists(native_join(root,".git")) ?? false {
+        if board_git(root,["ls-files","-s","-z"]) is .Some(index) {
+            if board_git(root,["status","--porcelain=v1","-uall","-z"]) is .Some(status) {
+                board_git_hash(root,board_modes(root,index,status),mut hashes)
+                git = true
+            }
+        }
+    }
+    if !git { board_walk_hash(root,mut hashes) }
+    let proofs = Map.new<str,str>()
+    for scope in mut hashes.scopes {
+        proofs.insert(scope.command.clone(),std.enc.hex_32(scope.hash.finish()))
+    }
+    BoardSnapshot { tree:std.enc.hex_32(hashes.full.finish()),proofs }
+}
+
+priv fn board_tree(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    board_snapshot(root,false).tree
+}
+
+priv fn board_stamp(snapshot: BoardSnapshot, row: BoardSpec) -> str {
+    if (row.proof_kind == "cmd" || row.proof_kind == "test") && snapshot.proofs.get_view(row.proof_cmd) is .Some(stamp) {
+        if row.subchecks.encode() == "[]" { return stamp.to_owned() }
+    }
+    snapshot.tree.clone()
+}
+
+test "board digest reads binary files in chunks and distinguishes missing and nonfile" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        assert board_digest("/repo") == "nonfile" && board_digest("/repo/absent") == "missing"
+        let data = Vec.filled<u8>(65537,255)
+        let expected = std.enc.hex_32(std.crypto.sha256(data.view_of()))
+        std.sys.Fs.write("/repo/data",data)?
+        assert board_digest("/repo/data") == expected
+    }
+}
+
+test "board fingerprint preserves Git path bytes and suppresses rename sources and contained worktrees" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.worktrees/a")?
+        std.sys.Fs.make_dir_all("/repo/.git/worktrees/a")?
+        std.sys.write_text("/repo/.worktrees/a/.git","gitdir: ../../.git/worktrees/a\n")?
+        std.sys.write_text("/repo/.git/worktrees/a/HEAD","ref")?
+        std.sys.write_text("/repo/.git/worktrees/a/commondir","../..")?
+        let index = "100755 abc 0\tnew\tname\n.txt\u{0}100644 abc 0\t.scratch/db\u{0}"
+        let status = "R  new\tname\n.txt\u{0}old.txt\u{0}?? .worktrees/a/\u{0}?? nested/\u{0}?? new\u{0}"
+        let modes = board_modes("/repo",index,status)
+        assert modes.len() == 3 && modes.get("new\tname\n.txt")? == "100755"
+        assert modes.get("nested/")? == "" && modes.get("new")? == ""
+    }
+}
+
+test "board non-Git fingerprint sorts components and skips scratch and build output" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/repo/a")?
+        std.sys.Fs.make_dir_all("/repo/build")?
+        std.sys.Fs.make_dir_all("/repo/.scratch")?
+        std.sys.write_text("/repo/build/bin","ignored")?
+        std.sys.write_text("/repo/.scratch/log","ignored")?
+        std.sys.write_text("/repo/a.txt","abc")?
+        std.sys.write_text("/repo/a/b","")?
+        let first = std.enc.hex_32(std.crypto.sha256(""))
+        let second = std.enc.hex_32(std.crypto.sha256("abc"))
+        let header = std.json.encode(real_path("/repo")?)
+        assert board_tree("/repo") == std.enc.hex_32(std.crypto.sha256("ROOT:$header\nF:a/b:$first\nF:a.txt:$second\n"))
+    }
+}

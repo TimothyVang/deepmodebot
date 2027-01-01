@@ -1,0 +1,456 @@
+namespace dmb
+
+@derive(std.Json,Copy)
+priv struct CoverageHunk { start_line: u64, end_line: u64 }
+
+@derive(std.Json)
+priv struct CoverageFile {
+    path: str, changed_lines: u64 = 0, instrumented_lines: u64 = 0,
+    covered_lines: u64 = 0, uncovered_lines: u64 = 0, coverage_percent: f64 = 0.0,
+    uncovered_hunks: Vec<CoverageHunk> = [],
+}
+
+@derive(std.Json)
+priv struct DiffCoverageReport {
+    format: str,
+    total_changed_lines: u64 = 0, instrumented_changed_lines: u64 = 0,
+    covered_changed_lines: u64 = 0, uncovered_changed_lines: u64 = 0,
+    coverage_percent: f64 = 0.0, files: Vec<CoverageFile> = [],
+}
+
+priv fn coverage_path(raw: str) -> str {
+    let s = raw.trim().replace("\\","/")
+    let i: u64 = 0
+    while i+1 < s.len() && s.byte(i) == 46 && s.byte(i+1) == 47 { i += 2 }
+    while i < s.len() && s.byte(i) == 47 { i += 1 }
+    s[i..s.len()].clone()
+}
+
+priv fn coverage_unquote(raw: str) -> str {
+    let text = raw.trim()
+    if !text.starts_with("\"") { return text.split("\t")[0].trim() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 1
+    while i < text.len() {
+        let b = text.byte(i)
+        i += 1
+        if b == 34 { break }
+        if b != 92 || i == text.len() { out.push_byte(b); continue }
+        let esc = text.byte(i)
+        if esc >= 48 && esc <= 55 {
+            let value: u32 = 0
+            let stop = std.num.min(text.len(),i+3)
+            while i < stop && text.byte(i) >= 48 && text.byte(i) <= 55 {
+                value = value*8 + text.byte(i).to_u32()-48
+                i += 1
+            }
+            out.push_byte((value%256).to_u8())
+        } else {
+            i += 1
+            let decoded: u8 = match esc {
+                97 => 7
+                98 => 8
+                116 => 9
+                110 => 10
+                118 => 11
+                102 => 12
+                114 => 13
+                _ => esc
+            }
+            out.push_byte(decoded)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+@derive(Copy)
+priv struct CoverageCursor {
+    old: u64 = 0,
+    remaining: u64 = 0,
+    number: u64 = 0,
+}
+
+priv fn coverage_advance(mut cursor: CoverageCursor) {
+    if cursor.number < std.u64.MAX { cursor.number += 1 }
+    cursor.remaining -= 1
+}
+
+// Consume payload before inspecting filenames: an addition may start with "+++".
+priv fn coverage_payload(mut cursor: CoverageCursor, line: str, tracked: bool, mut numbers: Vec<u64>) -> bool {
+    if cursor.old == 0 && cursor.remaining == 0 { return false }
+    if line.starts_with("+") && cursor.remaining > 0 {
+        if tracked { numbers.push(cursor.number) }
+        coverage_advance(mut cursor)
+        return true
+    }
+    if line.starts_with("-") && cursor.old > 0 { cursor.old -= 1; return true }
+    if (line.starts_with(" ") || line.is_empty()) && cursor.old > 0 && cursor.remaining > 0 {
+        cursor.old -= 1
+        coverage_advance(mut cursor)
+        return true
+    }
+    if line.starts_with("\\") { return true }
+    cursor.old = 0
+    cursor.remaining = 0
+    false
+}
+
+priv fn coverage_diff_path(line: str) -> Option<str> {
+    if line.starts_with("+++ ") {
+        let name = coverage_unquote(line[4..line.len()].clone())
+        if name == "/dev/null" { return .None }
+        return .Some(coverage_path(if name.starts_with("b/") { name[2..name.len()].clone() } else { name }))
+    }
+    if (try line[11..line.len()].find(" b/")) is .Ok(i) {
+        return .Some(coverage_path(line[i+14..line.len()].clone()))
+    }
+    .None
+}
+
+priv fn coverage_added(diff: str) -> Map<str,Vec<u64>> {
+    let out = Map.new<str,Vec<u64>>()
+    let file: Option<str> = .None
+    let numbers: Vec<u64> = []
+    let cursor = CoverageCursor {}
+    let hunk = compile_rule(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+    for line in diff.lines() {
+        if coverage_payload(mut cursor,line,file.is_some(),mut numbers) { continue }
+        if line.starts_with("diff --git ") || line.starts_with("+++ ") {
+            if file is .Some(path) {
+                if !numbers.is_empty() { out.insert(path.clone(),numbers) }
+            }
+            file = coverage_diff_path(line)
+            numbers = if file is .Some(path) { out.remove(path) ?? [] } else { [] }
+        } else if line.starts_with("@@ ") {
+            let hit = find_rule(hunk,line,0) ?? { continue }
+            cursor.old = std.num.parse_u64(hit.groups[1]) ?? 1
+            cursor.number = std.num.parse_u64(hit.groups[2]) ?? 1
+            cursor.remaining = std.num.parse_u64(hit.groups[3]) ?? 1
+        }
+    }
+    if file is .Some(path) {
+        if !numbers.is_empty() { out.insert(path.clone(),numbers) }
+    }
+    out
+}
+
+// Only the distinction between zero and positive counts affects the report.
+// Retain ranges so even very wide Go statements cost one record per statement.
+@derive(Copy)
+priv struct CoverageRange { first: u64, last: u64, covered: bool }
+priv struct CoverageData { paths: Map<str,u64>, ranges: Vec<Vec<CoverageRange>> = [] }
+
+priv fn coverage_record(mut data: CoverageData, path: str, first: u64, last: u64, count: u64) {
+    let id = data.paths.get(path) ?? {
+        let index = data.ranges.len()
+        data.paths.insert(path.clone(),index)
+        data.ranges.push([])
+        index
+    }
+    data.ranges[id].push(CoverageRange { first,last,covered:count > 0 })
+}
+
+priv fn coverage_lcov(text: str, mut data: CoverageData) {
+    let file: Option<str> = .None
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("SF:") { file = .Some(coverage_path(line[3..line.len()].clone())) }
+        else if line == "end_of_record" { file = .None }
+        else if line.starts_with("DA:") {
+            let .Some(path) = file else { continue }
+            let parts = line[3..line.len()].clone().split(",")
+            if parts.len() < 2 { continue }
+            let n = std.num.parse_u64(parts[0].trim()) ?? { continue }
+            let hits = std.num.parse_u64(parts[1].trim()) ?? { continue }
+            coverage_record(mut data,path,n,n,hits)
+        }
+    }
+}
+
+priv fn coverage_cobertura(xml: str, mut data: CoverageData) {
+    let class_tag = compile_rule(r#"<class\b[^>]*\bfilename="([^"]+)""#)
+    let line_tag = compile_rule(r#"<line\b[^>]*\bnumber="(\d+)"[^>]*\bhits="(\d+)"|<line\b[^>]*\bhits="(\d+)"[^>]*\bnumber="(\d+)""#)
+    let file: Option<str> = .None
+    for part in xml.split("<") {
+        if part.starts_with("/class>") { file = .None; continue }
+        if !part.starts_with("class") && !part.starts_with("line") { continue }
+        let tag = "<$part"
+        if part.starts_with("class") {
+            if find_rule(class_tag,tag,0) is .Some(hit) { file = .Some(coverage_path(hit.groups[1])) }
+        } else if file is .Some(path) {
+            let hit = find_rule(line_tag,tag,0) ?? { continue }
+            let reverse = hit.groups[1].is_empty()
+            let n = std.num.parse_u64(hit.groups[if reverse { 4 } else { 1 }]) ?? { continue }
+            let hits = std.num.parse_u64(hit.groups[if reverse { 3 } else { 2 }]) ?? { continue }
+            coverage_record(mut data,path,n,n,hits)
+        }
+    }
+}
+
+priv fn coverage_parse(text: str, hint: str) -> (str,CoverageData) fails { DbError } {
+    let data = CoverageData { paths:Map.new<str,u64>() }
+    let fmt = hint.clone()
+    if !ci_in(["go","gocover","lcov","cobertura"],fmt) {
+        let trimmed = text.trim()
+        if trimmed.starts_with("mode:") { fmt = "gocover" }
+        else if trimmed.starts_with("<") || text.contains("<coverage") || text.contains("<class ") { fmt = "cobertura" }
+        else if text.contains("SF:") && text.contains("DA:") { fmt = "lcov" }
+        else { fmt = "" }
+    }
+    if fmt == "lcov" { coverage_lcov(text,mut data) }
+    else if fmt == "cobertura" { coverage_cobertura(text,mut data) }
+    else {
+        let pattern = compile_rule(r"^(.+):(\d+)\.\d+,(\d+)\.\d+\s+\d+\s+(\d+)\s*$")
+        for raw in text.lines() {
+            let line = raw.trim()
+            if line.is_empty() || line.starts_with("mode:") { continue }
+            let hit = find_rule(pattern,line,0) ?? { continue }
+            fmt = "gocover"
+            let first = std.num.parse_u64(hit.groups[2]) ?? 0
+            let last = std.num.parse_u64(hit.groups[3]) ?? 0
+            if first == 0 || last < first { continue }
+            coverage_record(mut data,coverage_path(hit.groups[1]),first,last,std.num.parse_u64(hit.groups[4]) ?? 0)
+        }
+        if fmt.is_empty() {
+            fail DbError { message:"unable to detect coverage report format (expected LCOV, Cobertura XML, or Go coverprofile)" }
+        }
+        fmt = "gocover"
+    }
+    (fmt,data)
+}
+
+priv fn coverage_percent(changed: u64, measured: u64, covered: u64) -> f64 {
+    if measured == 0 { return if changed == 0 { 100.0 } else { 0.0 } }
+    std.f64.round(covered.to_f64()*10000.0/measured.to_f64())/100.0
+}
+
+priv fn coverage_match(path: str, paths: Map<str,u64>, keys: Vec<str>) -> Option<u64> {
+    if (try paths.get(path)) is .Ok(id) { return .Some(id) }
+    let suffix = "/$path"
+    for key in keys {
+        if key.ends_with(suffix) || path.ends_with("/$key") { return .Some(paths.get(key) ?? { return .None }) }
+    }
+    .None
+}
+
+priv fn coverage_file(path: str, mut lines: Vec<u64>, ranges: Vec<CoverageRange>) -> CoverageFile {
+    let row = CoverageFile { path:path.clone() }
+    lines.sort()
+    let next: u64 = 0
+    let measured: Option<u64> = .None
+    let positive: Option<u64> = .None
+    for i in 0..lines.len() {
+        let n = lines[i]
+        if i > 0 && n == lines[i-1] { continue }
+        row.changed_lines += 1
+        while next < ranges.len() && ranges[next].first <= n {
+            let span = ranges[next]
+            measured = .Some(std.num.max(measured ?? 0,span.last))
+            if span.covered { positive = .Some(std.num.max(positive ?? 0,span.last)) }
+            next += 1
+        }
+        if measured.is_none() || (measured ?? 0) < n { continue }
+        row.instrumented_lines += 1
+        if positive.is_some() && (positive ?? 0) >= n { row.covered_lines += 1; continue }
+        row.uncovered_lines += 1
+        let len = row.uncovered_hunks.len()
+        if len > 0 && n > 0 && row.uncovered_hunks[len-1].end_line == n-1 {
+            row.uncovered_hunks[len-1].end_line = n
+        } else { row.uncovered_hunks.push(CoverageHunk { start_line:n,end_line:n }) }
+    }
+    row.coverage_percent = coverage_percent(row.changed_lines,row.instrumented_lines,row.covered_lines)
+    row
+}
+
+priv fn coverage_report(fmt: str, diff: str, mut data: CoverageData) -> DiffCoverageReport {
+    let report = DiffCoverageReport { format:fmt.clone() }
+    let added = coverage_added(diff)
+    let files = added.keys()
+    files.sort()
+    let keys = data.paths.keys()
+    keys.sort()
+    for i in 0..data.ranges.len() {
+        data.ranges[i].sort_by(|a,b| {
+            if a.first < b.first { .Less } else if a.first > b.first { .Greater } else { .Equal }
+        })
+    }
+    for path in files {
+        let lines = added.remove(path) ?? { continue }
+        let row = if coverage_match(path,data.paths,keys) is .Some(id) {
+            coverage_file(path,mut lines,data.ranges[id])
+        } else { coverage_file(path,mut lines,[]) }
+        report.total_changed_lines += row.changed_lines
+        report.instrumented_changed_lines += row.instrumented_lines
+        report.covered_changed_lines += row.covered_lines
+        report.uncovered_changed_lines += row.uncovered_lines
+        report.files.push(row)
+    }
+    report.coverage_percent = coverage_percent(report.total_changed_lines,report.instrumented_changed_lines,report.covered_changed_lines)
+    report
+}
+
+priv fn coverage_decimal(n: f64, two: bool) -> str {
+    let scale: u64 = if two { 100 } else { 10 }
+    let scaled = n*scale.to_f64()
+    let rounded = std.f64.round_ties_even(scaled)
+    if std.f64.abs(rounded-scaled) == 0.5 {
+        let residual = if two { ((64.0*n-scaled)+32.0*n)+4.0*n } else { (8.0*n-scaled)+2.0*n }
+        if residual < 0.0 { rounded = scaled-0.5 }
+        if residual > 0.0 { rounded = scaled+0.5 }
+    }
+    let v = rounded.to_u64()
+    let tail = "${scale+v%scale}"
+    "${v/scale}.${tail[1..tail.len()]}"
+}
+
+priv fn coverage_text(report: DiffCoverageReport) -> str {
+    let out = "diff-coverage (${report.format}): ${coverage_decimal(report.coverage_percent,true)}% (${report.covered_changed_lines}/${report.instrumented_changed_lines} instrumented changed lines covered, ${report.total_changed_lines} total changed)\n"
+    for file in report.files {
+        if file.uncovered_hunks.is_empty() { continue }
+        let ranges: Vec<str> = []
+        for h in file.uncovered_hunks {
+            ranges.push(if h.start_line == h.end_line { "${h.start_line}" } else { "${h.start_line}-${h.end_line}" })
+        }
+        out.push("  ${file.path} (${coverage_decimal(file.coverage_percent,false)}%): uncovered lines ${std.text.join(ranges,", ")}\n")
+    }
+    out
+}
+
+priv struct CoverageOptions {
+    repo: str = ".", diff: Option<str> = .None, base: Option<str> = .None, head: Option<str> = .None,
+    file: Option<str> = .None, hint: str = "", minimum: Option<f64> = .None, json: bool = false,
+}
+
+priv fn coverage_options(args: Vec<str>) -> CoverageOptions fails { UsageError } {
+    let opts = CoverageOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--json" { opts.json = true; continue }
+        if arg == "--min-pct" && i == args.len() { fail UsageError { message:"--min-pct requires a finite number in 0..=100" } }
+        let unexpected = "unknown argument ${sim_debug(arg)}"
+        if i == args.len() { fail UsageError { message:unexpected } }
+        let value = args[i]
+        i += 1
+        match arg {
+            "--diff" => opts.diff = .Some(value.clone())
+            "--repo" => opts.repo = value.clone()
+            "--base" => opts.base = .Some(value.clone())
+            "--head" => opts.head = .Some(value.clone())
+            "--coverage" | "--lcov" | "--cobertura" | "--gocover" => {
+                opts.file = .Some(value.clone())
+                opts.hint = if arg == "--coverage" { "" } else { arg[2..arg.len()].clone() }
+            }
+            "--min-pct" => {
+                let n = std.num.parse_f64(value.trim()) ?? -1.0
+                if !std.f64.is_finite(n) || n < 0.0 || n > 100.0 {
+                    fail UsageError { message:"invalid --min-pct ${sim_debug(value)} (expected finite number in 0..=100)" }
+                }
+                opts.minimum = .Some(n)
+            }
+            _ => { fail UsageError { message:unexpected } }
+        }
+    }
+    if opts.file.is_none() { fail UsageError { message:"pass --coverage, --lcov, --cobertura, or --gocover" } }
+    opts
+}
+
+priv fn coverage_read(path: str, label: str) -> str needs { std.sys.Fs } fails { DbError } {
+    let data = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind,.. } => {
+            let detail = gate_map_error(kind)
+            if kind == .NotFound {
+                detail = if std.os.target() == .Windows { "The system cannot find the file specified. (os error 2)" }
+                    else { "No such file or directory (os error 2)" }
+            }
+            fail DbError { message:"failed reading $label$path: $detail" }
+        }
+    }
+    data.to_str() ?? { fail DbError { message:"failed reading $label$path: stream did not contain valid UTF-8" } }
+}
+
+priv fn coverage_collect(opts: CoverageOptions) -> DiffCoverageReport needs { std.sys.Fs,std.sys.Process } fails { DbError } {
+    let text = coverage_read(opts.file ?? "","")?
+    let (fmt,data) = coverage_parse(text,opts.hint)?
+    let diff = if opts.diff is .Some(path) { coverage_read(path,"diff ")? } else {
+        let root = coverage_git_root(opts.repo)?
+        let range = if opts.base is .Some(base) {
+            if opts.head is .Some(head) { "$base...$head" } else { base.clone() }
+        } else { "HEAD" }
+        let (ok,stdout,stderr) = coverage_git(root,["-c","core.quotepath=false","diff","--no-color","-U0","--end-of-options",range])
+        if !ok { fail DbError { message:"git diff failed: ${stderr.trim()}" } }
+        stdout
+    }
+    coverage_report(fmt,diff,mut data)
+}
+
+priv fn coverage_report_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = coverage_options(args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("diff-coverage report: $message"); return 2 }
+    }
+    let report = coverage_collect(opts) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("diff-coverage report: $message"); return 1 }
+    }
+    if opts.json { std.sys.Stdio.write_out("${pretty_json(std.json.encode(report))}\n")? }
+    else { std.sys.Stdio.write_out(coverage_text(report))? }
+    if opts.minimum is .Some(minimum) {
+        if report.coverage_percent+2.220446049250313e-16 < minimum {
+            std.sys.Stdio.eprintln("diff-coverage: ${coverage_decimal(report.coverage_percent,true)}% is below required minimum ${coverage_decimal(minimum,true)}%")
+            return 1
+        }
+    }
+    0
+}
+
+test "diff coverage recovers at new hunks and accumulates repeated paths" {
+    let diff = "diff --git a/x.rs b/x.rs\n@@ -1,3 +1,4 @@\n\n+two\n@@ -5 +6 @@\n-old\n+six\n+++ b/y.rs\n@@ -0,0 +1 @@\n+y\n+++ b/x.rs\n@@ -8,0 +9 @@\n+nine\n"
+    let added = coverage_added(diff)
+    let xs = added.get("x.rs") ?? []
+    assert xs.len() == 3 && xs[0] == 2 && xs[1] == 6 && xs[2] == 9
+    assert (added.get("y.rs") ?? []).len() == 1
+}
+
+test "diff coverage counts added lines, duplicate LCOV records, and contiguous misses" {
+    let diff = "diff --git a/src/auth.rs b/src/auth.rs\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1,2 +1,7 @@\n fn check() {\n+a\n+b\n+c\n+d\n+e\n+f\n true\n }\n"
+    let (fmt,data) = coverage_parse("TN:\nSF:./src/auth.rs\nDA:2,0\nDA:2,1\nDA:3,0\nDA:4,0\nDA:5,1\nDA:6,0\nDA:7,5\nend_of_record\nDA:3,8","")?
+    let report = coverage_report(fmt,diff,mut data)
+    assert report.total_changed_lines == 6 && report.covered_changed_lines == 3
+    assert coverage_text(report) == "diff-coverage (lcov): 50.00% (3/6 instrumented changed lines covered, 6 total changed)\n  src/auth.rs (50.0%): uncovered lines 3-4, 6\n"
+}
+
+test "diff coverage reads both Cobertura attribute orders and overlapping Go statements" {
+    let diff = "+++ b/pkg/calc.go\n@@ -10,0 +11,4 @@\n+a\n+b\n+c\n+d\n"
+    let xml = r#"<coverage><class filename="pkg/calc.go"><lines><line number="11" hits="1"/><line number="12" hits="1"/><line number="13" hits="0"/><line hits="1" number="14"/></lines></class><line number="13" hits="1"/></coverage>"#
+    let (fmt,data) = coverage_parse(xml,"")?
+    let report = coverage_report(fmt,diff,mut data)
+    assert report.format == "cobertura" && report.coverage_percent == 75.0
+    let (go,profile) = coverage_parse("mode: set\ngithub.com/a/pkg/calc.go:11.1,12.10 2 1\ngithub.com/a/pkg/calc.go:12.1,999999999.10 2 0\n","")?
+    let result = coverage_report(go,diff,mut profile)
+    assert result.format == "gocover" && result.coverage_percent == 50.0
+    assert result.files[0].uncovered_hunks[0].start_line == 13 && result.files[0].uncovered_hunks[0].end_line == 14
+}
+
+test "diff coverage preserves quoted Git paths and ignores deletion-only changes" {
+    let diff = "+++ \"b/caf\\303\\251.rs\"\n@@ -2 +2,2 @@\n-old\n+++ source\n\\ No newline at end of file\n+more\n+++ /dev/null\n@@ -1 +0,0 @@\n-removed\n"
+    let (fmt,data) = coverage_parse("SF:other.rs\nDA:1,1\n","lcov")?
+    let report = coverage_report(fmt,diff,mut data)
+    assert report.files.len() == 1 && report.files[0].path == "café.rs"
+    assert report.total_changed_lines == 2 && report.instrumented_changed_lines == 0 && report.coverage_percent == 0.0
+    assert coverage_report(fmt,"",mut data).coverage_percent == 100.0
+    assert (try coverage_parse("not coverage","")).is_err()
+    assert (try coverage_options(["--lcov","a","--min-pct","NaN"])).is_err()
+    assert (try coverage_options(["--coverage","a","--min-pct","100.1"])).is_err()
+    assert coverage_options(["--lcov","a","--coverage","b","--min-pct","72.5"])?.minimum == .Some(72.5)
+}
+
+test "diff coverage CLI applies thresholds to instrumented lines and distinguishes usage errors" {
+    provide { std.sys.MemFs,std.sys.Process.Test,std.sys.Stdio.Null } {
+        std.sys.write_text("/changes","+++ b/lib.rs\n@@ -0,0 +1,3 @@\n+a\n+b\n+c\n")?
+        std.sys.write_text("/report","SF:lib.rs\nDA:1,1\nDA:2,0\n")?
+        assert coverage_report_cli(["--diff","/changes","--coverage","/report","--min-pct","50","--json"])? == 0
+        assert coverage_report_cli(["--diff","/changes","--lcov","/report","--min-pct","50.01"])? == 1
+        assert coverage_report_cli(["--min-pct","-1"])? == 2
+        assert coverage_report_cli(["--coverage","/missing"])? == 1
+    }
+}

@@ -1,0 +1,96 @@
+namespace dmb
+
+priv const RV_CONTEXT_JS: Vec<str> = [".js",".jsx",".ts",".tsx",".mjs",".cjs"]
+
+priv fn rv_context_ext(path: str) -> str {
+    let file = path.split("/")
+    let name = file[file.len()-1].clone()
+    let chunks = name.split(".")
+    if chunks.len() < 2 || (chunks.len() == 2 && chunks[0].is_empty()) { return "" }
+    ".${std.text.ascii_lower_str(chunks[chunks.len()-1])}"
+}
+
+priv fn rv_context_safe(path: str) -> bool {
+    if path.is_empty() || path.len() > 240 { return false }
+    let ext = rv_context_ext(path)
+    if !RV_CONTEXT_JS.contains(ext) && !ci_in([".py",".go",".rs",".java",".c",".h",".cpp",".hpp",".cs",".rb"],ext) { return false }
+    for byte in std.bytes.of_str(path) {
+        if !(byte >= 65 && byte <= 90) && !(byte >= 97 && byte <= 122) && !(byte >= 48 && byte <= 57)
+            && byte != 95 && byte != 43 && byte != 46 && byte != 45 && byte != 47 { return false }
+    }
+    for part in path.split("/") {
+        if part.is_empty() || part.starts_with(".") { return false }
+        let lower = std.text.ascii_lower_str(part)
+        for word in ["secret","credential","password","passwd","token","private"] {
+            if lower.contains(word) { return false }
+        }
+        for word in lower.replace("-",".").replace("_",".").split(".") {
+            if ci_in(["config","settings","auth","key"],word) { return false }
+        }
+    }
+    true
+}
+
+priv fn rv_context_py_import(dir: str,hit: Hit,mut candidates: Vec<str>) {
+    let root = dir.clone()
+    for _ in 1..hit.groups[1].len() { root = graph_parent(root) }
+    let module_name = hit.groups[2].trim().replace(".","/")
+    if !module_name.is_empty() { root = graph_join(root,module_name) }
+    if !root.is_empty() {
+        candidates.push("$root.py")
+        candidates.push(graph_join(root,"__init__.py"))
+    }
+    for name in md_trim(hit.groups[3].trim(),"()").split(",") {
+        if candidates.len() > 128 { break }
+        let alias = std.text.split_whitespace(name).get(0) ?? ""
+        if alias.is_empty() || alias == "*" { continue }
+        candidates.push(graph_join(root,"${alias.replace(".","/")}.py"))
+    }
+}
+
+// Keep one extra candidate so the caller can report the per-file import limit.
+priv fn rv_context_imports(path: str,text: str) -> (Vec<str>,bool) {
+    let dir = graph_parent(path)
+    let candidates: Vec<str> = []
+    if path.ends_with(".py") {
+        let relative = compile_rule(r"(?:^|\n)\s*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\s+([^\n#]+)")
+        let absolute = compile_rule(r"(?:^|\n)\s*(?:import\s+[A-Za-z_]|from\s+[A-Za-z_])")
+        let pos: u64 = 0
+        while pos < text.len() && candidates.len() <= 128 {
+            let .Some(hit) = find_rule(relative,text,pos) else { break }
+            rv_context_py_import(dir,hit,mut candidates)
+            pos = hit.end
+        }
+        return (candidates,find_rule(absolute,text,0).is_some())
+    }
+    if RV_CONTEXT_JS.contains(rv_context_ext(path)) {
+        let pattern = compile_rule(r#"(?:\bfrom\s*|\bimport\s*\(|\brequire\s*\(|\bimport\s*)['"](\.{1,2}/[^'"]+)['"]"#)
+        let pos: u64 = 0
+        while pos < text.len() && candidates.len() <= 128 {
+            let .Some(hit) = find_rule(pattern,text,pos) else { break }
+            let root = suggest_normpath(graph_join(dir,hit.groups[1]))
+            candidates.push(root.clone())
+            for ext in RV_CONTEXT_JS { candidates.push("$root$ext") }
+            for ext in [".js",".ts",".jsx",".tsx"] { candidates.push(graph_join(root,"index$ext")) }
+            pos = hit.end
+        }
+    }
+    (candidates,true)
+}
+
+test "review context limits source paths to regular supported names" {
+    for path in ["a/b.cs","file+extras.TS","keyboard.cpp","src/foo_test.py"] { assert rv_context_safe(path) }
+    for path in [".hidden.ts","src/../lib.py","src//lib.py","folder name/a.py","src/AGENTS.md","auth.go","dev.SETTINGS.py","docs/file.txt"] {
+        assert !rv_context_safe(path)
+    }
+}
+
+test "review context resolves local imports in candidate order" {
+    let (py,partial) = rv_context_imports("pkg/views/main.py","from ..utils import (value as v, other)\nimport math\n")
+    assert partial && py.len() == 4
+    assert py[0] == "pkg/utils.py" && py[1] == "pkg/utils/__init__.py"
+    assert py[2] == "pkg/utils/value.py" && py[3] == "pkg/utils/other.py"
+    let (js,unsupported) = rv_context_imports("src/pages/view.ts","import {x} from '../lib'; require('./foo')")
+    assert unsupported && js.len() == 22
+    assert js[0] == "src/lib" && js[8] == "src/lib/index.ts" && js[11] == "src/pages/foo"
+}

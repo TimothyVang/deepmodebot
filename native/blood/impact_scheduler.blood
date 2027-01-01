@@ -1,0 +1,134 @@
+namespace dmb
+
+priv fn scheduler_limits(flags:Map<str,str>) -> std.json.Value fails { UsageError } {
+    let budget = std.num.parse_f64(flags.get("budget") ?? "") ?? -1.0
+    if !std.f64.is_finite(budget) || budget < 0.0 { fail UsageError { message:"invalid budget" } }
+    let limits = cockpit_object([("budget",outcome_judge_real(budget))])
+    for key in ["max-attempts","count","wall-seconds","interval","delay","min-free-mib"] {
+        let raw = flags.get(key) ?? if key == "min-free-mib" { "512" } else { "0" }
+        let n = std.num.parse_u64(raw) ?? { fail UsageError { message:"invalid --$key" } }
+        limits = tour_put(limits,key.replace("-","_"),cockpit_num(n))
+    }
+    limits
+}
+
+priv fn scheduler_request(request:std.json.Value,count:u64,limits:std.json.Value) -> (std.json.Value,u64,str) fails { UsageError } {
+    if !request.is_object() { fail UsageError { message:"expected experiment object" } }
+    let controls = hook_string(request,"mode") == .Some("controls")
+    let allowed:Vec<str> = if controls { ["mode","limit","seed","image"] } else {
+        ["model","baseline","candidate","pool","history","max_cost","max_time","exclude","retire_skill","compress_skill","seed","image"]
+    }
+    for key in omp_keys(request) {
+        if !allowed.contains(key) { fail UsageError { message:"unsupported schedule field $key" } }
+    }
+    let frozen = request.clone()
+    let attempts = count
+    let cost = "0"
+    if controls {
+        let limit = if omp_keys(request).contains("limit") { impact_limit(request,"limit",1)? } else { 2 }
+        if limit > 180 { fail UsageError { message:"control limit must be 1..180" } }
+        attempts *= limit
+        frozen = tour_put(frozen,"limit",cockpit_num(limit))
+    } else {
+        let models = outcome_judge_strings(request,"model")?
+        attempts *= 180*models.len()
+        let _ = campaign_groups(CampaignConfig { models,plan:ImpactPlanOptions { id:"check" } })?
+        cost = schedule_cost(request.get("max_cost") ?? .Null,attempts,(limits.get("budget") ?? .Null).as_f64() ?? 0.0)?
+        frozen = tour_put(frozen,"mode",cockpit_str("campaign"))
+    }
+    if attempts > impact_limit(limits,"max_attempts",1)? { fail UsageError { message:"total reserved cost or attempts exceed authorized limits" } }
+    (tour_put(frozen,"family_size",cockpit_num(count)),attempts,cost)
+}
+
+priv fn schedule_model(mut opt:ImpactPlanOptions,request:std.json.Value) fails { UsageError } {
+    let models = outcome_judge_strings(request,"model")?
+    if models.is_empty() { fail UsageError { message:"missing model" } }
+    opt.model = models[0].clone()
+    opt.max_cost = (request.get("max_cost") ?? .Null).as_f64() ?? 0.0
+    opt.max_time = hook_string(request,"max_time") ?? ""
+    opt.baseline = hook_string(request,"baseline") ?? ""
+    opt.candidate = hook_string(request,"candidate") ?? ""
+    opt.retire = hook_string(request,"retire_skill") ?? ""
+    opt.compress = hook_string(request,"compress_skill") ?? ""
+    impact_agent_caps(opt)?
+}
+
+priv fn scheduler_pin(root:str,request:std.json.Value) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,Sqlite,std.Unsafe } fails { UsageError } {
+    let opt = ImpactPlanOptions { controls:board_display(request,"mode") == "controls" }
+    if omp_keys(request).contains("image") { opt.image = hook_string(request,"image") ?? "" }
+    if opt.image.is_empty() || opt.image.starts_with("-") { fail UsageError { message:"invalid verifier image" } }
+    let frozen = request.clone()
+    if !opt.controls {
+        schedule_model(mut opt,request)?
+        frozen = scheduler_paths(root,frozen)?
+    }
+    let settings = impact_freeze_settings(root,opt)?
+    let refs = settings.get("refs") ?? .Null
+    for key in omp_keys(refs) { frozen = tour_put(frozen,key,refs.get(key) ?? .Null) }
+    tour_put(frozen,"image",settings.get("image") ?? .Null)
+}
+
+priv fn scheduler_paths(root:str,request:std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let frozen = request.clone()
+    for key in ["pool","history"] {
+        let path = hook_string(request,key) ?? ""
+        if path.is_empty() { fail UsageError { message:"missing $key" } }
+        let file = native_join(root,path)
+        if key == "pool" && !file_exists(file) && !ws_is_dir(file) { fail UsageError { message:"missing pool" } }
+        frozen = tour_put(frozen,key,cockpit_str(ws_real(file)))
+    }
+    let paths:Vec<str> = []
+    if omp_keys(request).contains("exclude") {
+        for path in outcome_judge_strings(request,"exclude")? {
+            let file = native_join(root,path)
+            if !file_exists(file) { fail UsageError { message:"missing exclusion file" } }
+            paths.push(ws_real(file))
+        }
+    }
+    tour_put(frozen,"exclude",outcome_model_list(paths))
+}
+
+priv fn scheduler_prepare(root:str,args:Vec<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,Sqlite,std.Unsafe } fails { UsageError } {
+    let keys:Vec<str> = ["id","request","budget","max-attempts","count","wall-seconds","interval","delay","min-free-mib"]
+    if args.contains("--authorize") { fail UsageError { message:"unexpected --authorize" } }
+    let flags = impact_store_flags("prepare",args,keys,["interval","delay","min-free-mib"])?
+    let id = flags.get("id") ?? ""
+    let limits = scheduler_limits(flags)?
+    let timing = impact_validate_limits(limits)?
+    let raw = impact_read_corpus(native_join(root,flags.get("request") ?? ""))?
+    let (request,attempts,cost) = scheduler_request(raw,timing.count,limits)?
+    let seed = request.get("seed") ?? cockpit_num(7)
+    if !eval_integer(seed) || !impact_valid_id(id) { fail UsageError { message:"invalid schedule ID or seed" } }
+    let frozen = scheduler_pin(root,request)?
+    let (now,_) = impact_schedule_time()?
+    let jobs = impact_plan_jobs(timing,id,seed,now)?
+    let receipt = cockpit_object([("id",cockpit_str(id)),("reserved_cost",cockpit_str(cost)),
+        ("reserved_attempts",cockpit_num(attempts)),("deadline",jobs.get("deadline") ?? .Null)])
+    let plan = tour_put(receipt,"request",frozen)
+    plan = tour_put(plan,"jobs",jobs.get("jobs") ?? .Null)
+    plan = tour_put(plan,"version",cockpit_num(1))
+    for key in ["min_free_mib","max_attempts","budget"] { plan = tour_put(plan,key,limits.get(key) ?? .Null) }
+    let parent = workflow_inside(root,".scratch/impact/schedules")?
+    f2p_mkdir(parent)?
+    let folder = native_join(parent,id)
+    freeze_new_dir(folder)?
+    impact_publish_marker(folder,"plan.json",plan)?
+    tour_put(receipt,"approve",cockpit_str(review_score_digest(plan)))
+}
+
+priv fn scheduler_cli(root:str,args:Vec<str>,cmd:Vec<str>) -> (i32,str,str,Vec<str>)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,Sqlite,std.Unsafe,CiVolumes } {
+    if args.contains("--help") || args.contains("-h") {
+        if args[1] == "run" { return (0,"impact scheduler run --id ID --approve SHA256 [--allow-model-runs]\n","",cmd.clone()) }
+        return (0,"impact scheduler prepare --id ID --request FILE --budget COST --count N --wall-seconds N --max-attempts N [--delay N] [--interval N] [--min-free-mib N]\n","",cmd.clone())
+    }
+    let result = try {
+        let flags = args.slice(2,args.len())
+        if args[1] == "run" { schedule_launch(root,flags)? } else { scheduler_prepare(root,flags)? }
+    } catch {
+        UsageError { message } => { return (2,"","impact scheduler ${args[1]}: $message\n",cmd.clone()) }
+    }
+    (0,"${pretty_json(result.encode())}\n","",cmd.clone())
+}

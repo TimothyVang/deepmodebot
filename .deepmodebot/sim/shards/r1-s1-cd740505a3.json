@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Compression still requires a Python checkout",
+    "domain": "runtime",
+    "files": [
+      "native/blood/impact_compress.blood",
+      "native/blood/impact_archive.blood",
+      "native/blood/impact_agent.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_plan.blood",
+      "native/blood/outcome_snapshot_extract.blood",
+      "native/blood/impact_operator.blood"
+    ],
+    "fixed": [
+      "compression"
+    ],
+    "missed": [],
+    "passed": 1290,
+    "policy": "native",
+    "predicted": [
+      "compression"
+    ],
+    "proposal_sha256": "cd740505a39ebb6fc923231d108290659cf2bd4b589ca2b02c0b881242071b91",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1290,
+    "what": "Reproduce the skill compression preview and candidate archive digest in Blood"
+  },
+  "name": "Compression still requires a Python checkout",
+  "opened_round": 1,
+  "problem_id": "P-339e5c80",
+  "proposal_id": "r1-s1-cd740505a3",
+  "schema_version": 1
+}

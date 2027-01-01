@@ -1,0 +1,282 @@
+namespace dmb
+
+priv const IMPACT_SCHEDULE_USAGE: str = "impact-schedule <status|cancel> --id ID; impact-schedule <validate-limits|plan-jobs|claim> (JSON on stdin)"
+
+priv fn impact_valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 80 || id.byte(0) < 97 || id.byte(0) > 122 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !(b >= 97 && b <= 122) && !(b >= 48 && b <= 57) && b != 45 { return false }
+    }
+    if ci_in(["aux","con","nul","prn"],id) { return false }
+    !(id.len() == 4 && (id.starts_with("com") || id.starts_with("lpt")) &&
+        id.byte(3) >= 49 && id.byte(3) <= 57)
+}
+
+@derive(Copy)
+priv struct ImpactTiming {
+    count: u64,
+    wall: u64,
+    interval: u64,
+    delay: u64,
+}
+
+priv fn impact_limit(limits: std.json.Value,field: str,minimum: u64) -> u64 fails { UsageError } {
+    let value = limits.get(field) ?? .Null
+    if eval_integer(value) {
+        if value.as_u64() is .Some(n) { if n >= minimum { return n } }
+    }
+    fail UsageError { message:"invalid $field" }
+}
+
+priv fn impact_validate_limits(limits: std.json.Value) -> ImpactTiming fails { UsageError } {
+    let count = impact_limit(limits,"count",1)?
+    let wall = impact_limit(limits,"wall_seconds",1)?
+    let _ = impact_limit(limits,"max_attempts",1)?
+    let _ = impact_limit(limits,"min_free_mib",1)?
+    let interval = impact_limit(limits,"interval",0)?
+    let delay = impact_limit(limits,"delay",0)?
+    let budget = (limits.get("budget") ?? .Null).as_f64() ?? -1.0
+    if count > 100 || wall > 604800 || !std.f64.is_finite(budget) || budget < 0.0 {
+        fail UsageError { message:"require finite nonnegative budget, at most 100 runs and a seven-day deadline" }
+    }
+    // Compare by division so even a u64::MAX interval cannot wrap the last due time.
+    if delay >= wall || (count > 1 && interval > (wall-1-delay)/(count-1)) {
+        fail UsageError { message:"schedule cannot fit inside wall deadline" }
+    }
+    ImpactTiming { count,wall,interval,delay }
+}
+
+priv fn impact_plan_jobs(timing: ImpactTiming,id: str,seed: std.json.Value,now: u64) -> std.json.Value fails { UsageError } {
+    if !impact_valid_id(id) || !impact_valid_id("$id-job-${timing.count}") {
+        fail UsageError { message:"invalid schedule or job identifier" }
+    }
+    if !eval_integer(seed) { fail UsageError { message:"integer seed required within the supported 64-bit range" } }
+    if now > std.u64.MAX-timing.wall { fail UsageError { message:"schedule deadline overflow" } }
+    let signed = seed.as_i64() ?? 0
+    let unsigned = seed.as_u64() ?? 0
+    let jobs: Vec<std.json.Value> = []
+    for index in 0..timing.count {
+        let next = if signed < 0 {
+            let value = signed+index.to_i64()
+            std.json.Value.parse("$value") ?? .Null
+        } else {
+            if unsigned > std.u64.MAX-index { fail UsageError { message:"schedule seed overflow" } }
+            cockpit_num(unsigned+index)
+        }
+        jobs.push(cockpit_object([("id",cockpit_str("$id-job-${index+1}")),
+            ("due",cockpit_num(now+timing.delay+index*timing.interval)),("seed",next)]))
+    }
+    cockpit_object([("jobs",tour_rows(jobs)),("deadline",cockpit_num(now+timing.wall))])
+}
+
+priv fn impact_job_ids(id: str,plan: std.json.Value) -> Vec<str> fails { UsageError } {
+    let .List { items } = plan.get("jobs") ?? .Null else {
+        fail UsageError { message:"schedule plan has no jobs array" }
+    }
+    let names: Vec<str> = []
+    for i in 0..items.len() {
+        let name = (items[i].get("id") ?? .Null).as_str() ?? { fail UsageError { message:"schedule job has no ID" } }
+        if name != "$id-job-${i+1}" || !impact_valid_id(name) {
+            fail UsageError { message:"schedule plan has an invalid job ID" }
+        }
+        names.push(name)
+    }
+    names
+}
+
+priv fn impact_schedule_plan(root: str,id: str) -> (str,Vec<u8>) needs { std.sys.Fs } fails { UsageError } {
+    let folder = impact_evidence_directory(root,".scratch/impact/schedules/$id")?
+    let data = impact_read_artifact(folder,"plan.json")? ?? { fail UsageError { message:"missing schedule plan" } }
+    (folder,data)
+}
+
+priv fn impact_schedule_json(data: [u8]) -> std.json.Value fails { UsageError } {
+    let raw = std.text.from_utf8_slice(data) ?? { fail UsageError { message:"invalid UTF-8" } }
+    match try std.json.Value.parse(raw) {
+        .Ok(value) => value
+        .Err(err) => { fail UsageError { message:guard_json_error(raw,err) } }
+    }
+}
+
+// The final name is linked only after the entire marker has been written and closed.
+// A competing claim fails without replacing the original evidence.
+priv fn impact_publish_marker(folder: str,name: str,value: std.json.Value,label:str = "")
+    needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    let description = if label.is_empty() { name.clone() } else { label.clone() }
+    let body = if label.is_empty() { ordered_json(value) } else { pretty_json(ordered_json(value)) }
+    let staged = native_join(folder,".schedule-${std.sys.Clock.wall().ns}-${std.sys.Clock.now()}.tmp")
+    let target = native_join(folder,name)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staged),.CreateNew,384) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"staging $description: ${gate_map_error(kind)}" } }
+    }
+    defer { std.sys.Fs.remove(staged) ?? () }
+    {
+        defer { std.sys.Fs.close(fd) ?? () }
+        std.sys.Fs.write_all(fd,"$body\n") catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:"publishing $description: ${gate_map_error(kind)}" } }
+        }
+    }
+    std.sys.Fs.link_os(std.path.OsPath.from_str(staged),std.path.OsPath.from_str(target)) catch {
+        std.sys.IoError { kind,.. } => {
+            if name == "claimed.json" && kind == .Exists { fail UsageError { message:"schedule already claimed" } }
+            fail UsageError { message:"publishing $description: ${gate_map_error(kind)}" }
+        }
+    }
+}
+
+priv fn impact_schedule_time() -> (u64,f64) needs { std.sys.Clock } fails { UsageError } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { fail UsageError { message:"system clock precedes Unix epoch" } }
+    (ns.to_u64()/1000000000,ns.to_f64()/1000000000.0)
+}
+
+priv fn impact_claim(root: str,packet: std.json.Value) needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    let id = board_display(packet,"id")
+    if !impact_valid_id(id) { fail UsageError { message:"invalid schedule ID" } }
+    let (folder,data) = impact_schedule_plan(root,id)?
+    let snapshot = std.enc.hex_32(std.crypto.sha256(data))
+    if board_display(packet,"snapshot") != snapshot { fail UsageError { message:"schedule plan changed before claim" } }
+    let plan = impact_schedule_json(data)?
+    let approval = (packet.get("approval") ?? .Null).as_str() ?? { fail UsageError { message:"missing schedule approval" } }
+    if board_display(plan,"id") != id { fail UsageError { message:"approval is not bound to this schedule" } }
+    let mode = board_display(plan.get("request") ?? .Null,"mode")
+    if mode == "campaign" {
+        if (packet.get("allow_model_runs") ?? .Null).as_bool() != .Some(true) {
+            fail UsageError { message:"model schedule requires explicit --allow-model-runs" }
+        }
+    } else if mode != "controls" { fail UsageError { message:"invalid schedule mode" } }
+    let _ = impact_job_ids(id,plan)?
+    match try std.sys.Fs.lstat(native_join(folder,"cancel")) {
+        .Ok(_) => { fail UsageError { message:"schedule cancelled" } }
+        .Err(err) => {
+            if err.kind != .NotFound { fail UsageError { message:"checking schedule cancellation: ${gate_map_error(err.kind)}" } }
+        }
+    }
+    let (now,started) = impact_schedule_time()?
+    if now >= ((plan.get("deadline") ?? .Null).as_u64() ?? 0) { fail UsageError { message:"wall deadline exceeded" } }
+    impact_publish_marker(folder,"claimed.json",cockpit_object([("approval",cockpit_str(approval)),
+        ("snapshot",cockpit_str(snapshot)),("started",dl_real(started))]))?
+}
+
+priv fn impact_schedule_state(folder: str) -> str needs { std.sys.Fs } {
+    for (name,state) in [("completed.json","completed"),("stopped.json","stopped"),("cancel","cancel_requested"),("claimed.json","claimed")] {
+        if std.sys.Fs.exists(native_join(folder,name)) ?? false { return state.clone() }
+    }
+    "prepared"
+}
+
+priv fn impact_schedule_control(root: str,action: str,id: str) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    let (folder,data) = impact_schedule_plan(root,id)?
+    let plan = impact_schedule_json(data)?
+    if !(plan.get("jobs") ?? .Null).is_array() { fail UsageError { message:"schedule plan has no jobs array" } }
+    if board_display(plan,"id") != id { fail UsageError { message:"schedule plan ID does not match requested ID" } }
+    let jobs = impact_job_ids(id,plan)?
+    if action == "cancel" {
+        let state = impact_schedule_state(folder)
+        if state == "completed" || state == "stopped" { fail UsageError { message:"schedule already $state" } }
+        let (_,requested) = impact_schedule_time()?
+        impact_publish_marker(folder,"cancel",cockpit_object([("requested",dl_real(requested))]))?
+    }
+    let started: u64 = 0
+    let results: u64 = 0
+    for job in jobs {
+        if file_exists(native_join(folder,"$job.started.json")) { started += 1 }
+        if file_exists(native_join(folder,"$job.result.json")) { results += 1 }
+    }
+    cockpit_object([("id",cockpit_str(id)),("state",cockpit_str(impact_schedule_state(folder))),
+        ("scheduled",cockpit_num(jobs.len())),("started",cockpit_num(started)),("results",cockpit_num(results))])
+}
+
+priv fn impact_schedule(root: str,args: Vec<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { UsageError } {
+    if (args.len() == 1 || args.len() == 2) && ci_in(["-h","--help"],args[args.len()-1]) {
+        return cockpit_object([("usage",cockpit_str(IMPACT_SCHEDULE_USAGE))])
+    }
+    if args.len() == 1 && ci_in(["claim","validate-limits","plan-jobs"],args[0]) {
+        let packet = control_packet()?
+        if args[0] == "claim" { impact_claim(root,packet)?; return .Null }
+        if args[0] == "validate-limits" { let _ = impact_validate_limits(packet)?; return .Null }
+        let timing = impact_validate_limits(packet.get("limits") ?? .Null)?
+        let id = (packet.get("id") ?? .Null).as_str() ?? { fail UsageError { message:"missing schedule ID" } }
+        let (now,_) = impact_schedule_time()?
+        return impact_plan_jobs(timing,id,packet.get("seed") ?? .Null,now)?
+    }
+    if args.len() != 3 { fail UsageError { message:"expected $IMPACT_SCHEDULE_USAGE" } }
+    if args[1] != "--id" || !ci_in(["status","cancel"],args[0]) || !impact_valid_id(args[2]) {
+        fail UsageError { message:"expected <status|cancel> --id ID with a portable schedule identifier" }
+    }
+    impact_schedule_control(root,args[0],args[2])?
+}
+
+test "schedule identifier avoids reserved device names and remains portable" {
+    for invalid in ["","A","a_b","a.b","-a","1a","com9","lpt1","aux","nul","prn","con","../job"] {
+        assert !impact_valid_id(invalid)
+    }
+    assert impact_valid_id("com0") && impact_valid_id("lpt10") && impact_valid_id("abc-0")
+    assert impact_valid_id(std.text.repeat("a",80)) && !impact_valid_id(std.text.repeat("a",81))
+}
+
+test "schedule limits exclude equal deadline and overflowing intervals" {
+    let limits = std.json.Value.parse(r#"{"count":2,"wall_seconds":120,"max_attempts":4,"min_free_mib":1,"interval":119,"delay":0,"budget":0}"#)?
+    assert impact_validate_limits(limits)?.interval == 119
+    let large: Vec<u64> = [120,std.u64.MAX]
+    for n in large {
+        let bad = tour_put(limits,"interval",cockpit_num(n))
+        assert (try impact_validate_limits(bad)) is .Err(UsageError { message:"schedule cannot fit inside wall deadline" })
+    }
+    let wrong = tour_put(limits,"count",.Bool { value:true })
+    assert (try impact_validate_limits(wrong)) is .Err(UsageError { message:"invalid count" })
+    assert (try impact_validate_limits(tour_put(limits,"budget",dl_real(-0.5)))).is_err()
+}
+
+test "schedule plans preserve ordered jobs and detect seed and deadline overflow" {
+    let timing = ImpactTiming { count:2,wall:10,interval:4,delay:3 }
+    let planned = impact_plan_jobs(timing,"run",std.json.Value.parse("-1")?,10)?
+    assert ordered_json(planned) == r#"{"deadline":20,"jobs":[{"due":13,"id":"run-job-1","seed":-1},{"due":17,"id":"run-job-2","seed":0}]}"#
+    assert (try impact_plan_jobs(timing,"run",cockpit_num(std.u64.MAX),10)) is .Err(UsageError { message:"schedule seed overflow" })
+    assert (try impact_plan_jobs(timing,std.text.repeat("a",80),cockpit_num(7),10)).is_err()
+    assert (try impact_plan_jobs(timing,"run",cockpit_num(7),std.u64.MAX)).is_err()
+    assert (try impact_job_ids("other",planned)).is_err()
+}
+
+test "schedule state priority and scheduled artifact counts" {
+    provide { std.sys.MemFs,std.sys.Clock.Fixed } {
+        let root = "/repo"
+        let dir = native_join(root,".scratch/impact/schedules/check")
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(native_join(dir,"plan.json"),r#"{"id":"check","jobs":[{"id":"check-job-1"},{"id":"check-job-2"}]}"#)?
+        std.sys.write_text(native_join(dir,"check-job-1.started.json"),"{}")?
+        std.sys.write_text(native_join(dir,"unrelated.started.json"),"{}")?
+        std.sys.Fs.make_dir_all(native_join(dir,"check-job-2.result.json"))?
+        let summary = impact_schedule_control(root,"status","check")?
+        assert ordered_json(summary) == r#"{"id":"check","results":0,"scheduled":2,"started":1,"state":"prepared"}"#
+        std.sys.write_text(native_join(dir,"claimed.json"),"{}")?
+        assert impact_schedule_state(dir) == "claimed"
+        std.sys.write_text(native_join(dir,"cancel"),"{}")?
+        assert impact_schedule_state(dir) == "cancel_requested"
+        std.sys.write_text(native_join(dir,"stopped.json"),"{}")?
+        assert (try impact_schedule_control(root,"cancel","check")) is .Err(UsageError { message:"schedule already stopped" })
+        std.sys.write_text(native_join(dir,"completed.json"),"{}")?
+        assert (try impact_schedule_control(root,"cancel","check")) is .Err(UsageError { message:"schedule already completed" })
+    }
+}
+
+test "schedule claims require an unchanged plan, explicit campaign consent and no cancellation" {
+    provide { std.sys.MemFs,std.sys.Clock.Fixed } {
+        let root = "/repo"
+        let dir = native_join(root,".scratch/impact/schedules/run")
+        std.sys.Fs.make_dir_all(dir)?
+        let raw = r#"{"id":"run","request":{"mode":"campaign"},"jobs":[{"id":"run-job-1"}],"deadline":9999999999}"#
+        std.sys.write_text(native_join(dir,"plan.json"),raw)?
+        let packet = std.json.Value.parse(r#"{"id":"run","approval":"fixture"}"#)?
+        assert (try impact_claim(root,packet)) is .Err(UsageError { message:"schedule plan changed before claim" })
+        let current = tour_put(packet,"snapshot",cockpit_str(std.enc.hex_32(std.crypto.sha256(raw))))
+        assert (try impact_claim(root,current)) is .Err(UsageError { message:"model schedule requires explicit --allow-model-runs" })
+        let allowed = tour_put(current,"allow_model_runs",.Bool { value:true })
+        std.sys.write_text(native_join(dir,"cancel"),"{}")?
+        assert (try impact_claim(root,allowed)) is .Err(UsageError { message:"schedule cancelled" })
+        assert !file_exists(native_join(dir,"claimed.json"))
+    }
+}

@@ -1,0 +1,168 @@
+namespace dmb
+
+priv struct LeaseRequest {
+    history:str, output:str, markers:Vec<str>, candidates:Vec<LeaseCase>,
+    excluded:Vec<std.json.Value>, blocked:Vec<Vec<str>>,
+}
+
+priv fn lease_private(root:str,path:str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let full = real_path(native_join(root,path)) ?? { fail UsageError { message:"cannot resolve private path" } }
+    if (inside(full,root) ?? true) && !(inside(full,native_join(root,".scratch")) ?? false) {
+        fail UsageError { message:"private corpus and history must be outside the repository or in .scratch" }
+    }
+    full
+}
+
+priv fn lease_token() -> str needs { std.sys.Random } fails { UsageError } {
+    let bytes = std.sys.Random.bytes(16) ?? { fail UsageError { message:"cannot generate lease identity" } }
+    let h = std.enc.hex_str(bytes.view_of())
+    let variant = "89ab".byte((bytes.view_of()[8]%4).to_u64())
+    let id = "${h[0..12]}4${h[13..16]}"
+    std.text.push_char(mut id,std.text.Char(variant.to_u32()))
+    "$id${h[17..]}"
+}
+
+priv fn lease_marker(source:str) -> str {
+    let flavor = std.path.host_flavor()
+    let name = std.path.file_name_in(flavor,source) ?? ""
+    native_join(std.path.parent_in(flavor,source) ?? "",".$name.lease-history")
+}
+
+priv fn lease_request(root:str,pool_name:str,history_name:str,opt:ImpactPlanOptions) -> LeaseRequest
+    needs { std.sys.Fs,std.sys.Env,std.sys.Random } fails { UsageError } {
+    let pool = lease_private(root,pool_name)?
+    let history = lease_private(root,history_name)?
+    if inside(history,pool) ?? true { fail UsageError { message:"history must be separate from the incoming pool" } }
+    let sources:Vec<str> = []
+    let markers:Vec<str> = []
+    if ws_is_dir(pool) {
+        markers.push(native_join(pool,".lease-history"))
+        for entry in std.sys.Fs.list(pool) ?? { fail UsageError { message:"cannot list incoming pool" } } {
+            if entry.name.ends_with(".json") { sources.push(lease_private(root,native_join(pool,entry.name))?) }
+        }
+        sources.sort()
+        if sources.is_empty() { fail UsageError { message:"incoming pool is empty" } }
+    } else { sources.push(pool.clone()) }
+    for path in sources {
+        let marker = lease_marker(path)
+        if !markers.contains(marker) { markers.push(marker) }
+    }
+    let standard = "evals/impact/corpus.json"
+    let public_path = native_join(root,standard)
+    if !file_exists(public_path) { public_path = native_join(assets_root() ?? root.clone(),standard) }
+    let excluded:Vec<std.json.Value> = []
+    let blocked:Vec<Vec<str>> = []
+    let index = lease_unicode()?
+    let paths:Vec<str> = [public_path]
+    for name in opt.excluded { paths.push(native_join(root,name)) }
+    for path in paths {
+        for item in impact_summary_array(impact_read_corpus(path)?,"corpus must be a JSON array: $path")? {
+            blocked.push(lease_fingerprint(item,index)?)
+            excluded.push(item.clone())
+        }
+    }
+    let candidates = lease_candidates(sources,index,opt.seed)?
+    let dir = lease_private(root,"$history.reservations")?
+    if inside(dir,pool) ?? true { fail UsageError { message:"reservation output must be separate from the incoming pool" } }
+    f2p_mkdir(dir)?
+    let output = native_join(dir,"${lease_token()?}.json")
+    LeaseRequest { history,output,markers,candidates,excluded,blocked }
+}
+
+priv fn lease_write(path:str,line:str,initial:bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.path.OsPath.from_str(path)
+    let fd = if initial { std.sys.Fs.open_mode_os(file,.CreateNew,384)? } else { std.sys.Fs.open_mode_os(file,.Append,384)? }
+    defer { std.sys.Fs.close(fd) ?? () }
+    std.sys.Fs.write_all(fd,"$line\n")?
+    std.sys.Fs.sync(fd,.Stable)?
+}
+
+priv fn lease_history(db:u64) -> Vec<Vec<str>> needs { Sqlite,std.Unsafe } fails { DbError } {
+    execute(db,"CREATE TABLE IF NOT EXISTS leases (id TEXT NOT NULL, prompt TEXT NOT NULL, oracle TEXT NOT NULL, files TEXT NOT NULL, reference TEXT NOT NULL)")?
+    let stmt = prepare(db,"SELECT id, prompt, oracle, files, reference FROM leases ORDER BY rowid")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let previous:Vec<Vec<str>> = []
+    while next_row(db,stmt)? {
+        previous.push([column_text(stmt,0),column_text(stmt,1),column_text(stmt,2),column_text(stmt,3),column_text(stmt,4)])
+    }
+    previous
+}
+
+priv fn lease_identity(db:u64,path:str,token:str) -> str needs { Sqlite,std.Unsafe } fails { DbError } {
+    execute(db,"CREATE TABLE IF NOT EXISTS history_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT NOT NULL)")?
+    execute_bound(db,"INSERT OR IGNORE INTO history_identity VALUES (1, ?)",[.Text(token.clone())])?
+    let stmt = prepare(db,"SELECT identity FROM history_identity WHERE singleton=1")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { fail DbError { message:"missing lease history identity" } }
+    let normalized = if std.os.target() == .Windows { http_catalog_lower(path.replace("/","\\")) } else { path.clone() }
+    review_score_digest(outcome_model_list([column_text(stmt,0),normalized]))
+}
+
+priv fn lease_digest(rows:Vec<Vec<str>>) -> str {
+    let data:Vec<std.json.Value> = []
+    for row in rows { data.push(outcome_model_list(row)) }
+    review_score_digest(tour_rows(data))
+}
+
+priv fn lease_commitment(identity:str,rows:Vec<Vec<str>>) -> str {
+    impact_canonical(tour_rows([cockpit_str(identity),cockpit_num(rows.len()),cockpit_str(lease_digest(rows))]),true)
+}
+
+priv fn lease_check_marker(path:str,identity:str,rows:Vec<Vec<str>>) needs { std.sys.Fs } fails { UsageError,std.sys.IoError } {
+    let stat = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind:.NotFound,.. } => { lease_write(path,lease_commitment(identity,rows),true)?; return }
+        _ => ?
+    }
+    if stat.kind != .File { fail UsageError { message:"unsafe lease marker" } }
+    let lines = outcome_lines(std.sys.Fs.read_text(path) ?? { fail UsageError { message:"incomplete lease marker" } })
+    let last = lines.pop() ?? { fail UsageError { message:"incomplete lease marker" } }
+    let fields = impact_summary_array(std.json.Value.parse(last) ?? .Null,"invalid lease marker")?
+    if fields.len() != 3 || (fields[0].as_str() ?? "") != identity {
+        fail UsageError { message:"private pool is bound to a different lease history" }
+    }
+    let count = fields[1].as_u64() ?? std.u64.MAX
+    if count > rows.len() || (fields[2].as_str() ?? "") != lease_digest(rows.slice(0,count)) {
+        fail UsageError { message:"lease history was rolled back or altered" }
+    }
+}
+
+priv fn lease_transaction(req:LeaseRequest) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Random,Sqlite,std.Unsafe } fails { DbError,UsageError,std.sys.IoError } {
+    let db = open_db(req.history,false)?
+    defer { let _ = Sqlite.close(db) }
+    execute(db,"PRAGMA busy_timeout=60000; PRAGMA synchronous=FULL; BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    let rows = lease_history(db)?
+    let selected = lease_choose(req.candidates,req.blocked,rows)?
+    let tasks:Vec<std.json.Value> = []
+    for item in selected { tasks.push(item.task.clone()) }
+    let corpus = tour_rows(tasks)
+    let _ = impact_cases(corpus,req.excluded)?
+    let identity = lease_identity(db,req.history,lease_token()?)?
+    for path in req.markers { lease_check_marker(path,identity,rows)? }
+    for item in selected {
+        let params:Vec<Param> = []
+        for field in item.fingerprint { params.push(.Text(field.clone())) }
+        execute_bound(db,"INSERT INTO leases VALUES (?, ?, ?, ?, ?)",params)?
+        rows.push(item.fingerprint.clone())
+    }
+    let commitment = lease_commitment(identity,rows)
+    for path in req.markers { lease_write(path,commitment,false)? }
+    execute(db,"COMMIT")?
+    corpus
+}
+
+priv fn lease_reserve(root:str,pool:str,history:str,opt:ImpactPlanOptions) -> str
+    needs { std.sys.Fs,std.sys.Env,std.sys.Random,Sqlite,std.Unsafe } fails { UsageError } {
+    let req = lease_request(root,pool,history,opt)?
+    // A lost output must never make a committed batch available again.
+    try {
+        let corpus = lease_transaction(req)?
+        lease_write(req.output,pretty_json(corpus.encode()),true)?
+    } catch {
+        DbError { message } => { fail UsageError { message } }
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+        _ => ?
+    }
+    req.output.clone()
+}

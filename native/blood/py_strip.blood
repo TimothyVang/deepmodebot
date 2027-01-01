@@ -1,0 +1,81 @@
+namespace dmb
+
+priv fn py_strip_quote(b: u8) -> bool { b == 34 || b == 39 }
+
+priv fn py_strip_prefix(b: u8) -> bool {
+    match b {
+        66 | 70 | 82 | 85 | 98 | 102 | 114 | 117 => true
+        _ => false
+    }
+}
+
+priv fn py_strip_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == 95 }
+
+// Returns the opening quote for a string literal that starts at i.
+priv fn py_string_quote(text: str, i: u64) -> Option<u64> {
+    if py_strip_quote(text.byte(i)) { return .Some(i) }
+    if i > 0 && py_strip_word(text.byte(i-1)) { return .None }
+    let at = i
+    while at < text.len() && at < i+2 && py_strip_prefix(text.byte(at)) { at += 1 }
+    if at > i && at < text.len() && py_strip_quote(text.byte(at)) { return .Some(at) }
+    .None
+}
+
+priv fn py_strip_triple(text: str, at: u64, quote: u8) -> bool {
+    at+2 < text.len() && text.byte(at) == quote && text.byte(at+1) == quote && text.byte(at+2) == quote
+}
+
+priv fn py_string_end(text: str, start: u64) -> u64 {
+    let quote = text.byte(start)
+    let triple = py_strip_triple(text,start,quote)
+    let i = if triple { start+3 } else { start+1 }
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 92 { i += 2; continue }
+        if triple && py_strip_triple(text,i,quote) { return i+3 }
+        if !triple && b == quote { return i+1 }
+        if !triple && b == 10 { return i }
+        i += 1
+    }
+    text.len()
+}
+
+priv fn py_blank(text: str, start: u64, end: u64, keep: bool, mut out: std.bytes.Bytes) {
+    for i in start..end {
+        let b = text.byte(i)
+        out.push_byte(if keep || b == 10 || b == 13 { b } else { 32 })
+    }
+}
+
+// Blanks comments and strings without moving any byte offset.
+priv fn py_strip(text: str, keep_fstrings: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 35 {
+            let end = i
+            while end < text.len() && text.byte(end) != 10 { end += 1 }
+            py_blank(text,i,end,false,mut out)
+            i = end
+        } else if py_string_quote(text,i) is .Some(quote) {
+            let end = py_string_end(text,quote)
+            let formatted = text[i..quote].contains("f") || text[i..quote].contains("F")
+            py_blank(text,i,end,keep_fstrings && formatted,mut out)
+            i = end
+        } else {
+            out.push_byte(text.byte(i))
+            i += 1
+        }
+    }
+    out.to_str() ?? ""
+}
+
+test "Python stripping keeps offsets and lines while blanking strings and comments" {
+    let src = "a = 'é # x' # note\nb = \"\"\"one\n# two\"\"\"\nc = rf'{x}' + buf[0]\nd = 'open\ne = 1"
+    let clean = py_strip(src,false)
+    assert clean.len() == src.len()
+    assert clean.lines().len() == src.lines().len()
+    assert !clean.contains("note") && !clean.contains("two") && !clean.contains("{x}")
+    assert clean.contains("+ buf[0]") && clean.ends_with("e = 1")
+    assert py_strip(src,true).contains("rf'{x}'")
+}

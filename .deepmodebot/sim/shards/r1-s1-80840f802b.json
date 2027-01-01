@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Leading options followed separate validation paths for intel",
+    "domain": "cli",
+    "files": [
+      "native/blood/intel_cli.blood",
+      "native/blood/ws_cli.blood",
+      "native/blood/main.blood",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "map-options"
+    ],
+    "missed": [],
+    "passed": 40,
+    "policy": "parity",
+    "predicted": [
+      "map-options"
+    ],
+    "proposal_sha256": "80840f802b2c1c390e3ece3b1336589cd66774340152e6cd0e0c44029f57aa34",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 40,
+    "what": "Use one parser for intel and other workspace commands including leading flags"
+  },
+  "name": "Leading options followed separate validation paths for intel",
+  "opened_round": 1,
+  "problem_id": "P-bf5f4ee9",
+  "proposal_id": "r1-s1-80840f802b",
+  "schema_version": 1
+}

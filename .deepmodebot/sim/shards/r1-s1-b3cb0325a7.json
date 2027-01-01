@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The managed instruction gate is absent from the Blood executable.",
+    "domain": "gate",
+    "files": [
+      "native/blood/gate_cli.blood",
+      "native/blood/agents.blood",
+      "native/blood/agents_blocks.blood",
+      "native/blood/agents_mirror.blood",
+      "native/blood/agents_audit.blood",
+      "native/blood/agents.test.mjs"
+    ],
+    "fixed": [
+      "agents-parity"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "blood-port",
+    "predicted": [
+      "agents-parity"
+    ],
+    "proposal_sha256": "b3cb0325a70f34c95ff9b6d7b4e73275b26c0c2331e84e3134b4af35ab780714",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Port project instruction block checks, generators and verification skill mirrors to Blood"
+  },
+  "name": "The managed instruction gate is absent from the Blood executable.",
+  "opened_round": 1,
+  "problem_id": "P-9096d917",
+  "proposal_id": "r1-s1-b3cb0325a7",
+  "schema_version": 1
+}

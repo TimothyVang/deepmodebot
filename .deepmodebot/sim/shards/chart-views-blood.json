@@ -1,0 +1,50 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Custom chart views still require a JavaScript callback runtime.",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/SKILL.md",
+      "plugins/deepmodebot/skills/statechart/scripts/statechart",
+      "native/blood/statechart.live.mjs",
+      "native/blood/statechart.test.mjs",
+      "native/blood/chart_view.blood",
+      "native/blood/chart_view_tests.blood",
+      "native/blood/chart_check.blood",
+      "native/blood/chart_cli.blood",
+      "native/blood/chart_pipeline.blood",
+      "native/blood/chart_files.blood",
+      "plugins/deepmodebot/skills/statechart/scripts/test/corpus/Login/view.json",
+      "plugins/deepmodebot/skills/statechart/scripts/test/corpus/LoginParallel/view.json",
+      "plugins/deepmodebot/skills/statechart/scripts/test/corpus/LoginGuarded/view.json",
+      "plugins/deepmodebot/skills/statechart/scripts/test/corpus/CounterView/view.json",
+      "plugins/deepmodebot/skills/statechart/scripts/test/corpus/TwoPhase/view.json",
+      "plugins/deepmodebot/skills/statechart/scripts/test/corpus/TwoPhaseFixed/view.json",
+      "plugins/deepmodebot/skills/statechart/scripts/test/corpus/MediaPlayer/view.json",
+      "plugins/deepmodebot/skills/statechart/scripts/test/corpus/MediaPlayerFixed/view.json",
+      "plugins/deepmodebot/skills/statechart/scripts/test/corpus/MediaPlayerProps/view.json"
+    ],
+    "fixed": [
+      "views"
+    ],
+    "missed": [],
+    "passed": 34,
+    "policy": "blood",
+    "predicted": [
+      "views"
+    ],
+    "proposal_sha256": "1137aec23792b41780017d34c42baf4a760889a2f3156c2043b6915b6581bcf0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 34,
+    "what": "Support native custom state and transition views using ordered JSON projections interpreted by Blood and verify every existing custom model."
+  },
+  "name": "Custom chart views still require a JavaScript callback runtime.",
+  "opened_round": 1,
+  "problem_id": "P-5748c9a9",
+  "proposal_id": "chart-views-blood",
+  "schema_version": 1
+}

@@ -1,0 +1,165 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct ProxySetup {
+    rules: std.json.Value,
+    token: str,
+}
+
+priv fn proxy_setup(raw: str) -> Option<ProxySetup> {
+    let config = std.json.decode<ProxySetup>(raw) ?? { return .None }
+    let .Object { .. } = config.rules else { return .None }
+    if config.token.len() != 48 { return .None }
+    for b in std.bytes.of_str(config.token) {
+        if !std.enc.hex_nibble(b).is_some() { return .None }
+    }
+    .Some(config)
+}
+
+// Feed only the normalized header to Studio's frame decoder, then resume on
+// the original bytes so absolute targets and binary bodies are never decoded.
+priv fn proxy_head(mut frame: HttpFrame, text: str) -> u16 {
+    let lines = text.split("\r\n")
+    let start = lines[0].split(" ")
+    if start.len() != 3 || !proxy_valid_key(start[0]) { return 400 }
+    if std.text.ascii_lower_str(start[0]) == "connect" { return 405 }
+    let target = start[1]
+    let absolute = std.text.ascii_lower_str(target).starts_with("https://")
+    if !absolute && !target.starts_with("/") { return 400 }
+    if !proxy_valid_value(target) { return 400 }
+    let keys = Set.new<str>()
+    let head = std.bytes.Bytes.new()
+    head.push_str("${start[0]} / ${start[2]}\r\n")
+    for i in 1..lines.len() {
+        let row = std.text.splitn(lines[i],":",2)
+        if row.len() != 2 || !proxy_valid_key(row[0]) { return 400 }
+        if !keys.insert(std.text.ascii_lower_str(row[0])) { return 400 }
+        head.push_str(lines[i])
+        head.push_str("\r\n")
+    }
+    head.push_str("\r\n")
+    let code = http_parse(mut frame,head.view_of(),PROXY_LIMIT,true)
+    if code != 0 && code != 200 { return code }
+    frame.offset = text.len()+4
+    if absolute {
+        if keys.contains("x-dmb-target-url") { return 400 }
+        frame.req.headers.insert("x-dmb-target-url",target.clone())
+    } else { frame.req.path = target.clone() }
+    0
+}
+
+priv fn proxy_parse(mut frame: HttpFrame, data: [u8]) -> u16 {
+    if data.len() > PROXY_LIMIT+1048576 { return 413 }
+    if frame.offset == 0 {
+        let end = http_end(data,0,true) ?? { return if data.len() > 32768 { 431 } else { 0 } }
+        if end > 32768 { return 431 }
+        let text = std.text.from_utf8_slice(data[0..end]) ?? { return 400 }
+        let status = proxy_head(mut frame,text)
+        if status != 0 { return status }
+    }
+    http_parse(mut frame,data,PROXY_LIMIT,true)
+}
+
+priv fn proxy_step(mut client: HttpClient, config: ProxySetup) -> HttpProgress
+    needs { std.sys.Net,std.sys.Dns,std.sys.Env,std.sys.Clock,std.sys.Process,std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Clock.now()-client.start > 15000000000 { return .Close }
+    if client.output.len() > 0 { return http_write(mut client)? }
+    if std.sys.Net.recv_upto(client.fd,mut client.buf,65536)? == 0 { return .Close }
+    let status = proxy_parse(mut client.frame,client.buf.view_of())
+    if status == 0 {
+        if !client.sent_continue && client.frame.offset > 0 && std.text.ascii_lower_str(client.frame.req.headers.get("expect") ?? "") == "100-continue" {
+            client.output.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+            client.sent_continue = true
+            return http_write(mut client)?
+        }
+        return .Pending
+    }
+    client.buf = std.bytes.Bytes.new()
+    client.output = if status == 200 {
+        proxy_forward(config.rules,config.token,client.frame.req)
+    } else { http_wire(http_error(status,"invalid HTTP request"),"",false) }
+    client.frame = HttpFrame {}
+    client.final_reply = true
+    client.start = std.sys.Clock.now()
+    http_write(mut client)?
+}
+
+priv fn proxy_clients(mut clients: Vec<HttpClient>, config: ProxySetup)
+    needs { std.sys.Net,std.sys.Dns,std.sys.Env,std.sys.Clock,std.sys.Process,std.sys.Fs } {
+    let i: u64 = 0
+    while i < clients.len() {
+        let state = proxy_step(mut clients[i],config) catch {
+            std.sys.IoError { kind:.WouldBlock,.. } => HttpProgress.Pending
+            std.sys.IoError { .. } => HttpProgress.Close
+        }
+        if state is .Pending { i += 1; continue }
+        let client = clients.swap_remove(i) ?? { break }
+        http_close(move client)
+    }
+}
+
+priv fn proxy_child() -> u8 needs { std.sys.Net,std.sys.Dns,std.sys.Env,std.sys.Clock,std.sys.Process,std.sys.Fs,std.sys.Stdio } {
+    let input = std.sys.Stdio.read_all_bytes(1048576) ?? { return 1 }
+    let config = proxy_setup(input.to_str() ?? "") ?? { return 1 }
+    let addr = parse_address("127.0.0.1:0") ?? { return 1 }
+    let listener = std.sys.Net.listen(addr,std.sys.ListenOptions {}) ?? { return 1 }
+    defer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Net.set_nonblocking(listener,true) ?? { return 1 }
+    let port = std.sys.Net.local_port(listener) ?? { return 1 }
+    std.sys.Stdio.write_out("$port\n") ?? { return 1 }
+    let clients: Vec<HttpClient> = []
+    defer { clients.drain_with(http_close) }
+    // A broken stdout pipe also ends the listener after abrupt parent exit.
+    let heartbeat = std.sys.Clock.now()
+    loop {
+        if std.sys.Clock.now()-heartbeat >= 1000000000 {
+            std.sys.Stdio.write_out("\n") ?? { return 1 }
+            heartbeat = std.sys.Clock.now()
+        }
+        proxy_clients(mut clients,config)
+        let fd = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError { kind:.WouldBlock,.. } => {
+                let delay: i64 = if clients.is_empty() { 25 } else { 1 }
+                std.sys.Clock.sleep(std.time.millis(delay))
+                continue
+            }
+            std.sys.IoError { .. } => { return 1 }
+        }
+        if clients.len() >= 8 { std.sys.Net.close_quiet(move fd); continue }
+        clients.push(HttpClient { fd:move fd,start:std.sys.Clock.now() })
+    }
+}
+
+test "proxy accepts a single bounded configuration and validates token shape" {
+    let token = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert proxy_setup("{\"rules\":{},\"token\":\"$token\"}").is_some()
+    assert !proxy_setup("{\"rules\":[],\"token\":\"$token\"}").is_some()
+    assert !proxy_setup("{\"rules\":{},\"token\":\"short\"}").is_some()
+    assert !proxy_setup("{\"rules\":{},\"token\":\"$token\"}{}").is_some()
+}
+
+test "proxy preserves absolute URL and fragmented binary payload" {
+    let frame = HttpFrame {}
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("POST https://example.org/p%20q?a=b HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n")
+    assert proxy_parse(mut frame,buf.view_of()) == 0
+    buf.push_bytes([255,0])
+    buf.push_str("\r\n0\r\n\r\n")
+    assert proxy_parse(mut frame,buf.view_of()) == 200
+    assert (frame.req.headers.get("x-dmb-target-url") ?? "") == "https://example.org/p%20q?a=b"
+    assert frame.req.raw.len() == 2 && frame.req.raw.view_of()[0] == 255
+}
+
+test "proxy limits request size and rejects ambiguous routing" {
+    let frame = HttpFrame {}
+    assert proxy_parse(mut frame,std.bytes.of_str("GET /x?q=1 HTTP/1.1\r\nHost: localhost\r\n\r\n")) == 200
+    assert frame.req.path == "/x?q=1"
+    for raw in ["GET / HTTP/1.1\r\nA: a\r\na: b","GET https://example.org/ HTTP/1.1\r\nX-Dmb-Target-Url: https://example.org/"] {
+        let other = HttpFrame {}
+        assert proxy_parse(mut other,std.bytes.of_str("$raw\r\n\r\n")) == 400
+    }
+    let tunnel = HttpFrame {}
+    assert proxy_parse(mut tunnel,std.bytes.of_str("CONNECT example.org:443 HTTP/1.1\r\n\r\n")) == 405
+    let large = HttpFrame {}
+    assert proxy_parse(mut large,std.bytes.of_str("POST / HTTP/1.1\r\nContent-Length: 16777217\r\n\r\n")) == 413
+}

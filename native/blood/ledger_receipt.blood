@@ -1,0 +1,222 @@
+namespace dmb
+
+priv fn ledger_receipt_producer(job: std.json.Value, allowed: Vec<str>) -> str fails { DbError } {
+    let host = ws_state_text(job,"host").trim()
+    let producer = ws_state_text(job,"producer").trim()
+    if !host.is_empty() && !producer.is_empty() && host != producer {
+        fail DbError { message: "receipt `host` (${sim_debug(host)}) disagrees with `producer` (${sim_debug(producer)})" }
+    }
+    let name = if host.is_empty() { producer } else { host }
+    if name.is_empty() || LEDGER_FAKE_PRODUCERS.contains(std.text.ascii_lower_str(name)) {
+        fail DbError { message: "receipt producer ${sim_debug(name)} is missing or a local/mock placeholder" }
+    }
+    if !allowed.is_empty() && !allowed.contains(name) {
+        fail DbError { message: "receipt producer `$name` is not in contract required_producers ${sim_debug_list(allowed)}" }
+    }
+    name
+}
+
+priv fn ledger_receipt_bindings(job: std.json.Value, expected: Option<str>, locked: Option<Map<str,str>>) fails { DbError } {
+    let slug = ws_state_text(job,"slug").trim()
+    if expected is .Some(want) {
+        if !slug.is_empty() && slug != want {
+            fail DbError { message: "receipt slug `$slug` does not match contract slug `$want`" }
+        }
+    }
+    let .Some(refs) = locked else { return }
+    let provided = job.get("input_refs_sha256") ?? .Null
+    let .Object { keys, .. } = provided else { return }
+    if keys.len() == 0 { return }
+    let paths = refs.keys()
+    paths.sort()
+    for path in paths {
+        if std.text.ascii_lower_str(ws_state_text(provided,path)) != std.text.ascii_lower_str(refs.get(path) ?? "") {
+            fail DbError { message: "receipt `input_refs_sha256` mismatches locked reference `$path`" }
+        }
+    }
+}
+
+priv fn ledger_nonempty_array(job: std.json.Value, key: str) -> bool {
+    let .List { items } = job.get(key) ?? .Null else { return false }
+    items.len() > 0
+}
+
+priv fn ledger_receipt_output(job: std.json.Value, sha: str) -> bool fails { DbError } {
+    if !ledger_nonempty_array(job,"comfy_prompt_ids") && ws_state_text(job,"studio_runner").is_empty() {
+        fail DbError { message: "receipt has neither comfy_prompt_ids nor studio_runner" }
+    }
+    let outputs = sim_shard_values(job.get("raw_spark_outputs") ?? .Null)
+    if !ledger_nonempty_array(job,"model_checkpoints") || outputs.is_empty() {
+        fail DbError { message: "receipt is missing model_checkpoints or raw_spark_outputs" }
+    }
+    let wanted = std.text.ascii_lower_str(sha)
+    for output in outputs {
+        if (output.get("sha256") ?? .Null).as_str() is .Some(hash) {
+            if std.text.ascii_lower_str(hash) == wanted { return true }
+        }
+    }
+    false
+}
+
+priv fn ledger_receipt_signature(job: std.json.Value, producer: str, id: str, pubkeys: Map<str,str>) fails { DbError } {
+    let signature = ws_state_text(job,"receipt_ed25519_sig").trim()
+    if signature.is_empty() {
+        fail DbError { message: "receipt job `$id` lacks a verifiable Ed25519 signature (unauthenticated provenance rejected)" }
+    }
+    let key = pubkeys.get(producer) ?? {
+        fail DbError { message: "no trusted Ed25519 public key configured for producer `$producer`" }
+    }
+    if ledger_verify(key,ledger_receipt_payload(job,false),signature) { return }
+    // Legacy signatures are eligible only if all binding fields are absent.
+    let bound = (try job.get("producer")).is_ok() || (try job.get("slug")).is_ok() || (try job.get("input_refs_sha256")).is_ok()
+    if !bound && ledger_verify(key,ledger_receipt_payload(job,true),signature) { return }
+    fail DbError { message: "Ed25519 signature verification FAILED for receipt job `$id`" }
+}
+
+priv fn ledger_verify_receipt_bound(data: std.json.Value, sha: str, allowed: Vec<str>, pubkeys: Map<str,str>,
+                                   expected: Option<str>, locked: Option<Map<str,str>>) -> (str,str,str) fails { DbError } {
+    let list = data.get("jobs") ?? .Null
+    let jobs: Vec<std.json.Value> = if list is .List { .. } { sim_shard_values(list) } else { [data.clone()] }
+    let malformed = DbError { message: "receipt JSON contains no valid job entries" }
+    if jobs.is_empty() { fail malformed }
+    for job in jobs { if !(job is .Object { .. }) { fail malformed } }
+    let first = ""
+    let first_id = ""
+    let matched = false
+    for job in jobs {
+        let producer = ledger_receipt_producer(job,allowed)?
+        ledger_receipt_bindings(job,expected,locked)?
+        let id = ws_state_text(job,"job_id").trim()
+        if id.len() < 4 { fail DbError { message: "receipt job_id is missing or malformed" } }
+        if ledger_receipt_output(job,sha)? { matched = true }
+        ledger_receipt_signature(job,producer,id,pubkeys)?
+        if first.is_empty() { first = producer; first_id = id }
+    }
+    if !matched {
+        let prefix = sha[0..sha.floor_char_boundary(std.num.min(sha.len(),12))]
+        fail DbError { message: "artifact SHA-256 `$prefix...` does not match any `raw_spark_outputs[*].sha256` in receipt" }
+    }
+    (first,first_id,"ed25519")
+}
+
+priv fn ledger_verify_receipt(data: std.json.Value, sha: str, allowed: Vec<str>, pubkeys: Map<str,str>) -> (str,str,str) fails { DbError } {
+    ledger_verify_receipt_bound(data,sha,allowed,pubkeys,.None,.None)?
+}
+
+priv fn ledger_receipt_contract(db: u64, slug: str, inputs: Map<str,str>) -> (Vec<str>,Map<str,str>,Map<str,str>)
+    needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db,"SELECT required_producers_json, trusted_pubkeys_json, references_json FROM contracts WHERE slug = ?1",[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { fail DbError { message: "contract `$slug` not found; run lock-contract first" } }
+    let producers = std.json.decode<Vec<str>>(column_text(stmt,0)) ?? []
+    let pubkeys = std.json.decode<Map<str,str>>(column_text(stmt,1)) ?? Map.new<str,str>()
+    let locked = std.json.decode<Map<str,str>>(column_text(stmt,2)) ?? Map.new<str,str>()
+    let missing: Vec<str> = []
+    for path in locked.keys() {
+        if !inputs.contains(path) || (inputs.get(path) ?? "") != (locked.get(path) ?? "") { missing.push(path.clone()) }
+    }
+    if !missing.is_empty() {
+        missing.sort()
+        fail DbError { message: "provenance receipt skipped or mismatched locked reference inputs: ${sim_debug_list(missing)}" }
+    }
+    (producers,pubkeys,locked)
+}
+
+priv const LEDGER_UPSERT_RECEIPT: str = "INSERT INTO provenance_receipts(slug,artifact_path,artifact_sha256,artifact_bytes,raw_sha256,producer,job_id,receipt_path,receipt_sha256,signature_scheme,inputs_json,notes,created_at) VALUES (?1,?2,?3,?4,?3,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(slug,artifact_path) DO UPDATE SET artifact_sha256=excluded.artifact_sha256,artifact_bytes=excluded.artifact_bytes,raw_sha256=excluded.raw_sha256,producer=excluded.producer,job_id=excluded.job_id,receipt_path=excluded.receipt_path,receipt_sha256=excluded.receipt_sha256,signature_scheme=excluded.signature_scheme,inputs_json=excluded.inputs_json,notes=excluded.notes,created_at=excluded.created_at"
+
+priv fn ledger_provenance(a: LedgerArgs) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env,Sqlite,std.Unsafe,std.tasks.Tasks } fails { DbError } {
+    let dir = ledger_dir(a.root,a.slug,a.state_dir)?
+    let artifact = ledger_hash(a.root,a.artifact)?
+    let receipt = ledger_hash(a.root,a.receipt)?
+    let path = native_join(real_path(a.root) ?? a.root.clone(),receipt.path)
+    let text = std.sys.Fs.read_text(path) ?? { fail DbError { message: "read receipt `${receipt.path}`: cannot read UTF-8 text" } }
+    if std.enc.hex_32(std.crypto.sha256(text)) != receipt.sha {
+        fail DbError { message: "receipt `${receipt.path}` changed while reading" }
+    }
+    let data = std.json.Value.parse(text) ?? { fail DbError { message: "invalid JSON in receipt `${receipt.path}`: invalid JSON" } }
+    let inputs = ledger_contract_hashes(a.root,a.inputs)?
+    let result = Map.new<str,str>()
+    {
+        let db = ledger_db(native_join(dir,"reward-guard.db"))?
+        defer { let _ = Sqlite.close(db) }
+        // Keep the producer policy and the provenance update in one transaction.
+        execute(db,"BEGIN IMMEDIATE")?
+        errdefer { execute(db,"ROLLBACK") ?? () }
+        let (allowed,pubkeys,locked) = ledger_receipt_contract(db,a.slug,inputs)?
+        let (producer,id,scheme) = ledger_verify_receipt_bound(data,artifact.sha,allowed,pubkeys,.Some(a.slug.clone()),.Some(locked))?
+        let refs = std.json.Value.parse(std.json.encode(inputs)) ?? { fail DbError { message: "invalid inputs JSON" } }
+        execute_bound(db,LEDGER_UPSERT_RECEIPT,[
+            .Text(a.slug.clone()),.Text(artifact.path.clone()),.Text(artifact.sha.clone()),.Integer(artifact.size.to_i64()),
+            .Text(producer.clone()),.Text(id.clone()),.Text(receipt.path.clone()),.Text(receipt.sha),.Text(scheme.clone()),
+            .Text(ordered_json(refs)),.Text(a.notes.trim()),.Real((std.sys.Clock.wall().ns/1000000000).to_f64()),
+        ])?
+        execute(db,"COMMIT")?
+        result.insert("producer",producer)
+        result.insert("job_id",id)
+        result.insert("signature_scheme",scheme)
+    }
+    let _ = ledger_render(a.root,a.slug,a.state_dir)?
+    result.insert("slug",a.slug.clone())
+    result.insert("artifact",artifact.path)
+    result.insert("artifact_sha256",artifact.sha)
+    result.insert("receipt",receipt.path)
+    std.json.Value.parse(std.json.encode(result)) ?? { fail DbError { message: "invalid provenance JSON" } }
+}
+
+// Independent Ed25519 fixtures signed via Node's standard crypto API with a disposable key.
+test "ledger verifies signed jobs, contract bindings and the legacy receipt format" {
+    let keys = Map.new<str,str>()
+    keys.insert("spark-node","2e66f2a1f2cf3754733f0b0f92f9ec353d9b24be6dd90d2f6abaa5de7856f652")
+    let refs = Map.new<str,str>()
+    refs.insert("ref.png","dada")
+    let legacy = r#"{"host":"spark-node","job_id":"job-1","endpoint":null,"studio_runner":"runner","comfy_prompt_ids":[],"model_checkpoints":["model"],"raw_spark_outputs":[{"sha256":"ABCDEF"}],"receipt_ed25519_sig":"1be62f4503cda4f21ad5e9e2e685fc908563b4693b39b22c9a7260234d2d6f398867831ec58a6c4a117a36d26219d31b403f12de6d4468ead64df8b465b9cf04"}"#
+    let current = r#"{"host":"spark-node","job_id":"job-1","endpoint":null,"studio_runner":"runner","comfy_prompt_ids":[],"model_checkpoints":["model"],"raw_spark_outputs":[{"sha256":"ABCDEF"}],"producer":"spark-node","slug":"demo","input_refs_sha256":{"ref.png":"DADA"},"receipt_ed25519_sig":"6f85e9111e80d24aa92df1e7fe5714a3c496530554d683c79cb453d6d4563b6b8c851e6f04098e606c780c1886ab564d33fa89e19feffade8ce2fcf42952eb02"}"#
+    let job = std.json.Value.parse(current)?
+    assert ledger_verify_receipt_bound(job,"abcdef",["spark-node"],keys,.Some("demo"),.Some(refs.clone()))? == ("spark-node","job-1","ed25519")
+    assert ledger_verify_receipt(std.json.Value.parse(legacy)?,"abcdef",[],keys)? == ("spark-node","job-1","ed25519")
+    assert (try ledger_verify_receipt_bound(job,"abcdef",[],keys,.Some("other"),.None)).is_err()
+    refs.insert("ref.png","0000")
+    assert (try ledger_verify_receipt_bound(job,"abcdef",[],keys,.None,.Some(refs))).is_err()
+    assert (try ledger_verify_receipt(job,"different",[],keys)).is_err()
+    assert (try ledger_verify_receipt(job,"abcdef",["other"],keys)).is_err()
+    let unsigned = std.json.Value.parse(legacy.replace("\"host\":","\"slug\":null,\"host\":"))?
+    assert (try ledger_verify_receipt(unsigned,"abcdef",[],keys)).is_err()
+    let altered = current.replace("job-1","job-2")
+    let jobs = std.json.Value.parse("{\"jobs\":[$current,$altered]}")?
+    assert (try ledger_verify_receipt(jobs,"abcdef",[],keys)).is_err()
+}
+
+test "ledger rejects empty jobs and ambiguous, placeholder and untrusted producers" {
+    let keys = Map.new<str,str>()
+    for raw in [r#"{"jobs":[]}"#,r#"{"jobs":[null]}"#,r#"{"host":"node","producer":"other"}"#,r#"{"producer":"Mock"}"#] {
+        let data = std.json.Value.parse(raw)?
+        assert (try ledger_verify_receipt(data,"abc",[],keys)).is_err()
+    }
+    let producer = std.json.Value.parse(r#"{"producer":" node "}"#)?
+    assert ledger_receipt_producer(producer,["node"])? == "node"
+    assert (try ledger_receipt_signature(producer,"node","job-1",keys)).is_err()
+}
+
+test "ledger requires every locked input and updates one provenance row per artifact" {
+    provide { Sqlite,std.Unsafe,std.sys.MemFs } {
+        let db = ledger_db(":memory:")?
+        defer { let _ = Sqlite.close(db) }
+        let inputs = Map.new<str,str>()
+        assert (try ledger_receipt_contract(db,"demo",inputs)).is_err()
+        execute(db,r#"INSERT INTO contracts(slug,gates_json,references_json,thresholds_json,required_producers_json,trusted_pubkeys_json,required_artifacts_json,created_at) VALUES ('demo','{}','{"ref":"sha"}','{}','["node"]','{"node":"key"}','[]',0)"#)?
+        assert (try ledger_receipt_contract(db,"demo",inputs)).is_err()
+        inputs.insert("ref","sha")
+        let (allowed,keys,refs) = ledger_receipt_contract(db,"demo",inputs)?
+        assert allowed.len() == 1 && allowed[0] == "node"
+        assert keys.get("node")? == "key" && refs.get("ref")? == "sha"
+        for digest in ["first","second"] {
+            execute_bound(db,LEDGER_UPSERT_RECEIPT,[
+                .Text("demo"),.Text("artifact"),.Text(digest.clone()),.Integer(42),.Text("node"),.Text("job-1"),
+                .Text("receipt"),.Text("sha"),.Text("ed25519"),.Text(std.json.encode(inputs)),.Text("notes"),.Real(1.0),
+            ])?
+        }
+        assert scalar(db,"SELECT count(*) FROM provenance_receipts")? == 1
+        assert scalar(db,"SELECT count(*) FROM provenance_receipts WHERE artifact_sha256='second' AND raw_sha256=artifact_sha256")? == 1
+    }
+}

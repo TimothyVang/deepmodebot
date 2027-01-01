@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Search mode passed through low-level dispatch and introduced excess branching across merge, output and ranking",
+    "domain": "research",
+    "files": [
+      "native/blood/dispatch.blood",
+      "native/blood/net.blood",
+      "native/blood/research_merge.blood",
+      "native/blood/research_engine.blood",
+      "native/blood/research_rank.blood"
+    ],
+    "fixed": [
+      "alias-separation",
+      "quality",
+      "ranked-order"
+    ],
+    "missed": [],
+    "passed": 32,
+    "policy": "blood",
+    "predicted": [
+      "alias-separation",
+      "quality",
+      "ranked-order"
+    ],
+    "proposal_sha256": "86b799dab6f2712d5055147ad8aa63c68aa70f58f8be512db70dd3c85c046c08",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 32,
+    "what": "Scope ranking to research search via the named network search entry, separate eligibility and canonical keys, and simplify comparator and report construction"
+  },
+  "name": "Search mode passed through low-level dispatch and introduced excess branching across merge, output and ranking",
+  "opened_round": 1,
+  "problem_id": "P-e462100f",
+  "proposal_id": "r1-s1-86b799dab6",
+  "schema_version": 1
+}

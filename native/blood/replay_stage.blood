@@ -1,0 +1,253 @@
+namespace dmb
+
+priv fn replay_runtime_metadata(name: str) -> bool {
+    ci_in([".git",".omp",".scratch",".worktrees","node_modules"],name)
+}
+
+priv fn replay_discard(mode: str) -> bool fails { UsageError } {
+    match mode {
+        "candidate" => true
+        "oracle" => false
+        _ => { fail UsageError { message:"expected candidate or oracle" } }
+    }
+}
+
+// Workflow bindings hash compact, sorted JSON with non-ASCII UTF-16 units escaped.
+priv fn replay_files_digest(files: Map<str,str>) -> str {
+    replay_digest(replay_map(files))
+}
+
+priv fn replay_inventory(root: str,args: Vec<str>) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    if args.is_empty() || args.len()%2 != 0 {
+        fail UsageError { message:"expected one or more DIRECTORY candidate|oracle pairs" }
+    }
+    let inventories: Vec<std.json.Value> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let source = workflow_inside(root,args[i])?
+        inventories.push(replay_map(replay_copy_snapshot(source,.None,replay_discard(args[i+1])?)?))
+        i += 2
+    }
+    tour_rows(inventories)
+}
+
+priv fn replay_stage(root: str,args: Vec<str>) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    if args.len() != 3 && args.len() != 4 {
+        fail UsageError { message:"expected SOURCE STAGE_DIRECTORY candidate|oracle [EXPECTED_DIGEST]" }
+    }
+    let discard = replay_discard(args[2])?
+    let source = workflow_inside(root,args[0])?
+    let stage = replay_staged_directory(root,args[1])?
+    let expected: Option<str> = if args.len() == 4 { .Some(args[3].clone()) } else { .None }
+    replay_map(replay_stage_snapshot(source,stage,discard,expected)?)
+}
+
+// The replay container reads these mounts as uid 65534, so 0700 directories would be unreadable on Linux.
+priv fn replay_mount_dir(path: str) needs { std.sys.Fs } fails { UsageError } {
+    std.sys.Fs.create_dir_mode(path,493) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn replay_stage_snapshot(source: str,stage: str,discard: bool,expected: Option<str>) -> Map<str,str>
+    needs { std.sys.Fs } fails { UsageError } {
+    if !ws_is_dir(source) || (inside(stage,source) ?? true) || (inside(source,stage) ?? true) {
+        fail UsageError { message:"expected separate replay source and staging directories" }
+    }
+    let inventory = replay_copy_snapshot(source,.None,discard)?
+    if expected is .Some(digest) && digest != replay_files_digest(inventory) {
+        fail UsageError { message:"replay source bytes differ from the binding" }
+    }
+    replay_mount_dir(stage)?
+    let staged = replay_copy_snapshot(source,.Some(stage.clone()),discard)?
+    if staged.len() != inventory.len() { fail UsageError { message:"replay staging changed file bytes" } }
+    for key in inventory.keys() {
+        if (staged.get(key) ?? "") != (inventory.get(key) ?? "") { fail UsageError { message:"replay staging changed file bytes" } }
+    }
+    inventory
+}
+
+// Reject links and special files before filtering candidate runtime metadata.
+priv fn replay_directory_entry(path: str) -> bool needs { std.sys.Fs } fails { UsageError } {
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+    }
+    if info.kind != .Dir && info.kind != .File { fail UsageError { message:"nonregular replay input: $path" } }
+    info.kind == .Dir
+}
+
+priv fn replay_capture_file(path:str,name:str,dest:Option<str>) -> str needs { std.sys.Fs } fails { UsageError } {
+    let captured = path.clone()
+    if dest is .Some(stage) {
+        captured = workflow_inside(stage,name)?
+        let info = std.sys.Fs.stat(path) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+        }
+        let data = std.sys.Fs.read(path) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+        }
+        let mode: u16 = if (info.mode & 73u16) != 0u16 { 493 } else { 420 }
+        rv_blob_write(captured,mode,data.view_of())?
+    }
+    let sha = board_digest(captured)
+    if sha.len() != 64 { fail UsageError { message:"cannot read replay input: $captured" } }
+    sha
+}
+
+priv fn replay_copy_snapshot(source: str,dest: Option<str>,discard: bool) -> Map<str,str> needs { std.sys.Fs } fails { UsageError } {
+    if !ws_is_dir(source) || !replay_directory_entry(source)? { fail UsageError { message:"invalid inventory directory: $source" } }
+    if dest is .Some(stage) && !replay_directory_entry(stage)? { fail UsageError { message:"invalid inventory directory: $stage" } }
+    let pending: Vec<str> = [""]
+    let files = Map.new<str,str>()
+    while !pending.is_empty() {
+        let prefix = pending.pop() ?? { break }
+        let directory = workflow_inside(source,prefix)?
+        for entry in freeze_entries(directory)? {
+            let dir = replay_directory_entry(native_join(directory,entry.name))?
+            if discard && replay_runtime_metadata(entry.name) { continue }
+            let name = if prefix.is_empty() { entry.name.clone() } else { "$prefix/${entry.name}" }
+            let path = workflow_inside(source,name)?
+            if dir {
+                if dest is .Some(stage) { replay_mount_dir(workflow_inside(stage,name)?)? }
+                pending.push(name)
+                continue
+            }
+            let sha = replay_capture_file(path,name,dest)?
+            files.insert(name,sha)
+        }
+    }
+    files
+}
+
+priv fn replay_validate_mount_tree(root: str,staged: bool) needs { std.sys.Fs } fails { UsageError } {
+    if !replay_directory_entry(root)? { fail UsageError { message:"invalid inventory directory: $root" } }
+    let pending: Vec<str> = [root.clone()]
+    while !pending.is_empty() {
+        let dir = pending.pop() ?? { break }
+        for entry in freeze_entries(dir)? {
+            let path = native_join(dir,entry.name)
+            let directory = replay_directory_entry(path)?
+            if staged && replay_runtime_metadata(entry.name) {
+                fail UsageError { message:"runtime metadata in staged replay input: $path" }
+            }
+            if directory { pending.push(path) }
+        }
+    }
+}
+
+priv fn replay_staged_directory(root: str,value: str) -> str needs { std.sys.Fs } fails { UsageError } {
+    let prefix = ".scratch/tmp/replay-"
+    let suffix = "/candidate"
+    let bad = UsageError { message:"expected a replay staging directory" }
+    if !value.starts_with(prefix) || !value.ends_with(suffix) || value.len() <= prefix.len()+suffix.len() { fail bad }
+    for i in prefix.len()..(value.len()-suffix.len()) {
+        if !reward_word(value.byte(i)) { fail bad }
+    }
+    workflow_inside(root,value)?
+}
+
+priv fn replay_restore_specs(project: str,specs: Map<str,str>) needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    let names = specs.keys()
+    names.sort()
+    let targets: Vec<str> = []
+    for name in names {
+        if name.is_empty() || name.contains(":") { fail UsageError { message:"unsafe frozen spec path: $name" } }
+        for part in name.split("/") {
+            if part.is_empty() || part == "." || part == ".." || part == ".acceptance" || replay_runtime_metadata(part) {
+                fail UsageError { message:"unsafe frozen spec path: $name" }
+            }
+        }
+        targets.push(workflow_inside(project,name)?)
+    }
+    for i in 0..targets.len() {
+        let path = targets[i].clone()
+        let parent = std.path.parent_in(std.path.host_flavor(),path) ?? { fail UsageError { message:"missing frozen spec parent" } }
+        std.sys.Fs.make_dir_all(parent) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+        }
+        board_replace(path,workflow_local_text(specs.get(names[i]) ?? ""),420) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+        }
+    }
+}
+
+test "replay file bindings sort keys and escape Unicode and DEL" {
+    let files = Map.new<str,str>()
+    files.insert("é","hash")
+    files.insert("a\u{7f}","a")
+    let expected = r#"{"a\u007f":"a","\u00e9":"hash"}"#
+    assert replay_files_digest(files) == std.enc.hex_32(std.crypto.sha256(expected))
+}
+
+test "replay candidate staging binds raw bytes and filters nested runtime directories" {
+    provide { std.sys.MemFs } {
+        let root = "/repo"
+        let source = native_join(root,"source")
+        let parent = ".scratch/tmp/replay-fixture_0"
+        let target = "$parent/candidate"
+        std.sys.Fs.make_dir_all(native_join(source,"src/node_modules"))?
+        std.sys.Fs.make_dir_all(native_join(root,parent))?
+        std.sys.write_text(native_join(source,"src/node_modules/dep"),"dependency")?
+        let data = Vec.filled<u8>(65537,255)
+        let hash = std.enc.hex_32(std.crypto.sha256(data.view_of()))
+        let file = native_join(source,"src/test.bin")
+        std.sys.Fs.write(file,data)?
+        let files = replay_copy_snapshot(source,.None,true)?
+        assert files.len() == 1 && files.get("src/test.bin")? == hash
+        let packet = replay_inventory(root,["source","candidate","source","oracle"])?
+        let rows = impact_summary_array(packet,"expected inventories")?
+        assert rows.len() == 2 && omp_keys(rows[0]).len() == 1 && omp_keys(rows[1]).len() == 2
+        let expected = replay_files_digest(files)
+        std.sys.write_text(file,"changed")?
+        assert (try replay_stage(root,["source",target.clone(),"candidate",expected.clone()])) is .Err(UsageError { message:"replay source bytes differ from the binding" })
+        assert !ws_is_dir(native_join(root,target))
+        std.sys.Fs.write(file,data)?
+        let staged = replay_stage(root,["source",target.clone(),"candidate",expected])?
+        assert board_display(staged,"src/test.bin") == hash
+        let dir = replay_staged_directory(root,target)?
+        assert board_digest(native_join(dir,"src/test.bin")) == hash
+        assert !ws_is_dir(native_join(dir,"src/node_modules"))
+        replay_validate_mount_tree(dir,true)?
+        replay_validate_mount_tree(source,false)?
+        assert (try replay_validate_mount_tree(source,true)).is_err()
+    }
+}
+
+test "replay rejects overlapping directories and metadata links even when filtering" {
+    provide { std.sys.MemFs } {
+        let root = "/repo"
+        let source = native_join(root,"project")
+        std.sys.Fs.make_dir_all(source)?
+        assert (try replay_stage_snapshot(source,native_join(source,"out"),true,.None)) is .Err(UsageError { message:"expected separate replay source and staging directories" })
+        for target in [".scratch/tmp/replay-/candidate",".scratch/tmp/replay-../candidate",".scratch/tmp/replay-a/b/candidate",".scratch/tmp/replay-x/base"] {
+            assert (try replay_staged_directory(root,target)).is_err()
+        }
+        let link = native_join(source,".git")
+        std.sys.Fs.symlink("/outside",link)?
+        assert (try replay_copy_snapshot(source,.None,true)).is_err()
+        assert (try replay_validate_mount_tree(source,false)).is_err()
+        assert (try replay_inventory(root,["project","invalid"])) is .Err(UsageError { message:"expected candidate or oracle" })
+    }
+}
+
+test "replay validates all frozen spec paths before replacing any file" {
+    provide { std.sys.MemFs,std.sys.Clock.Fixed } {
+        let project = "/project"
+        std.sys.Fs.make_dir_all(project)?
+        let path = native_join(project,"a.js")
+        std.sys.write_text(path,"unchanged")?
+        let specs = Map.new<str,str>()
+        specs.insert("a.js","updated\n")
+        for name in ["z/../bad","z//bad","z/.git/config","z/.acceptance/x","z/bad:stream"] {
+            specs.insert(name.clone(),"forbidden")
+            assert (try replay_restore_specs(project,specs)).is_err()
+            assert std.sys.Fs.read_text(path)? == "unchanged"
+            let _ = specs.remove(name)
+        }
+        specs.insert("tests/check.js","new")
+        replay_restore_specs(project,specs)?
+        assert std.sys.Fs.read_text(path)? == workflow_local_text("updated\n")
+        assert std.sys.Fs.read_text(native_join(project,"tests/check.js"))? == "new"
+    }
+}
+

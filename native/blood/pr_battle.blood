@@ -1,0 +1,363 @@
+namespace dmb
+
+priv fn pt_label(kind: str, number: u64) -> str {
+    if kind == "pr" { "PR #$number" } else { "Issue #$number" }
+}
+
+priv fn pt_speaker_name(v: std.json.Value) -> str {
+    if board_display(v,"kind") == "pr-agent" { return "PR-AGENT" }
+    std.text.ascii_upper_str(board_display(v,"role"))
+}
+
+priv fn pt_full_name(v: std.json.Value) -> str {
+    let name = pt_speaker_name(v)
+    let lens = board_display(v,"lens")
+    if lens.is_empty() { name } else { "$name ($lens)" }
+}
+
+priv fn pt_fold(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c == 96 { continue }
+        if c < 32 || c == 127 { out.push(" "); continue }
+        if c < 128 { std.text.push_char(mut out,c); continue }
+        if c >= 192 && c <= 252 && c != 216 && c != 248 {
+            let folded = folded_code(c)
+            if folded < 128 { std.text.push_char(mut out,std.text.Char(folded)); continue }
+        }
+        out.push(match c {
+            0x2014 | 0x2013 | 0x2011 | 0xb7 => "-"
+            0x2022 => "*"
+            0xd7 | 0x2717 | 0x2718 => "x"
+            0x2192 => "->"
+            0x2190 => "<-"
+            0x21d2 => "=>"
+            0x2026 => "..."
+            0x2018 | 0x2019 => "'"
+            0x201c | 0x201d => "\""
+            0x2265 => ">="
+            0x2264 => "<="
+            0x2260 => "!="
+            0x2713 | 0x2714 => "v"
+            0xb0 => "o"
+            0xa0 => " "
+            _ => ""
+        })
+    }
+    sim_ws(out)
+}
+
+priv struct PtBattleRules {
+    sha: Pattern,
+    id: Pattern,
+    answer: Pattern,
+    vote: Pattern,
+    verdict: Pattern,
+    tally: Pattern,
+    finding: Pattern,
+    word: Pattern,
+}
+
+priv fn pt_battle_rules() -> PtBattleRules {
+    PtBattleRules {
+        sha:compile_rule(r#"^[0-9a-f]{7,40}$"#),
+        id:compile_rule(r#"^[A-Za-z]+\d+$"#),
+        answer:compile_rule(r#"(?i)^(fixed|dismissed)\b\s*(.*?)(?:\s+in ([0-9a-f]{7,40}))?\s*—\s*(.*)$"#),
+        vote:compile_rule(r#"(?i)^vote:\s*(\S+)(?:\s*—\s*(.*))?$"#),
+        verdict:compile_rule(r#"(?i)^VERDICT:\s*((?:NOT )?DONE)"#),
+        tally:compile_rule(r#"(?i)(?:^|[^0-9])(\d{1,3})/(\d{1,3})(?:[^0-9]|$)\s*(PASS|DONE)?"#),
+        finding:compile_rule(r#"^(P[012]):\s*(.*)$"#),
+        word:compile_rule(r#"[a-z0-9_]+"#),
+    }
+}
+
+priv struct PtTurnText {
+    lines: Vec<str> = [],
+    vote: Option<str> = .None,
+    merge: bool = false,
+}
+
+priv fn pt_move(hit: Hit, head: str) -> (str,str) {
+    let fixed = std.text.ascii_lower_str(hit.groups[1]) == "fixed"
+    let sha = if fixed && hit.groups[3].is_empty() { head.clone() } else { hit.groups[3].clone() }
+    (if fixed { "FIX" } else { "DISMISS" },sha)
+}
+
+priv fn pt_answer_lines(mut lines: Vec<str>, mut moves: Map<str,u64>, hit: Hit, who: str, head: str) {
+    let (verb,sha) = pt_move(hit,head)
+    let count = moves.remove("$verb/$sha") ?? 0
+    if count != 0 {
+        let amount = if count > 1 { " x$count" } else { "" }
+        let location = if sha.is_empty() { "" } else { " (in $sha)" }
+        lines.push("$who used $verb!$amount$location")
+    }
+    if hit.groups[2].is_empty() { lines.push(hit.groups[4].clone()) }
+    else { lines.push("${hit.groups[2]} — ${hit.groups[4]}") }
+}
+
+priv fn pt_turn_intro(p: PtBattleRules, v: std.json.Value, gist: Vec<str>, first: bool, previous: str, hash: str) -> Vec<str> {
+    let name = pt_full_name(v)
+    let lines: Vec<str> = [if first { "$name appeared!" } else { "$name returns!" }]
+    if !hash.is_empty() && !previous.is_empty() && !hash.starts_with(previous) && !previous.starts_with(hash) {
+        lines.push("The head moved to $hash.")
+    }
+    if board_display(v,"kind") == "panel" {
+        if find_rule(p.tally,std.text.join(gist," "),0) is .Some(tally) {
+            let word = std.text.ascii_upper_str(tally.groups[3])
+            let suffix = if word.is_empty() { "" } else { " $word" }
+            lines.push("The panel: ${tally.groups[1]}/${tally.groups[2]}$suffix.")
+        }
+    }
+    lines
+}
+
+priv fn pt_move_counts(p: PtBattleRules, gist: Vec<str>, hash: str) -> Map<str,u64> {
+    let moves = Map.new<str,u64>()
+    for text in gist {
+        if find_rule(p.answer,text,0) is .Some(hit) {
+            let (verb,sha) = pt_move(hit,hash)
+            let key = "$verb/$sha"
+            let count = moves.get(key) ?? 0
+            moves.insert(key,count+1)
+        }
+    }
+    moves
+}
+
+priv fn pt_finding_lines(mut lines: Vec<str>, finding: Hit) {
+    let severity = finding.groups[1]
+    lines.push("It found a $severity: ${finding.groups[2]}")
+    if severity == "P0" { lines.push("A critical hit!") }
+    if severity == "P1" { lines.push("It's super effective!") }
+}
+
+priv fn pt_ballot_lines(mut lines: Vec<str>, p: PtBattleRules, text: str, who: str, kind: str) -> Option<str> {
+    if find_rule(p.vote,text,0) is .Some(vote) {
+        let word = std.text.ascii_upper_str(vote.groups[1])
+        lines.push("$who voted $word!")
+        if !vote.groups[2].is_empty() { lines.push(vote.groups[2].clone()) }
+        return .Some(if word == "PASS" { "PASS" } else { "FAIL" })
+    }
+    if find_rule(p.verdict,text,0) is .Some(verdict) {
+        let word = std.text.ascii_upper_str(verdict.groups[1])
+        lines.push(if kind == "verifier" { "$who voted $word!" } else { "$who's verdict: $word!" })
+        return .Some(if word == "DONE" { "PASS" } else { "FAIL" })
+    }
+    .None
+}
+
+priv fn pt_turn_text(p: PtBattleRules, v: std.json.Value, gist: Vec<str>, first: bool, previous: str) -> PtTurnText {
+    let kind = board_display(v,"kind")
+    let who = pt_speaker_name(v)
+    let head = board_display(v,"head")
+    let hash = if find_rule(p.sha,head,0).is_some() { head.clone() } else { "" }
+    let lines = pt_turn_intro(p,v,gist,first,previous,hash)
+    let moves = pt_move_counts(p,gist,hash)
+    let turn = PtTurnText { merge:head == "merge note" }
+    for text in gist {
+        if text.starts_with("Merged") { turn.merge = true }
+        if find_rule(p.finding,text,0) is .Some(finding) {
+            pt_finding_lines(mut lines,finding)
+        } else if find_rule(p.answer,text,0) is .Some(answer) {
+            pt_answer_lines(mut lines,mut moves,answer,who,hash)
+        } else if pt_ballot_lines(mut lines,p,text,who,kind) is .Some(result) {
+            if turn.vote.is_none() { turn.vote = .Some(result.clone()) }
+        } else if text.starts_with("focus: ") { lines.push("It points at: ${text[7..]}") }
+        else if text == "no findings" { lines.push("It found no findings!") }
+        else { lines.push(text.clone()) }
+    }
+    for line in lines { turn.lines.push(pt_fold(line)) }
+    turn
+}
+
+priv struct PtOpenFinding {
+    reviewer: str,
+    id: str,
+    words: Set<str>,
+}
+
+priv struct PtBattleState {
+    open: Vec<PtOpenFinding> = [],
+    peak: u64 = 0,
+    votes: Vec<std.json.Value> = [.Null,.Null,.Null],
+    panel_seen: bool = false,
+    merge_said: bool = false,
+    seen: Set<str>,
+    head: str = "",
+}
+
+priv fn pt_battle_words(p: PtBattleRules, text: str) -> Set<str> {
+    let result = Set.new<str>()
+    let lower = std.text.ascii_lower_str(text)
+    let at: u64 = 0
+    while at < lower.len() {
+        let .Some(hit) = find_rule(p.word,lower,at) else { break }
+        if hit.end-hit.start > 3 { result.insert(hit.groups[0].clone()) }
+        at = hit.end
+    }
+    result
+}
+
+priv fn pt_refresh_findings(mut state: PtBattleState, p: PtBattleRules, name: str, v: std.json.Value, gist: Vec<str>) {
+    // A new report replaces this speaker's previous findings, preserving everyone else's order.
+    let active: Vec<PtOpenFinding> = []
+    for finding in state.open {
+        if finding.reviewer != name { active.push(finding.clone()) }
+    }
+    let findings = decision_fields(v.get("findings") ?? .Null)
+    if findings.is_empty() {
+        let added = Set.new<str>()
+        for line in gist {
+            if find_rule(p.finding,line,0).is_some() && added.insert(line.clone()) {
+                active.push(PtOpenFinding { reviewer:name.clone(),id:line.clone(),words:pt_battle_words(p,line) })
+            }
+        }
+    } else {
+        let keys = findings.keys()
+        keys.sort()
+        for key in keys {
+            let text = (findings.get(key) ?? .Null).as_str() ?? ""
+            active.push(PtOpenFinding { reviewer:name.clone(),id:key.clone(),words:pt_battle_words(p,text) })
+        }
+    }
+    state.open = active
+}
+
+priv fn pt_answer_index(open: Vec<PtOpenFinding>, p: PtBattleRules, answer: Hit) -> Option<u64> {
+    let id = answer.groups[2].trim()
+    if find_rule(p.id,id,0).is_some() {
+        for i in 0..open.len() { if open[i].id == id { return .Some(i) } }
+        return .None
+    }
+    let words = pt_battle_words(p,if id.is_empty() { answer.groups[4].clone() } else { id.clone() })
+    let best: Option<u64> = .None
+    let largest: u64 = 0
+    for i in 0..open.len() {
+        let overlap: u64 = 0
+        for word in words.items() { if open[i].words.contains(word) { overlap += 1 } }
+        if overlap > largest { largest = overlap; best = .Some(i) }
+    }
+    best
+}
+
+priv fn pt_score_turn(mut state: PtBattleState, p: PtBattleRules, v: std.json.Value, gist: Vec<str>, vote: Option<str>) {
+    let kind = board_display(v,"kind")
+    if kind == "reviewer" || kind == "pr-agent" {
+        pt_refresh_findings(mut state,p,pt_full_name(v),v,gist)
+    } else if kind == "author" {
+        for line in gist {
+            if state.open.is_empty() { break }
+            let .Some(answer) = find_rule(p.answer,line,0) else { continue }
+            if pt_answer_index(state.open,p,answer) is .Some(i) { let _ = state.open.remove(i) ?? { continue } }
+        }
+    } else if kind == "verifier" {
+        let n = (v.get("number") ?? .Null).as_u64() ?? 0
+        if n >= 1 && n <= 3 && vote is .Some(word) {
+            if state.panel_seen { state.votes = [.Null,.Null,.Null]; state.panel_seen = false }
+            state.votes[n-1] = cockpit_str(word)
+        }
+    } else if kind == "panel" { state.panel_seen = true }
+    if state.peak < state.open.len() { state.peak = state.open.len() }
+}
+
+priv fn pt_battle_turn(mut state: PtBattleState, p: PtBattleRules, v: std.json.Value, merged: bool, label: str) -> std.json.Value {
+    let gist = visual_strings(v,"gist")
+    let first = state.seen.insert(pt_full_name(v))
+    let turn = pt_turn_text(p,v,gist,first,state.head)
+    let head = board_display(v,"head")
+    if find_rule(p.sha,head,0).is_some() { state.head = head }
+    pt_score_turn(mut state,p,v,gist,turn.vote)
+    if merged && !state.merge_said && turn.merge {
+        turn.lines.push("$label was merged!")
+        state.merge_said = true
+    }
+    let score = cockpit_object([("open",cockpit_num(state.open.len())),("peak",cockpit_num(state.peak)),
+        ("votes",tour_rows(state.votes)),("merged",.Bool { value:state.merge_said })])
+    let row = decision_fields(v)
+    let _ = row.remove("findings")
+    row.insert("name",cockpit_str(pt_speaker_name(v)))
+    row.insert("lines",model_list(turn.lines))
+    row.insert("after",score)
+    rules_obj(row)
+}
+
+priv fn pt_battle(meta: std.json.Value, found: Vec<std.json.Value>) -> std.json.Value {
+    let kind = board_display(meta,"kind")
+    let label = pt_label(kind,(meta.get("number") ?? .Null).as_u64() ?? 0)
+    let status = board_display(meta,"state")
+    let p = pt_battle_rules()
+    let state = PtBattleState { seen:Set.new<str>() }
+    let turns: Vec<std.json.Value> = []
+    for v in found { turns.push(pt_battle_turn(mut state,p,v,status == "merged",label)) }
+    let outro: Vec<str> = []
+    if status == "merged" {
+        if !state.merge_said { outro.push("$label was merged!") }
+    } else if status == "closed" { outro.push("$label was closed.") }
+    else { outro.push("The conversation goes on...") }
+    let opening = if kind == "pr" { "$label wants to merge!" } else { "$label was opened!" }
+    let title = pt_fold("\"${board_display(meta,"title")}\"")
+    let battle = decision_fields(meta)
+    battle.insert("label",cockpit_str(label))
+    battle.insert("intro",model_list([opening,title]))
+    battle.insert("turns",tour_rows(turns))
+    battle.insert("outro",model_list(outro))
+    rules_obj(battle)
+}
+
+test "thread turns retain the first vote and fold all messages" {
+    let speaker = std.json.Value.parse(r#"{"role":"author","kind":"author","head":"abcdef01"}"#)?
+    let turn = pt_turn_text(pt_battle_rules(),speaker,["vote: FAIL — retry","VERDICT: DONE","focus: café","no findings","P0: blocked"],false,"abcdef0")
+    assert turn.vote == .Some("FAIL")
+    assert turn.lines[0] == "AUTHOR returns!" && turn.lines[1] == "AUTHOR voted FAIL!"
+    assert turn.lines[2] == "retry" && turn.lines[3] == "AUTHOR's verdict: DONE!"
+    assert turn.lines[4] == "It points at: cafe" && turn.lines[5] == "It found no findings!"
+    assert turn.lines[7] == "A critical hit!"
+}
+
+test "thread battle folds typography, control characters and accents" {
+    assert pt_fold(" `Café`\t— piñata…  →  déjà vu ✓ ") == "Cafe - pinata... -> deja vu v"
+    assert pt_fold("ÀçÇ Éë Ïü Ø×2 ≤ ≥ ≠ 30°") == "AcC Ee Iu x2 <= >= != 30o"
+    assert pt_label("issue",23) == "Issue #23"
+}
+
+test "thread battle updates reports, resolves answers and announces a merge once" {
+    let meta = std.json.Value.parse(r#"{"kind":"pr","number":9,"state":"merged","title":"Add x"}"#)?
+    let voices = std.json.Value.parse(r#"{"rows":[
+        {"role":"reviewer","kind":"reviewer","head":"aaaaaaa","findings":{"F2":"Empty pane after reload","F1":"Encoding crash"},"gist":["P1: Encoding crash","P2: Empty pane after reload"]},
+        {"role":"author","kind":"author","head":"bbbbbbb","gist":["fixed Empty pane — reload keeps it"]},
+        {"role":"reviewer","kind":"reviewer","head":"bbbbbbb9","findings":{"F3":"Label","F4":"Counter"},"gist":[]},
+        {"role":"author","kind":"author","head":"ccccccc","gist":["fixed F3 — renamed","fixed F4 — counted"]},
+        {"role":"bot","kind":"coordinator","gist":["Merged change"]},
+        {"role":"bot","kind":"coordinator","head":"merge note","gist":[]}
+    ]}"#)?
+    let battle = pt_battle(meta,rules_rows(voices,"rows"))
+    let turns = rules_rows(battle,"turns")
+    assert turns.len() == 6
+    let counts: Vec<u64> = [2,1,2,0,0,0]
+    for i in 0..turns.len() {
+        let after = turns[i].get("after") ?? .Null
+        assert (after.get("open") ?? .Null).as_u64() == .Some(counts[i])
+        assert (after.get("peak") ?? .Null).as_u64() == .Some(2)
+        assert mcp_bool(after,"merged") == (i >= 4)
+    }
+    assert visual_strings(turns[2],"lines").len() == 1
+    assert visual_strings(turns[3],"lines")[2] == "AUTHOR used FIX! x2 (in ccccccc)"
+    assert visual_strings(turns[4],"lines").contains("PR #9 was merged!")
+    assert !visual_strings(turns[5],"lines").contains("PR #9 was merged!")
+    assert visual_strings(battle,"outro").is_empty()
+}
+
+test "thread battle resets votes after a panel and retains historical scores" {
+    let voices = std.json.Value.parse(r#"{"rows":[
+        {"role":"one","kind":"verifier","number":1,"gist":["vote: PASS — fine"]},
+        {"role":"panel","kind":"panel","gist":["2/3 PASS"]},
+        {"role":"two","kind":"verifier","number":2,"gist":["VERDICT: NOT DONE"]}
+    ]}"#)?
+    let meta = std.json.Value.parse(r#"{"kind":"issue","number":3,"state":"closed","title":"Review"}"#)?
+    let battle = pt_battle(meta,rules_rows(voices,"rows"))
+    let turns = rules_rows(battle,"turns")
+    assert visual_strings(turns[1],"lines")[1] == "The panel: 2/3 PASS."
+    assert ((turns[1].get("after") ?? .Null).get("votes") ?? .Null).encode() == r#"["PASS",null,null]"#
+    assert ((turns[2].get("after") ?? .Null).get("votes") ?? .Null).encode() == r#"[null,"FAIL",null]"#
+    assert visual_strings(battle,"outro")[0] == "Issue #3 was closed."
+}

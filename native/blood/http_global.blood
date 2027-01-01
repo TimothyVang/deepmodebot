@@ -1,0 +1,82 @@
+namespace dmb
+
+// Worker stdout starts with zero or more SSE frames. A wait request also
+// returns an HTTP status line and JSON after the final frame. Split on bytes
+// before decoding so arbitrary pipe reads cannot split a Unicode scalar.
+priv struct EventDecoder {
+    partial: std.bytes.Bytes = std.bytes.Bytes.new(),
+    newline: bool = false,
+    response: bool = false,
+}
+
+priv fn global_frame(thread: str, run: str, raw: str) -> str needs { std.sys.Clock } {
+    let split = raw.find("\ndata: ") ?? { return "" }
+    if !raw.starts_with("event: ") || split <= 7 || !raw.ends_with("\n\n") { return "" }
+    let name = raw[7..split]
+    let data = raw[split+7..raw.len()-2]
+    let time = trace_iso(std.sys.Clock.wall())
+    "event: $name\ndata: {\"event\":${std.json.encode(name)},\"thread_id\":${std.json.encode(thread)},\"run_id\":${std.json.encode(run)},\"data\":$data,\"timestamp\":\"$time\"}\n\n"
+}
+
+priv fn global_decode(mut state: EventDecoder, thread: str, run: str, bytes: [u8], mut events: Vec<str>) -> u64 needs { std.sys.Clock } {
+    if state.response { return 0 }
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if i == start && state.partial.len() == 0 && bytes[i] != 101 {
+            state.response = true
+            return i
+        }
+        if bytes[i] == 10 && state.newline {
+            state.partial.push_bytes(bytes[start..i+1])
+            let event = global_frame(thread,run,std.text.from_utf8_lossy(state.partial.view_of()))
+            if !event.is_empty() { events.push(event) }
+            state.partial.clear()
+            start = i+1
+            state.newline = false
+        } else { state.newline = bytes[i] == 10 }
+    }
+    state.partial.push_bytes(bytes[start..bytes.len()])
+    bytes.len()
+}
+
+priv fn global_subscribe(mut client: HttpClient, addr: str, token: str) needs { std.sys.Clock } {
+    let req = client.frame.req
+    let (early,origin) = http_access(req,addr,token)
+    let reply = HttpResponse { content_type:"text/event-stream" }
+    if early is .Some(error) { reply = error.clone() }
+    else if req.method == "GET" { client.subscribed = true }
+    else if req.method != "HEAD" { reply = HttpResponse { status:405,content_type:"" } }
+    client.output = http_wire(reply,origin,req.method == "HEAD")
+    client.start = std.sys.Clock.now()
+}
+
+priv fn global_send(mut client: HttpClient, events: Vec<str>) -> HttpProgress needs { std.sys.Clock,std.sys.Net } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    for event in events {
+        if client.output.len()+event.len() > 8388608 { return .Close }
+        client.output.push_str(event)
+    }
+    if client.output.len() == 0 && now-client.start >= 15000000000 { client.output.push_str(":\n\n") }
+    if client.output.len() > 0 {
+        if now-client.start >= 30000000000 { return .Close }
+        let status = http_write(mut client)?
+        client.start = now
+        return status
+    }
+    .Pending
+}
+
+test "global SSE preserves event boundaries and separates the wait response across split reads" {
+    provide { std.sys.Clock.Fixed } {
+        let raw = "event: updates\ndata: {\"text\":\"🙂\"}\n\nevent: end\ndata: {}\n\n"
+        let payload = "${raw}200\n{}"
+        let bytes = std.bytes.of_str(payload)
+        for cut in 0..raw.len()+1 {
+            let state = EventDecoder {}
+            let frames: Vec<str> = []
+            assert global_decode(mut state,"th","id",bytes[0..cut],mut frames) == cut
+            assert global_decode(mut state,"th","id",bytes[cut..bytes.len()],mut frames) == raw.len()-cut
+            assert frames.len() == 2 && frames[0].contains("\"text\":\"🙂\"") && frames[1].starts_with("event: end\n")
+        }
+    }
+}

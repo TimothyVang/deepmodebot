@@ -1,0 +1,170 @@
+namespace dmb
+
+priv extern service Sqlite {
+    fn open(path: std.ffi.CStr, @ptr mut db: [u64], flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn close(db: u64) -> i32 = "sqlite3_close_v2"
+    fn exec(db: u64, sql: std.ffi.CStr, callback: u64, arg: u64, error: u64) -> i32 = "sqlite3_exec"
+    fn message(db: u64) -> u64 = "sqlite3_errmsg"
+    fn prepare(db: u64, sql: std.ffi.CStr, n: i32, @ptr mut stmt: [u64], tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn finalize(stmt: u64) -> i32 = "sqlite3_finalize"
+    fn text(stmt: u64, col: i32) -> u64 = "sqlite3_column_text"
+    fn size(stmt: u64, col: i32) -> i32 = "sqlite3_column_bytes"
+    fn number(stmt: u64, col: i32) -> i64 = "sqlite3_column_int64"
+    fn bind_text(stmt: u64, slot: i32, @ptr data: [u8], n: i32, lifetime: i64) -> i32 = "sqlite3_bind_text"
+    fn bind_real(stmt: u64, slot: i32, value: f64) -> i32 = "sqlite3_bind_double"
+    fn bind_integer(stmt: u64, slot: i32, value: i64) -> i32 = "sqlite3_bind_int64"
+    fn bind_null(stmt: u64, slot: i32) -> i32 = "sqlite3_bind_null"
+    fn real(stmt: u64, col: i32) -> f64 = "sqlite3_column_double"
+    fn changes(db: u64) -> i32 = "sqlite3_changes"
+}
+
+priv struct DbError { message: str }
+
+/// Copy SQLite-owned text before stepping or closing its statement.
+priv fn sqlite_text(address: u64, limit: u64, terminated: bool) -> str needs { std.Unsafe } {
+    if address == 0 { return "" }
+    let bytes = std.bytes.Bytes.new()
+    let ptr = std.ffi.Ptr.from_raw<u8>(address)
+    for i in 0..limit {
+        let b = ptr.read_at(i)
+        if terminated && b == 0 { break }
+        bytes.push_byte(b)
+    }
+    bytes.to_str() ?? "Invalid UTF-8"
+}
+
+priv fn db_error(db: u64) -> DbError needs { Sqlite, std.Unsafe } {
+    DbError { message: sqlite_text(Sqlite.message(db), 4096, true) }
+}
+
+priv fn open_db(path: str, readonly: bool) -> u64 needs { Sqlite, std.Unsafe } fails { DbError } {
+    let handle = Vec.filled<u64>(1, 0)
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? { fail DbError { message: "Invalid database path" } }
+        let flags: i32 = if readonly { 1 } else { 6 }
+        let rc = Sqlite.open(name, mut handle, flags, 0)
+        if rc != 0 {
+            let err = db_error(handle[0])
+            let _ = Sqlite.close(handle[0])
+            fail err
+        }
+        // SQLITE_CANTOPEN: some builds cannot read a closed WAL database through a read-only handle.
+        let probe = std.ffi.CStr.from_str("PRAGMA schema_version;") ?? { fail DbError { message: "Invalid SQL" } }
+        if readonly && Sqlite.exec(handle[0], probe, 0, 0, 0) == 14 {
+            let _ = Sqlite.close(handle[0])
+            if Sqlite.open(name, mut handle, 2, 0) != 0 {
+                let err = db_error(handle[0])
+                let _ = Sqlite.close(handle[0])
+                fail err
+            }
+            let guard = std.ffi.CStr.from_str("PRAGMA query_only=ON;") ?? { fail DbError { message: "Invalid SQL" } }
+            if Sqlite.exec(handle[0], guard, 0, 0, 0) != 0 {
+                let err = db_error(handle[0])
+                let _ = Sqlite.close(handle[0])
+                fail err
+            }
+        }
+    }
+    handle[0]
+}
+
+priv fn execute(db: u64, sql: str) needs { Sqlite, std.Unsafe } fails { DbError } {
+    provide { std.mem.Arena } {
+        let query = std.ffi.CStr.from_str(sql) ?? { fail DbError { message: "Invalid SQL" } }
+        if Sqlite.exec(db, query, 0, 0, 0) != 0 { fail db_error(db) }
+    }
+}
+
+priv fn prepare(db: u64, sql: str) -> u64 needs { Sqlite, std.Unsafe } fails { DbError } {
+    let handle = Vec.filled<u64>(1, 0)
+    provide { std.mem.Arena } {
+        let query = std.ffi.CStr.from_str(sql) ?? { fail DbError { message: "Invalid SQL" } }
+        if Sqlite.prepare(db, query, -1, mut handle, 0) != 0 { fail db_error(db) }
+    }
+    if handle[0] == 0 { fail DbError { message: "Empty statement" } }
+    handle[0]
+}
+
+priv fn next_row(db: u64, stmt: u64) -> bool needs { Sqlite, std.Unsafe } fails { DbError } {
+    match Sqlite.step(stmt) {
+        100 => true
+        101 => false
+        _ => { fail db_error(db) }
+    }
+}
+
+priv fn column_text(stmt: u64, col: i32) -> str needs { Sqlite, std.Unsafe } {
+    let address = Sqlite.text(stmt, col)
+    sqlite_text(address, Sqlite.size(stmt, col).to_u64(), false)
+}
+
+priv fn scalar(db: u64, sql: str) -> i64 needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare(db, sql)?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db, stmt)? { fail DbError { message: "Expected a row" } }
+    Sqlite.number(stmt, 0)
+}
+
+test "SQLite supports Deepmode full-text search" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:", false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db, "CREATE VIRTUAL TABLE search USING fts5(content, tokenize='porter unicode61'); INSERT INTO search VALUES ('testing');")?
+        assert scalar(db, "SELECT count(*) FROM search WHERE search MATCH 'test'")? == 1
+    }
+}
+
+priv enum Param {
+    Text(str),
+    Real(f64),
+    Integer(i64),
+    Null,
+}
+
+priv fn prepare_bound(db: u64, sql: str, values: Vec<Param>) -> u64 needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare(db, sql)?
+    errdefer { let _ = Sqlite.finalize(stmt) }
+    for i in 0..values.len() {
+        let slot = (i + 1).to_i32()
+        let rc = match values[i] {
+            .Text(value) => {
+                if value.len() > 2147483647 { fail DbError { message: "SQLite text too long" } }
+                // An empty slice can have a null address. Supply a trailing byte
+                // and an explicit length, with SQLITE_TRANSIENT to copy the text.
+                let data = std.bytes.of_str(value)
+                data.push(0)
+                Sqlite.bind_text(stmt, slot, data, value.len().to_i32(), -1)
+            }
+            .Real(value) => Sqlite.bind_real(stmt, slot, value)
+            .Integer(value) => Sqlite.bind_integer(stmt, slot, value)
+            .Null => Sqlite.bind_null(stmt, slot)
+        }
+        if rc != 0 { fail db_error(db) }
+    }
+    stmt
+}
+
+priv fn execute_bound(db: u64, sql: str, values: Vec<Param>) needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db, sql, values)?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if next_row(db, stmt)? { fail DbError { message: "Unexpected result row" } }
+}
+
+test "bindings preserve empty text, literal quotes and numeric types" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:", false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db, "CREATE TABLE notes(a TEXT NOT NULL, b TEXT NOT NULL, c INTEGER, d REAL, e REAL)")?
+        let label = unescape_note("O&apos;Brien &#x1F4DD;")
+        execute_bound(db, "INSERT INTO notes VALUES (?1,?2,?3,?4,?5)", [.Text(label.clone()), .Text(""), .Integer(42), .Real(1.25), .Null])?
+        let stmt = prepare_bound(db, "SELECT a, b, c, d, e IS NULL FROM notes WHERE a = ?1", [.Text(label.clone())])?
+        defer { let _ = Sqlite.finalize(stmt) }
+        assert next_row(db, stmt)?
+        assert column_text(stmt, 0) == label
+        assert column_text(stmt, 1) == ""
+        assert Sqlite.number(stmt, 2) == 42
+        assert Sqlite.real(stmt, 3) == 1.25
+        assert Sqlite.number(stmt, 4) == 1
+    }
+}

@@ -1,0 +1,218 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct CqGateVerdict {
+    passed: bool = true,
+    block: bool = false,
+    verdict: str = "",
+    status: str = "",
+    reason: str = "",
+    staged_checked: bool = false,
+    code_tree_sha: str = "",
+    receipt_fresh: bool = true,
+    acks_tampered: bool = false,
+    new_trivial_wrappers: Vec<CqFunction> = [],
+    unacked_regressions: Vec<CqFunctionChange> = [],
+    unacked_outliers: Vec<CqFunction> = [],
+    // The Rust wire format stores either a function change or a new function without a tag.
+    stale_acks: Vec<std.json.Value> = [],
+    acked: Vec<CqAckEntry> = [],
+    @std.Json(omit_empty)
+    diff: Option<CqDiffReport> = .None,
+}
+
+@derive(std.Json)
+priv struct CqHookCheckResult {
+    block: bool,
+    reason: str,
+    status: str,
+    verdict: str,
+}
+
+priv fn cq_ack_covers(saved: CqDiffMetricValues, current: CqDiffMetricValues) -> bool {
+    current.cognitive <= saved.cognitive && current.cyclomatic <= saved.cyclomatic &&
+        current.nesting <= saved.nesting && current.npath <= saved.npath && current.exits <= saved.exits
+}
+
+priv fn cq_receipt_issue(root: str, sha: str, staged: bool) -> str needs { std.sys.Fs } {
+    let (receipt,tampered) = cq_load_receipt(root)
+    if tampered { return "Anti-tamper: `.scratch/code-quality/receipt.json` failed integrity verification." }
+    let .Some(saved) = receipt else { return "Missing fresh code-quality receipt for changed production functions." }
+    if saved.code_tree_sha != sha {
+        let kind = if staged { "staged index" } else { "working tree" }
+        return "Stale code-quality receipt: production code in $kind changed after the last `dmb gate quality` run."
+    }
+    ""
+}
+
+priv fn cq_gate_reason(v: CqGateVerdict, issue: str) -> str {
+    let lines: Vec<str> = ["deepmodebot code-quality gate blocked:"]
+    let flag = if v.staged_checked { " --staged" } else { "" }
+    if v.acks_tampered {
+        lines.push("- Anti-tamper: `.scratch/code-quality/acks.json` failed integrity verification. Re-record justifications via `dmb gate quality ack`.")
+    }
+    for i in 0..std.num.min<u64>(5,v.new_trivial_wrappers.len()) {
+        let f = v.new_trivial_wrappers[i]
+        lines.push("- Hard block (anti-gaming trivial wrapper): `${cq_key(f)}` (${f.file}:${f.line}) is a pass-through forwarding wrapper. Inline it or replace with cohesive logic (cannot be acknowledged).")
+    }
+    let sample = ""
+    for i in 0..std.num.min<u64>(5,v.unacked_regressions.len()) {
+        let item = v.unacked_regressions[i]
+        if sample.is_empty() { sample = item.key.clone() }
+        let parts: Vec<str> = []
+        for c in item.changes {
+            parts.push("${c.metric} ${cq_fmt_int(c.before)}->${cq_fmt_int(c.after)}")
+        }
+        let deltas = std.text.join(parts,", ")
+        lines.push("- Unacked regression: `${item.key}` (${item.file}:${item.line}): $deltas")
+    }
+    for i in 0..std.num.min<u64>(5,v.unacked_outliers.len()) {
+        let f = v.unacked_outliers[i]
+        let key = cq_key(f)
+        if sample.is_empty() { sample = key.clone() }
+        lines.push("- Unacked severe outlier: `$key` (${f.file}:${f.line}): cognitive=${f.cognitive}, cyclomatic=${f.cyclomatic}, nesting=${f.nesting}, lines=${f.lines}")
+    }
+    for i in 0..std.num.min<u64>(5,v.stale_acks.len()) {
+        let item = v.stale_acks[i]
+        let file = (item.get("file") ?? .Null).as_str() ?? ""
+        let name = (item.get("name") ?? .Null).as_str() ?? ""
+        let line = (item.get("line") ?? .Null).as_u64() ?? 0
+        let key = (item.get("key") ?? .Null).as_str() ?? "$file::$name"
+        if sample.is_empty() { sample = key.clone() }
+        lines.push("- Stale ack (function worsened after acknowledgement): `$key` ($file:$line)")
+    }
+    if !issue.is_empty() { lines.push("- $issue") }
+    if !sample.is_empty() {
+        lines.push("Fix: Simplify the hotspot(s) and re-run `dmb gate quality diff --root .$flag`, OR justify an irreducible tradeoff via `dmb gate quality ack --root .$flag --fn \"$sample\" --reason \"<concrete tradeoff>\"`.")
+    } else if !issue.is_empty() {
+        lines.push("Fix: Run `dmb gate quality diff --root .$flag` and inspect the complexity delta before continuing.")
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn cq_gate_decide(mut v: CqGateVerdict, diff: CqDiffReport, acks: Map<str,CqAckEntry>, issue: str) fails { DbError } {
+    for item in diff.blocking_worse {
+        if (try acks.get(item.key)) is .Ok(saved) {
+            if cq_ack_covers(saved.metrics,item.metrics) { v.acked.push(saved.clone()) }
+            else {
+                v.stale_acks.push(std.json.Value.parse(std.json.encode(item)) ?? { fail DbError { message:"invalid regression JSON" } })
+            }
+        } else { v.unacked_regressions.push(item.clone()) }
+    }
+    for f in diff.blocking_outliers {
+        if (try acks.get(cq_key(f))) is .Ok(saved) {
+            if cq_ack_covers(saved.metrics,cq_diff_metrics(f)) { v.acked.push(saved.clone()) }
+            else {
+                v.stale_acks.push(std.json.Value.parse(std.json.encode(f)) ?? { fail DbError { message:"invalid outlier JSON" } })
+            }
+        } else { v.unacked_outliers.push(f.clone()) }
+    }
+    v.new_trivial_wrappers = diff.new_trivial_wrappers.clone()
+    v.receipt_fresh = issue.is_empty()
+    let complexity = !v.unacked_regressions.is_empty() || !v.unacked_outliers.is_empty() || !v.stale_acks.is_empty()
+    v.block = v.acks_tampered || !v.new_trivial_wrappers.is_empty() || complexity || !v.receipt_fresh
+    v.passed = !v.block
+    if v.block {
+        v.verdict = if !v.new_trivial_wrappers.is_empty() { "TRIVIAL_WRAPPER_BLOCKED" }
+            else if complexity { "UNACKED_COMPLEXITY" } else { "RECEIPT_REQUIRED" }
+        v.status = "cq blocked (${std.text.ascii_lower_str(v.verdict)})"
+        v.reason = cq_gate_reason(v,issue)
+    } else {
+        v.verdict = "CODE_QUALITY_PASSED"
+        v.status = "cq ok"
+    }
+}
+
+priv fn cq_gate_verdict(opts: CqOptions) -> CqGateVerdict
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { DbError } {
+    let hook = opts.cmd == "hook-check"
+    if hook && !cq_enabled(opts.root) { return CqGateVerdict { verdict:"CODE_QUALITY_DISABLED" } }
+    if opts.explicit.is_empty() && !cq_is_git(opts.root) { return CqGateVerdict { verdict:"NOT_GIT_REPO" } }
+    let staged = opts.staged || (hook && opts.event == "pre-ship" && opts.explicit.is_empty() && cq_staged_differs(opts.root,opts.include_tests))
+    let diff = cq_diff(opts.root,opts.base,staged,opts.explicit,opts.include_tests)
+    let result = CqGateVerdict { staged_checked:staged }
+    if diff.files_compared.is_empty() { result.verdict = "NO_CODE_CHANGES" }
+    else if !diff.has_function_delta { result.verdict = "NO_FUNCTION_CHANGES" }
+    else {
+        result.code_tree_sha = cq_tree_sha(opts.root,diff.base,diff.files_compared,staged)
+        let (acks,tampered) = cq_acks(opts.root)
+        result.acks_tampered = tampered
+        let issue = if opts.require_receipt { cq_receipt_issue(opts.root,result.code_tree_sha,staged) } else { "" }
+        cq_gate_decide(mut result,diff,acks,issue)?
+    }
+    result.diff = .Some(move diff)
+    result
+}
+
+priv fn cq_gate_cli(opts: CqOptions) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, DbError } {
+    let result = cq_gate_verdict(opts)?
+    cq_gate_emit(result,opts.cmd == "hook-check",opts.json)?
+}
+
+priv fn cq_gate_emit(result: CqGateVerdict, hook: bool, json: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if hook {
+        let payload = CqHookCheckResult { block:result.block, reason:result.reason.clone(), status:result.status.clone(), verdict:result.verdict.clone() }
+        std.sys.Stdio.write_out("${std.json.encode(payload)}\n")?
+        return 0
+    }
+    if json {
+        std.sys.Stdio.write_out("${pretty_json(std.json.encode(result))}\n")?
+    } else if result.block {
+        std.sys.Stdio.write_out("${result.reason}\n")?
+    } else {
+        let status = if result.status.is_empty() { "clean" } else { result.status.clone() }
+        std.sys.Stdio.write_out("${result.verdict}: $status\n")?
+    }
+    if result.passed { 0 } else { 1 }
+}
+
+test "quality gate requires fresh acknowledgement for every metric and never excuses wrappers" {
+    let base = cq_function("file.js","changed",1,2,1,2,CqMeasure { cognitive:5 })
+    let changed = base.clone()
+    changed.cognitive = 10
+    let hot = cq_function("file.js","added",3,5,2,3,CqMeasure { cognitive:25 })
+    let diff = cq_compare([base.clone()],[changed.clone(),hot.clone()])
+    let acks = Map.new<str,CqAckEntry>()
+    let result = CqGateVerdict { staged_checked:true }
+    cq_gate_decide(mut result,diff,acks,"missing receipt")?
+    assert result.block && !result.receipt_fresh && result.verdict == "UNACKED_COMPLEXITY"
+    assert result.reason.contains("cognitive 5->10") && result.reason.contains("--staged --fn \"file.js::changed\"")
+    for f in [changed.clone(),hot.clone()] {
+        acks.insert(cq_key(f),CqAckEntry {
+            fn_key:cq_key(f), file:f.file.clone(), name:f.name.clone(), line:f.line,
+            metrics:cq_diff_metrics(f), reason:"a documented tradeoff", acked_utc:"", ack_sha256:"",
+        })
+    }
+    let covered = CqGateVerdict {}
+    cq_gate_decide(mut covered,diff,acks,"")?
+    assert covered.passed && covered.acked.len() == 2 && covered.verdict == "CODE_QUALITY_PASSED"
+    changed.exits += 1
+    hot.npath += 1
+    let stale = CqGateVerdict {}
+    let worse = cq_compare([base.clone()],[changed.clone(),hot.clone()])
+    cq_gate_decide(mut stale,worse,acks,"")?
+    assert stale.stale_acks.len() == 2 && stale.verdict == "UNACKED_COMPLEXITY"
+    assert stale.stale_acks[0].get("key")?.as_str() == .Some("file.js::changed")
+    assert stale.reason.contains("`file.js::added` (file.js:3)")
+    let wrapper = cq_function("file.js","forward",6,7,1,2,CqMeasure { trivial_wrapper:true })
+    let blocked = CqGateVerdict {}
+    cq_gate_decide(mut blocked,cq_compare([base],[changed,hot,wrapper]),acks,"missing receipt")?
+    assert blocked.verdict == "TRIVIAL_WRAPPER_BLOCKED" && blocked.reason.contains("cannot be acknowledged")
+}
+
+test "quality gate emits a compact hook result even when the verdict command fails" {
+    provide { std.sys.Stdio.Capture } {
+        let result = CqGateVerdict { acks_tampered:true }
+        cq_gate_decide(mut result,cq_compare([],[]),Map.new<str,CqAckEntry>(),"")?
+        assert result.verdict == "RECEIPT_REQUIRED" && result.reason.contains("acks.json")
+        assert cq_gate_emit(result,false,false)? == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "${result.reason}\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert cq_gate_emit(result,true,false)? == 0
+        let hook = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
+        assert hook.get("block")?.as_bool() == .Some(true) && hook.len() == 4
+        assert !std.json.encode(CqGateVerdict { verdict:"NOT_GIT_REPO" }).contains("\"diff\"")
+    }
+}

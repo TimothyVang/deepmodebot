@@ -1,0 +1,196 @@
+namespace dmb
+
+priv linear struct CiShared {
+    jobs: Set<str>,
+    /// The committed files, so a new commit of the same files keeps every result.
+    tree: str,
+    common: str,
+    path: str,
+    lock: std.os.Fd,
+}
+
+// Only direct test commands can be reused in a second worktree. Build and
+// setup steps may leave local files that a dependent step will need.
+priv fn ci_shared_portable(job: CiJob) -> bool {
+    if job.inputs.is_empty() || job.allow_soft_fail || job.steps.is_empty() { return false }
+    for step in job.steps {
+        if step.continue_on_error || step.allow_zero_tests { return false }
+        for b in std.bytes.of_str(step.run) {
+            if !std.text.is_ascii_alnum(b) && b != 32 && b != 45 && b != 95 && b != 46 && b != 47 { return false }
+        }
+        let words = std.text.split_whitespace(step.run)
+        for w in words {
+            if w.starts_with("/") || w.contains("..") { return false }
+        }
+        if ci_test_runner(words).is_none() { return false }
+    }
+    true
+}
+
+priv fn ci_shared_jobs(wf: CiWorkflow, waves: Vec<Vec<str>>) -> Set<str> {
+    let jobs = Set.new<str>()
+    if wf.allow_soft_fail { return jobs }
+    for wave in waves {
+        for id in wave {
+            let job = wf.jobs.get_view(id) ?? { continue }
+            if !ci_shared_portable(job) { continue }
+            let ready = for dep in job.needs {
+                if !jobs.contains(dep) { break false }
+            } else { true }
+            if ready { jobs.insert(id.clone()) }
+        }
+    }
+    jobs
+}
+
+priv fn ci_shared_path(path: str) -> str {
+    if std.os.target() == .Windows { return path.replace("/","\\") }
+    path.clone()
+}
+
+priv fn ci_shared_repo(root: str) -> Option<(str,str)> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    for key in ["GIT_DIR","GIT_COMMON_DIR","GIT_WORK_TREE","GIT_INDEX_FILE"] {
+        if std.sys.Env.var(key).is_some() { return .None }
+    }
+    let info = git_text(root,["rev-parse","--path-format=absolute","--show-toplevel","--git-common-dir","--absolute-git-dir","HEAD^{tree}"]) ?? { return .None }
+    let lines = info.replace("\r\n","\n").split("\n")
+    if lines.len() != 4 { return .None }
+    let common = ci_shared_path(lines[1])
+    let admin = ci_shared_path(lines[2])
+    let tree = lines[3]
+    if (real_path(lines[0]) ?? "") != root || (real_path(common) ?? "") != common { return .None }
+    if (std.path.file_name_in(std.path.host_flavor(),common) ?? "") != ".git" { return .None }
+    if tree.len() != 40 && tree.len() != 64 { return .None }
+    for b in std.bytes.of_str(tree) {
+        if !std.text.is_ascii_hexdigit(b) { return .None }
+    }
+    // Verify the administrative backlink before trusting a linked checkout.
+    let dotgit = native_join(root,".git")
+    if admin == common {
+        if common != dotgit { return .None }
+    } else {
+        if (std.path.parent_in(std.path.host_flavor(),admin) ?? "") != native_join(common,"worktrees") { return .None }
+        if (real_path(admin) ?? "") != admin { return .None }
+        let back = std.sys.Fs.read_text(native_join(admin,"gitdir")) ?? { return .None }
+        if ci_shared_path(back.trim_end()) != dotgit { return .None }
+    }
+    if git_text(root,["diff","--cached","--quiet","--no-ext-diff","HEAD","--"]).is_none() { return .None }
+    .Some((common,tree.clone()))
+}
+
+priv fn ci_shared_current(expected: str, files: str, root: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let (common,tree) = ci_shared_repo(root) ?? { return false }
+    common == expected && tree == files
+}
+
+priv fn ci_shared_open(root: str, wf: CiWorkflow, waves: Vec<Vec<str>>) -> Option<CiShared>
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let jobs = ci_shared_jobs(wf,waves)
+    if jobs.is_empty() { return .None }
+    let (common,tree) = ci_shared_repo(root) ?? { return .None }
+    let dir = ci_pool_directory(common,"dmb-test-cache-v1") ?? { return .None }
+    let path = native_join(dir,"$tree.kv")
+    let lock_path = native_join(dir,"$tree.lock")
+    if (try std.sys.Fs.lstat(lock_path)) is .Ok(info) {
+        if info.kind != .File { return .None }
+    }
+    let lock = std.sys.Fs.open(lock_path,.ReadWriteCreateNoFollow) ?? { return .None }
+    // Bound the wait for recursive CI and check the files again under the lock.
+    let start = std.sys.Clock.now()
+    loop {
+        match try std.sys.Fs.lock(lock,.ExclusiveNonBlocking) {
+            .Ok(_) => { break }
+            .Err(err) => {
+                if err.kind != .WouldBlock || std.sys.Clock.now()-start >= 60000000000 {
+                    std.sys.Fs.close(lock) ?? ()
+                    return .None
+                }
+                std.sys.Clock.sleep(std.time.millis(100))
+            }
+        }
+    }
+    if ci_shared_current(common,tree,root) { return .Some(CiShared { jobs,tree,common,path,lock:move lock }) }
+    std.sys.Fs.close(lock) ?? ()
+    .None
+}
+
+priv fn ci_shared_replace(jobs: Set<str>, src: Map<str,str>, mut dest: Map<str,str>) {
+    for key in dest.keys() {
+        if jobs.contains(key) { let _ = dest.remove(key) ?? "" }
+    }
+    for key in src.keys() {
+        if jobs.contains(key) { dest.insert(key.clone(),src.get(key) ?? { continue }) }
+    }
+}
+
+priv fn ci_shared_load(session: CiShared, keys: CiHashes, mut cache: Map<str,str>) needs { std.sys.Fs } {
+    ci_shared_restore(session.jobs,ci_load_cache(session.path),keys,mut cache)
+}
+
+priv fn ci_shared_restore(jobs: Set<str>, records: Map<str,str>, keys: CiHashes, mut cache: Map<str,str>) {
+    for id in jobs.items_view() {
+        let key = keys.portable.get(id) ?? { continue }
+        if (records.get(id) ?? "") == key {
+            cache.insert(id.clone(),keys.local.get(id) ?? { continue })
+        }
+    }
+}
+
+priv fn ci_shared_updates(jobs: Set<str>, results: Vec<CiResult>, before: CiHashes, after: CiHashes) -> (Set<str>,Map<str,str>) {
+    let updates = Map.new<str,str>()
+    let changed = Set.new<str>()
+    for result in results {
+        if !jobs.contains(result.id) || result.status == "cached" { continue }
+        let _ = changed.insert(result.id.clone())
+        let key = before.portable.get(result.id) ?? { continue }
+        if result.status == "passed" && (after.portable.get(result.id) ?? "") == key {
+            updates.insert(result.id.clone(),key)
+        }
+    }
+    (changed,updates)
+}
+
+priv fn ci_shared_writable(path: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) ?? { return true }
+    info.kind == .File
+}
+
+priv fn ci_shared_finish(move session: CiShared, root: str, results: Vec<CiResult>, before: CiHashes, after: CiHashes)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let CiShared { jobs,tree,common,path,lock } = move session
+    defer { std.sys.Fs.close(lock) ?? () }
+    if !ci_shared_current(common,tree,root) || !ci_shared_writable(path) { return }
+    let (changed,updates) = ci_shared_updates(jobs,results,before,after)
+    if changed.is_empty() { return }
+    let records = ci_load_cache(path)
+    ci_shared_replace(changed,updates,mut records)
+    ci_save_cache(path,records)
+}
+
+test "CI shared cache excludes commands with local side effects and their dependents" {
+    let jobs = Map.new<str,CiJob>()
+    let step = CiStep { run:"cargo test" }
+    jobs.insert("test",CiJob { inputs:["src"],steps:[step.clone()] })
+    jobs.insert("build",CiJob { inputs:["src"],steps:[CiStep { run:"cargo build" }] })
+    jobs.insert("dep",CiJob { inputs:["src"],steps:[step.clone()],needs:["build"] })
+    let shared = ci_shared_jobs(CiWorkflow { jobs },[["test","build"],["dep"]])
+    assert shared.contains("test") && shared.len() == 1
+    for run in ["pytest /elsewhere","pytest ../other","cargo test && cargo build"] {
+        assert !ci_shared_portable(CiJob { inputs:["src"],steps:[CiStep { run:run.clone() }] })
+    }
+    assert !ci_shared_portable(CiJob { inputs:["src"],steps:[CiStep { run:"pytest",allow_zero_tests:true }] })
+}
+
+test "CI shared cache replaces only selected records and evicts stale hashes" {
+    let jobs = Set.new<str>()
+    jobs.insert("test")
+    jobs.insert("stale")
+    let src = Map.new<str,str>()
+    src.insert("test","fresh")
+    src.insert("local","other")
+    let dest = Map.new<str,str>()
+    dest.insert("stale","old")
+    dest.insert("local","mine")
+    ci_shared_replace(jobs,src,mut dest)
+    assert dest.len() == 2 && dest.get("local")? == "mine" && dest.get("test")? == "fresh"
+}

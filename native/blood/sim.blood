@@ -1,0 +1,125 @@
+namespace dmb
+
+priv const SIM_REL: str = ".deepmodebot/sim.json"
+priv const SIM_SHARDS: str = ".deepmodebot/sim/shards"
+priv const SIM_PAPER: str = "https://arxiv.org/abs/2611.18856"
+priv const SIM_INIT: str = "Run `dmb sim init` and record harness edits."
+priv const SIM_RECORD: str = "Run `dmb sim read`, `dmb sim propose` before evaluating, then `dmb sim record` with the evolve-set outcome."
+priv const SIM_RESTORE: str = "Restore the store from git."
+
+priv struct SimArgs {
+    cmd: str = "check",
+    root: str = ".",
+    force: bool = false,
+    as_json: bool = false,
+    role: str = "proposer",
+    fmt: str = "prompt",
+    problem: Option<str> = .None,
+    root_cause: Option<str> = .None,
+    what: str = "",
+    files: Vec<str> = [],
+    predicted: Vec<str> = [],
+    domain: str = "",
+    benchmark: str = "",
+    policy: str = "",
+    round_num: i64 = 1,
+    sample: str = "s1",
+    split: str = "evolve",
+    proposal_id: Option<str> = .None,
+    accepted: bool = true,
+    fixed: Option<Vec<str>> = .None,
+    missed: Option<Vec<str>> = .None,
+    passed: Option<i64> = .None,
+    total: Option<i64> = .None,
+    check_cmd: Option<str> = .None,
+    source: Option<str> = .None,
+    dest: Option<str> = .None,
+    into: str = "",
+    source_arm: str = "",
+    mode: str = "full",
+    staged: bool = false,
+    advisory: bool = false,
+    base: Option<str> = .None,
+    explicit_files: bool = false,
+}
+
+priv fn sim_finding(rule: str, level: RuleSeverity, file: str, message: str, fix: str) -> SlopFinding {
+    let severity = match level { .P0 => "P0", .P1 => "P1", .P2 => "P2" }
+    SlopFinding { severity, rule:rule.clone(), file:file.clone(), line:1, message:message.clone(), fix:fix.clone() }
+}
+
+priv fn sim_empty(carried: std.json.Value) -> std.json.Value {
+    std.json.Value.parse("{\"aliases\":{},\"carried_from\":${std.json.encode(carried)},\"next_id\":1,\"paper\":\"$SIM_PAPER\",\"problems\":[],\"schema_version\":1}") ?? .Null
+}
+
+priv fn sim_load_or_empty(root: str) -> SimStore needs { std.sys.Fs,std.sys.Process } fails { UsageError } {
+    let store = sim_load(root,.Disk) catch {
+        SimError { message, .. } => { fail UsageError { message: message } }
+    }
+    store ?? SimStore { value:sim_empty(.Null), sha:"empty" }
+}
+
+priv fn sim_dir(path: str, label: str) needs { std.sys.Fs } fails { UsageError } {
+    if (try std.sys.Fs.lstat(path)) is .Ok(info) {
+        if info.kind == .Symlink { fail UsageError { message: "refusing symlinked $label directory: $path" } }
+    }
+    std.sys.Fs.make_dir_all(path) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message: gate_map_error(kind) } }
+    }
+}
+
+priv fn sim_scratch(root: str) -> str needs { std.sys.Fs,std.sys.Process } fails { UsageError } {
+    let scratch = native_join(sim_main(root),".scratch")
+    sim_dir(scratch,"scratch")?
+    let ignore = native_join(scratch,".gitignore")
+    if (try std.sys.Fs.lstat(ignore)) is .Err(_) { std.sys.Fs.write_atomic(ignore,"*\n") ?? () }
+    let dir = native_join(scratch,"sim")
+    sim_dir(dir,"SIM scratch")?
+    sim_dir(native_join(dir,"proposals"),"SIM proposals")?
+    dir
+}
+
+// Stable object order keeps Rust and Blood read receipts interchangeable.
+priv fn sim_json(value: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    if value.is_object() {
+        let fields = decision_fields(value)
+        let names = fields.keys()
+        names.sort()
+        for key in names {
+            let item = fields.get_view(key) ?? { continue }
+            parts.push("${std.json.encode(key)}:${sim_json(item)}")
+        }
+        return "{${std.text.join(parts,",")}}"
+    }
+    if value is .List { items } {
+        for i in 0..items.len() { parts.push(sim_json(items[i])) }
+        return "[${std.text.join(parts,",")}]"
+    }
+    std.json.encode(value)
+}
+
+priv fn sim_write(path: str, value: std.json.Value) -> str needs { std.sys.Fs } fails { UsageError } {
+    if (try std.sys.Fs.lstat(path)) is .Ok(info) {
+        if info.kind == .Symlink { fail UsageError { message: "refusing symlinked SIM file: $path" } }
+    }
+    if (try std.path.parent_in(std.path.host_flavor(),path)) is .Ok(parent) {
+        if !parent.is_empty() { sim_dir(parent,"SIM")? }
+    }
+    let encoded = "${pretty_json(sim_json(value))}\n"
+    std.sys.Fs.write_atomic(path,encoded) catch {
+        std.sys.IoError { kind, .. } => { fail UsageError { message: gate_map_error(kind) } }
+    }
+    std.enc.hex_32(std.crypto.sha256(encoded))
+}
+
+priv fn sim_stamp(root: str, sha: str, role: str) needs { std.sys.Fs,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let dir = sim_scratch(root)?
+    let rec = std.json.Value.parse("{\"read_at\":\"${cq_iso()}\",\"role\":${std.json.encode(role)},\"sim_sha256\":${std.json.encode(sha)}}") ?? { fail UsageError { message:"invalid SIM receipt" } }
+    let _ = sim_write(native_join(dir,"read-receipt.json"),rec)?
+}
+
+test "SIM store serialization sorts nested keys without reordering attempts" {
+    let data = std.json.Value.parse(r#"{"z":[{"c":3,"a":1},false],"b":null}"#)?
+    assert sim_json(data) == r#"{"b":null,"z":[{"a":1,"c":3},false]}"#
+}

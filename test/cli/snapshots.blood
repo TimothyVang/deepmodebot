@@ -1,0 +1,164 @@
+namespace parity
+
+// Only read disposable fixture databases. Copy the single JSON result before
+// finalizing the statement because the column buffer is owned by SQLite.
+priv fn snapshot_query(path:str,sql:str) -> std.json.Value needs {FixtureDb,std.Unsafe} fails {Failure} {
+    let db = Vec.filled<u64>(1,0)
+    let stmt = Vec.filled<u64>(1,0)
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? { fail Failure {message:"invalid SQLite path"} }
+        let query = std.ffi.CStr.from_str(sql) ?? { fail Failure {message:"invalid snapshot query"} }
+        let rc = FixtureDb.open(name,mut db,2,0)
+        defer { let _ = FixtureDb.close(db[0]) }
+        require(rc == 0,"cannot open snapshot $path")?
+        let prepared = FixtureDb.prepare(db[0],query,-1,mut stmt,0)
+        require(prepared == 0 && stmt[0] != 0,"cannot prepare ($prepared) $sql")?
+        defer { let _ = FixtureDb.finalize(stmt[0]) }
+        require(FixtureDb.step(stmt[0]) == 100,"no snapshot result: $sql")?
+        let address = FixtureDb.text(stmt[0],0)
+        let n = FixtureDb.size(stmt[0],0)
+        require(address != 0 && n > 0,"empty snapshot: $sql")?
+        let bytes = std.bytes.Bytes.new()
+        let ptr = std.ffi.Ptr.from_raw<u8>(address)
+        for i in 0..n.to_u64() { bytes.push_byte(ptr.read_at(i)) }
+        let text = bytes.to_str() ?? { fail Failure {message:"invalid snapshot encoding"} }
+        parse(text)?
+    }
+}
+
+priv fn event_rows(path:str) -> std.json.Value needs {FixtureDb,std.Unsafe} fails {Failure} {
+    snapshot_query(path,"SELECT json_group_array(json_object('id',id,'spec_id',spec_id,'action',action,'score',score,'detail',detail,'created_at',created_at)) FROM (SELECT * FROM events ORDER BY id)")?
+}
+
+priv fn board_row(path:str) -> std.json.Value needs {FixtureDb,std.Unsafe} fails {Failure} {
+    snapshot_query(path,"SELECT json_object('slug',slug,'session_id',session_id,'title',title,'size',size,'spec_lock_sha256',spec_lock_sha256,'baseline_tree_sha',baseline_tree_sha,'max_rounds',max_rounds,'paused',paused,'pause_reason',pause_reason,'paused_at',paused_at,'created_at',created_at,'updated_at',updated_at) FROM boards ORDER BY slug LIMIT 1")?
+}
+
+// macOS links its own SQLite, which lays out the same rows in a different number of pages.
+priv fn without_map_size(text:str) -> str {
+    let start = (text.find(" | db:") ?? { return text.clone() })+6
+    let n = text[start..text.len()].find("KB\n") ?? { return text.clone() }
+    let size = std.num.parse_f64(text[start..start+n]) ?? { return text.clone() }
+    if size <= 0.0 { return text.clone() }
+    "${text[0..start]}<size>${text[start+n..text.len()]}"
+}
+
+// Timestamps differ across runs. Zero is a state marker and must match exactly.
+// Recovery uses independent Git roots, while startup shares a checkout.
+priv fn snapshot_equal(a:std.json.Value,b:std.json.Value,separate:bool,key:str = "") -> bool {
+    if separate && (key == "baseline_tree_sha" || key == "current_tree_sha") {
+        return digest_text(a.as_str() ?? "") && digest_text(b.as_str() ?? "")
+    }
+    if key == "created_at" || key == "updated_at" || key == "paused_at" {
+        if separate && a.as_str().is_some() { return a == b }
+        let x = a.as_f64() ?? -1.0
+        let y = b.as_f64() ?? -1.0
+        return (x == 0.0 && y == 0.0) || (x > 0.0 && y > 0.0)
+    }
+    if a is .Object {keys,values} {
+        let .Object {keys:other,..} = b else { return false }
+        if keys.len() != other.len() { return false }
+        for i in 0..keys.len() {
+            let value = b.get(keys[i]) ?? { return false }
+            if !snapshot_equal(values[i],value,separate,keys[i]) { return false }
+        }
+        return true
+    }
+    if a is .List {items} {
+        let .List {items:other} = b else { return false }
+        if items.len() != other.len() { return false }
+        for i in 0..items.len() {
+            if !snapshot_equal(items[i],other[i],separate) { return false }
+        }
+        return true
+    }
+    if std.os.target() == .MacOs && a.as_str().is_some() && b.as_str().is_some() {
+        return without_map_size(a.as_str() ?? "") == without_map_size(b.as_str() ?? "")
+    }
+    a == b
+}
+
+// The reference CLI predates current_proof_sha. Check its shape, then compare every shared field.
+priv fn shared_board(doc:std.json.Value) -> std.json.Value fails {Failure} {
+    if doc is .List {items} {
+        let rows:Vec<str> = []
+        for i in 0..items.len() { rows.push(shared_board(items[i])?.encode()) }
+        return parse("[${std.text.join(rows,",")}]")?
+    }
+    let .Object {keys,values} = doc else { return doc.clone() }
+    let fields:Vec<str> = []
+    for i in 0..keys.len() {
+        if keys[i] == "current_proof_sha" {
+            require(digest_text(values[i].as_str() ?? ""),"invalid proof fingerprint: ${values[i].encode()}")?
+            continue
+        }
+        fields.push("${std.json.encode(keys[i])}:${shared_board(values[i])?.encode()}")
+    }
+    parse("{${std.text.join(fields,",")}}")?
+}
+
+priv fn board_json(raw:str) -> std.json.Value fails {Failure} { shared_board(parse(raw)?)? }
+
+priv struct History { local:GitFixture, exe:str, reference:str, records:Vec<std.json.Value> }
+
+priv fn compare_history(label:str,actual:History,expected:History,separate:bool) fails {Failure} {
+    require(actual.records.len() == expected.records.len(),"$label record count mismatch")?
+    for i in 0..actual.records.len() {
+        let left = actual.records[i]
+        let right = expected.records[i]
+        require(snapshot_equal(left,right,separate),"$label record $i: ${left.encode()} vs ${right.encode()}")?
+    }
+}
+
+priv fn read_snapshot(path:str) -> std.json.Value needs {std.sys.Fs} fails {Failure} {
+    parse(std.sys.Fs.read_text(path) ?? { fail Failure {message:"missing $path"} })?
+}
+
+priv fn pointer(mut h:History,file:str) -> std.json.Value needs {std.sys.Fs} fails {Failure} {
+    let doc = read_snapshot(join(h.local.repo,".scratch/spec-rubric/$file"))?
+    h.records.push(doc.clone())
+    doc
+}
+
+priv fn recorded(mut h:History,args:Vec<str>,status:u8 = 0,env:Vec<str> = []) -> Result
+    needs {std.sys.Process} fails {Failure} {
+    let r = journal_cmd(h.local,h.exe,args,status,env)?
+    h.records.push(parse(std.json.encode(r.err))?)
+    let json = status == 0 && (args.get(args.len()-1) ?? "") == "--json"
+    h.records.push(if json { board_json(r.out)? } else { parse(std.json.encode(r.out))? })
+    r
+}
+
+priv fn readback(h:History,board:std.json.Value) -> str needs {std.sys.Process} fails {Failure} {
+    let slug = field(board,"slug")?.as_str() ?? { fail Failure {message:"missing board slug"} }
+    let persisted = board_run(h.local,h.reference,["spec","status","--slug",slug.clone(),"--json"])?
+    let difference = json_difference(shared_board(board)?,board_json(persisted.out)?)
+    require(difference.is_empty(),"persisted board differs for $slug: $difference")?
+    slug
+}
+
+test "board comparison drops only a valid proof fingerprint" {
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let kept = parse("{\"specs\":[{\"id\":\"S1\",\"stale\":false}]}")?
+    assert equivalent(board_json("{\"specs\":[{\"id\":\"S1\",\"current_proof_sha\":\"$sha\",\"stale\":false}]}")?,kept)
+    assert !equivalent(board_json("{\"specs\":[{\"id\":\"S1\",\"extra\":1,\"stale\":false}]}")?,kept)
+    assert (try board_json("{\"specs\":[{\"current_proof_sha\":\"\"}]}")) is .Err(_)
+    assert json_difference(kept,parse("{\"specs\":[{\"id\":\"S2\",\"stale\":false}]}")?).starts_with("$$.specs[0].id")
+}
+
+test "workspace map comparison drops only a positive database size" {
+    let map = "repo: repo [master] | files:3 syms:1 | db:156.0KB\nroot: /repo"
+    assert without_map_size(map) == without_map_size(map.replace("156.0","124.0"))
+    assert without_map_size(map) != without_map_size(map.replace("files:3","files:4"))
+    assert without_map_size(map) != without_map_size(map.replace("156.0","0.0"))
+    assert without_map_size(map) != without_map_size(map.replace("156.0","none"))
+}
+
+test "snapshot comparison validates time and tree fields without ignoring other differences" {
+    let one = parse("{\"created_at\":1.25,\"paused_at\":0,\"id\":3}")?
+    assert snapshot_equal(one,parse("{\"id\":3,\"created_at\":2.5,\"paused_at\":0}")?,false)
+    assert !snapshot_equal(one,parse("{\"id\":4,\"created_at\":2.5,\"paused_at\":0}")?,false)
+    assert !snapshot_equal(one,parse("{\"id\":3,\"created_at\":2.5,\"paused_at\":1}")?,false)
+    assert !snapshot_equal(one,parse("{\"id\":3,\"created_at\":-1,\"paused_at\":0}")?,false)
+    assert !snapshot_equal(.Null,.Null,true,"current_tree_sha")
+}

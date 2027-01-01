@@ -1,0 +1,367 @@
+namespace dmb
+
+priv struct CqBody {
+    metric: CqMeasure = CqMeasure {},
+    callees: Set<str> = Set.new<str>(),
+    rust: bool, js: bool, blood: bool = false,
+}
+
+priv fn cq_body_skip(t: CqTokens, i: u64) -> u64 {
+    match t.tokens[i] {
+        "{" | "(" | "[" => (t.closes.get(i) ?? i)+1
+        _ => i+1
+    }
+}
+
+priv fn cq_body_terminal(t: CqTokens, lo: u64, hi: u64, blood: bool = false) -> bool {
+    let last = lo
+    let i = lo
+    while i < hi {
+        if blood && (t.tokens[i] == "fail" || t.tokens[i] == "return") { return true }
+        if t.tokens[i] == ";" && i+1 < hi { last = i+1 }
+        i = cq_body_skip(t,i)
+    }
+    last < hi && (t.tokens[last] == "return" || t.tokens[last] == "throw")
+}
+
+priv fn cq_forwarder(t: CqTokens, lo: u64, hi: u64, params: Vec<str>) -> bool {
+    if params.is_empty() { return false }
+    let tok: Vec<str> = []
+    for i in lo..hi {
+        if t.tokens[i] != ";" { tok.push(t.tokens[i].clone()) }
+    }
+    if tok.len() < 3 || tok[tok.len()-1] != ")" { return false }
+    let first: u64 = if tok[0] == "return" { 1 } else { 0 }
+    let i = first
+    while i < tok.len() && tok[i] != "(" {
+        if tok[i] != "." && tok[i] != "::" && !cq_ident(tok[i]) { return false }
+        i += 1
+    }
+    if i == first || i+2 >= tok.len() || cq_builtin(tok[first]) || cq_builtin(tok[i-1]) { return false }
+    let count: u64 = 0
+    for j in (i+1)..(tok.len()-1) {
+        if tok[j] == "," { continue }
+        if !cq_ident(tok[j]) || !params.contains(tok[j]) { return false }
+        count += 1
+    }
+    count == params.len()
+}
+
+priv fn cq_depth(mut body: CqBody, depth: u64) {
+    if depth > body.metric.nesting { body.metric.nesting = depth }
+}
+
+priv fn cq_body_call(t: CqTokens, mut body: CqBody, i: u64, lo: u64) {
+    if i <= lo { return }
+    let prev = t.tokens[i-1]
+    if !cq_control(prev) && cq_ident(prev) { let _ = body.callees.insert(prev.clone()) }
+}
+
+// Both conditions and statements charge one cognitive point for a run of
+// identical logical operators, but every operator adds a decision.
+priv fn cq_logic(mut body: CqBody, tok: str, last: u8) -> u8 {
+    let op: u8 = if tok == "&&" { 1 } else { 2 }
+    body.metric.cyclomatic += 1
+    if op != last { body.metric.cognitive += 1 }
+    op
+}
+
+priv fn cq_question(t: CqTokens, mut body: CqBody, i: u64, hi: u64) {
+    if body.rust || (i+1 < hi && t.tokens[i+1] != ".") {
+        body.metric.cyclomatic += 1
+        if !body.rust { body.metric.cognitive += 1 }
+    }
+}
+
+priv fn cq_condition(t: CqTokens, mut body: CqBody, lo: u64, hi: u64) -> u64 {
+    let extra: u64 = 0
+    let last: u8 = 0
+    for i in lo..hi {
+        let tok = t.tokens[i]
+        match tok {
+            "&&" | "||" => { last = cq_logic(mut body,tok,last); extra += 1 }
+            "??" | "?." => body.metric.cyclomatic += 1
+            "?" => {
+                cq_question(t,mut body,i,hi)
+            }
+            "(" => cq_body_call(t,mut body,i,lo)
+            "{" | "}" => last = 0
+            _ => {}
+        }
+    }
+    extra
+}
+
+priv fn cq_step(t: CqTokens, mut body: CqBody, i: u64, lo: u64, depth: u64, last: u8) -> u8 {
+    let tok = t.tokens[i]
+    match tok {
+        "return" | "throw" => { body.metric.exits += 1; return 0 }
+        "&&" | "||" => { return cq_logic(mut body,tok,last) }
+        "??" | "?." => body.metric.cyclomatic += 1
+        "?" => {
+            body.metric.cyclomatic += 1
+            if !body.rust {
+                body.metric.cognitive += 1+depth
+                cq_depth(mut body,depth+1)
+                return 0
+            }
+        }
+        "(" => cq_body_call(t,mut body,i,lo)
+        ";" | "," => { return 0 }
+        _ => {}
+    }
+    last
+}
+
+priv fn cq_stmt_end(t: CqTokens, start: u64, hi: u64) -> u64 {
+    let i = start
+    while i < hi {
+        if t.tokens[i] == ";" { return i+1 }
+        if t.tokens[i] == "{" && t.closes.contains(i) { return cq_body_skip(t,i) }
+        i = cq_body_skip(t,i)
+    }
+    hi
+}
+
+priv fn cq_branch(t: CqTokens, mut body: CqBody, start: u64, hi: u64, depth: u64) -> (u64,u64) {
+    if start < hi && t.tokens[start] == "{" {
+        if t.closes.get_view(start) is .Some(end) {
+            return (cq_walk(t,mut body,start+1,end,depth),end+1)
+        }
+    }
+    let end = cq_stmt_end(t,start,hi)
+    (cq_walk(t,mut body,start,end,depth),end)
+}
+
+priv fn cq_paren_test(t: CqTokens, mut body: CqBody, start: u64, hi: u64) -> (u64,u64) {
+    if start < hi && t.tokens[start] == "(" {
+        if t.closes.get_view(start) is .Some(end) {
+            return (cq_condition(t,mut body,start+1,end),end+1)
+        }
+    }
+    (0,start)
+}
+
+// An else-if remains at its parent's depth and contributes just one cognitive
+// point. Accumulate each alternative without recursing down long chains.
+priv fn cq_do_paths(t: CqTokens, mut body: CqBody, cursor: u64, hi: u64, depth: u64) -> (u64,u64) {
+    let (paths,after) = cq_branch(t,mut body,cursor,hi,depth+1)
+    let end = after
+    let extra: u64 = 0
+    if after < hi && t.tokens[after] == "while" {
+        let (decisions,next) = cq_paren_test(t,mut body,after+1,hi)
+        extra = decisions
+        end = next
+        if end < hi && t.tokens[end] == ";" { end += 1 }
+    }
+    return (cq_add(cq_add(paths,1),extra),end)
+}
+
+priv fn cq_control_paths(t: CqTokens, mut body: CqBody, start: u64, hi: u64, depth: u64) -> (u64,u64) {
+    let i = start
+    let total: u64 = 0
+    loop {
+        body.metric.cognitive += if i == start { 1+depth } else { 1 }
+        body.metric.cyclomatic += 1
+        cq_depth(mut body,depth+1)
+        let cursor = i+1
+        if t.tokens[i] == "do" {
+            return cq_do_paths(t,mut body,cursor,hi,depth)
+        }
+        if cursor < hi && t.tokens[cursor] == "(" {
+            let (extra,next) = cq_paren_test(t,mut body,cursor,hi)
+            total = cq_add(total,extra)
+            cursor = next
+        } else if cq_find_body_brace(t,cursor,hi) is .Some(open) {
+            total = cq_add(total,cq_condition(t,mut body,cursor,open))
+            cursor = open
+        }
+        let (paths,next) = cq_branch(t,mut body,cursor,hi,depth+1)
+        total = cq_add(total,paths)
+        if t.tokens[i] != "if" || next >= hi || t.tokens[next] != "else" {
+            return (cq_add(total,1),next)
+        }
+        if next+1 < hi && t.tokens[next+1] == "if" {
+            i = next+1
+            continue
+        }
+        body.metric.cognitive += 1
+        let (alternative,end) = cq_branch(t,mut body,next+1,hi,depth+1)
+        return (cq_add(total,alternative),end)
+    }
+}
+
+priv fn cq_match_rhs(t: CqTokens, mut body: CqBody, start: u64, hi: u64, depth: u64) -> (u64,u64) {
+    let cursor = start
+    let paths: u64 = 1
+    if start < hi && t.tokens[start] == "{" && t.closes.contains(start) {
+        let (sub,end) = cq_branch(t,mut body,start,hi,depth)
+        cursor = end
+        paths = sub
+    } else {
+        while cursor < hi && t.tokens[cursor] != "," { cursor = cq_body_skip(t,cursor) }
+        paths = cq_walk(t,mut body,start,cursor,depth)
+    }
+    if cursor < hi && t.tokens[cursor] == "," { cursor += 1 }
+    (paths,cursor)
+}
+
+priv fn cq_case_paths(t: CqTokens, mut body: CqBody, mut j: u64, end: u64, depth: u64) -> u64 {
+    while j < end && t.tokens[j] != ":" { j += 1 }
+    if j < end { j += 1 }
+    let start = j
+    while j < end && t.tokens[j] != "case" && t.tokens[j] != "default" { j = cq_body_skip(t,j) }
+    cq_walk(t,mut body,start,j,depth+1)
+}
+
+priv fn cq_switch_paths(t: CqTokens, mut body: CqBody, i: u64, hi: u64, depth: u64) -> (u64,u64) {
+    let is_match = t.tokens[i] == "match"
+    body.metric.cognitive += 1+depth
+    cq_depth(mut body,depth+1)
+    let (_,cursor) = cq_paren_test(t,mut body,i+1,hi)
+    let open = cq_find_body_brace(t,cursor,hi) ?? { return (1,cursor) }
+    let end = t.closes.get(open) ?? { return (1,cursor) }
+    let count: u64 = 0
+    let total: u64 = 0
+    let j = open+1
+    while j < end {
+        let tok = t.tokens[j]
+        if is_match && tok == "=>" {
+            count += 1
+            let (paths,next) = cq_match_rhs(t,mut body,j+1,end,depth+1)
+            total = cq_add(total,paths)
+            j = next
+        } else if !is_match && (tok == "case" || tok == "default") {
+            if tok == "case" { count += 1 }
+            total = cq_add(total,cq_case_paths(t,mut body,mut j,end,depth))
+        } else { j = cq_body_skip(t,j) }
+    }
+    if is_match && count > 0 { count -= 1 }
+    body.metric.cyclomatic += count
+    (if total > 0 { total } else { 1 },end+1)
+}
+
+priv fn cq_try_paths(t: CqTokens, mut body: CqBody, i: u64, hi: u64, depth: u64) -> (u64,u64) {
+    let (paths,cursor) = cq_branch(t,mut body,i+1,hi,depth)
+    while cursor < hi && t.tokens[cursor] == "catch" {
+        body.metric.cognitive += 1+depth
+        body.metric.cyclomatic += 1
+        cq_depth(mut body,depth+1)
+        cursor += 1
+        if cursor < hi && t.tokens[cursor] == "(" { cursor = cq_body_skip(t,cursor) }
+        let (caught,next) = cq_branch(t,mut body,cursor,hi,depth+1)
+        paths = cq_add(paths,caught)
+        cursor = next
+    }
+    if cursor < hi && t.tokens[cursor] == "finally" {
+        let (final_paths,next) = cq_branch(t,mut body,cursor+1,hi,depth)
+        return (cq_mul(paths,final_paths),next)
+    }
+    (paths,cursor)
+}
+
+priv fn cq_nested_function(t: CqTokens, mut body: CqBody, i: u64, hi: u64, depth: u64) -> Option<u64> {
+    if body.js {
+        if cq_generator_end(t,i,hi) is .Some(end) {
+            return .Some(end+1)
+        }
+    }
+    let tok = t.tokens[i]
+    if tok == "=>" && i+1 < hi && t.tokens[i+1] == "{" {
+        if t.closes.get_view(i+1) is .Some(end) {
+            cq_depth(mut body,depth+1)
+            let _ = cq_walk(t,mut body,i+2,end,depth+1)
+            return .Some(end+1)
+        }
+    }
+    .None
+}
+
+priv fn cq_walk(t: CqTokens, mut body: CqBody, lo: u64, hi: u64, depth: u64) -> u64 {
+    let paths: u64 = 1
+    let i = lo
+    let last: u8 = 0
+    while i < hi {
+        if cq_nested_function(t,mut body,i,hi,depth) is .Some(next) {
+            i = next
+            last = 0
+            continue
+        }
+        let tok = t.tokens[i]
+        if tok == "{" {
+            if t.closes.get_view(i) is .Some(end) {
+                paths = cq_mul(paths,cq_walk(t,mut body,i+1,end,depth))
+                i = end+1
+                continue
+            }
+        }
+        if body.blood && (tok == "try" || tok == "fail") {
+            if tok == "fail" { body.metric.exits += 1 }
+            i += 1
+            continue
+        }
+        let (branch,next) = match tok {
+            "if" | "for" | "while" | "loop" | "do" => cq_control_paths(t,mut body,i,hi,depth)
+            "switch" | "match" => cq_switch_paths(t,mut body,i,hi,depth)
+            "try" => cq_try_paths(t,mut body,i,hi,depth)
+            _ => {
+                last = cq_step(t,mut body,i,lo,depth,last)
+                i += 1
+                continue
+            }
+        }
+        paths = cq_mul(paths,branch)
+        i = next
+        last = 0
+    }
+    paths
+}
+
+priv fn cq_measure(t: CqTokens, ext: str, open: u64, close: u64, params: Vec<str>) -> CqMeasure {
+    let body = CqBody { rust:ext == ".rs" || ext == ".blood", js:cq_js(ext), blood:ext == ".blood" }
+    let lo = open+1
+    let paths = cq_walk(t,mut body,lo,close,0)
+    body.metric.npath = paths
+    body.metric.fan_out = body.callees.len()
+    if !cq_body_terminal(t,lo,close,body.blood) { body.metric.exits += 1 }
+    if body.metric.cognitive == 0 && body.metric.cyclomatic == 1 && body.metric.nesting == 0 {
+        body.metric.trivial_wrapper = cq_forwarder(t,lo,close,params)
+    }
+    body.metric
+}
+
+priv fn cq_body_fixture(text: str, ext: str, params: Vec<str> = []) -> CqMeasure {
+    let t = cq_tokens(text,ext)
+    cq_measure(t,ext,0,t.tokens.len()-1,params)
+}
+
+test "brace metrics count nested alternatives, boolean runs and independent paths" {
+    let nested = cq_body_fixture("{ if (a) { if (b) { if (c) { return 1; } else { return 2; } } else { return 3; } } else { return 4; } }",".ts")
+    assert nested.cognitive == 9 && nested.nesting == 3 && nested.cyclomatic == 4
+    assert nested.npath == 4 && nested.exits == 5
+    let chain = cq_body_fixture("{ if (a && b && c || d) x(); else if (e) y(); else x(); }",".js")
+    assert chain.cognitive == 5 && chain.cyclomatic == 6 && chain.npath == 6 && chain.fan_out == 2
+    let go = cq_body_fixture("{ if a { x() } if b { y() } if c { z() } return res }",".go")
+    assert go.npath == 8 && go.cyclomatic == 4 && go.fan_out == 3
+}
+
+test "brace metrics distinguish match arms, switch defaults and finally paths" {
+    let arms = cq_body_fixture("{ match x { 1 => f(a,b), 2 => { g() }, 3 => h(), _ => f() } }",".rs")
+    assert arms.cognitive == 1 && arms.cyclomatic == 4 && arms.npath == 4 && arms.fan_out == 3
+    let sw = cq_body_fixture("{ switch(x) { case 1: if (b) a(); break; case 2: b(); default: c(); } }",".java")
+    assert sw.cognitive == 3 && sw.cyclomatic == 4 && sw.npath == 4 && sw.nesting == 2
+    let caught = cq_body_fixture("{ try { f(); } catch (e) { throw e; } finally { if (a) g(); } }",".js")
+    assert caught.npath == 4 && caught.cyclomatic == 3 && caught.exits == 2
+    let loops = cq_body_fixture("{ do { while (b) f(); } while (a && b); }",".java")
+    assert loops.npath == 4 && loops.cognitive == 4 && loops.nesting == 2
+}
+
+test "brace metrics separate Rust propagation, JS generators, callbacks and wrappers" {
+    let result = cq_body_fixture("{ return load(x)?.fetch()?; }",".rs",["x"])
+    assert result.cognitive == 0 && result.cyclomatic == 3 && result.exits == 1
+    let gen = cq_body_fixture("{ function* inner() { if (a) yield f(); } const cb = () => { if (x) g(); }; }",".js")
+    assert gen.cognitive == 2 && gen.nesting == 2 && gen.fan_out == 1 && gen.npath == 1
+    assert cq_body_fixture("{ return service.send(y,x); }",".ts",["x","y"]).trivial_wrapper
+    assert !cq_body_fixture("{ return String(x); }",".ts",["x"]).trivial_wrapper
+    assert !cq_body_fixture("{ return service.send(x+1); }",".ts",["x"]).trivial_wrapper
+}

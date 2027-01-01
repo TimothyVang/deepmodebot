@@ -1,0 +1,148 @@
+namespace dmb
+
+// Reads recordings with FFmpeg, as a stream, so that a long one needs no more memory than a short one.
+
+priv struct FootageRecording {
+    picture: FootagePicture,
+    sound: FootageSound,
+}
+
+priv fn footage_nothing(rate: f64) -> FootageRecording {
+    FootageRecording { picture:footage_picture(rate),sound:FootageSound { level:[],cut:[] } }
+}
+
+priv fn footage_find(name: str) -> str needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    let found = harness_path(name)
+    if found.is_empty() { fail UsageError { message:"$name is needed and is not on the PATH" } }
+    found
+}
+
+priv fn footage_tool(name: str,args: Vec<str>) -> std.sys.Command needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    let cmd = std.sys.command(footage_find(name)?)
+    cmd.args = args.clone()
+    cmd
+}
+
+/// Runs a tool to its end: whether it worked, what it printed, and what it complained about.
+priv fn footage_run(cmd: std.sys.Command) -> (bool,str,str) needs { std.sys.Process } {
+    let output = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => { return (false,output.stdout,output.stderr.trim().clone()) }
+        std.sys.IoError { kind,.. } => { return (false,"",gate_map_error(kind)) }
+    }
+    (true,output.stdout,"")
+}
+
+priv fn footage_rate(line: str) -> Option<f64> {
+    if !line.starts_with("video,") { return .None }
+    let parts = line.trim().trim_matches(",").split("/")
+    if parts.len() != 2 { return .None }
+    let frames = std.num.parse_f64(parts[0]["video,".len()..parts[0].len()]) ?? { return .None }
+    let seconds = std.num.parse_f64(parts[1]) ?? { return .None }
+    let rate = frames/seconds
+    if std.f64.is_finite(rate) && rate > 0.0 { .Some(rate) } else { .None }
+}
+
+/// Frames per second, and whether there is sound.
+priv fn footage_about(file: str) -> (f64,bool) needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { UsageError } {
+    let cmd = footage_tool("ffprobe",["-v","error","-show_entries","stream=codec_type,avg_frame_rate","-of","csv=p=0",file.clone()])?
+    let (ok,out,err) = footage_run(cmd)
+    if !ok { fail UsageError { message:"cannot read $file: $err" } }
+    let rate: f64 = 0.0
+    let has_sound = false
+    for line in out.lines() {
+        if line.starts_with("audio") { has_sound = true }
+        if rate == 0.0 { rate = footage_rate(line) ?? 0.0f64 }
+    }
+    if rate == 0.0 { fail UsageError { message:"$file has no moving picture" } }
+    (rate,has_sound)
+}
+
+/// Measures the frames (`seen`) or the sound that FFmpeg decodes, and fails if FFmpeg does.
+priv fn footage_decode(ffmpeg: str,args: Vec<str>,mut into: FootageRecording,seen: bool) needs { std.sys.Process } fails { UsageError } {
+    let size = if seen { FOOTAGE_WIDTH*FOOTAGE_HEIGHT } else { 4*FOOTAGE_STEP }
+    let all: Vec<str> = ["-v","error","-nostdin"]
+    for arg in args { all.push(arg.clone()) }
+    all.push("-")
+    let cmd = std.sys.command(ffmpeg)
+    cmd.args = all
+    let opts = std.sys.SpawnOptions { stdin:.Null,stdout:.Capture,stderr:.Null,own_group:false,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,opts) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"cannot start ffmpeg: ${gate_map_error(kind)}" } }
+    }
+    let data = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.IoChild.read_stdout_some(mut child,mut data) ?? 0
+        if n == 0 { break }
+        if data.len() < size { continue }
+        let used: u64 = 0
+        while data.len()-used >= size {
+            let piece = data.view_of()[used..used+size]
+            if seen { footage_push(mut into.picture,piece) } else { footage_hear(mut into.sound,piece) }
+            used += size
+        }
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(data.view_of()[used..data.len()])
+        data = rest
+    }
+    let ended = std.sys.IoChild.wait(move child) ?? .Unknown
+    if ended is .Code { code } && code == 0 { return }
+    fail UsageError { message:"ffmpeg could not decode the recording" }
+}
+
+priv fn footage_watch(ffmpeg: str,file: str,rate: f64) -> FootagePicture needs { std.sys.Process } fails { UsageError } {
+    let into = footage_nothing(rate)
+    let filter = "fps=$rate,scale=$FOOTAGE_WIDTH:$FOOTAGE_HEIGHT:flags=area,format=gray"
+    footage_decode(ffmpeg,["-i",file.clone(),"-map","0:v:0","-vf",filter,"-f","rawvideo"],mut into,true)?
+    if into.picture.frames == 0 { fail UsageError { message:"$file has no frames" } }
+    into.picture
+}
+
+priv fn footage_listen(ffmpeg: str,file: str) -> FootageSound needs { std.sys.Process } fails { UsageError } {
+    let into = footage_nothing(1.0)
+    footage_decode(ffmpeg,["-i",file.clone(),"-map","0:a:0","-ac","1","-ar","48000","-f","f32le"],mut into,false)?
+    into.sound
+}
+
+/// `sound` stays empty when the recording has none.
+priv fn footage_half(ffmpeg: str,file: str,rate: f64,has_sound: bool,half: u64) -> std.Result<FootageRecording,UsageError> needs { std.sys.Process } {
+    let heard = half == 1
+    let whole = footage_nothing(rate)
+    if heard && !has_sound { return .Ok(whole) }
+    if heard {
+        match try footage_listen(ffmpeg,file) { .Ok(sound) => { whole.sound = sound }, .Err(e) => { return .Err(e) } }
+    } else {
+        match try footage_watch(ffmpeg,file,rate) { .Ok(picture) => { whole.picture = picture }, .Err(e) => { return .Err(e) } }
+    }
+    .Ok(whole)
+}
+
+priv fn footage_read(file: str) -> FootageRecording needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks } fails { UsageError } {
+    let (rate,has_sound) = footage_about(file)?
+    let ffmpeg = footage_find("ffmpeg")?
+    let halves = std.tasks.for_n_bounded(2,2,|half| footage_half(ffmpeg,file,rate,has_sound,half))
+    let sound = halves.pop() ?? { fail UsageError { message:"cannot hear $file" } }
+    let picture = halves.pop() ?? { fail UsageError { message:"cannot see $file" } }
+    FootageRecording { picture:picture?.picture,sound:sound?.sound }
+}
+
+/// Saves the frame at `seconds` as a picture, or eight frames in a row side by side.
+priv fn footage_save_frame(file: str,seconds: f64,in_a_row: bool,to: str) needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { UsageError } {
+    let filter = if in_a_row { "select='lt(n,8)',scale=480:-2,tile=4x2" } else { "null" }
+    let at = std.text.fmt_f64_fixed_ties_even(seconds,3)
+    let (ok,_,err) = footage_run(footage_tool("ffmpeg",["-v","error","-nostdin","-y","-ss",at,"-i",file.clone(),"-frames:v","1","-vf",filter,to.clone()])?)
+    if ok && file_exists(to) { return }
+    fail UsageError { message:"cannot save the frame at ${std.text.fmt_f64_fixed_ties_even(seconds,1)} s: $err" }
+}
+
+/// Draws the sound as a picture: time across, pitch up.
+priv fn footage_save_sound(file: str,to: str) needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { UsageError } {
+    let (ok,_,err) = footage_run(footage_tool("ffmpeg",["-v","error","-nostdin","-y","-i",file.clone(),"-lavfi","showspectrumpic=s=1200x400:legend=1",to.clone()])?)
+    if !ok { fail UsageError { message:"cannot draw the sound: $err" } }
+}
+
+test "footage reads the frame rate" {
+    assert (footage_rate("video,60000/1001") ?? 0.0) > 59.9
+    assert (footage_rate("video,30/1,") ?? 0.0) == 30.0
+    assert footage_rate("video,0/0") is .None
+    assert footage_rate("audio,0/0") is .None
+}

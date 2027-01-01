@@ -16,8 +16,13 @@ Use the actual directory containing this skill, not a hard-coded plugin cache pa
 <skill dir>/scripts/statechart SPEC.tla [--config FILE] [--view FILE] [--out DIR]
 ```
 
-`scripts/statechart.ts` is TypeScript. On POSIX, `sh <skill dir>/scripts/statechart` picks Node 22.18–22.x or 23.6+, Bun 1.1.5+, or Deno 2+.
-On native Windows, run `node --disable-warning=ExperimentalWarning <skill dir>/scripts/statechart.ts` with Node 22.18–22.x or 23.6+.
+Blood runs Java, checks the model and renders the report. Blood assembles the report and TLC logs for all views. The script driver runs JavaScript callbacks and moves the staged directory into place after the worker exits. For JSON output without a JavaScript runtime, use `dmb statechart check SPEC.tla` for the graph and verdicts or `dmb statechart report SPEC.tla` for the rendered files. Both accept `--config FILE`. Use `dmb statechart report SPEC.tla --out NEW_DIR` to write the report, diagram and logs directly. Set `DMB_BIN` to the absolute path of a Blood build with `dmb statechart --help`, or use the checkout launcher or a compatible `dmb` on PATH.
+
+For standard models on Windows or POSIX, run `dmb statechart SPEC.tla` directly. The POSIX launcher uses Blood directly when `DMB_BIN` is set or a Blood `dmb` is on PATH. Options can precede the model or follow it. For example, `dmb statechart --view=view.json --out=chart -- SPEC.tla` treats the path after `--` as the model.
+
+Use `dmb statechart SPEC.tla --view view.json` for a native view. Blood reads the JSON as data. The same option works with `dmb statechart report` and the POSIX launcher.
+
+For JavaScript `--view` callbacks, run `sh <skill dir>/scripts/statechart` on POSIX with Node 22.18 to 22.x or 23.6+, Bun 1.1.5+, or Deno 2+. On native Windows use `node --disable-warning=ExperimentalWarning <skill dir>/scripts/statechart.mjs` with Node 22.18 to 22.x or 23.6+.
 Keep temporary files local: create `.scratch/statechart/tmp` and set `TMPDIR` (`TEMP`/`TMP` on Windows) to its absolute path before running.
 Use absolute paths for `TLA2TOOLS`, `JAVA`, and `--view` when supplying them.
 
@@ -27,7 +32,7 @@ Otherwise the first invocation uses `mise` to install checksum-pinned TLC 1.7.4 
 Read `references/tooling.md` for explicit setup, example runs, exit codes, and test dependencies.
 
 Treat a view module and the TLA+ sources as executable input. Only run trusted, reviewed local files.
-The command loads `--view` with the agent's filesystem and process permissions; it is not a sandbox.
+JavaScript view modules run with the agent's filesystem and process permissions.
 Keep credentials, private production data, and authenticated browser traces out of model fixtures.
 
 Use `skill://create-formal-verification-skill` (`../create-formal-verification-skill/SKILL.md`) to derive a model from code.
@@ -42,7 +47,23 @@ Use `skill://maintain-formal-verification-skill` (`../maintain-formal-verificati
 
 ## Pick the chart
 
-You do the work that needs judgment: the words on each state and arrow, the phases and their colors, the title, and the report to the reader. Put your work in a view module, and give it with `--view`.
+For a native view, list the regions in display order. This example separates playback and volume and converts action names such as `YouPressPlay` to words.
+
+```json
+{
+  "regions": [
+    {"name": "Playback", "path": "playback"},
+    {"name": "Volume", "path": "volume"}
+  ],
+  "steps": "words"
+}
+```
+
+Each `path` names a variable or nested field such as `rmState.r1`. A single region can omit its name. Use `"split": "."` for parent states such as `Account.Ready`. A region's `labels` map can rename values. With a positive integer `modulo`, Blood looks up the remainder and preserves the original label for unmapped values. Optional top-level fields include `title`, a `group` variable path, and a `colors` map from groups to theme colors. Omit `steps` to keep action names.
+
+### JavaScript callback views
+
+Use callbacks when the labels need custom logic. You choose the words on each state and arrow, the phases and their colors, the title, and the report to the reader. Put your work in a view module, and give it with `--view`.
 
 To show the reader's words, the view exports `state(vars)`. The value that `state()` returns picks the form:
 

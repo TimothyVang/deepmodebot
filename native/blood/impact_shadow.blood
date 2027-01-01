@@ -1,0 +1,86 @@
+namespace dmb
+
+priv fn impact_decision_field(decision: std.json.Value,key: str) -> str fails { UsageError } {
+    hook_string(decision,key) ?? { fail UsageError { message:"missing or invalid decision field: $key" } }
+}
+
+// Keep the complete signed/unsigned JSON integer range ordered without
+// converting attempts to floating point.
+priv fn impact_attempt(number: std.json.Value) -> Option<(bool,u64)> {
+    if number.as_u64() is .Some(n) { return .Some((true,n)) }
+    let n = number.as_i64() ?? { return .None }
+    if n >= 0 { return .Some((true,n.to_u64())) }
+    .Some((false,std.u64.MAX-(-(n+1)).to_u64()))
+}
+
+priv fn impact_production_status(result: std.json.Value,model: str,exit_code: i64) -> Option<str> {
+    let run = hook_string(result,"run_id") ?? { return .None }
+    if run.is_empty() { return .None }
+    let reported = hook_string(result,"model") ?? { return .None }
+    if model != reported {
+        let provider = hook_string(result,"provider") ?? { return .None }
+        if model != "$provider/$reported" { return .None }
+    }
+    let latest: Option<(bool,u64)> = .None
+    let failed = false
+    let passed = false
+    for gate in rules_rows(result,"gate_verdicts") {
+        if hook_string(gate,"run_id") != .Some(run.clone()) { continue }
+        let attempt = impact_attempt(gate.get("attempt") ?? .Null) ?? { continue }
+        if latest is .Some(previous) {
+            if (!attempt.0 && previous.0) || (attempt.0 == previous.0 && attempt.1 < previous.1) { continue }
+        }
+        if latest != .Some(attempt) { latest = .Some(attempt); failed = false; passed = true }
+        let ok = (gate.get("ok") ?? .Null).as_bool()
+        if ok == .Some(false) { failed = true }
+        passed = passed && ok == .Some(true) && (gate.get("exit_code") ?? .Null).as_i64() == .Some(0)
+    }
+    if failed { return .Some("failed") }
+    if passed && exit_code == 0 && (result.get("ok") ?? .Null).as_bool() == .Some(true) &&
+        hook_string(result,"status") == .Some("success") { return .Some("passed") }
+    .None
+}
+
+@derive(std.Json)
+priv struct ImpactShadowReport {
+    historical_probability_delta: f64,production: std.json.Value,production_status: Option<str>,
+    same_decision: bool,shadow: std.json.Value,shadow_executed: bool = false,shadow_status: std.json.Value = .Null,
+}
+
+priv fn impact_shadow(packet: std.json.Value) -> std.json.Value fails { UsageError } {
+    let delivered = packet.get("delivered") ?? { fail UsageError { message:"missing field `delivered`" } }
+    let proposal = packet.get("proposal") ?? { fail UsageError { message:"missing field `proposal`" } }
+    let result = packet.get("result") ?? { fail UsageError { message:"missing field `result`" } }
+    let code = (packet.get("exit_code") ?? .Null).as_i64() ?? { fail UsageError { message:"expected integer exit_code" } }
+    if code < -2147483648 || code > 2147483647 { fail UsageError { message:"exit_code is out of range" } }
+    if impact_decision_field(delivered,"lane")? != impact_decision_field(proposal,"lane")? {
+        fail UsageError { message:"shadow must cover the same lane" }
+    }
+    let same = true
+    for key in ["model","ref","profile","arm"] {
+        if impact_decision_field(delivered,key)? != impact_decision_field(proposal,key)? { same = false }
+    }
+    let delta = impact_probability(proposal)?-impact_probability(delivered)?
+    let status = impact_production_status(result,impact_decision_field(delivered,"model")?,code)
+    let report = ImpactShadowReport { production:delivered,shadow:proposal,same_decision:same,
+        historical_probability_delta:delta,production_status:status }
+    std.json.Value.parse(std.json.encode(report)) ?? { fail UsageError { message:"cannot encode shadow comparison" } }
+}
+
+test "impact shadow binds latest gates to production model and run only" {
+    let result = std.json.Value.parse(r#"{"run_id":"a","provider":"p","model":"x","ok":true,"status":"success","gate_verdicts":[{"run_id":"a","attempt":2,"ok":true,"exit_code":0},{"run_id":"a","attempt":1,"ok":false},{"run_id":"other","attempt":3,"ok":false}]}"#)?
+    assert impact_production_status(result,"p/x",0) == .Some("passed")
+    assert impact_production_status(result,"p/x",1).is_none()
+    assert impact_production_status(result,"p/y",0).is_none()
+    let failed = std.json.Value.parse(r#"{"run_id":"a","model":"x","gate_verdicts":[{"run_id":"a","attempt":-1,"ok":false},{"run_id":"a","attempt":-1,"ok":true,"exit_code":0}]}"#)?
+    assert impact_production_status(failed,"x",1) == .Some("failed")
+}
+
+test "impact shadow reports probability changes without executing or grading a proposal" {
+    let packet = std.json.Value.parse(r#"{"delivered":{"lane":"l","model":"m","ref":"x","profile":"p","arm":"a","confidence":0.5},"proposal":{"lane":"l","model":"m","ref":"x","profile":"p","arm":"a","confidence":0.75},"result":{},"exit_code":0}"#)?
+    let value = impact_shadow(packet)?
+    assert value.get("same_decision")?.as_bool() == .Some(true)
+    assert value.get("historical_probability_delta")?.as_f64() == .Some(0.25)
+    assert value.get("shadow_executed")?.as_bool() == .Some(false)
+    assert value.get("shadow_status")? is .Null && value.get("production_status")? is .Null
+}

@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood lacks benchmark CLI and measurements",
+    "domain": "cli",
+    "files": [
+      "native/blood/bench.blood",
+      "native/blood/bench_http.blood",
+      "native/blood/gate_cli.blood"
+    ],
+    "fixed": [
+      "bench"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "bench"
+    ],
+    "proposal_sha256": "70ab90467dee95a12d32146acfa8c0229b744a5876fdfae99a886989df077a92",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Implement command memory budgets and HTTP latency measurement in Blood"
+  },
+  "name": "Blood lacks benchmark CLI and measurements",
+  "opened_round": 1,
+  "problem_id": "P-1dcaa5a0",
+  "proposal_id": "r1-s1-70ab90467d",
+  "schema_version": 1
+}

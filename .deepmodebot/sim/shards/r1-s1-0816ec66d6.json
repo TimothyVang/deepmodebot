@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Board proofs run blood test from the repository root where the launcher falls back to one worker, and every SIM record invalidates every Blood proof through the shared config rule",
+    "domain": "evals",
+    "files": [
+      "blood.cmd",
+      ".deepmodebot/ci.yml",
+      "native/blood/ci_cache.blood",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "board-refresh-duration",
+      "sim-record-reuse"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "native-validation",
+    "predicted": [
+      "board-refresh-duration",
+      "sim-record-reuse"
+    ],
+    "proposal_sha256": "0816ec66d62f06e1585ed3899a1e7efbe61f7697edf65bbafcc0efa32aae491f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Run both test lanes for blood test at the workspace root, and stop the append-only sim.json log from invalidating jobs that do not list it"
+  },
+  "name": "Board proofs run blood test from the repository root where the launcher falls back to one worker, and every SIM record invalidates every Blood proof through the shared config rule",
+  "opened_round": 1,
+  "problem_id": "P-a69a701c",
+  "proposal_id": "r1-s1-0816ec66d6",
+  "schema_version": 1
+}

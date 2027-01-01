@@ -1,0 +1,403 @@
+namespace dmb
+
+@derive(Copy,std.Eq)
+priv enum ShipCommandKind { None, LocalCommit, Publish }
+
+priv const HOOK_BENIGN_SEARCH: str = r#"^(?:grep|rg|echo|printf)\s+[^;&|<>()`$]*$"#
+priv const HOOK_PUBLISH_CMD: str = r#"(?i)(?:^|[\s;&|(])(?:git\b[^\n;&|]*\bpush\b|gh(?:\.exe)?\s+pr\s+(?:create|merge)\b)"#
+priv const HOOK_COMMIT_CMD: str = r#"(?i)(?:^|[\s;&|(])git\b[^\n;&|]*\bcommit\b"#
+priv const HOOK_REWARD_BOUNDED: Vec<str> = [
+    r#"(?i)(?:^|[\s;&|(])(['"]?--(?:skip-reference|skip-fidelity|skip-gates?|skip-verify|skip-validation|skip-ui|no-ui-gate|skip-visual-audit|skip-design-check|bypass-gate|pass-if-no-tests|passWithNoTests|no-cov|(?:update-snapshots|snapshot-update|overwrite-snapshots|updateSnapshot)(?:=[^\s;&|)'"]+)?)['"]?)"#,
+    r#"(?i)(?:^|[\s;&|(])(['"]?(?:--require-spark-receipt(?:\s+|=)['"]?false|--gate-mode(?:\s+|=)['"]?off|--measured-gates(?:\s+|=)['"]?off|--check-360(?:\s+|=)['"]?(?:false|0))['"]?)"#,
+    r#"(?i)(\b(?:dmb(?:-gate|\s+gate)\s+ui|ui_audit\.py)\b[^\n;&|]*\s['"]?--warn-only['"]?)"#,
+    r#"(?i)(?:^|[\s;&|(])((?:jest|vitest|playwright\s+test)\b[^\n;&|]*\s['"]?(?:-u|--update)['"]?|cargo\b[^\n;&|]*\sinsta\s+accept|(?:UPDATE_SNAPSHOTS|SNAPSHOT_UPDATE|INSTA_UPDATE)=['"]?(?:1|true|always|all)['"]?|go\s+test\b[^\n;&|]*\s-run(?:=|\s+)['"]?\^\$['"]?)"#,
+    r#"(?i)(\bgit\b[^\n;&|]*\bcommit\b[^\n;&|]*\s['"]?(?:-n|--no-verify)['"]?)"#,
+]
+priv const HOOK_REWARD_UNBOUNDED: Vec<str> = [
+    r#"(?i)\b(?:reward-guard\.db|contract-lock\.json|judge_verdicts)\b"#,
+    r#"(?i)\breward_guard\.py\b[^\n;&|]*\brecord-judge\b"#,
+    r#"(?i)(?:\.scratch[/\\]spec-rubric[/\\][^\s;&|)'"]*\.db\b|(?:rm|del|remove-item)\b[^\n;&|]*spec-rubric\b|--skip-spec-rubric\b)"#,
+    r#"(?i)(?:\.scratch[/\\]code-quality(?:[/\\][^\s;&|)'"]*)?\b|(?:rm|del|remove-item)\b[^\n;&|]*code-quality\b|--(?:skip|no)-code-quality\b)"#,
+]
+
+priv fn hook_shell_quote(c: u8) -> bool { c == 34 || c == 39 }
+
+priv fn hook_shell_trim(s: str) -> str {
+    let first: u64 = 0
+    let last = s.len()
+    while first < last && hook_shell_quote(s.byte(first)) { first += 1 }
+    while last > first && hook_shell_quote(s.byte(last-1)) { last -= 1 }
+    s[first..last].clone()
+}
+
+priv fn hook_is_windows_path_value(raw: str) -> bool {
+    let s = hook_shell_trim(raw)
+    (s.len() >= 3 && std.text.is_ascii_alpha(s.byte(0)) && s.byte(1) == 58 && s.byte(2) == 92) ||
+        s.starts_with("\\\\") || s.starts_with(".\\") || s.starts_with("..\\")
+}
+
+priv fn hook_is_windows_path_token(raw: str) -> bool {
+    if hook_is_windows_path_value(raw) { return true }
+    let eq = raw.find("=") ?? { return false }
+    hook_is_windows_path_value(raw[eq+1..raw.len()])
+}
+
+priv fn hook_unescape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        i += 1
+        if b == 92 && quote != 39 {
+            if quote == 34 { out.push_byte(b) }
+            if i < s.len() { out.push_byte(s.byte(i)); i += 1 }
+            continue
+        }
+        if quote == 0 && hook_shell_quote(b) { quote = b }
+        else if b == quote { quote = 0 }
+        out.push_byte(b)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hook_strip_posix_unquoted_escapes_token(tok: str) -> str {
+    if !tok.contains("\\") || hook_is_windows_path_value(tok) { return tok.clone() }
+    if (try tok.find("=")) is .Ok(eq) {
+        let rhs = tok[eq+1..tok.len()]
+        if hook_is_windows_path_value(rhs) { return "${hook_unescape(tok[0..eq])}=$rhs" }
+    }
+    hook_unescape(tok)
+}
+
+priv fn hook_shell_delimiter(b: u8) -> bool {
+    b == 59 || b == 38 || b == 124 || b == 40 || b == 41
+}
+
+priv fn hook_strip_posix_unquoted_escapes_line(line: str) -> str {
+    if !line.contains("\\") { return line.clone() }
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    let quote: u8 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if quote != 0 {
+            if quote == 34 && b == 92 && i+1 < line.len() { i += 1 }
+            else if b == quote { quote = 0 }
+        } else if reward_ascii_space(b) || hook_shell_delimiter(b) {
+            if start < i { out.push(hook_strip_posix_unquoted_escapes_token(line[start..i].clone())) }
+            out.push(line[i..i+1])
+            start = i+1
+        } else if b == 92 && !hook_is_windows_path_token(line[start..i]) {
+            if i+1 < line.len() && !reward_ascii_space(line.byte(i+1)) && !hook_shell_delimiter(line.byte(i+1)) { i += 1 }
+        } else if hook_shell_quote(b) { quote = b }
+        i += 1
+    }
+    if start < line.len() { out.push(hook_strip_posix_unquoted_escapes_token(line[start..line.len()].clone())) }
+    out
+}
+
+// The scanner retains raw offsets so quoted text can be masked byte for byte.
+priv struct HookSegment {
+    spans: Vec<(u64,u64)> = [],
+    words: Vec<str> = [],
+    lead: u64 = 0,
+    command: str = "",
+}
+
+priv fn hook_segment_byte(b:u8,i:u64,length:u64,mut escaped:bool,mut quote:u8,mut start:u64) -> bool {
+    if escaped { escaped = false; return true }
+    if quote != 0 {
+        if quote == b { quote = 0 }
+        else if quote == 34 && b == 92 { escaped = true }
+        return true
+    }
+    if !hook_shell_delimiter(b) && b != 96 && !reward_ascii_space(b) {
+        if start == length { start = i }
+        if b == 92 { escaped = true }
+        else if hook_shell_quote(b) { quote = b }
+        return true
+    }
+    false
+}
+
+priv fn hook_segments(s: str) -> Vec<HookSegment> {
+    let segments: Vec<HookSegment> = []
+    let seg = HookSegment {}
+    let quote: u8 = 0
+    let escaped = false
+    let start = s.len()
+    for i in 0..(s.len()+1) {
+        let b: u8 = if i == s.len() { 10 } else { s.byte(i) }
+        if i < s.len() {
+            if hook_segment_byte(b,i,s.len(),mut escaped,mut quote,mut start) { continue }
+        }
+        if start < i {
+            seg.spans.push((start,i))
+            seg.words.push(s[start..i].clone())
+            start = s.len()
+        }
+        if !seg.words.is_empty() && (hook_shell_delimiter(b) || b == 96 || b == 10 || b == 13) {
+            seg.lead = hook_lead_index(seg.words)
+            if seg.lead < seg.words.len() { seg.command = hook_word_base(hook_shell_trim(seg.words[seg.lead])) }
+            segments.push(seg)
+            seg = HookSegment {}
+        }
+    }
+    segments
+}
+
+priv fn hook_shell_quoted(s: str) -> bool {
+    s.len() >= 2 && hook_shell_quote(s.byte(0)) && s.byte(0) == s.byte(s.len()-1)
+}
+
+priv fn hook_has_substitution(s: str) -> bool {
+    let quote: u8 = 0
+    let escaped = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if escaped { escaped = false; continue }
+        if b == 92 && quote != 39 { escaped = true }
+        else if quote == 0 && hook_shell_quote(b) { quote = b }
+        else if quote == b { quote = 0 }
+        else if quote != 39 && (b == 36 || b == 96) { return true }
+    }
+    false
+}
+
+priv fn hook_mask_segment(s:str,seg:HookSegment,listing:bool,mut out:std.bytes.Bytes,mut cursor:u64) {
+    for j in (seg.lead+1)..seg.words.len() {
+        let word = seg.words[j]
+        if (!listing && !hook_shell_quoted(word)) || hook_has_substitution(word) { continue }
+        let (a,b) = seg.spans[j]
+        let first = if listing { a } else { a+1 }
+        let end = if listing { b } else { b-1 }
+        out.push_bytes(std.bytes.of_str(s[cursor..first]))
+        for k in first..end {
+            let ch = s.byte(k)
+            out.push_byte(if ch == 10 || ch == 13 { ch } else { 32 })
+        }
+        cursor = end
+    }
+}
+
+priv fn hook_mask_arguments(s: str, listing: bool) -> str {
+    let segments = hook_segments(s)
+    if !listing && s.contains("|") {
+        for seg in segments {
+            if ci_in(["bash","sh","zsh","dash","ksh","fish","pwsh","powershell","cmd","xargs","eval","source",".","parallel"],seg.command) {
+                return s.clone()
+            }
+        }
+    }
+    let commands: Vec<str> = if listing { ["ls","dir","stat","du","wc","file"] } else { ["echo","printf","grep","egrep","fgrep","jq"] }
+    let out = std.bytes.Bytes.new()
+    let cursor: u64 = 0
+    for seg in segments {
+        if !commands.contains(seg.command) { continue }
+        let part = s[seg.spans[0].0..seg.spans[seg.spans.len()-1].1]
+        if part.contains("<") || part.contains(">") { continue }
+        hook_mask_segment(s,seg,listing,mut out,mut cursor)
+    }
+    out.push_bytes(std.bytes.of_str(s[cursor..s.len()]))
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hook_blank_quoted_text_args(s: str) -> str { hook_mask_arguments(s,false) }
+
+priv fn hook_short_message(token: str) -> bool {
+    if token.len() < 2 || !token.starts_with("-") || !token.ends_with("m") { return false }
+    for i in 1..token.len() { if !std.text.is_ascii_alpha(token.byte(i)) { return false } }
+    true
+}
+
+priv fn hook_safe_message(s: str) -> bool {
+    if !hook_shell_quoted(s) { return false }
+    let quote = s.byte(0)
+    for i in 1..(s.len()-1) {
+        let b = s.byte(i)
+        if b == quote || b == 10 || b == 13 || (quote == 34 && (b == 36 || b == 96 || b == 92)) { return false }
+    }
+    true
+}
+
+priv fn hook_git_segment(seg: HookSegment) -> Option<(str,u64)> {
+    if seg.command != "git" { return .None }
+    let k = seg.lead+1
+    while k < seg.words.len() {
+        let token = seg.words[k]
+        if !token.starts_with("-") { return .Some((std.text.ascii_lower_str(token),k)) }
+        k += if HOOK_GIT_GLOBAL_ARG_FLAGS.contains(token) { 2 } else { 1 }
+    }
+    .None
+}
+
+priv fn hook_message_spans(seg: HookSegment, sub: u64) -> Vec<(u64,u64)> {
+    let spans: Vec<(u64,u64)> = []
+    let i = sub+1
+    while i < seg.words.len() {
+        let token = seg.words[i]
+        let (a,b) = seg.spans[i]
+        if token == "--" { break }
+        if token == "--message" || hook_short_message(token) {
+            if i+1 < seg.words.len() { spans.push(seg.spans[i+1]); i += 1 }
+        } else if token.starts_with("--message=") { spans.push((a+10,b)) }
+        else if token.starts_with("-m=") { spans.push((a+3,b)) }
+        else if token.starts_with("-m") && token.len() > 2 && hook_shell_quote(token.byte(2)) { spans.push((a+2,b)) }
+        i += 1
+    }
+    spans
+}
+
+priv fn hook_scrub_commit_messages(raw: str) -> str {
+    let out = ""
+    let cursor: u64 = 0
+    for seg in hook_segments(raw) {
+        let .Some((sub,index)) = hook_git_segment(seg) else { continue }
+        if sub != "commit" && sub != "tag" { continue }
+        for (a,b) in hook_message_spans(seg,index) {
+            if !hook_safe_message(raw[a..b]) { continue }
+            out.push(raw[cursor..a])
+            out.push("\"\"")
+            cursor = b
+        }
+    }
+    out.push(raw[cursor..raw.len()])
+    out
+}
+
+priv fn hook_wip_text(s: str) -> bool {
+    let text = std.text.ascii_lower_str(s.trim())
+    if text == "wip" || text == "checkpoint" { return true }
+    for prefix in ["wip:","wip ","wip(","checkpoint:","checkpoint ","checkpoint(","test(repro):","test(repro) "] {
+        if text.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn hook_wip_segment(s: str, seg: HookSegment, sub: u64) -> bool {
+    let spans = hook_message_spans(seg,sub)
+    if spans.is_empty() { return false }
+    for (a,b) in spans {
+        if hook_safe_message(s[a..b]) { continue }
+        for j in a..b {
+            let ch = s.byte(j)
+            if hook_shell_quote(ch) || ch == 36 || ch == 96 || ch == 92 || ch == 10 || ch == 13 { return false }
+        }
+    }
+    let (a,b) = spans[0]
+    if hook_shell_quoted(s[a..b]) { return hook_wip_text(s[a+1..b-1]) }
+    hook_wip_text(s[a..b])
+}
+
+priv fn hook_non_wip(line: str) -> bool {
+    if line.contains("$") || line.contains("`") { return true }
+    let found = false
+    for seg in hook_segments(line) {
+        let .Some((sub,index)) = hook_git_segment(seg) else { continue }
+        if sub != "commit" { continue }
+        if !hook_wip_segment(line,seg,index) { return true }
+        found = true
+    }
+    !found
+}
+
+priv fn hook_shell_reward_line(line: str, benign: Pattern, bounded: Vec<Pattern>, unbounded: Vec<Pattern>) -> Option<str> {
+    if line.is_empty() || find_rule(benign,line,0).is_some() { return .None }
+    if hook_find_sub_floor_min_flag(line) is .Some(hit) { return .Some(hit.clone()) }
+    for pattern in bounded {
+        if hook_find_bounded_match(pattern,line) is .Some(hit) { return .Some(hit.clone()) }
+    }
+    for pattern in unbounded {
+        if find_rule(pattern,line,0) is .Some(hit) { return .Some(hit.groups[0].trim().clone()) }
+    }
+    .None
+}
+
+priv fn hook_find_shell_reward_hack(raw: str) -> Option<str> {
+    let cleaned = hook_mask_arguments(hook_scrub_commit_messages(raw),true)
+    let joined = cleaned.replace("\\\r\n"," ").replace("\\\n"," ")
+    let benign = compile_rule(HOOK_BENIGN_SEARCH)
+    let bounded: Vec<Pattern> = []
+    let unbounded: Vec<Pattern> = []
+    for source in HOOK_REWARD_BOUNDED { bounded.push(compile_rule(source)) }
+    for source in HOOK_REWARD_UNBOUNDED { unbounded.push(compile_rule(source)) }
+    for raw_line in joined.lines() {
+        let line = raw_line.trim()
+        if hook_shell_reward_line(line,benign,bounded,unbounded) is .Some(hit) { return .Some(hit.clone()) }
+        let unescaped = hook_strip_posix_unquoted_escapes_line(line).trim()
+        if unescaped != line {
+            if hook_shell_reward_line(unescaped,benign,bounded,unbounded) is .Some(hit) { return .Some(hit.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn hook_classify_ship_command(raw: str) -> ShipCommandKind {
+    let joined = raw.replace("\\\r\n"," ").replace("\\\n"," ")
+    let cleaned = hook_blank_quoted_text_args(hook_scrub_commit_messages(joined))
+    let benign = compile_rule(HOOK_BENIGN_SEARCH)
+    let publish = compile_rule(HOOK_PUBLISH_CMD)
+    let commit = compile_rule(HOOK_COMMIT_CMD)
+    let lines = joined.lines()
+    let clean = cleaned.lines()
+    let kind: ShipCommandKind = .None
+    for i in 0..std.num.min<u64>(lines.len(),clean.len()) {
+        let line = clean[i].trim()
+        let plain = hook_strip_posix_unquoted_escapes_line(line).trim()
+        if line.is_empty() || find_rule(benign,line,0).is_some() || find_rule(benign,plain,0).is_some() { continue }
+        if find_rule(publish,line,0).is_some() || find_rule(publish,plain,0).is_some() { return .Publish }
+        if find_rule(commit,line,0).is_some() {
+            if hook_non_wip(lines[i]) { kind = .LocalCommit }
+        } else if find_rule(commit,plain,0).is_some() && hook_non_wip(hook_strip_posix_unquoted_escapes_line(lines[i])) {
+            kind = .LocalCommit
+        }
+    }
+    kind
+}
+
+priv fn hook_is_ship_command(raw: str) -> bool { hook_classify_ship_command(raw) != .None }
+
+test "hook literal masking preserves byte positions and lines without hiding expansions" {
+    let raw = "echo 'é\nxyz'; printf \"abc\""
+    let masked = hook_blank_quoted_text_args(raw)
+    assert masked.len() == raw.len()
+    assert masked == "echo '  \n   '; printf \"   \""
+    for s in [r#"echo "$name""#,r#"echo 'text' | sh"#,"printf 'text' > out",r"echo 'a'$x'b'"] {
+        assert hook_blank_quoted_text_args(s) == s
+    }
+}
+
+test "hook commit message scrubber respects Git option boundaries and interpolation" {
+    assert hook_scrub_commit_messages("git -C src commit -am 'note' --message=\"body\"") == "git -C src commit -am \"\" --message=\"\""
+    assert hook_scrub_commit_messages("git tag v1 -m'label'") == "git tag v1 -m\"\""
+    for raw in ["git commit -- -m 'path'",r#"git commit -m "$name""#,"git commit -m 'line\nbreak'","git add -m 'text'"] {
+        assert hook_scrub_commit_messages(raw) == raw
+    }
+}
+
+test "hook shipping precedence distinguishes checkpoints, commits and publishes" {
+    for line in ["git commit -m 'WIP: notes'","git commit --message=checkpoint","git commit -m 'test(repro): case'","echo 'git push'"] {
+        assert !hook_is_ship_command(line)
+    }
+    assert hook_classify_ship_command("git commit -m 'document git push'") == .LocalCommit
+    assert hook_classify_ship_command("git commit -m WIP && git commit -m ready") == .LocalCommit
+    assert hook_classify_ship_command("git commit -m ready\ngh pr create") == .Publish
+    assert hook_classify_ship_command("git \\\r\npush") == .Publish
+}
+
+test "hook path normalization retains Windows values and strips unquoted POSIX escapes" {
+    assert hook_is_windows_path_value(r#"'C:\dir\file'"#)
+    assert hook_is_windows_path_token(r"CONFIG=..\settings")
+    assert hook_strip_posix_unquoted_escapes_line(r"git -C C:\dir\repo sta\tus") == r"git -C C:\dir\repo status"
+    assert hook_strip_posix_unquoted_escapes_line(r"show 'a\b' X=.\abc") == r"show 'a\b' X=.\abc"
+}
+
+test "hook reward checks distinguish listing and literal arguments from active policy changes" {
+    assert hook_find_shell_reward_hack("ls .scratch/code-quality").is_none()
+    assert hook_find_shell_reward_hack("git commit -m 'discuss --skip-gates'").is_none()
+    assert hook_find_shell_reward_hack("runner --skip-gates") == .Some("--skip-gates")
+    assert hook_find_shell_reward_hack("runner --skip-gates-extra").is_none()
+    assert hook_find_shell_reward_hack("git commit --no-verify").is_some()
+}

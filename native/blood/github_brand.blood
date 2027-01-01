@@ -1,0 +1,130 @@
+namespace dmb
+
+priv fn ghb_valid_repo(repo:str) -> bool {
+    repo_valid_name(repo) && !repo.contains("..") && !repo.starts_with("./") && !repo.ends_with("/.")
+}
+
+priv fn ghb_invalid_repo(repo:str) -> str { "invalid repository slug ${sim_debug(repo)}: expected owner/repo without '..'" }
+
+priv fn ghb_derive(name:str,overrides:std.json.Value) -> std.json.Value fails { UsageError } {
+    if !find_rule(compile_rule("^[a-z0-9][a-z0-9-]{0,22}$"),name,0).is_some() {
+        fail UsageError { message:"brand name ${sim_debug(name)}: use 1-23 lowercase letters, digits or hyphens" }
+    }
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("name",cockpit_str(name))
+    fields.insert("description",cockpit_str("$name bots: review, fix, verify and merge in the PR and issue threads."))
+    fields.insert("homepage",cockpit_str("https://github.com/TimothyVang/deepmodebot"))
+    fields.insert("mention",cockpit_str("@$name"))
+    fields.insert("branchPrefix",cockpit_str(name))
+    fields.insert("repoConfigFile",cockpit_str(".${name}.json"))
+    fields.insert("configDirName",cockpit_str(name))
+    fields.insert("autostartId",cockpit_str("$name-bot"))
+    for key in ["description","homepage","mention","branchPrefix","repoConfigFile","configDirName","autostartId","repo"] {
+        let value = (overrides.get(key) ?? .Null).as_str() ?? { continue }
+        if value.is_empty() { continue }
+        if key == "repo" && !ghb_valid_repo(value) { fail UsageError { message:ghb_invalid_repo(value) } }
+        fields.insert(key.clone(),cockpit_str(value))
+    }
+    let obj = rules_obj(fields)
+    let pattern = "^[a-z0-9][a-z0-9-]{0,32}$"
+    for key in ["configDirName","autostartId"] {
+        let value = board_display(obj,key)
+        if find_rule(compile_rule(pattern),value,0).is_none() {
+            fail UsageError { message:"invalid $key ${sim_debug(value)}: must match $pattern" }
+        }
+    }
+    obj
+}
+
+priv fn ghb_brand() -> std.json.Value needs { std.sys.Fs,std.sys.Env } {
+    let file = (std.sys.Env.var("DEEPMODEBOT_BRAND_FILE") ?? "").trim()
+    if !file.is_empty() {
+        if (try wf_load(file)) is .Ok(obj) {
+            let name = (obj.get("name") ?? .Null).as_str() ?? "deepmodebot"
+            if (try ghb_derive(name,obj)) is .Ok(brand) { return brand }
+        }
+    }
+    let raw = package_asset("native/data/brand.json") ?? r#"{"repo":"TimothyVang/deepmodebot"}"#
+    let shipped = std.json.Value.parse(raw) ?? .Null
+    ghb_derive(board_display(shipped,"name","deepmodebot"),shipped) ?? .Null
+}
+
+priv fn ghb_write_brand(dir:str,name:str,homepage:str) -> std.json.Value needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    let obj = cockpit_object([("name",cockpit_str(name))])
+    if !homepage.is_empty() { obj = tour_put(obj,"homepage",cockpit_str(homepage)) }
+    let brand = ghb_derive(name,obj)?
+    let path = native_join(dir,"brand.local.json")
+    board_replace(path,"${pretty_json(ordered_json(obj))}\n") catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"failed writing $path: ${gate_map_error(kind)}" } }
+    }
+    brand
+}
+
+priv fn ghb_config_dir(brand:std.json.Value) -> str needs { std.sys.Env } {
+    let dir = (std.sys.Env.var("DEEPMODEBOT_CONFIG_DIR") ?? "").trim()
+    if !dir.is_empty() { return dir }
+    native_join(home_dir(),".config/${board_display(brand,"configDirName")}")
+}
+
+priv fn ghb_cache_dir(brand:std.json.Value) -> str needs { std.sys.Env } {
+    native_join(home_dir(),".cache/${board_display(brand,"configDirName")}/bot")
+}
+
+priv fn ghb_items(path:str) -> std.json.Value needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(path) ?? { return cockpit_object([]) }
+    let state = std.json.decode<GhbBotState>(raw) ?? { return cockpit_object([]) }
+    rules_obj(state.items)
+}
+
+priv fn ghb_login(config:std.json.Value) -> str { "${board_display(config,"slug")}[bot]" }
+
+@derive(std.Json)
+priv struct GhbAppConfig {
+    app_id:u64,client_id:str,slug:str,html_url:str,owner:str,app_owner:str,private_key_path:str,
+}
+
+priv fn ghb_load_config(brand:std.json.Value) -> std.json.Value needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    let path = native_join(ghb_config_dir(brand),"github-app.json")
+    if !file_exists(path) { fail UsageError { message:"no app configured at $path; run `dmb github-app setup` first" } }
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"failed reading $path: ${gate_map_error(kind)}" } }
+        _ => { fail UsageError { message:"failed reading $path: invalid UTF-8" } }
+    }
+    let cfg = std.json.decode<GhbAppConfig>(raw) catch {
+        bad => { fail UsageError { message:"invalid $path: ${guard_json_error(raw,bad)}" } }
+    }
+    std.json.Value.parse(std.json.encode(cfg)) ?? { fail UsageError { message:"invalid $path" } }
+}
+
+priv fn ghb_brand_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { std.sys.IoError } {
+    let name:Option<str> = .None
+    let mention = ""
+    let i:u64 = 0
+    while i+1 < args.len() {
+        if args[i] == "--name" { name = .Some(args[i+1].clone()); i += 2 }
+        else if args[i] == "--mention" { mention = args[i+1].clone(); i += 2 }
+        else { i += 1 }
+    }
+    let brand = if name is .Some(value) {
+        ghb_derive(value,cockpit_object([("mention",cockpit_str(mention))])) catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("github-app brand: $message"); return 1 }
+        }
+    } else { ghb_brand() }
+    let parts:Vec<str> = []
+    for key in ["name","description","homepage","mention","branchPrefix","repoConfigFile","configDirName","autostartId","repo"] {
+        let value = brand.get(key) ?? { continue }
+        parts.push("\"$key\":${value.encode()}")
+    }
+    let raw = "{${std.text.join(parts,",")}}"
+    std.sys.Stdio.write_out("${pretty_json(raw)}\n")?
+    0
+}
+
+test "GitHub brand rejects invalid repository and configuration paths" {
+    let brand = ghb_derive("sample",.Null)?
+    assert board_display(brand,"autostartId") == "sample-bot"
+    assert board_display(brand,"repoConfigFile") == ".sample.json"
+    for key in ["repo","configDirName","autostartId"] {
+        assert (try ghb_derive("sample",cockpit_object([(key.clone(),cockpit_str("../outside"))]))) is .Err(_)
+    }
+}

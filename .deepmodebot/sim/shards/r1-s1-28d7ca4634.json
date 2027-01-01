@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Missing provider login engine",
+    "domain": "cli",
+    "files": [
+      "native/blood/provider_oauth.blood"
+    ],
+    "fixed": [
+      "oauth"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "parity",
+    "predicted": [
+      "oauth"
+    ],
+    "proposal_sha256": "28d7ca463489dde6c06e445f8d3ea00d7480a3cb4ed7eed5c4e3dbb015ccc6b6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Port local Studio OAuth session handling and callback polling"
+  },
+  "name": "Missing provider login engine",
+  "opened_round": 1,
+  "problem_id": "P-26b0948f",
+  "proposal_id": "r1-s1-28d7ca4634",
+  "schema_version": 1
+}

@@ -1,0 +1,123 @@
+namespace dmb
+
+priv fn gate_value_problem(arg:str,args:Vec<str>,values:Vec<str>,mut i:u64) -> str {
+    let problem = "unexpected argument"
+    if arg == "--files" && values.contains(arg) {
+        let start = i
+        while i < args.len() && !args[i].is_empty() && !args[i].starts_with("-") { i += 1 }
+        if i > start { return "" }
+        problem = "expected at least one path after"
+    } else if values.contains(arg) {
+        if i < args.len() && !args[i].is_empty() && !args[i].starts_with("-") { i += 1; return "" }
+        problem = "expected a value after"
+    }
+    problem
+}
+
+priv fn gate_usage(command: str, args: Vec<str>, usage: str, flags: Vec<str>, values: Vec<str>) -> Option<u8> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let i: u64 = 0
+    let title = if command.starts_with("bench ") { "bench" } else { command.clone() }
+    let positional:u64 = if command == "motion-diff" { 2 } else if ci_in(["agents","sec","seo","docs","ui","visual-gate"],command) { 1 } else { 0 }
+    let help = false
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--help" || arg == "-h" { help = true; continue }
+        if flags.contains(arg) { continue }
+        if command == "ui" && arg.starts_with("--root=") && arg.len() > 7 && arg.byte(7) != 45 { continue }
+        if positional > 0 && !arg.is_empty() && !arg.starts_with("-") { positional -= 1; continue }
+        let problem = gate_value_problem(arg,args,values,mut i)
+        if problem.is_empty() { continue }
+        std.sys.Stdio.eprintln("dmb-gate $command: $problem $arg\nUsage: dmb gate $title $usage")
+        return .Some(2)
+    }
+    if help { std.sys.Stdio.write_out("Usage: dmb gate $title $usage\n")?; return .Some(0) }
+    .None
+}
+
+priv fn gate_implicit_scan(argv:Vec<str>,command:str) -> bool {
+    argv.is_empty() || (command.starts_with("-") && command != "--help" && command != "-h")
+}
+
+priv fn gate_spec_args(args:Vec<str>) -> Vec<str> {
+    let sub = args.get(0) ?? ""
+    let verbs: Vec<str> = ["init","add-spec","update","verify","block","reverify-all","status","verdict","pause","resume","attach","note","hook-check"]
+    let forwarded: Vec<str> = []
+    if !verbs.contains(sub) { forwarded.push("verdict") }
+    for arg in args { forwarded.push(arg.clone()) }
+    forwarded
+}
+
+priv fn gate_perf_args(args:Vec<str>,standalone:bool) -> Vec<str> {
+    if standalone { return args.clone() }
+    let forwarded: Vec<str> = []
+    for arg in args { if arg != "--advisory" { forwarded.push(arg.clone()) } }
+    if !args.contains("--advisory") && !args.contains("--fail-on-high") { forwarded.push("--fail-on-high") }
+    forwarded
+}
+
+priv fn gate_sec_args(args:Vec<str>,standalone:bool) -> Vec<str> {
+    let forwarded = args.clone()
+    if !standalone && !args.contains("--advisory") && !args.contains("--strict") { forwarded.push("--strict") }
+    forwarded
+}
+
+priv fn gate_cli(argv: Vec<str>, standalone: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Dns,CiMemory,LoadCpu,std.sys.Random,CiVolumes,BenchHost, std.tasks.Tasks, Sqlite, std.Unsafe } fails { std.sys.IoError } {
+    let command = argv.get(0) ?? "help"
+    let args: Vec<str> = if argv.is_empty() { [] } else { argv.slice(1,argv.len()) }
+    if standalone && ci_in(["--version","-V"],command) {
+        std.sys.Stdio.write_out("dmb-gate $DMB_VERSION\n")?
+        return 0
+    }
+    if !standalone && command == "rules" { return rules_cli(args,true) }
+    if !standalone && command == "slop" { return rules_slop(args,gate_scan_cli(args,false)?) }
+    if !standalone && ci_in(["spec","spec-rubric"],command) {
+        return spec_cli(gate_spec_args(args))?
+    }
+    if gate_implicit_scan(argv,command) {
+        if standalone { return gate_scan_cli(argv,false)? }
+        return rules_slop(argv,gate_scan_cli(argv,false)?)
+    }
+    match command {
+        "motion-diff" => motion_diff_cli(args)?
+        "taste-init" => taste_cli(args)?
+        "visual-gate" => visual_cli(args)?
+        "ui" => ui_cli(args)?
+        "gap" => gap_cli(args,false)?
+        "bench" => bench_cli(args)?
+        "mutate" => mutate_cli(args)?
+        "worker" => worker_cli(args)
+        "arena" => arena_cli(args)?
+        "f2p" => f2p_cli(args)
+        "ci" => ci_cli(args)
+        "sim" => sim_cli(args)
+        "quality" | "codequality" | "code-quality" => cq_cli(args)?
+        "docs" => docs_cli(args)?
+        "sec" => sec_cli(gate_sec_args(args,standalone))?
+        "seo" => seo_cli(args)?
+        "agents" => agents_cli(args)?
+        "structure" => structure_cli(args)?
+        "motion" => motion_cli(args)?
+        "perf" => {
+            perf_cli(gate_perf_args(args,standalone))?
+        }
+        "reward" => reward_cli(args)?
+        "guardrails" | "slop" => gate_scan_cli(args,command == "guardrails")?
+        "skill-check" => gate_skills(args)?
+        "cleanup" => {
+            if gate_usage(command,args,"[--root DIR] [--dry-run | --apply] [--json]",["--dry-run","--apply","--json"],["--root"])? is .Some(code) { return code }
+            gate_cleanup(args)?
+        }
+        "guard" => {
+            if gate_usage(command,args,"[--root DIR] [--path TARGET]",[],["--root","--path"])? is .Some(code) { return code }
+            gate_guard(args)
+        }
+        "map" => {
+            if gate_usage(command,args,"[--root DIR] [--out FILE] [--json]",["--json"],["--root","--out"])? is .Some(code) { return code }
+            gate_map(args)?
+        }
+        "help" | "--help" | "-h" => { std.sys.Stdio.write_out(gate_help())?; 0 }
+        _ => { std.sys.Stdio.eprintln("dmb-gate: unknown subcommand `$command` (run `dmb-gate --help` for usage)"); 2 }
+    }
+}
+

@@ -1,0 +1,168 @@
+namespace dmb
+
+priv fn relay_test_command(exe:str,token:str,port:u16) -> std.sys.Command needs { std.sys.Env } {
+    let env:Vec<str> = ["DMB_RELAY_TOKEN=$token"]
+    for pair in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_slice(pair.key.view_of()) ?? { continue }
+        let lower = std.text.ascii_lower_str(key)
+        if lower.starts_with("dmb_relay_") || lower == "dmb_invoked_as" { continue }
+        let value = std.text.from_utf8_slice(pair.value.view_of()) ?? { continue }
+        env.push("$key=$value")
+    }
+    let cmd = std.sys.command(exe)
+    if port == 0 {
+        env.push("DMB_RELAY_EPHEMERAL=1")
+        cmd.args = ["relay","--serve-relay"]
+    } else {
+        env.push("DMB_RELAY_PORT=$port")
+        cmd.args = ["relay","--mcp"]
+    }
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv fn relay_test_port(mut server:std.sys.IoChild) -> u16 needs { std.sys.Clock } fails { UsageError } {
+    let bytes = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now()+5000000000
+    while bytes.len() < 4096 {
+        let now = std.sys.Clock.now()
+        if now >= deadline { break }
+        let count = std.sys.IoChild.read_stdout_within(mut server,mut bytes,deadline-now) ?? { break }
+        if count == 0 { break }
+        let line = bytes.to_str() ?? { continue }
+        if !line.contains("\n") { continue }
+        let endpoint = std.json.Value.parse(line.trim()) ?? { break }
+        let port = (endpoint.get("port") ?? .Null).as_u64() ?? { break }
+        if port > 0 && port <= 65535 && stream_string(endpoint,["url"]) == "http://127.0.0.1:$port" {
+            return port.to_u16()
+        }
+        break
+    }
+    fail UsageError { message:"Expected a loopback endpoint announcement within five seconds" }
+}
+
+priv fn relay_test_action(obs:std.json.Value,role:str,op:str) -> std.json.Value fails { UsageError } {
+    for el in rules_rows(obs,"elements") {
+        if stream_string(el,["role"]) != role { continue }
+        let fields:Vec<(str,std.json.Value)> = [("targetId",obs.get("targetId") ?? .Null),
+            ("revision",obs.get("revision") ?? .Null),("id",el.get("id") ?? .Null),("op",cockpit_str(op))]
+        if op == "fill" { fields.push(("value",cockpit_str("hello"))) }
+        return cockpit_object(fields)
+    }
+    fail UsageError { message:"Missing $role" }
+}
+
+priv fn relay_test_replies(raw:str,revision:u64) fails { UsageError } {
+    let lines = raw.trim().split("\n")
+    let invalid = UsageError { message:"Expected MCP discovery and observation replies" }
+    if lines.len() != 2 { fail invalid }
+    let discovered = false
+    let observed = false
+    for line in lines {
+        let frame = std.json.Value.parse(line.trim()) ?? { fail invalid }
+        let result = frame.get("result") ?? { fail invalid }
+        if stream_string(frame,["jsonrpc"]) != "2.0" || stream_string(result,["resultType"]) != "result" { fail invalid }
+        let id = (frame.get("id") ?? .Null).as_u64() ?? { fail invalid }
+        if id == 1 {
+            discovered = stream_string(result,["protocolVersion"]) == "2026-07-28"
+        } else if id == 2 {
+            if (result.get("isError") ?? .Null).as_bool() != .Some(false) { fail invalid }
+            let item = (result.get("content") ?? .Null).at(0) ?? { fail invalid }
+            let obs = std.json.Value.parse(stream_string(item,["text"])) ?? { fail invalid }
+            observed = stream_string(obs,["text"]) == "Submitted: hello" && (obs.get("revision") ?? .Null).as_u64() == .Some(revision)
+        }
+    }
+    if !discovered || !observed { fail invalid }
+}
+
+priv fn relay_test_mcp(cmd:std.sys.Command,target:std.json.Value,revision:u64)
+    needs { std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let meta = cockpit_object([("io.modelcontextprotocol/protocolVersion",cockpit_str("2026-07-28")),
+        ("io.modelcontextprotocol/clientCapabilities",cockpit_object([]))])
+    let discovery = cockpit_object([("jsonrpc",cockpit_str("2.0")),("id",cockpit_num(1)),("method",cockpit_str("server/discover")),
+        ("params",cockpit_object([("_meta",meta.clone())]))])
+    let observe = cockpit_object([("jsonrpc",cockpit_str("2.0")),("id",cockpit_num(2)),("method",cockpit_str("tools/call")),
+        ("params",cockpit_object([("_meta",meta),("name",cockpit_str("demo_app_observe")),("arguments",target.clone())]))])
+    let frames = "${discovery.encode()}\n${observe.encode()}\n"
+    let opts = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,opts) ?? { fail UsageError { message:"Cannot start relay MCP child" } }
+    std.sys.IoChild.write_all(mut child,std.bytes.of_str(frames)) ?? {
+        std.sys.IoChild.abort(move child)
+        fail UsageError { message:"Cannot send MCP requests" }
+    }
+    std.sys.IoChild.close_stdin(mut child)
+    let data = bounded_stdout(mut child,1048576,std.sys.Clock.now()+5000000000,"relay MCP") catch {
+        UsageError { message } => { std.sys.IoChild.abort(move child); fail UsageError { message:message.clone() } }
+    }
+    let status = std.sys.IoChild.close_exit(move child) ?? { fail UsageError { message:"Missing MCP exit status" } }
+    if status != (.Code { code:0 }) { fail UsageError { message:"MCP child did not exit cleanly" } }
+    relay_test_replies(data.to_str() ?? "",revision)?
+}
+
+priv fn relay_test_live(exe:str,token:str,port:u16) -> u64
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Net,std.sys.Dns,std.tasks.Tasks } fails { UsageError } {
+    let addr = "127.0.0.1:$port"
+    let head = studio_request(addr,"GET /healthz HTTP/1.1\r\nHost: $addr\r\nConnection: close\r\n\r\n",1500) ?? ""
+    if !head.starts_with("HTTP/1.1 401") { fail UsageError { message:"Expected unauthenticated HTTP 401" } }
+    let targets = relay_remote(port,token,"targets",cockpit_object([]))?
+    let id = stream_string(targets.at(0) ?? .Null,["targetId"])
+    if id.is_empty() { fail UsageError { message:"Missing relay target" } }
+    let target = cockpit_object([("targetId",cockpit_str(id))])
+    let before = relay_remote(port,token,"observe",target)?
+    let stale = relay_test_action(before,"button","click")?
+    let fill = relay_test_action(before,"textbox","fill")?
+    let _ = relay_remote(port,token,"act",fill)?
+    match try relay_remote(port,token,"act",stale) {
+        .Ok(_) => { fail UsageError { message:"Stale click succeeded" } }
+        .Err(err) => { if !err.message.contains("STALE_REVISION") { fail err.clone() } }
+    }
+    let next = relay_remote(port,token,"observe",target)?
+    let click = relay_test_action(next,"button","click")?
+    let wait = cockpit_object([("targetId",cockpit_str(id)),("textContains",cockpit_str("Submitted: hello")),("timeoutMs",cockpit_num(0))])
+    let initial = relay_remote(port,token,"waitFor",wait)?
+    if (initial.get("matched") ?? .Null).as_bool() != .Some(false) { fail UsageError { message:"waitFor matched before submit" } }
+    let pending = cockpit_object([("targetId",cockpit_str(id)),("textContains",cockpit_str("Submitted: hello")),("timeoutMs",cockpit_num(2000))])
+    let jobs:Vec<str> = ["act","waitFor"]
+    let curl = net_curl()?
+    let results = std.tasks.par_map(jobs,|op| try relay_remote_curl(curl,port,token,op,if op == "act" { click.clone() } else { pending.clone() }))
+    let acted = match results[0] { .Ok(v) => v, .Err(e) => { fail e.clone() } }
+    let waited = match results[1] { .Ok(v) => v, .Err(e) => { fail e.clone() } }
+    let revision = (acted.get("revision") ?? .Null).as_u64() ?? 0
+    if !mcp_bool(acted,"ok") || !mcp_bool(waited,"matched") || revision == 0 || (waited.get("revision") ?? .Null).as_u64() != .Some(revision) {
+        fail UsageError { message:"waitFor did not match the submitted revision" }
+    }
+    relay_test_mcp(relay_test_command(exe,token,port),target,revision)?
+    revision
+}
+
+priv fn relay_test_run() -> u64
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Net,std.sys.Dns,std.sys.Random,std.tasks.Tasks } fails { UsageError } {
+    let exe = studio_executable() ?? { fail UsageError { message:"Cannot resolve relay executable" } }
+    let random = std.sys.Random.bytes(32) ?? { fail UsageError { message:"Cannot generate relay test token" } }
+    let token = std.enc.hex_str(random.view_of())
+    let opts = std.sys.SpawnOptions { stdin:.Null,stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true }
+    let server = std.sys.spawn_io(relay_test_command(exe,token,0),opts) ?? { fail UsageError { message:"Cannot start loopback relay" } }
+    let port = relay_test_port(mut server) catch {
+        UsageError { message } => { std.sys.IoChild.abort(move server); fail UsageError { message:message.clone() } }
+    }
+    defer { std.sys.IoChild.abort(move server) }
+    relay_test_live(exe,token,port)?
+}
+
+priv fn relay_self_test() -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Net,std.sys.Dns,std.sys.Random,std.sys.Stdio,std.tasks.Tasks } fails { std.sys.IoError } {
+    let revision = relay_test_run() catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("relay self-test: $message"); return 1 }
+    }
+    std.sys.Stdio.write_out("OK: loopback + stale revision + waitFor; stdio server/discover 2026-07-28; Submitted: hello (revision $revision)\n")?
+    0
+}
+
+test "relay self-test accepts reordered MCP replies and rejects stale or incomplete observations" {
+    let discovery = r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"result","protocolVersion":"2026-07-28"}}"#
+    let observation = r#"{"jsonrpc":"2.0","id":2,"result":{"resultType":"result","isError":false,"content":[{"text":"{\"revision\":3,\"text\":\"Submitted: hello\"}"}]}}"#
+    relay_test_replies("$observation\r\n$discovery\r\n",3)?
+    assert (try relay_test_replies("$discovery\n$observation",4)) is .Err(_)
+    assert (try relay_test_replies("$observation\n$observation",3)) is .Err(_)
+    assert (try relay_test_replies("$discovery\n$observation".replace("hello","old"),3)) is .Err(_)
+}

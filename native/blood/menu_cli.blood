@@ -1,0 +1,53 @@
+namespace dmb
+
+priv fn menu_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let directory: Option<str> = .None
+    let compact = false
+    let prompt = ""
+    let stdin = false
+    let json = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        match arg {
+            "--compact" => compact = true
+            "--stdin" => stdin = true
+            "--json" => json = true
+            "--root" | "--prompt" => {
+                let value = args.get(i) ?? { std.sys.Stdio.eprintln("missing value for $arg"); return 2 }
+                i += 1
+                if arg == "--root" { directory = .Some(value.clone()) } else { prompt = value.clone() }
+            }
+            _ => { std.sys.Stdio.eprintln("autoroute menu: unknown arg ${sim_debug(arg)}"); return 2 }
+        }
+    }
+    if stdin {
+        prompt = read_prompt_source("-") catch {
+            UsageError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+        }
+    }
+    if prompt.trim().is_empty() { std.sys.Stdio.eprintln("autoroute menu: prompt cannot be empty"); return 2 }
+    if !compact {
+        let full = route_packet(prompt,directory) catch {
+            DbError { message } => { std.sys.Stdio.eprintln("autoroute menu: $message"); return 2 }
+        }
+        let rendered = if json { pretty_json(ordered_json(full)) } else { stream_string(full,["llm_router_prompt"]) }
+        std.sys.Stdio.write_out("$rendered\n")?
+        return 0
+    }
+    let root = directory ?? ""
+    if !root.is_empty() {
+        let _ = quota_root(root) catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("autoroute menu: $message"); return 2 }
+        }
+    }
+    let .Some(packet) = compact_menu(prompt,root) else { std.sys.Stdio.eprintln("autoroute menu: cannot build packet"); return 2 }
+    let raw = std.json.encode(packet)
+    if json {
+        let pretty = pretty_json(raw)
+        if pretty.len() <= 2400 { std.sys.Stdio.write_out("$pretty\n")?; return 0 }
+    }
+    std.sys.Stdio.write_out("$raw\n")?
+    0
+}

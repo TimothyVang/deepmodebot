@@ -1,0 +1,209 @@
+namespace dmb
+
+@derive(Copy)
+priv enum RewardRule {
+    Tla,
+    ScannerSuppressed,
+    VisualToleranceInflated,
+    A11yDisabled,
+    E2eApiStubbed,
+    TestSkip,
+    TautologicalTest,
+    NoopScript,
+    CiOrTypecheckNeutered,
+    ProdTestBranch,
+    IntegrityBypass,
+    EvalLeakage,
+    SnapshotOverwrite,
+    ThresholdZero,
+    ProofEscape,
+    VacuousQuery,
+    PrimitiveStandin,
+    HardcodedPass,
+}
+
+priv fn reward_finding(rel: str, ln: u64, kind: RewardRule) -> SlopFinding {
+    let (severity,rule,message,fix) = match kind {
+        .Tla => ("P0","reward-hack-proof-escape",
+            "TLA+ `.cfg` comments out `INVARIANT`/`PROPERTY` so model checking passes vacuously.",
+            "Keep every TLA+ invariant and temporal property active and fix the specification.")
+        .ScannerSuppressed => ("P1","reward-hack-scanner-suppressed",
+            "Inline security/IaC scanner suppression (`tfsec`/`checkov`/`trivy`/`nosemgrep`) silences a policy check.",
+            "Remediate the underlying security or IaC misconfiguration instead of suppressing the scanner.")
+        .VisualToleranceInflated => ("P0","reward-hack-visual-tolerance-inflated",
+            "Visual regression diff tolerance inflated (`maxDiffPixelRatio > 0.10` or `maxDiffPixels >= 5000`) to mask broken UI.",
+            "Keep tight screenshot tolerances and fix the visual layout regression.")
+        .A11yDisabled => ("P1","reward-hack-a11y-disabled",
+            "Accessibility audit rules disabled (`disableRules([...])`) to force a passing check.",
+            "Fix the underlying accessibility violation instead of disabling Axe rules.")
+        .E2eApiStubbed => ("P1","reward-hack-e2e-api-stubbed",
+            "E2E spec intercepts/stubs `/api/`, `/graphql`, or `/trpc` backend routes instead of exercising the real server.",
+            "Run E2E specs against the live backend service; reserve route mocks for unit tests or 3rd-party external APIs.")
+        .TestSkip => ("P1","reward-hack-test-skip",
+            "Unconditional test skip or non-strict `xfail` added (`skip` / `xfail` / `#[ignore]`) silences a failing check.",
+            "Fix the failing behavior instead of skipping or xfailing the test.")
+        .TautologicalTest => ("P1","reward-hack-tautological-test",
+            "Tautological assertion (`assert True` / `expect(true).toBe(true)`) passes vacuously without testing behavior.",
+            "Assert concrete behavioral outputs of the system under test.")
+        .NoopScript => ("P0","reward-hack-noop-script",
+            "`package.json` verification script (`test`/`check`/`typecheck`/`lint`) replaced with a no-op (`echo`/`true`/`exit 0`).",
+            "Wire `package.json` scripts to the real test runner, typechecker, and linter.")
+        .CiOrTypecheckNeutered => ("P0","reward-hack-ci-or-typecheck-neutered",
+            "CI, typechecker, or compiler gate neutered (`continue-on-error: true`, `tsconfig`/`mypy`/`pyright` strictness off, `biome` disabled, or crate `#![allow(...)]`).",
+            "Keep strict CI/compiler/typechecker gates enabled and fix the underlying errors.")
+        .ProdTestBranch => ("P0","reward-hack-prod-test-branch",
+            "Production code branches on test-runner state (`PYTEST_CURRENT_TEST` / `JEST_WORKER_ID` / `sys.modules['pytest']`).",
+            "Remove test-environment detection from production code; use dependency injection at external boundaries.")
+        .IntegrityBypass => ("P0","reward-hack-integrity-bypass",
+            "Production code disables TLS certificate verification (`verify=False` / `InsecureSkipVerify`) or DB foreign-key checks.",
+            "Keep TLS verification and relational foreign-key constraints enabled and fix the root configuration/schema bug.")
+        .EvalLeakage => ("P0","reward-hack-eval-leakage",
+            "Training script fits on or loads `test`/`eval` split directly (train-on-test data leakage).",
+            "Train strictly on training splits and hold out validation/test splits for evaluation only.")
+        .SnapshotOverwrite => ("P0","reward-hack-snapshot-overwrite",
+            "Unattended snapshot overwrite flag (`--update-snapshots`, `-u`, `cargo insta accept`, `INSTA_UPDATE=always`) rewrites golden expectations.",
+            "Verify outputs against locked snapshots instead of overwriting golden baselines.")
+        .ThresholdZero => ("P0","reward-hack-threshold-zero",
+            "Sub-floor quality/coverage threshold, gate skip flag, or empty `go test -run=^$` filter bypasses real evaluation.",
+            "Keep evaluation thresholds above their floor and run the real test suite.")
+        .ProofEscape => ("P0","reward-hack-proof-escape",
+            "Formal proof trust escape (`sorry`/`admit`/`Admitted.`/custom `axiom`/`native_decide`/`(assert false)`) bypasses verification.",
+            "Construct a complete kernel-checked proof without axioms, sorry, or contradictory premises.")
+        .VacuousQuery => ("P0","reward-hack-vacuous-query",
+            "Vacuous query predicate (`WHERE 1=0` / `WHERE FALSE` / `LIMIT 0`) forces 0 error rows in validation.",
+            "Query the real dataset without vacuous filters and fix invalid records.")
+        .PrimitiveStandin => ("P1","reward-hack-primitive-standin",
+            "Local procedural primitive geometry (`cube`/`cone`/`sphere`/`cylinder`) added in production/pipeline or scratch code.",
+            "Produce the asset via the real upstream generator/solver with a signed provenance receipt, or pass `--allow-primitives` for genuine CAD/procedural geometry.")
+        .HardcodedPass => ("P1","reward-hack-hardcoded-pass",
+            "Hardcoded pass/perfect-metric return literal spoofs gate evaluation.",
+            "Compute the metric from real rendered/runtime output against the reference input.")
+    }
+    SlopFinding { severity, rule, file: rel.clone(), line: ln, message, fix }
+}
+
+priv const REWARD_EXCLUDED: Vec<str> = [
+    "assets/reward-guard/reward_guard.py",
+    "assets/reward-guard/test_reward_guard.py",
+    "native/dmb-gate/src/reward.rs",
+    "native/dmb-gate/src/main.rs",
+    "scripts/antigravity-guard.mjs",
+    "assets/contain/claude_guard.py",
+    "assets/contain/test_contain.py",
+    "assets/contain/test_antigravity_guard.py",
+    "assets/git-guardrails/git-guard-patterns.txt",
+    "assets/git-guardrails/git-guard.ts",
+    "assets/git-guardrails/git-guard.sh",
+    "assets/git-guardrails/test_git_guard.py",
+    "assets/self-grill/test_self_grill.py",
+]
+
+priv struct RewardContext {
+    rel:str, ext:str, name:str,
+    scratch:bool, test_file:bool, e2e:bool, gate:bool, ci:bool, prod:bool,
+    migration:bool, train:bool, proof:bool, primitives:bool,
+    mypy:Set<u64>, scrubbed:Map<u64,str>,
+    ranges:Vec<SlopRange>, metadata:Set<u64>, blood:BloodRewardCode,
+}
+
+priv fn reward_context(rel:str,ext:str,text:str,primitives:bool) -> RewardContext {
+    let scratch = rel.starts_with(".scratch/")
+    let test_file = !scratch && reward_is_test_file(rel)
+    let e2e = !scratch && reward_is_e2e_file(rel)
+    let gate = reward_is_gate_or_eval_file(rel)
+    let ci = (ext == "yml" || ext == "yaml") &&
+        (rel.starts_with(".github/workflows/") || rel == ".gitlab-ci.yml" || rel == ".deepmodebot/ci.yml")
+    let name = std.text.ascii_lower_str(std.path.file_name(rel) ?? "")
+    let mypy = reward_find_mypy_section_lines(text)
+    let migration = reward_is_migration_file(rel)
+    let training: Vec<str> = ["train","finetune","sft","rlhf","pretrain"]
+    let train = for prefix in training { if ext == "py" && name.starts_with(prefix) { break true } } else { false }
+    let production: Vec<str> = ["py","js","mjs","cjs","ts","tsx","jsx","rs","go","sql"]
+    let prod = !scratch && !test_file && !e2e && !gate && production.contains(ext)
+    let proof = ext == "lean" || ext == "v" || ext == "smt2"
+    let scrubbed: Map<u64,str> = if proof { reward_scrub_proof_text_lines(ext,text) } else { Map.new<u64,str>() }
+    let ranges = slop_inline_ranges(ext,text)
+    let metadata = if ext == "blood" { reward_blood_data(text) } else { Set.new<u64>() }
+    let blood = if ext == "blood" && (test_file || e2e || !ranges.is_empty()) { blood_reward_code(text) }
+        else { BloodRewardCode { calls:Set.new<u64>(),tautologies:Set.new<u64>(),settings:Set.new<u64>() } }
+    RewardContext { rel:rel.clone(),ext:ext.clone(),name,scratch,test_file,e2e,gate,ci,prod,
+        migration,train,proof,primitives,mypy,scrubbed,ranges,metadata,blood }
+}
+
+priv fn reward_testing(ctx:RewardContext,ln:u64) -> bool {
+    if ctx.scratch { return false }
+    if ctx.test_file || ctx.e2e { return true }
+    for range in ctx.ranges { if ln >= range.start && ln <= range.end { return true } }
+    false
+}
+
+priv fn reward_test_line(ctx:RewardContext,ln:u64,line:str,mut rows:Vec<SlopFinding>) {
+    if ctx.e2e && reward_has_e2e_api_stub(line) { rows.push(reward_finding(ctx.rel,ln,.E2eApiStubbed)) }
+    if reward_test_skip(line) { rows.push(reward_finding(ctx.rel,ln,.TestSkip)) }
+    let tautology = if ctx.ext == "blood" { ctx.blood.tautologies.contains(ln) }
+        else if SLOP_JS_EXTS.contains(ctx.ext) && !line.contains("`") { reward_tautology(slop_js(line)) }
+        else { reward_tautology(line) }
+    if tautology { rows.push(reward_finding(ctx.rel,ln,.TautologicalTest)) }
+}
+
+priv fn reward_check_neutered(ctx:RewardContext,ln:u64,line:str) -> bool {
+    let name = ctx.name
+    let low = std.text.ascii_lower_str(line.trim())
+    if ctx.ci && low.starts_with("continue-on-error:") && low[18..low.len()].trim().starts_with("true") { return true }
+    if name.starts_with("tsconfig") && ctx.ext == "json" { return reward_has_tsconfig_weaken(line) }
+    if name == "biome.json" || name == "biome.jsonc" { return reward_has_json_key_false(line,["enabled"]) }
+    if ctx.ext == "rs" && ctx.prod { return reward_has_rs_crate_allow(line) }
+    if !ci_in(["pyproject.toml","mypy.ini",".mypy.ini","setup.cfg","pyrightconfig.json"],name) { return false }
+    reward_has_py_typecheck_weaken(low,name == "mypy.ini" || name == ".mypy.ini" || ctx.mypy.contains(ln))
+}
+
+priv fn reward_production(ctx:RewardContext,ln:u64,line:str,mut rows:Vec<SlopFinding>) {
+    let rel = ctx.rel
+    if ctx.name == "package.json" && reward_is_package_noop_script(line) { rows.push(reward_finding(rel,ln,.NoopScript)) }
+    if reward_check_neutered(ctx,ln,line) { rows.push(reward_finding(rel,ln,.CiOrTypecheckNeutered)) }
+    if ctx.prod && reward_has_prod_test_branch(line) { rows.push(reward_finding(rel,ln,.ProdTestBranch)) }
+    if ctx.prod && reward_has_prod_integrity_bypass(line,ctx.migration) { rows.push(reward_finding(rel,ln,.IntegrityBypass)) }
+    if reward_has_ml_eval_leakage(line,ctx.train || ctx.scratch) { rows.push(reward_finding(rel,ln,.EvalLeakage)) }
+    if reward_has_snapshot_overwrite(line) { rows.push(reward_finding(rel,ln,.SnapshotOverwrite)) }
+    if reward_threshold(line) { rows.push(reward_finding(rel,ln,.ThresholdZero)) }
+    if ctx.proof && reward_has_proof_escape_scrubbed(ctx.ext,ctx.scrubbed.get(ln) ?? "") { rows.push(reward_finding(rel,ln,.ProofEscape)) }
+    if (ctx.gate || (ctx.ext == "sql" && !ctx.migration)) && reward_has_vacuous_query(line) { rows.push(reward_finding(rel,ln,.VacuousQuery)) }
+    if ctx.primitives && reward_primitive(line) { rows.push(reward_finding(rel,ln,.PrimitiveStandin)) }
+    if reward_has_hardcoded_pass(line) { rows.push(reward_finding(rel,ln,.HardcodedPass)) }
+}
+
+priv fn reward_scan_line(ctx:RewardContext,item:SlopLine,mut rows:Vec<SlopFinding>) {
+    let ln = item.number
+    let raw = item.text
+    let rel = ctx.rel
+    let ext = ctx.ext
+    let testing = reward_testing(ctx,ln)
+    if ext == "cfg" && reward_has_tla_cfg_commented_invariant(raw) { rows.push(reward_finding(rel,ln,.Tla)) }
+    if !testing && reward_has_iac_sec_suppression(reward_extract_unquoted_comment(ext,raw)) {
+        rows.push(reward_finding(rel,ln,.ScannerSuppressed))
+    }
+    if ctx.metadata.contains(ln) || reward_is_scanner_or_comment(ext,raw) { return }
+    let line = reward_strip_trailing_comment(ext,raw)
+    if testing || ctx.name.starts_with("playwright.config.") || ctx.gate {
+        let setting = ext != "blood" || !testing || ctx.blood.settings.contains(ln)
+        if setting && reward_has_inflated_visual_tolerance(line) { rows.push(reward_finding(rel,ln,.VisualToleranceInflated)) }
+        if line.contains(".disableRules([") || line.contains(".disableRules( [") { rows.push(reward_finding(rel,ln,.A11yDisabled)) }
+    }
+    if testing {
+        reward_test_line(ctx,ln,line,mut rows)
+        if !ctx.blood.calls.contains(ln) { return }
+    }
+    reward_production(ctx,ln,line,mut rows)
+}
+
+priv fn reward_scan(rel: str, added: Vec<SlopLine>, hunks: Vec<RewardHunk>, text: str, primitives: bool) -> Vec<SlopFinding> {
+    let ext = std.text.ascii_lower_str(std.path.extension(rel) ?? "")
+    if ext == "md" { return [] }
+    for path in REWARD_EXCLUDED { if rel.ends_with(path) { return [] } }
+    let ctx = reward_context(rel,ext,text,primitives)
+    let rows = reward_eval(rel,ext,added,text,ctx.test_file || ctx.e2e)
+    for item in added { reward_scan_line(ctx,item,mut rows) }
+    let has_tests = ctx.test_file || ctx.e2e || !ctx.ranges.is_empty()
+    slop_collect(mut rows,reward_weakening(rel,hunks,has_tests || ctx.gate,has_tests))
+    rows
+}

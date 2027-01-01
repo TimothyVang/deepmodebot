@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The GitHub release still needs a JavaScript staging implementation",
+    "domain": "runtime",
+    "files": [
+      "native/blood/prebuilt.blood",
+      "native/blood/prebuilt_pack.blood",
+      "test/pack-blood.mjs",
+      ".github/workflows/publish-npm.yml"
+    ],
+    "fixed": [
+      "pack"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "pack"
+    ],
+    "proposal_sha256": "ea57bf17ab77f2c904167259ca1b23c24d6aaad48e290ede745ef8fa7946ec25",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Build and validate npm archives through dmb prebuilt pack, preserving independent offline consumer assertions"
+  },
+  "name": "The GitHub release still needs a JavaScript staging implementation",
+  "opened_round": 1,
+  "problem_id": "P-69740315",
+  "proposal_id": "blood-cli-pack",
+  "schema_version": 1
+}

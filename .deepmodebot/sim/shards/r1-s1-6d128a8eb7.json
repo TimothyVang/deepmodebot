@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The server processes each new request body to completion before polling worker output",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_server.blood",
+      "native/blood/http_pump.blood",
+      "native/blood/http.test.mjs"
+    ],
+    "fixed": [
+      "concurrent-requests"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "concurrent-requests"
+    ],
+    "proposal_sha256": "6d128a8eb7e287e6fbd467adeb6a8b39eea8c654fb6c332663b6729a5775a6fc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Multiplex client sockets so incomplete uploads cannot block active streams, scheduled tasks or cancellation"
+  },
+  "name": "The server processes each new request body to completion before polling worker output",
+  "opened_round": 1,
+  "problem_id": "P-86d5a32a",
+  "proposal_id": "r1-s1-6d128a8eb7",
+  "schema_version": 1
+}

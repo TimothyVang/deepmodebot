@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Immediate exit can truncate SANY output at the pipe buffer and a FIFO has no regular file length",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/test/java.ts",
+      "native/blood/chart_check.blood"
+    ],
+    "fixed": [
+      "replay-flush"
+    ],
+    "missed": [],
+    "passed": 66,
+    "policy": "blood",
+    "predicted": [
+      "replay-flush"
+    ],
+    "proposal_sha256": "73083b53ea1a676a7037ef3a20bc7bc5d3bd29e33982261b952f9f8b3dfda882",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 66,
+    "what": "Flush replay output to completion on pipes and stream DOT until EOF including FIFO input"
+  },
+  "name": "Immediate exit can truncate SANY output at the pipe buffer and a FIFO has no regular file length",
+  "opened_round": 1,
+  "problem_id": "P-adf64664",
+  "proposal_id": "r1-s1-73083b53ea",
+  "schema_version": 1
+}

@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Studio startup differs between npm and native aliases, and existing packaged alias setup requires a harness client.",
+    "domain": "installation",
+    "files": [
+      "native/blood/install_stage.blood",
+      "native/blood/install_update.blood",
+      "native/blood/install_cli.blood",
+      "native/blood/front.blood",
+      "native/blood/main.blood",
+      "bin/deepmodebot.mjs",
+      "bin/deepmode.mjs",
+      "bin/dmb-gate.mjs",
+      "bin/dmb-net.mjs",
+      "bin/dmb-studio.mjs",
+      "test/pack-blood.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "native-aliases"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "native-aliases"
+    ],
+    "proposal_sha256": "0fb3e3a8b01941803c6f1aa67500498dcd2756f3a1bb3050e9df1844ad135e6a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Move Studio startup selection into Blood and allow offline native alias installation from a verified Blood package without Node or a compiler."
+  },
+  "name": "Studio startup differs between npm and native aliases, and existing packaged alias setup requires a harness client.",
+  "opened_round": 1,
+  "problem_id": "P-cea92d95",
+  "proposal_id": "native-aliases-blood",
+  "schema_version": 1
+}

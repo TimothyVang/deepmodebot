@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "A JavaScript view was still required to render default state labels",
+    "domain": "statechart",
+    "files": [
+      "native/blood/chart_files.blood",
+      "native/blood/chart_cli.blood",
+      "native/blood/chart_pipeline.blood",
+      "native/blood/statechart.native.mjs",
+      "plugins/deepmodebot/skills/statechart/scripts/blood.ts",
+      "plugins/deepmodebot/skills/statechart/scripts/worker.ts"
+    ],
+    "fixed": [
+      "default-report"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "blood",
+    "predicted": [
+      "default-report"
+    ],
+    "proposal_sha256": "703d7b3e62a605fe2a7ade839ec09336938509fa53cd661dd66fb68d5b13f509",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Generate default report, diagram and logs directly in Blood"
+  },
+  "name": "A JavaScript view was still required to render default state labels",
+  "opened_round": 1,
+  "problem_id": "P-fb7d34c9",
+  "proposal_id": "r1-s1-703d7b3e62",
+  "schema_version": 1
+}

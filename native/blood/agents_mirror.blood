@@ -1,0 +1,178 @@
+namespace dmb
+
+priv const AGENTS_CANONICAL: str = ".omp/skills"
+priv const AGENTS_MIRROR: str = ".agents/skills"
+
+priv struct MirrorOp {
+    root: str,
+    rel_label: str,
+    source: Option<str>,
+}
+
+priv fn agents_verify_names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        if (entry.kind == .Dir || entry.kind == .Symlink) && entry.name.starts_with("verify-") {
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort()
+    names
+}
+
+priv fn agents_skill_files(base: str) -> Vec<str> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    let stack: Vec<str> = [""]
+    while !stack.is_empty() {
+        let parent = stack.pop() ?? { break }
+        for entry in std.sys.Fs.list(native_join(base,parent)) ?? [] {
+            let rel = if parent.is_empty() { entry.name.clone() } else { "$parent/${entry.name}" }
+            if entry.kind == .Dir { stack.push(rel) }
+            else if entry.kind == .File { files.push(rel) }
+        }
+    }
+    files
+}
+
+priv fn agents_same_file(src: str, dst: str) -> bool needs { std.sys.Fs } {
+    let a = std.sys.Fs.read(src) ?? { return false }
+    let b = std.sys.Fs.read(dst) ?? { return false }
+    a == b
+}
+
+priv fn agents_skill_drift(root: str, name: str) -> Vec<MirrorOp> needs { std.sys.Fs } {
+    let src = native_join(root,"$AGENTS_CANONICAL/$name")
+    let dst = native_join(root,"$AGENTS_MIRROR/$name")
+    let canonical = agents_skill_files(src)
+    let mirrored = agents_skill_files(dst)
+    let drift: Vec<str> = []
+    for rel in canonical {
+        if !mirrored.contains(rel) || !agents_same_file(native_join(src,rel),native_join(dst,rel)) {
+            drift.push(rel.clone())
+        }
+    }
+    for rel in mirrored {
+        if !canonical.contains(rel) { drift.push(rel.clone()) }
+    }
+    drift.sort()
+    let ops: Vec<MirrorOp> = []
+    for rel in drift {
+        let source: Option<str> = if canonical.contains(rel) { .Some(native_join(src,rel)) } else { .None }
+        ops.push(MirrorOp { root:root.clone(), rel_label:"$AGENTS_MIRROR/$name/$rel", source })
+    }
+    ops
+}
+
+priv fn agents_mirror_issues(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let issues: Vec<str> = []
+    if !(std.sys.Fs.exists(native_join(root,".agents")) ?? false) { return issues }
+    let names = agents_verify_names(native_join(root,AGENTS_CANONICAL))
+    if names.is_empty() { return issues }
+    for name in names {
+        let drift = agents_skill_drift(root,name)
+        if drift.is_empty() { continue }
+        let shown: Vec<str> = []
+        let prefix = "$AGENTS_MIRROR/$name/"
+        for op in drift {
+            if shown.len() == 5 { break }
+            shown.push(op.rel_label[prefix.len()..op.rel_label.len()].clone())
+        }
+        let sample = std.text.join(shown,", ")
+        issues.push("$AGENTS_MIRROR/$name differs from $AGENTS_CANONICAL/$name (${drift.len()} file(s): $sample)")
+    }
+    for extra in agents_verify_names(native_join(root,AGENTS_MIRROR)) {
+        if !names.contains(extra) {
+            issues.push("$AGENTS_MIRROR/$extra has no canonical counterpart under $AGENTS_CANONICAL/$extra")
+        }
+    }
+    issues
+}
+
+priv fn agents_plan_skill_mirrors(root: str) -> Vec<MirrorOp> needs { std.sys.Fs } fails { UsageError } {
+    let ops: Vec<MirrorOp> = []
+    if !(std.sys.Fs.exists(native_join(root,".agents")) ?? false) { return ops }
+    for name in agents_verify_names(native_join(root,AGENTS_CANONICAL)) {
+        for op in agents_skill_drift(root,name) {
+            agents_safe_target(root,op.rel_label)?
+            ops.push(op.clone())
+        }
+    }
+    ops
+}
+
+priv fn agents_apply_mirror(op: MirrorOp) -> str needs { std.sys.Fs } fails { UsageError } {
+    // Recheck after planning in case another build has replaced a directory with a link.
+    let target = agents_safe_target(op.root,op.rel_label)?
+    try {
+        if op.source is .Some(source) {
+            let bytes = std.sys.Fs.read(source)?
+            let parent = std.path.parent_in(std.path.host_flavor(),target) ?? op.root.clone()
+            std.sys.Fs.make_dir_all(parent)?
+            std.sys.Fs.write_atomic(target,bytes.view_of())?
+            return "written"
+        }
+        std.sys.Fs.remove(target)?
+        "removed"
+    } catch {
+        std.sys.IoError { kind, path } => { fail UsageError { message:"$path: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn agents_execute_skill_mirrors(ops: Vec<MirrorOp>, dry_run: bool) -> Vec<AgentsStatus> needs { std.sys.Fs } fails { UsageError } {
+    let statuses: Vec<AgentsStatus> = []
+    for op in ops {
+        let status = if dry_run { "would change" } else { agents_apply_mirror(op)? }
+        statuses.push(AgentsStatus { file:op.rel_label.clone(), status })
+    }
+    statuses
+}
+
+test "agents mirrors nested binary files, removes stale files and preserves independent skills" {
+    provide { std.sys.MemFs } {
+        let src = "/repo/.omp/skills/verify-demo"
+        let dst = "/repo/.agents/skills/verify-demo"
+        std.sys.Fs.make_dir_all("$src/features")?
+        std.sys.Fs.write("$src/features/a.bin",[255,0,19])?
+        assert agents_plan_skill_mirrors("/repo")?.is_empty()
+        std.sys.Fs.make_dir_all("$dst/features")?
+        std.sys.Fs.write("$dst/features/a.bin",[255,0,20])?
+        std.sys.write_text("$dst/stale.md","extra")?
+        std.sys.Fs.make_dir_all("/repo/.agents/skills/verify-ghost")?
+        std.sys.write_text("/repo/.agents/skills/verify-ghost/SKILL.md","orphan")?
+        assert agents_mirror_issues("/repo").len() == 2
+        std.sys.Fs.make_dir_all("/repo/.omp/skills/verify-new")?
+        std.sys.write_text("/repo/.omp/skills/verify-new/SKILL.md","new")?
+        let issues = agents_mirror_issues("/repo")
+        assert issues.len() == 3
+        assert issues[0].contains("2 file(s): features/a.bin, stale.md")
+        assert issues[1].contains("verify-new") && issues[2].contains("verify-ghost")
+        let ops = agents_plan_skill_mirrors("/repo")?
+        assert ops.len() == 3
+        let dry = agents_execute_skill_mirrors(ops,true)?
+        assert dry[0].status == "would change" && std.sys.Fs.exists("$dst/stale.md")?
+        assert !agents_same_file("$src/features/a.bin","$dst/features/a.bin")
+        let applied = agents_execute_skill_mirrors(ops,false)?
+        assert applied[0].status == "written" && applied[1].status == "removed"
+        assert !std.sys.Fs.exists("$dst/stale.md")?
+        assert std.sys.Fs.read_text("/repo/.agents/skills/verify-new/SKILL.md")? == "new"
+        assert std.sys.Fs.read_text("/repo/.agents/skills/verify-ghost/SKILL.md")? == "orphan"
+        assert agents_plan_skill_mirrors("/repo")?.is_empty()
+        assert agents_mirror_issues("/repo").len() == 1
+    }
+}
+
+test "agents rejects a mirror link introduced before or after planning" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.omp/skills/verify-demo")?
+        std.sys.write_text("/repo/.omp/skills/verify-demo/SKILL.md","new")?
+        std.sys.Fs.make_dir_all("/repo/.agents/skills")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.write_text("/outside/SKILL.md","old")?
+        let ops = agents_plan_skill_mirrors("/repo")?
+        assert ops.len() == 1
+        std.sys.Fs.symlink("/outside","/repo/.agents/skills/verify-demo")?
+        assert (try agents_plan_skill_mirrors("/repo")) is .Err(_)
+        assert (try agents_execute_skill_mirrors(ops,false)) is .Err(_)
+        assert std.sys.Fs.read_text("/outside/SKILL.md")? == "old"
+    }
+}

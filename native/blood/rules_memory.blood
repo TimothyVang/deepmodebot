@@ -1,0 +1,63 @@
+namespace dmb
+
+priv fn rules_memory(root: str) -> Map<str,std.bytes.Bytes> needs { std.sys.Fs,std.sys.Process,Sqlite,std.Unsafe } fails { UsageError } {
+    let base = project_root(root) ?? root.clone()
+    let path = native_join(native_join(base,".scratch"),"deepmode-memory.db")
+    let data = Map.new<str,std.bytes.Bytes>()
+    let info = std.sys.Fs.lstat(path) ?? { return data }
+    if info.kind != .File { fail UsageError { message: "failed to open memory DB $path: not a regular file" } }
+    let db = open_db(path,true) catch {
+        DbError { message } => { fail UsageError { message: "failed to open memory DB $path: $message" } }
+    }
+    defer { let _ = Sqlite.close(db) }
+    execute(db,"PRAGMA busy_timeout=5000") ?? { fail UsageError { message: "failed to set busy_timeout on $path" } }
+    let stmt = prepare(db,"SELECT key, content FROM memories WHERE kind='convention' AND (expires_at IS NULL OR expires_at > (julianday('now')-2440587.5)*86400.0)") catch {
+        DbError { message } => { fail UsageError { message: "failed to query memory rules from $path: $message" } }
+    }
+    defer { let _ = Sqlite.finalize(stmt) }
+    loop {
+        let more = next_row(db,stmt) catch {
+            DbError { message } => { fail UsageError { message: "failed to read memory rules from $path: $message" } }
+        }
+        if !more { break }
+        data.insert("memory:${column_text(stmt,0)}",rules_bytes(column_text(stmt,1)))
+    }
+    data
+}
+
+priv fn rules_memory_tx(db: u64, key: str, data: Option<std.bytes.Bytes>, now: f64) needs { Sqlite,std.Unsafe } fails { DbError } {
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    if data is .Some(value) {
+        let text = std.text.from_utf8_slice(value.view_of()) ?? { fail DbError { message: "memory convention must be valid UTF-8" } }
+        let digest = content_digest("convention",text)
+        let tokens = estimate_tokens(key,text,"")
+        execute_bound(db,"INSERT INTO memories(key,kind,priority,content,tags,source,content_hash,tokens_est,hits,created_at,updated_at,last_accessed,expires_at) VALUES (?1,'convention',0,?2,'','rule-ledger',?3,?4,0,?5,?5,?5,NULL) ON CONFLICT(key) DO UPDATE SET kind='convention',content=?2,content_hash=?3,tokens_est=?4,updated_at=?5,expires_at=NULL",
+            [.Text(key.clone()),.Text(text.clone()),.Text(digest),.Integer(tokens),.Real(now)])?
+    } else {
+        execute_bound(db,"DELETE FROM memories WHERE key=?1 AND kind='convention'",[.Text(key.clone())])?
+    }
+    execute(db,"COMMIT")?
+}
+
+priv fn rules_memory_write(root: str, item: str, data: Option<std.bytes.Bytes>) needs { std.sys.Fs,std.sys.Process,std.sys.Clock,Sqlite,std.Unsafe } fails { UsageError } {
+    let key = if item.starts_with("memory:") { item[7..item.len()].clone() } else { item.clone() }
+    let path = memory_path(root) ?? { fail UsageError { message: "cannot resolve memory DB under $root" } }
+    let db = open_db(path,false) catch { DbError { message } => { fail UsageError { message: message } } }
+    defer { let _ = Sqlite.close(db) }
+    init_schema(db) catch { DbError { message } => { fail UsageError { message: message } } }
+    rules_memory_tx(db,key,data,board_now()) catch { DbError { message } => { fail UsageError { message: message } } }
+}
+
+test "owner decisions restore memory text and remove only conventions" {
+    provide { Sqlite,std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        init_schema(db)?
+        rules_memory_tx(db,"style",.Some(rules_bytes("first")),1.0)?
+        rules_memory_tx(db,"style",.Some(rules_bytes("next")),2.0)?
+        assert scalar(db,"SELECT count(*) FROM memories WHERE content='next' AND source='rule-ledger' AND created_at=1")? == 1
+        rules_memory_tx(db,"style",.None,3.0)?
+        assert scalar(db,"SELECT count(*) FROM memories")? == 0
+    }
+}

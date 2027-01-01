@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Local checks only test the Rust reference",
+    "domain": "cli",
+    "files": [
+      ".deepmodebot/ci.yml",
+      ".deepmodebot/policy.xml",
+      "native/blood/hook_contract.blood",
+      "native/blood/slop_policy.blood"
+    ],
+    "fixed": [
+      "blood-ci"
+    ],
+    "missed": [],
+    "passed": 1237,
+    "policy": "parity",
+    "predicted": [
+      "blood-ci"
+    ],
+    "proposal_sha256": "ff1e38a3cef482b90f8d8ef20c2596c0bf0a37750007d218cf5a01b63f6aedfc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1237,
+    "what": "Require Blood checks in local CI and align native runtime policy with the Blood launcher"
+  },
+  "name": "Local checks only test the Rust reference",
+  "opened_round": 1,
+  "problem_id": "P-1717ed80",
+  "proposal_id": "r1-s1-ff1e38a3ce",
+  "schema_version": 1
+}

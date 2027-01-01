@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood reward command currently only handles scans",
+    "domain": "cli",
+    "files": [
+      "native/blood/reward_ledger.blood",
+      "native/blood/reward_cli.blood"
+    ],
+    "fixed": [
+      "reward-ledger"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "parity",
+    "predicted": [
+      "reward-ledger"
+    ],
+    "proposal_sha256": "c2433ebd3dd026887febed1018a2e2873d18142ab6477306d08d6c92e2e85af8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Port contract locking, provenance and judgment ledger with signed receipt verification to Blood"
+  },
+  "name": "Blood reward command currently only handles scans",
+  "opened_round": 1,
+  "problem_id": "P-e7b7c995",
+  "proposal_id": "r1-s1-c2433ebd3d",
+  "schema_version": 1
+}

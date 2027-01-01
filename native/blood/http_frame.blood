@@ -1,0 +1,109 @@
+namespace dmb
+
+priv const HTTP_BODY_LIMIT: u64 = 33554432
+
+priv struct HttpFrame {
+    req: HttpRequest = HttpRequest {},
+    offset: u64 = 0,
+    length: u64 = 0,
+    chunked: bool = false,
+    pending: bool = false,
+    parts: u64 = 0,
+    decoded: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn http_end(data: [u8], start: u64, headers: bool) -> Option<u64> {
+    let i = start
+    while i+1 < data.len() {
+        if data[i] == 13 && data[i+1] == 10 {
+            if !headers || (i+3 < data.len() && data[i+2] == 13 && data[i+3] == 10) { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn http_chunk_len(data: [u8]) -> Option<u64> {
+    let n: u64 = 0
+    if data.is_empty() || data[0] == 59 { return .None }
+    for b in data {
+        if b == 59 { break }
+        let nibble = std.enc.hex_nibble(b) ?? { return .None }
+        n = n * 16 + nibble.to_u64()
+        if n > HTTP_BODY_LIMIT { break }
+    }
+    .Some(n)
+}
+
+priv fn http_payload(mut req: HttpRequest, data: [u8], raw: bool = false) -> u16 {
+    if raw || req.path.starts_with("/webhooks/") || req.path == "/runs/multipart" || req.path == "/api/v1/runs/multipart" {
+        req.raw.push_bytes(data)
+    } else {
+        req.body = std.text.from_utf8_slice(data) ?? { return 400 }
+    }
+    200
+}
+
+// Return zero until a complete frame arrives. Each connection serves one request.
+priv fn http_parse_chunks(mut frame:HttpFrame,data:[u8],body_limit:u64,raw:bool) -> u16 {
+    loop {
+        if !frame.pending {
+            let next = http_end(data,frame.offset,false) ?? { return if data.len()-frame.offset > 1024 { 400 } else { 0 } }
+            if next-frame.offset > 1024 { return 400 }
+            frame.length = http_chunk_len(data[frame.offset..next]) ?? { return 400 }
+            frame.parts += 1
+            if frame.parts > 65536 || frame.decoded.len()+frame.length > body_limit { return 413 }
+            frame.offset = next+2
+            frame.pending = true
+        }
+        let end = frame.offset+frame.length
+        if end+2 > data.len() { return 0 }
+        if data[end] != 13 || data[end+1] != 10 { return 400 }
+        if frame.length == 0 { return http_payload(mut frame.req,frame.decoded.view_of(),raw) }
+        frame.decoded.push_bytes(data[frame.offset..end])
+        frame.offset = end+2
+        frame.pending = false
+    }
+}
+
+priv fn http_parse_header(mut frame:HttpFrame,data:[u8],body_limit:u64) -> Option<u16> {
+    let end = http_end(data,0,true) ?? { return .Some(if data.len() > 32768 { 431 } else { 0 }) }
+    if end > 32768 { return .Some(431) }
+    let text = std.text.from_utf8_slice(data[0..end]) ?? { return .Some(400) }
+    frame.req = http_head(text) ?? { return .Some(400) }
+    frame.offset = end+4
+    if (try frame.req.headers.get("transfer-encoding")) is .Ok(coding) {
+        if std.text.ascii_lower_str(coding) != "chunked" { return .Some(400) }
+        frame.chunked = true
+    } else {
+        let size = frame.req.headers.get("content-length") ?? "0"
+        for b in std.bytes.of_str(size) { if b < 48 || b > 57 { return .Some(400) } }
+        frame.length = std.num.parse_u64(size) ?? { return .Some(400) }
+        if frame.length > body_limit { return .Some(413) }
+    }
+    .None
+}
+
+priv fn http_parse(mut frame: HttpFrame, data: [u8], body_limit: u64 = HTTP_BODY_LIMIT, raw: bool = false) -> u16 {
+    if frame.offset == 0 {
+        if http_parse_header(mut frame,data,body_limit) is .Some(status) { return status }
+    }
+    if !frame.chunked {
+        let end = frame.offset + frame.length
+        if end > data.len() { return 0 }
+        return http_payload(mut frame.req,data[frame.offset..end],raw)
+    }
+    http_parse_chunks(mut frame,data,body_limit,raw)
+}
+
+test "HTTP handles split chunk headers and UTF-8 bodies" {
+    let f = HttpFrame {}
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n2\r")
+    assert http_parse(mut f,buf.view_of()) == 0
+    buf.push_str("\né\r\n0\r\n\r\n")
+    assert http_parse(mut f,buf.view_of()) == 200
+    assert f.req.body == "aé"
+    let oversized = HttpFrame {}
+    assert http_parse(mut oversized,std.bytes.of_str("POST / HTTP/1.1\r\nContent-Length: 33554433\r\n\r\n")) == 413
+}

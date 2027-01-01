@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Viewing pull request and issue discussions still needs Rust",
+    "domain": "cli",
+    "files": [
+      "native/blood/pr_thread.blood",
+      "native/blood/pr_voice.blood",
+      "native/blood/pr_battle.blood",
+      "native/blood/pr_grid.blood",
+      "native/blood/pr_frame.blood",
+      "native/blood/main.blood"
+    ],
+    "fixed": [
+      "threads"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "parity",
+    "predicted": [
+      "threads"
+    ],
+    "proposal_sha256": "e99843966956422841ae50e0e2f18494f3620974c073281990014b1f40ea6366",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Port thread comment digests and the existing terminal and HTML viewers to Blood"
+  },
+  "name": "Viewing pull request and issue discussions still needs Rust",
+  "opened_round": 1,
+  "problem_id": "P-ea1ec4ea",
+  "proposal_id": "r1-s1-e998439669",
+  "schema_version": 1
+}

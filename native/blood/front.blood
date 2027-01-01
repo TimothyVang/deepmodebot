@@ -1,0 +1,97 @@
+namespace dmb
+
+priv fn entry_command(stem:str,args:Vec<str>) -> str {
+    args.get(0) ?? (if stem == "dmb-studio" { "studio" } else { "help" })
+}
+
+priv fn invoked_stem() -> str needs { std.sys.Env } {
+    let name = std.text.ascii_lower_str((std.sys.Env.var("DMB_INVOKED_AS") ?? "").trim())
+    if !name.is_empty() { return name }
+    let bytes = std.os.argv0_bytes() ?? { return "dmb" }
+    let parts = std.text.from_utf8_lossy(bytes.view_of()).replace("\\", "/").split("/")
+    let file = std.text.ascii_lower_str(parts[parts.len() - 1])
+    if file.ends_with(".exe") { return file[0..file.len()-4].clone() }
+    file
+}
+
+priv fn deepmode_help() -> str {
+    std.text.join([
+        "deepmode $DMB_VERSION — Guarded multi-harness orchestrator CLI (backed by dmb-studio + your subscription CLIs)",
+        "",
+        "Quick Start:",
+        "deepmode \"<prompt>\"                          Run a guarded turn via agy/claude/codex/omp/direct",
+        "deepmode --route --sandbox worktree \"...\"    Attach autoroute context & isolate in git worktree",
+        "deepmode --continue \"follow-up\"              Continue the latest thread in this repository",
+        "deepmode --dry-run --json \"<prompt>\"         Preview harness, sandbox, thread, and route plan",
+        "deepmode -- \"<single-word-prompt>\"           Pass a single-word prompt explicitly",
+        "",
+        "Lifecycle Commands:",
+        "deepmode run [opts] <prompt>                 Explicit guarded run with streaming stderr updates",
+        "deepmode status [thread-id] [--json]         Cockpit status: harnesses, Studio daemon, threads, gates",
+        "deepmode attach [thread-id] [-f|--prompt ..] Inspect, follow live, or send a follow-up turn",
+        "deepmode threads [list|show|delete] [--json] Manage local durable threads and worktrees",
+        "deepmode cancel <thread-id> [--force-local]  Cancel an active Studio run or recover a stale thread",
+        "",
+        "All `dmb` commands also work under `deepmode` (e.g. `deepmode gate slop`, `deepmode start`, `deepmode setup`).",
+        "Run `dmb --help` for the full 35+ subcommand reference.",
+        "",
+    ], "\n")
+}
+
+@derive(Copy)
+priv enum Frontdoor { Help, Command, Run, Unknown }
+
+priv fn frontdoor(args: Vec<str>) -> Frontdoor {
+    let first = args.get(0) ?? { return .Help }
+    if first == "help" || first == "-h" || first == "--help" { return .Help }
+    let commands: Vec<str> = [
+        "-V", "--version", "version", "start", "note",
+        "prove", "compact", "watch-pr", "checkpoint", "resume",
+        "research", "setup", "init", "gate", "sim",
+        "rules", "spec", "spec-rubric", "quality", "codequality",
+        "code-quality", "map", "workspace-map", "memory", "project-memory",
+        "project-setup", "model-setup", "hook", "mcp", "net",
+        "studio", "serve", "providers", "harnesses", "run",
+        "status", "attach", "threads", "cancel", "autostart",
+        "env", "autoroute", "self-grill", "grill", "prompt",
+        "quota", "trace-audit", "lessons", "red-lessons", "tournament", "loop", "improve-loop",
+        "plan", "e2e", "verify-proof", "proof", "gen-ui", "statechart", "relay",
+        "pr-agent", "diff-coverage", "pr-thread", "show-thread", "arena-tui",
+        "github-app", "scrape", "yt-meta", "yt-enrich", "trending",
+        "pr-overlap", "sync-roadmap", "check", "eval-routing", "whitelabel",
+        "llms-full", "media", "verify-control", "dl", "check-agy",
+        "dev", "prebuilt", "build-native", "update", "doctor", "uninstall",
+    ]
+    if commands.contains(first) { return .Command }
+    let flags: Vec<str> = [
+        "--harness", "-harness", "--model", "-model", "--sandbox",
+        "-sandbox", "--repo", "-repo", "--root", "--thread",
+        "--continue", "-c", "--route", "--no-route", "--force-gates",
+        "--max-attempts", "--extra-arg", "--prompt-file", "--stream", "--no-stream",
+        "--json", "-json", "--dry-run",
+    ]
+    if first == "--" || flags.contains(first.split("=")[0]) { return .Run }
+    if first.starts_with("-") { return .Unknown }
+    if args.len() > 1 || first.trim() != first || std.text.split_whitespace(first).len() > 1 { return .Run }
+    .Unknown
+}
+
+test "front door separates typos from prompts and preserves command precedence" {
+    assert frontdoor([]) is .Help
+    assert frontdoor(["run", "build"]) is .Command
+    assert frontdoor(["--model=local", "build"]) is .Run
+    assert frontdoor(["--", "build"]) is .Run
+    assert frontdoor(["fix the tests"]) is .Run
+    assert frontdoor(["build", "app"]) is .Run
+    assert frontdoor(["stauts"]) is .Unknown
+    assert frontdoor(["--typo", "build"]) is .Unknown
+}
+
+test "only the bare Studio alias starts the server" {
+    assert entry_command("dmb-studio",[]) == "studio"
+    assert entry_command("dmb-studio",["--help"]) == "--help"
+    assert entry_command("dmb-studio",["serve","--stdio"]) == "serve"
+    for name in ["dmb","deepmodebot","deepmode","dmb-gate","dmb-net"] {
+        assert entry_command(name,[]) == "help"
+    }
+}

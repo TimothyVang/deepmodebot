@@ -1,0 +1,242 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct ProviderQuota {
+    provider: str, requests: u64, tokens: u64, cost_usd: f64,
+    limit_usd: f64, rate_limited: bool, last_updated: str,
+}
+
+@derive(std.Json)
+priv struct QuotaLedger {
+    active_provider: str, failover_order: Vec<str>, providers: Map<str,ProviderQuota>,
+}
+
+priv struct QuotaLedgerArgs {
+    root: str = ".", provider: Option<str> = .None, tokens: u64 = 0,
+    cost: f64 = 0.0, limit: Option<f64> = .None, limited: bool = false, json: bool = false,
+}
+
+priv fn quota_default_ledger() -> QuotaLedger {
+    QuotaLedger { active_provider:"agy", failover_order:["agy","claude","codex"], providers:Map.new<str,ProviderQuota>() }
+}
+
+priv fn quota_load_ledger(root: str) -> (str,str,QuotaLedger) needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let base = proof_root(root)?
+    let dir = proof_contained(native_join(base,".scratch/quota-guard"),base)?
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+    }
+    let path = proof_contained(native_join(dir,"ledger.json"),base)?
+    let ledger = quota_default_ledger()
+    if file_exists(path) {
+        let raw = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { kind,.. } => { fail DbError { message:gate_map_error(kind) } }
+            _ => { fail DbError { message:"stream did not contain valid UTF-8" } }
+        }
+        ledger = std.json.decode<QuotaLedger>(raw) ?? quota_default_ledger()
+    }
+    (base,path,ledger)
+}
+
+priv fn quota_new_provider(provider: str) -> ProviderQuota {
+    ProviderQuota { provider:provider.clone(),requests:0,tokens:0,cost_usd:0.0,limit_usd:50.0,rate_limited:false,last_updated:"" }
+}
+
+priv fn quota_amount(flag: str, raw: str) -> f64 fails { UsageError } {
+    let invalid = "invalid $flag: must be a finite non-negative number"
+    if ci_in(["nan","+nan","-nan","inf","+inf","-inf","infinity","+infinity","-infinity"],std.text.ascii_lower_str(raw)) {
+        fail UsageError { message:invalid }
+    }
+    let value = std.num.parse_f64(raw) ?? { fail UsageError { message:"invalid $flag" } }
+    if !std.f64.is_finite(value) || value < 0.0 { fail UsageError { message:invalid } }
+    value
+}
+
+priv fn quota_ledger_args(cmd: str, args: Vec<str>) -> QuotaLedgerArgs fails { UsageError } {
+    let opts = QuotaLedgerArgs {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--json" { opts.json = true; continue }
+        if cmd == "record" && flag == "--rate-limited" { opts.limited = true; continue }
+        let known = flag == "--root" || (flag == "--provider" && (cmd == "check" || cmd == "record"))
+            || (cmd == "record" && ci_in(["--tokens","--cost-usd","--limit-usd"],flag))
+            || (cmd == "failover" && flag == "--from")
+        if !known { fail UsageError { message:"quota $cmd: unknown arg ${std.json.encode(flag)}" } }
+        if i == args.len() { fail UsageError { message:"missing value for $flag" } }
+        let value = args[i]
+        i += 1
+        match flag {
+            "--root" => { opts.root = value.clone() }
+            "--tokens" => {
+                let n = if value.starts_with("+") { value[1..].clone() } else { value.clone() }
+                opts.tokens = std.num.parse_u64(n) ?? { fail UsageError { message:"invalid --tokens" } }
+            }
+            "--cost-usd" => { opts.cost = quota_amount(flag,value)? }
+            "--limit-usd" => { opts.limit = .Some(quota_amount(flag,value)?) }
+            _ => { opts.provider = .Some(value.clone()) }
+        }
+    }
+    opts
+}
+
+priv fn quota_record(mut ledger: QuotaLedger, opts: QuotaLedgerArgs) -> str needs { std.sys.Clock } {
+    let name = opts.provider ?? "agy"
+    let row = ledger.providers.get(name) ?? quota_new_provider(name)
+    row.requests = quota_add(row.requests,1)
+    row.tokens = quota_add(row.tokens,opts.tokens)
+    row.cost_usd += opts.cost
+    if opts.limit is .Some(limit) { row.limit_usd = limit }
+    row.rate_limited = opts.limited
+    row.last_updated = cq_iso()
+    if ledger.active_provider.is_empty() { ledger.active_provider = name.clone() }
+    ledger.providers.insert(name.clone(),row)
+    name.clone()
+}
+
+priv fn quota_exhausted(usage: Option<ProviderQuota>) -> bool {
+    let .Some(row) = usage else { return false }
+    row.rate_limited || !std.f64.is_finite(row.cost_usd) || !std.f64.is_finite(row.limit_usd)
+        || row.cost_usd < 0.0 || row.limit_usd < 0.0 || (row.limit_usd > 0.0 && row.cost_usd >= row.limit_usd)
+}
+
+priv fn quota_failover(mut ledger: QuotaLedger, current: str) -> Option<str> needs { std.sys.Clock } {
+    let row = ledger.providers.get(current) ?? quota_new_provider(current)
+    row.rate_limited = true
+    row.last_updated = cq_iso()
+    ledger.providers.insert(current.clone(),row)
+    for name in ledger.failover_order {
+        if name == current { continue }
+        if (try ledger.providers.get(name)) is .Ok(candidate) {
+            if candidate.rate_limited || !(candidate.limit_usd <= 0.0 || candidate.cost_usd < candidate.limit_usd) { continue }
+        }
+        ledger.active_provider = name.clone()
+        return .Some(name.clone())
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct QuotaCheck {
+    provider: str, ok: bool, exhausted: bool, usage: Option<ProviderQuota>, outer_harness: str,
+}
+
+@derive(std.Json)
+priv struct QuotaStatus {
+    active_provider: str, failover_order: Vec<str>, outer_harness: str, providers: Map<str,ProviderQuota>,
+}
+
+@derive(std.Json)
+priv struct QuotaSwitch { switched: bool, from: str, to: Option<str>, active_provider: str }
+
+priv fn quota_json(raw: str) -> str {
+    let doc = std.json.Value.parse(raw) ?? { return pretty_json(raw) }
+    pretty_json(ordered_json(doc))
+}
+
+priv fn quota_ledger_run(cmd: str, opts: QuotaLedgerArgs) -> (u8,str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock } fails { DbError } {
+    let (base,path,ledger) = quota_load_ledger(opts.root)?
+    if cmd == "status" {
+        if !opts.json { return (0,"quota status: active=${ledger.active_provider} providers=${ledger.providers.len()}") }
+        let status = QuotaStatus { active_provider:ledger.active_provider,failover_order:ledger.failover_order,
+            outer_harness:detect_outer_harness(opts.root,"auto"),providers:ledger.providers }
+        return (0,quota_json(std.json.encode(status)))
+    }
+    let target = (opts.provider ?? ledger.active_provider).clone()
+    if cmd == "check" {
+        let usage: Option<ProviderQuota> = match try ledger.providers.get(target) {
+            .Ok(row) => .Some(row)
+            .Err(_) => .None
+        }
+        let exhausted = quota_exhausted(usage)
+        let code: u8 = if exhausted { 1 } else { 0 }
+        let ok = !exhausted
+        if !opts.json { return (code,"quota check: provider=$target ok=$ok") }
+        let check = QuotaCheck { provider:target,ok,exhausted,usage,outer_harness:detect_outer_harness(opts.root,"auto") }
+        return (code,quota_json(std.json.encode(check)))
+    }
+    if cmd == "record" {
+        let name = quota_record(mut ledger,opts)
+        let raw = std.json.encode(ledger)
+        proof_write(path,base,"${pretty_json(raw)}\n")?
+        if opts.json { return (0,quota_json(raw)) }
+        return (0,"quota recorded for $name")
+    }
+    let next = quota_failover(mut ledger,target)
+    proof_write(path,base,"${pretty_json(std.json.encode(ledger))}\n")?
+    let switched = next.is_some()
+    let code: u8 = if switched { 0 } else { 1 }
+    if !opts.json { return (code,"quota failover: switched=$switched active=${ledger.active_provider}") }
+    let result = QuotaSwitch { switched,from:target,to:next,active_provider:ledger.active_provider }
+    (code,quota_json(std.json.encode(result)))
+}
+
+priv fn quota_ledger_cli(cmd: str, args: Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = quota_ledger_args(cmd,args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+    }
+    let (code,output) = quota_ledger_run(cmd,opts) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("quota $cmd: $message"); return 2 }
+    }
+    std.sys.Stdio.write_out("$output\n")?
+    code
+}
+
+test "quota records preserve limits and accumulate requests, tokens and cost" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let args: Vec<str> = ["--root","/repo","--provider","claude","--tokens","12","--cost-usd","1.25","--limit-usd","2.50"]
+        let opts = quota_ledger_args("record",args)?
+        assert quota_ledger_run("status",QuotaLedgerArgs { root:"/repo" })? == (0,"quota status: active=agy providers=0")
+        assert quota_ledger_run("record",opts)? == (0,"quota recorded for claude")
+        assert quota_ledger_run("check",opts)? == (0,"quota check: provider=claude ok=true")
+        let more = QuotaLedgerArgs { root:"/repo",provider:.Some("claude"),tokens:4,cost:1.25 }
+        let _ = quota_ledger_run("record",more)?
+        assert quota_ledger_run("check",opts)? == (1,"quota check: provider=claude ok=false")
+        let (_,_,ledger) = quota_load_ledger("/repo")?
+        let row = ledger.providers.get("claude")?
+        assert row.requests == 2 && row.tokens == 16 && row.cost_usd == 2.5 && row.limit_usd == 2.5
+        assert row.last_updated.ends_with("Z") && ledger.active_provider == "agy"
+        assert quota_ledger_run("check",QuotaLedgerArgs { root:"/repo" })? == (0,"quota check: provider=agy ok=true")
+    }
+}
+
+test "quota failover skips exhausted providers and persists the final rate limit" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let opts = QuotaLedgerArgs { root:"/repo" }
+        let _ = quota_ledger_run("record",QuotaLedgerArgs { root:"/repo",provider:.Some("claude"),cost:50.0 })?
+        assert quota_ledger_run("failover",opts)? == (0,"quota failover: switched=true active=codex")
+        assert quota_ledger_run("failover",opts)? == (1,"quota failover: switched=false active=codex")
+        assert quota_ledger_run("check",opts)? == (1,"quota check: provider=codex ok=false")
+        let _ = quota_ledger_run("record",QuotaLedgerArgs { root:"/repo",provider:.Some("claude"),limit:.Some(0.0) })?
+        assert quota_ledger_run("failover",opts)? == (0,"quota failover: switched=true active=claude")
+        let (code,out) = quota_ledger_run("check",QuotaLedgerArgs { root:"/repo",json:true })?
+        assert code == 0 && std.json.decode<QuotaCheck>(out)?.ok
+    }
+}
+
+test "quota rejects invalid costs and unknown command flags before writing" {
+    for invalid in ["-1","NaN","Inf","-Infinity","invalid"] {
+        assert (try quota_ledger_args("record",["--cost-usd",invalid.clone()])).is_err()
+        assert (try quota_ledger_args("record",["--limit-usd",invalid.clone()])).is_err()
+    }
+    assert (try quota_ledger_args("record",["--tokens","-1"])).is_err()
+    assert (try quota_ledger_args("status",["--provider","agy"])).is_err()
+    assert (try quota_ledger_args("failover",["--from"])).is_err()
+}
+
+test "quota handles malformed ledgers and rejects redirected state" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/repo/.scratch/quota-guard")?
+        std.sys.write_text("/repo/.scratch/quota-guard/ledger.json","not json")?
+        let (_,_,ledger) = quota_load_ledger("/repo")?
+        assert ledger.active_provider == "agy" && ledger.providers.is_empty()
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.Fs.symlink("/repo/.scratch/quota-guard","/other/.scratch")?
+        assert (try quota_ledger_run("record",QuotaLedgerArgs { root:"/other" })).is_err()
+    }
+}

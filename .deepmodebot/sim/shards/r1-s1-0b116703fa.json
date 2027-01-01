@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Windows rejects a link over an executing binary when the checkout changes during CI",
+    "domain": "blood",
+    "files": [
+      "bin/blood-source.mjs",
+      "test/rust-cli.test.mjs"
+    ],
+    "fixed": [
+      "locked"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "preserve",
+    "predicted": [
+      "locked"
+    ],
+    "proposal_sha256": "0b116703fab84f92a472dc11862a94abb1c2a4048af5b213035ed5d35d5510db",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Build the Blood CLI into a second Windows cache slot when the current executable is locked by a running job"
+  },
+  "name": "Windows rejects a link over an executing binary when the checkout changes during CI",
+  "opened_round": 1,
+  "problem_id": "P-5f83156a",
+  "proposal_id": "r1-s1-0b116703fa",
+  "schema_version": 1
+}

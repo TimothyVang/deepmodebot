@@ -1,0 +1,144 @@
+namespace dmb
+
+priv const WEBHOOK_BODY_LIMIT: u64 = 1048576
+priv const WEBHOOK_TTL: u64 = 600000000000
+priv const WEBHOOK_CAPACITY: u64 = 10000
+priv const WEBHOOK_QUEUE: u64 = 16
+
+priv struct WebhookReceipt { delivery: str, hash: str, time: u64 }
+priv struct WebhookHistory {
+    ids: Set<str> = Set.new<str>(), hashes: Set<str> = Set.new<str>(),
+    entries: Vec<WebhookReceipt> = [], first: u64 = 0
+}
+
+priv fn webhook_signature(secret: str,header: str,body: [u8]) -> bool {
+    if secret.is_empty() || header.len() != 71 || !header.starts_with("sha256=") { return false }
+    let tag = std.enc.hex_decode_vec(header[7..]) ?? { return false }
+    std.crypto.hmac_sha256_verify(secret,body,tag.view_of())
+}
+
+// A single receiver owns both indexes. Evict each ID and signed body together
+// in arrival order, and never reserve either for a rejected callback.
+priv fn webhook_record(mut history: WebhookHistory,id: str,body: [u8],now: u64) -> bool {
+    if id.is_empty() { return false }
+    let hash = std.enc.hex_32(std.crypto.sha256(body))
+    let capacity = WEBHOOK_CAPACITY
+    while !history.ids.is_empty() {
+        let receipt = history.entries[history.first].clone()
+        if now < receipt.time || now-receipt.time < WEBHOOK_TTL { break }
+        history.ids.remove(receipt.delivery)
+        history.hashes.remove(receipt.hash)
+        history.first = (history.first+1)%capacity
+    }
+    if history.ids.contains(id) || history.hashes.contains(hash) { return false }
+    let next = (history.first+history.ids.len())%capacity
+    if history.ids.len() == capacity {
+        let oldest = history.entries[next].clone()
+        history.ids.remove(oldest.delivery)
+        history.hashes.remove(oldest.hash)
+        history.first = (history.first+1)%capacity
+    }
+    history.ids.insert(id.clone())
+    history.hashes.insert(hash.clone())
+    let entry = WebhookReceipt {delivery:id.clone(),hash,time:now}
+    if next == history.entries.len() { history.entries.push(entry) } else { history.entries[next] = entry }
+    true
+}
+
+priv fn webhook_event(req: HttpRequest,id: str) -> str {
+    let event = req.headers.get("x-github-event") ?? ""
+    let line = "{\"event\":${std.json.encode(event)},\"delivery\":${std.json.encode(id)},\"bytes\":${req.raw.len()}"
+    if (try req.raw.to_str()) is .Ok(text) {
+        if (try std.json.Value.parse(text)) is .Ok(value) { line.push(",\"payload\":${ordered_json(value)}") }
+    }
+    line.push("}\n")
+    line
+}
+
+priv fn webhook_text(status: u16,body: str) -> HttpResponse {
+    HttpResponse {status,body:body.clone(),content_type:"text/plain; charset=utf-8"}
+}
+
+priv fn webhook_handle(req: HttpRequest,secret: str,mut history: WebhookHistory,now: u64,busy: bool) -> (HttpResponse,str) {
+    if req.path == "/health" || req.path == "/healthz" {
+        if req.method != "GET" && req.method != "HEAD" { return (http_json(405,""),"") }
+        return (http_json(200,r#"{"engine":"rust-tokio","ok":true}"#),"")
+    }
+    if req.path != "/webhook" { return (http_json(404,""),"") }
+    if req.method != "POST" { return (http_json(405,""),"") }
+    if req.raw.len() > WEBHOOK_BODY_LIMIT { return (webhook_text(413,"payload too large"),"") }
+    if !webhook_signature(secret,req.headers.get("x-hub-signature-256") ?? "",req.raw.view_of()) {
+        return (webhook_text(401,"invalid signature"),"")
+    }
+    let id = (req.headers.get("x-github-delivery") ?? "").trim().clone()
+    if id.is_empty() { return (http_error(400,"missing X-GitHub-Delivery header"),"") }
+    if busy { return (http_error(503,"webhook worker queue full"),"") }
+    if !webhook_record(mut history,id,req.raw.view_of(),now) { return (http_error(409,"duplicate webhook delivery"),"") }
+    (http_json(202,r#"{"accepted":true}"#),webhook_event(req,id))
+}
+
+test "webhook checks exact signed bytes including upper-case hex tags" {
+    let body = "The quick brown fox jumps over the lazy dog"
+    let tag = "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+    assert webhook_signature("key","sha256=$tag",body)
+    assert webhook_signature("key","sha256=${std.text.ascii_upper_str(tag)}",body)
+    assert !webhook_signature("","sha256=$tag",body)
+    assert !webhook_signature("key","sha256=$tag","$body.")
+    for bad in ["","sha1=$tag","sha256=deadbeef","sha256=${tag}00"] { assert !webhook_signature("key",bad,body) }
+}
+
+test "webhook queue refusal does not reserve a delivery and both replay indexes expire" {
+    let history = WebhookHistory {}
+    let req = HttpRequest {method:"POST",path:"/webhook"}
+    let body = r#"{"number":7}"#
+    req.raw.push_str(body)
+    assert webhook_handle(req,"sample",mut history,0,false).0.status == 401
+    let mac = std.enc.hex_32(std.crypto.hmac_sha256("sample",body))
+    req.headers.insert("x-hub-signature-256","sha256=$mac")
+    req.headers.insert("x-github-event","push")
+    assert webhook_handle(req,"sample",mut history,0,false).0.status == 400
+    req.headers.insert("x-github-delivery"," a ")
+    assert webhook_handle(req,"sample",mut history,0,true).0.status == 503
+    let (reply,line) = webhook_handle(req,"sample",mut history,0,false)
+    assert reply.status == 202
+    assert line.trim() == r#"{"event":"push","delivery":"a","bytes":12,"payload":{"number":7}}"#
+    assert !webhook_record(mut history,"a","other",1)
+    req.headers.insert("x-github-delivery","b")
+    assert webhook_handle(req,"sample",mut history,1,false).0.status == 409
+    assert webhook_handle(req,"sample",mut history,WEBHOOK_TTL,false).0.status == 202
+}
+
+test "webhook preserves raw bytes and caps fixed and chunked requests before buffering bodies" {
+    let frame = HttpFrame {}
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("POST /webhook HTTP/1.1\r\nContent-Length: 1\r\n\r\n")
+    buf.push_byte(255)
+    assert http_parse(mut frame,buf.view_of(),WEBHOOK_BODY_LIMIT,true) == 200
+    assert frame.req.raw.len() == 1 && frame.req.raw.view_of()[0] == 255
+    let fixed = HttpFrame {}
+    assert http_parse(mut fixed,"POST /webhook HTTP/1.1\r\nContent-Length: 1048577\r\n\r\n",WEBHOOK_BODY_LIMIT,true) == 413
+    let chunked = HttpFrame {}
+    assert http_parse(mut chunked,"POST /webhook HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n100001\r\n",WEBHOOK_BODY_LIMIT,true) == 413
+}
+
+test "webhook health and method responses do not enqueue events" {
+    let history = WebhookHistory {}
+    for path in ["/health","/healthz"] {
+        let (reply,line) = webhook_handle(HttpRequest {path:path.clone()},"sample",mut history,0,false)
+        assert reply.status == 200 && line.is_empty()
+        assert mcp_bool(std.json.Value.parse(reply.body)?,"ok")
+    }
+    assert webhook_handle(HttpRequest {path:"/webhook"},"sample",mut history,0,false).0.status == 405
+    assert webhook_handle(HttpRequest {path:"/missing"},"sample",mut history,0,false).0.status == 404
+    assert history.entries.is_empty()
+}
+
+test "webhook history caps signed receipts and evicts the oldest accepted pair" {
+    let history = WebhookHistory {}
+    for i in 0..WEBHOOK_CAPACITY { assert webhook_record(mut history,"id-$i","body-$i",i) }
+    assert !webhook_record(mut history,"id-0","fresh",WEBHOOK_CAPACITY)
+    assert webhook_record(mut history,"new","fresh",WEBHOOK_CAPACITY)
+    assert !history.ids.contains("id-0") && history.ids.contains("id-1")
+    assert webhook_record(mut history,"id-0","body-0",WEBHOOK_CAPACITY+1)
+    assert history.entries.len() == WEBHOOK_CAPACITY && history.hashes.len() == WEBHOOK_CAPACITY
+}

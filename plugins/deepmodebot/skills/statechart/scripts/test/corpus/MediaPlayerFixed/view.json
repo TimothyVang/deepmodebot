@@ -1,0 +1,13 @@
+{
+  "regions": [
+    {
+      "name": "Playback",
+      "path": "playback"
+    },
+    {
+      "name": "Volume",
+      "path": "volume"
+    }
+  ],
+  "steps": "words"
+}

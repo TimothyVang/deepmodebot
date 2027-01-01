@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Removed interpreter entrypoints left stale requirements in the plugin.",
+    "domain": "runtime",
+    "files": [
+      "plugins/deepmodebot/skills/agent-harnesses/references/sdks.md",
+      "plugins/deepmodebot/skills/agent-harnesses/assets/sdks/requirements.txt",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/goal-review.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "Keep installed skills independent of Python",
+    "predicted": [],
+    "proposal_sha256": "95fa7ee45dac4d326df9f4fa2140666592daea2a251e395b3e221ced76e20246",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Migrate active examples and install instructions to Blood and link the pinned historical examples."
+  },
+  "name": "Removed interpreter entrypoints left stale requirements in the plugin.",
+  "opened_round": 1,
+  "problem_id": "P-b22cdc44",
+  "proposal_id": "r1-s1-95fa7ee45d",
+  "schema_version": 1
+}

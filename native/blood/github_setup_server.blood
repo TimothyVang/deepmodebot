@@ -1,0 +1,122 @@
+namespace dmb
+
+priv struct GhbSetupSession {
+    state:str, dir:str, login:str, force:bool,
+    port:u16 = 0, form:str = "", result:str = "", error:str = "",
+}
+
+priv fn ghb_setup_html(status:u16,body:str) -> HttpResponse {
+    HttpResponse { status,body:body.clone(),content_type:"text/html; charset=utf-8" }
+}
+
+// The shared HTTP query parser projects duplicate parameters onto one map entry.
+// Reject ambiguous callback inputs before consulting that map.
+priv fn ghb_setup_unique(line:str) -> bool {
+    let target = line.split(" ").get(1) ?? { return false }
+    let parts = std.text.splitn(target,"?",2)
+    if parts.len() < 2 { return true }
+    let seen = Set.new<str>()
+    for pair in parts[1].split("&") {
+        let key = percent_unquote(std.text.splitn(pair,"=",2)[0].replace("+"," "))
+        if key == "state" || key == "code" {
+            if seen.contains(key) { return false }
+            seen.insert(key)
+        }
+    }
+    true
+}
+
+priv fn ghb_setup_reply(mut session:GhbSetupSession,req:HttpRequest,line:str) -> HttpResponse
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    let host = req.headers.get("host") ?? ""
+    if host != "127.0.0.1:${session.port}" && host != "localhost:${session.port}" { return ghb_setup_html(403,"forbidden") }
+    if req.method != "GET" { return ghb_setup_html(405,"") }
+    if req.path == "/" || req.path == "/start" { return ghb_setup_html(200,session.form) }
+    if req.path != "/callback" { return ghb_setup_html(404,"") }
+    if !ghb_setup_unique(line) || session.state.is_empty() || (req.query.get("state") ?? "") != session.state {
+        return ghb_setup_html(400,"state mismatch")
+    }
+    let code = req.query.get("code") ?? ""
+    if !ghb_setup_segment(code) { return ghb_setup_html(400,"invalid or missing code") }
+    session.state = ""
+    let value = ghb_convert(code) catch {
+        UsageError { message } => { session.error = message.clone(); return ghb_setup_html(500,ghb_setup_escape(message)) }
+    }
+    session.result = ghb_setup_save(value,session.dir,session.login,session.force) catch {
+        UsageError { message } => { session.error = message.clone(); return ghb_setup_html(500,ghb_setup_escape(message)) }
+    }
+    let url = ghb_setup_escape("${board_display(value,"html_url")}/installations/new")
+    ghb_setup_html(200,"<p>Created. Now install it: <a href='$url'>$url</a></p>")
+}
+
+priv fn ghb_setup_step(mut client:HttpClient,mut session:GhbSetupSession) -> HttpProgress
+    needs { std.sys.Net,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } fails { std.sys.IoError } {
+    if std.sys.Clock.now()-client.start > 5000000000 { return .Close }
+    if client.output.len() > 0 { return http_write(mut client)? }
+    if std.sys.Net.recv_upto(client.fd,mut client.buf,32768)? == 0 { return .Close }
+    let status:u16 = if client.buf.len() > 65536 { 413 } else { http_parse(mut client.frame,client.buf.view_of()) }
+    if status == 0 { return .Pending }
+    let reply = if status != 200 { ghb_setup_html(status,"invalid request") } else {
+        let end = http_end(client.buf.view_of(),0,false) ?? { return .Close }
+        let line = std.text.from_utf8_slice(client.buf.view_of()[0..end]) ?? { return .Close }
+        ghb_setup_reply(mut session,client.frame.req,line)
+    }
+    client.output = http_wire(reply,"",client.frame.req.method == "HEAD")
+    client.final_reply = true
+    client.start = std.sys.Clock.now()
+    http_write(mut client)?
+}
+
+priv fn ghb_setup_poll(mut client:HttpClient,mut session:GhbSetupSession) -> HttpProgress
+    needs { std.sys.Net,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process } {
+    ghb_setup_step(mut client,mut session) catch {
+        std.sys.IoError { kind:.WouldBlock,.. } => HttpProgress.Pending
+        std.sys.IoError { .. } => HttpProgress.Close
+    }
+}
+
+priv fn ghb_setup_serve(mut session:GhbSetupSession,brand:std.json.Value,app:str,opts:GhbSetupOptions) -> u8
+    needs { std.sys.Net,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,std.sys.Stdio } fails { std.sys.IoError } {
+    let sock = std.sys.SocketAddr.parse("127.0.0.1:${opts.port}") ?? { return 1 }
+    let listener = std.sys.Net.listen(sock,std.sys.ListenOptions {}) catch {
+        std.sys.IoError { kind,.. } => { std.sys.Stdio.eprintln("ghapp setup: bind error: ${gate_map_error(kind)}"); return 1 }
+    }
+    defer { std.sys.Net.close_quiet(move listener) }
+    session.port = std.sys.Net.local_port(listener)?
+    session.form = ghb_setup_form(brand,app,opts.org ?? "",session.port,session.state)
+    std.sys.Net.set_nonblocking(listener,true)?
+    std.sys.Stdio.write_out("open http://127.0.0.1:${session.port}/start and click 'Create GitHub App'\n")?
+    let start = std.sys.Clock.now()
+    let clients:Vec<HttpClient> = []
+    defer { clients.drain_with(http_close) }
+    while (std.sys.Clock.now()-start)/1000000000 < opts.timeout {
+        let i:u64 = 0
+        while i < clients.len() {
+            let state = ghb_setup_poll(mut clients[i],mut session)
+            if session.state.is_empty() {
+                // Flush the one final reply without accepting another callback.
+                while state is .Pending {
+                    std.sys.Clock.sleep(std.time.millis(1))
+                    state = ghb_setup_poll(mut clients[i],mut session)
+                }
+                if !session.error.is_empty() { std.sys.Stdio.eprintln("ghapp setup: ${session.error}"); return 1 }
+                std.sys.Stdio.write_out("${session.result}\n")?
+                return 0
+            }
+            if state is .Pending { i += 1; continue }
+            let client = clients.swap_remove(i) ?? { break }
+            http_close(move client)
+        }
+        let fd = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError { kind:.WouldBlock,.. } => {
+                std.sys.Clock.sleep(std.time.millis(if clients.is_empty() { 25 } else { 1 }))
+                continue
+            }
+            std.sys.IoError { kind,path } => { fail std.sys.IoError { kind,path } }
+        }
+        if clients.len() >= 16 { std.sys.Net.close_quiet(move fd); continue }
+        clients.push(HttpClient { fd:move fd,start:std.sys.Clock.now() })
+    }
+    std.sys.Stdio.eprintln("timed out waiting for GitHub's redirect")
+    1
+}

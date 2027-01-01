@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Target selection combines special action mapping with evidence dispatch",
+    "domain": "runtime",
+    "files": [
+      "native/blood/control_run.blood"
+    ],
+    "fixed": [
+      "routing"
+    ],
+    "missed": [],
+    "passed": 1281,
+    "policy": "blood",
+    "predicted": [
+      "routing"
+    ],
+    "proposal_sha256": "36d9fcc343117d5b2951e1f4d74ab142387d4ffec168609bb1ebf06e312bf7b8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1281,
+    "what": "Separate verify-control action routing from execution and evidence capture"
+  },
+  "name": "Target selection combines special action mapping with evidence dispatch",
+  "opened_round": 1,
+  "problem_id": "P-1ced333d",
+  "proposal_id": "r1-s1-36d9fcc343",
+  "schema_version": 1
+}

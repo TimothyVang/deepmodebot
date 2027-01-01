@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Empty duration totals differ from the frozen Rust and Python report",
+    "domain": "runtime",
+    "files": [
+      "native/blood/impact_summary_metrics.blood",
+      "native/blood/impact.test.mjs"
+    ],
+    "fixed": [
+      "durations"
+    ],
+    "missed": [],
+    "passed": 1280,
+    "policy": "blood",
+    "predicted": [
+      "durations"
+    ],
+    "proposal_sha256": "5cdeeafc1540c991091af1f5a44a78ed1cb852b7f731c3b2c6a7a93524cf8839",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1280,
+    "what": "Preserve IEEE signed zero when no worker durations are reported"
+  },
+  "name": "Empty duration totals differ from the frozen Rust and Python report",
+  "opened_round": 1,
+  "problem_id": "P-0eb504d6",
+  "proposal_id": "r1-s1-5cdeeafc15",
+  "schema_version": 1
+}

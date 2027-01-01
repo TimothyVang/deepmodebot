@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The independent CLI comparison harness requires Node in GitHub",
+    "domain": "runtime",
+    "files": [
+      "native/blood/parity.test.mjs",
+      "test/cli/package.blood",
+      "test/cli/main.blood",
+      "test/cli/doctor.blood",
+      "test/cli/memory.blood",
+      "test/cli/commands.blood",
+      ".github/workflows/test.yml",
+      "native/blood/README.md",
+      "workspace.blood"
+    ],
+    "fixed": [
+      "parity"
+    ],
+    "missed": [],
+    "passed": 40,
+    "policy": "blood",
+    "predicted": [
+      "parity"
+    ],
+    "proposal_sha256": "1e029fe9a05cfca0e69d7831449b34f8d80f3c3a4e390027144a48d87c8965ff",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 40,
+    "what": "Use standalone Blood for same-version CLI, doctor and memory differential tests"
+  },
+  "name": "The independent CLI comparison harness requires Node in GitHub",
+  "opened_round": 1,
+  "problem_id": "P-965293b3",
+  "proposal_id": "blood-cli-parity",
+  "schema_version": 1
+}

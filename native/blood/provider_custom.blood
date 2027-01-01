@@ -1,0 +1,161 @@
+namespace dmb
+
+priv struct CustomModelDef {
+    id:str = "",
+    name:str = "",
+}
+
+// This internal representation can contain private data. Never derive a
+// serializer for it. Only ProviderSummary is sent to list and HTTP clients.
+priv struct CustomProviderEntry {
+    base_url:str = "",
+    api:str = "",
+    api_key:str = "",
+    auth_header:bool = false,
+    headers:Map<str,str> = Map.new<str,str>(),
+    models:Vec<CustomModelDef> = [],
+}
+
+priv fn provider_env_name(s:str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 95 || (b >= 65 && b <= 90) || (i > 0 && b >= 48 && b <= 57) { continue }
+        return false
+    }
+    true
+}
+
+priv fn provider_custom_defaults(entry:CustomProviderEntry) -> (str,str,str) {
+    let end = entry.base_url.len()
+    while end > 0 && entry.base_url.byte(end-1) == 47 { end -= 1 }
+    let first = if entry.models.is_empty() { "" } else { entry.models[0].id.clone() }
+    (entry.base_url[0..end].clone(),entry.api.clone(),first)
+}
+
+priv fn provider_defaults(catalog:std.json.Value,custom:Map<str,CustomProviderEntry>,id:str) -> (str,str,str) {
+    if (try custom.get(id)) is .Ok(entry) { return provider_custom_defaults(entry) }
+    let data = catalog.get("providers") ?? .Null
+    let row = provider_summary(cockpit_object([("id",cockpit_str(id))]),data.get(id) ?? .Null)
+    (row.base_url,row.api_dialect,row.default_model)
+}
+
+priv fn provider_custom(cfg:StudioConfig) -> Map<str,CustomProviderEntry> needs { std.sys.Fs } {
+    let dir = cfg.omp_agent_dir ?? ""
+    if dir.is_empty() { return Map.new<str,CustomProviderEntry>() }
+    let raw = std.sys.Fs.read_text(native_join(dir,"models.yml")) ?? { return Map.new<str,CustomProviderEntry>() }
+    provider_parse_models(raw) ?? Map.new<str,CustomProviderEntry>()
+}
+
+priv fn provider_scalar_field(row:std.json.Value,key:str,alias:str = "") -> str fails { DbError } {
+    let name = key.clone()
+    if !alias.is_empty() && row.get_view(alias).is_some() {
+        if row.get_view(key).is_some() { fail DbError { message:"duplicate provider field" } }
+        name = alias.clone()
+    }
+    let value = row.get(name) ?? { return "" }
+    if value is .Str { value:s } { return s.clone() }
+    if value is .Bool { value:b } { return if b { "true" } else { "false" } }
+    if value.as_f64().is_some() { return value.encode() }
+    fail DbError { message:"invalid provider string" }
+}
+
+priv fn provider_entry(row:std.json.Value) -> CustomProviderEntry fails { DbError } {
+    if !(row is .Object { .. }) { fail DbError { message:"invalid provider entry" } }
+    let entry = CustomProviderEntry {
+        base_url:provider_scalar_field(row,"base_url","baseUrl")?,
+        api:provider_scalar_field(row,"api")?,
+        api_key:provider_scalar_field(row,"api_key","apiKey")?,
+    }
+    if row.get_view("auth_header").is_some() && row.get_view("authHeader").is_some() { fail DbError { message:"duplicate auth header" } }
+    let flag = row.get("auth_header") ?? (row.get("authHeader") ?? .Bool { value:false })
+    entry.auth_header = flag.as_bool() ?? { fail DbError { message:"invalid auth header" } }
+    let headers = row.get("headers") ?? rules_obj(Map.new<str,std.json.Value>())
+    if !(headers is .Object { .. }) { fail DbError { message:"invalid headers" } }
+    for key in omp_keys(headers) { entry.headers.insert(key.clone(),provider_scalar_field(headers,key)?) }
+    let models = row.get("models") ?? tour_rows([])
+    let .List { items } = models else { fail DbError { message:"invalid models" } }
+    for i in 0..items.len() {
+        let model = items[i].clone()
+        if !(model is .Object { .. }) { fail DbError { message:"invalid model" } }
+        entry.models.push(CustomModelDef { id:provider_scalar_field(model,"id")?,name:provider_scalar_field(model,"name")? })
+    }
+    entry
+}
+
+priv fn provider_parse_models(text:str) -> Map<str,CustomProviderEntry> fails { DbError } {
+    let doc = provider_yaml(text)?
+    let result = Map.new<str,CustomProviderEntry>()
+    let entries = doc.get("providers") ?? { return result }
+    if !(entries is .Object { .. }) { fail DbError { message:"invalid providers" } }
+    for id in omp_keys(entries) {
+        result.insert(id.clone(),provider_entry(entries.get(id) ?? .Null)?)
+    }
+    result
+}
+
+priv fn provider_apply_custom(mut row:ProviderSummary,entry:CustomProviderEntry) needs { std.sys.Env } {
+    let (base,api,model) = provider_custom_defaults(entry)
+    row.base_url = base
+    row.api_dialect = api
+    row.default_model = model
+    row.models = []
+    row.custom = .Some(true)
+    for item in entry.models { row.models.push(item.id.clone()) }
+    if provider_env_name(entry.api_key) && !row.env_vars.contains(entry.api_key) { row.env_vars.push(entry.api_key.clone()) }
+    // Discovery never starts a shell to resolve a command-backed key.
+    let spec = entry.api_key.trim()
+    if spec.is_empty() || spec.starts_with("!") { return }
+    if provider_env_name(spec) && (std.sys.Env.var(spec) ?? "").trim().is_empty() { return }
+    row.accounts.push(ProviderAccount { source:"models.yml", credential_type:"api_key", identity:"models.yml:${row.id}" })
+}
+
+test "custom provider discovery reads models.yml aliases, nested headers and model metadata" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/fixture")?
+        let cfg = StudioConfig { omp_agent_dir:.Some("/fixture") }
+        assert provider_custom(cfg).is_empty()
+        std.sys.write_text("/fixture/models.yml","providers:\n  fixture:\n    baseUrl: http://127.0.0.1:3333/v1///\n    api: openai-completions\n    apiKey: local-dummy-key\n    authHeader: true\n    headers:\n      X-Local-Test: 'fixture #tag' # comment\n    models:\n      - id: notes\n        name: Notes\n      - {id: draft}\n")?
+        let entries = provider_custom(cfg)
+        let entry = entries.get("fixture")?
+        assert entry.auth_header && entry.headers.get("X-Local-Test")? == "fixture #tag"
+        assert entry.models.len() == 2 && entry.models[0].name == "Notes"
+        let (base,dialect,model) = provider_defaults(.Null,entries,"fixture")
+        assert base == "http://127.0.0.1:3333/v1" && dialect == "openai-completions" && model == "notes"
+        let row = ProviderSummary { id:"fixture",name:"fixture (omp models.yml)",login_kind:"api-key" }
+        provider_apply_custom(mut row,entry)
+        assert row.accounts[0].identity == "models.yml:fixture"
+        assert row.models[1] == "draft" && row.custom == .Some(true)
+        let json = std.json.encode(row)
+        assert !json.contains("local-dummy-key") && !json.contains("#tag")
+    }
+}
+
+test "custom providers preserve built-in login and distinguish environment and command keys" {
+    provide { std.sys.Env.Test } {
+        let entries = provider_parse_models("providers: {openai: {base_url: 'https://example.invalid/', api_key: DEMO_KEY2, models: [{id: v2}]}}")?
+        let row = ProviderSummary { id:"openai",name:"OpenAI",login_kind:"oauth",env_vars:["OPENAI_API_KEY"] }
+        let entry = entries.get("openai")?
+        provider_apply_custom(mut row,entry)
+        assert row.name == "OpenAI" && row.login_kind == "oauth" && row.default_model == "v2"
+        assert row.accounts.is_empty() && row.env_vars[1] == "DEMO_KEY2"
+        std.sys.Env.Test.set("DEMO_KEY2","test-value")
+        provider_apply_custom(mut row,entry)
+        assert row.accounts.len() == 1 && row.env_vars.len() == 2
+        provider_apply_custom(mut row,CustomProviderEntry { api_key:"!ignored" })
+        assert row.accounts.len() == 1
+        assert provider_env_name("_A9") && !provider_env_name("0A") && !provider_env_name("lower")
+    }
+}
+
+test "custom provider discovery rejects malformed entries without keeping partial results" {
+    for text in [
+        "providers:\n  ok: {}\n  bad: {models: [string]}",
+        "providers:\n  bad:\n    base_url: first\n    baseUrl: second",
+        "providers: {bad: {headers: [name]}}",
+        "providers: {bad: {authHeader: maybe}}",
+        "providers: {bad: {models: [{id: x}]}",
+    ] {
+        assert (try provider_parse_models(text)) is .Err(_)
+    }
+}

@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Artifact-based failure capture and replay use Python.",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_cli.blood",
+      "native/blood/impact_failure_intake.blood",
+      "native/blood/impact_failure_replay.blood",
+      "native/blood/impact_controls.blood"
+    ],
+    "fixed": [
+      "failures"
+    ],
+    "missed": [],
+    "passed": 17,
+    "policy": "runtime",
+    "predicted": [
+      "failures"
+    ],
+    "proposal_sha256": "cfeeadd1476a1a4b40873a4f7d5c7b02315d0a094282bfac0e8c7a605e1e2cdc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 17,
+    "what": "Run failure intake, baseline confirmation and candidate replay through native isolated regression checks."
+  },
+  "name": "Artifact-based failure capture and replay use Python.",
+  "opened_round": 1,
+  "problem_id": "P-604b3bf3",
+  "proposal_id": "r1-s1-cfeeadd147",
+  "schema_version": 1
+}

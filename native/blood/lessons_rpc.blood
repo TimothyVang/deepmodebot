@@ -1,0 +1,108 @@
+namespace dmb
+
+priv const LESSON_READY_NS: u64 = 60000000000
+priv const LESSON_REQUEST_NS: u64 = 30000000000
+priv const LESSON_CLOSE_NS: u64 = 5000000000
+
+priv fn lessons_tools_frame() -> str {
+    let schema = r#"{"type":"object","properties":{"query":{"type":"string"},"domain":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}"#
+    let text = "Search the red team and CTF lessons by keyword and optional domain."
+    "{\"type\":\"set_host_tools\",\"id\":\"1\",\"tools\":[{\"name\":\"red_team_lessons_search\",\"description\":\"$text\",\"parameters\":$schema,\"hidden\":false}]}\n"
+}
+
+priv fn lessons_reply(msg: std.json.Value, stage: str) -> Option<std.json.Value> fails { UsageError } {
+    let kind = (msg.get("type") ?? .Null).as_str() ?? ""
+    if stage == "ready" {
+        if kind == "ready" { return .Some(msg.clone()) }
+        return .None
+    }
+    if kind != "response" || ((msg.get("command") ?? .Null).as_str() ?? "") != stage { return .None }
+    if (msg.get("success") ?? .Null).encode() == "true" { return .Some(msg.get("data") ?? .Null) }
+    let detail = (msg.get("error") ?? .Null).as_str() ?? "omp rejected the request"
+    fail UsageError { message:"$stage failed: $detail" }
+}
+
+priv fn lessons_read(mut child: std.sys.IoChild, mut reader: FrameReader, stage: str, deadline: u64) -> bool needs { std.sys.Clock } fails { UsageError } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail UsageError { message:"$stage failed: timed out" } }
+    reader.offset = 0
+    reader.chunk.clear()
+    let read = std.sys.IoChild.read_stdout_within(mut child,mut reader.chunk,deadline-now) catch {
+        std.sys.IoError { kind,.. } => {
+            let detail = if kind == .TimedOut { "timed out" } else { gate_map_error(kind) }
+            fail UsageError { message:"$stage failed: $detail" }
+        }
+    }
+    read == 0
+}
+
+priv fn lessons_frame(mut child: std.sys.IoChild, mut reader: FrameReader, stage: str, wait: u64) -> std.json.Value needs { std.sys.Clock } fails { UsageError } {
+    let deadline = std.sys.Clock.now()+wait
+    let state = FrameState {}
+    let eof = false
+    loop {
+        let next = consume_frame(mut reader,mut state,eof,MAX_STDIO_FRAME_BYTES) catch {
+            DbError { message } => { fail UsageError { message:"$stage failed: $message" } }
+        }
+        if next is .Some(frame) {
+            state = FrameState {}
+            let msg = std.json.Value.parse(frame.raw) ?? { continue }
+            if lessons_reply(msg,stage)? is .Some(reply) { return reply }
+            continue
+        }
+        if eof { fail UsageError { message:"$stage failed: omp closed its output" } }
+        eof = lessons_read(mut child,mut reader,stage,deadline)?
+    }
+}
+
+priv fn lessons_send(mut child: std.sys.IoChild, stage: str, frame: str) fails { UsageError } {
+    std.sys.IoChild.write_all(mut child,std.bytes.of_str(frame)) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"$stage failed: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn lessons_state(mut child: std.sys.IoChild) -> std.json.Value needs { std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let reader = FrameReader {}
+    let _ = lessons_frame(mut child,mut reader,"ready",LESSON_READY_NS)?
+    lessons_send(mut child,"set_host_tools",lessons_tools_frame())?
+    let _ = lessons_frame(mut child,mut reader,"set_host_tools",LESSON_REQUEST_NS)?
+    lessons_send(mut child,"get_state","{\"type\":\"get_state\",\"id\":\"2\"}\n")?
+    let state = lessons_frame(mut child,mut reader,"get_state",LESSON_REQUEST_NS)?
+    std.sys.IoChild.close_stdin(mut child)
+    let deadline = std.sys.Clock.now()+LESSON_CLOSE_NS
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return state }
+        reader.chunk.clear()
+        let read = std.sys.IoChild.read_stdout_within(mut child,mut reader.chunk,deadline-now) ?? { return state }
+        if read == 0 { return state }
+    }
+}
+
+priv fn lessons_probe() -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let found = if std.os.target() == .Windows { proof_path_program("omp") } else { std.sys.which("omp",.AllowScripts) }
+    let .Some(exe) = found else { fail UsageError { message:"omp executable not found in PATH" } }
+    let cmd = omp_command(exe,["--mode","rpc","--no-session","--no-skills","--no-rules","--no-title","--no-ui"])?
+    let options = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Inherit,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,options) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"rpc spawn failed: ${gate_map_error(kind)}" } }
+    }
+    let state = lessons_state(mut child) catch {
+        UsageError { message } => {
+            std.sys.IoChild.abort(move child)
+            fail UsageError { message }
+        }
+    }
+    std.sys.IoChild.abort(move child)
+    state.encode()
+}
+
+test "the lesson tool frame is one JSON line with a searchable schema" {
+    let raw = lessons_tools_frame()
+    assert raw.ends_with("\n") && !raw[0..raw.len()-1].contains("\n")
+    let frame = std.json.Value.parse(raw)?
+    assert frame.get("type")?.as_str() == .Some("set_host_tools")
+    let .List { items } = frame.get("tools")? else { assert false; return }
+    assert items[0].get("name")?.as_str() == .Some("red_team_lessons_search")
+    assert items[0].get("parameters")?.get("required")?.encode() == "[\"query\"]"
+}

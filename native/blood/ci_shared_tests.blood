@@ -1,0 +1,19 @@
+namespace dmb
+
+test "CI shared results outlive a commit that changes no file" {
+    provide { std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live } {
+        let root = real_path(rv_fixture_root()?)?
+        defer { f2p_cleanup(root) }
+        let _ = rv_fixture_git(root,["init","-q"])?
+        let _ = rv_fixture_git(root,["config","user.name","Local test"])?
+        let _ = rv_fixture_git(root,["config","user.email","local@example.invalid"])?
+        std.sys.Fs.write_atomic(native_join(root,"a.txt"),"one\n")?
+        let _ = rv_fixture_commit(root)?
+        let (common,files) = ci_shared_repo(root) ?? { fail UsageError { message:"the fixture is not shareable" } }
+        let _ = rv_fixture_git(root,["commit","-qm","same files","--allow-empty"])?
+        assert ci_shared_current(common,files,root)
+        std.sys.Fs.write_atomic(native_join(root,"a.txt"),"two\n")?
+        let _ = rv_fixture_commit(root)?
+        assert !ci_shared_current(common,files,root)
+    }
+}

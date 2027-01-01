@@ -1,0 +1,126 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct BoardCheck {
+    id: str, label: str, passed: bool, proof_kind: str = "", proof_cmd: str = "",
+}
+
+@derive(std.Json)
+priv struct BoardSpec {
+    id: str, title: str, proof_kind: str, proof_cmd: str, score: i64, status: str,
+    effective_score: i64 = 0, stale: bool = false, tampered: bool = false,
+    gap_to_100: str, next_action: str, verified_tree_sha: str, current_proof_sha: str = "", rounds: i64,
+    block_evidence: str, block_unblock: str, subchecks: std.json.Value,
+}
+
+@derive(std.Json)
+priv struct RecentNote {
+    id: i64, spec_id: str, kind: str, body: str, created_at: f64,
+}
+
+@derive(std.Json)
+priv struct BoardState {
+    slug: str, session_id: str, title: str, size: str, max_rounds: i64,
+    paused: bool, pause_reason: str, paused_at: f64, notes: Vec<RecentNote>,
+    current_tree_sha: str, lock_ok: bool = false, passed: bool = false,
+    verdict: str = "SPEC_RUBRIC_INCOMPLETE", verified_fresh: u64 = 0,
+    total: u64 = 0, avg_score: f64 = 0.0,
+    open_ids: Vec<str> = [], stale_ids: Vec<str> = [], tampered_ids: Vec<str> = [],
+    blocked_ids: Vec<str> = [], reasons: Vec<str> = [], specs: Vec<BoardSpec> = [],
+}
+
+priv fn board_recent(db: u64) -> Vec<RecentNote> needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare(db,"SELECT * FROM (SELECT id,spec_id,kind,body,created_at FROM notes ORDER BY id DESC LIMIT 10) ORDER BY id")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let notes: Vec<RecentNote> = []
+    while next_row(db,stmt)? {
+        notes.push(RecentNote { id: Sqlite.number(stmt,0), spec_id: column_text(stmt,1),
+            kind: column_text(stmt,2), body: column_text(stmt,3), created_at: Sqlite.real(stmt,4) })
+    }
+    notes
+}
+
+priv fn board_header(db: u64, slug: str, tree: str) -> BoardState needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare_bound(db,"SELECT session_id,title,size,max_rounds,paused,pause_reason,paused_at FROM boards WHERE slug=?1",[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if !next_row(db,stmt)? { fail DbError { message: "corrupt spec board ${std.json.encode(slug)}: missing boards row" } }
+    BoardState { slug: slug.clone(), session_id: column_text(stmt,0), title: column_text(stmt,1),
+        size: column_text(stmt,2), max_rounds: Sqlite.number(stmt,3), paused: Sqlite.number(stmt,4) != 0,
+        pause_reason: column_text(stmt,5), paused_at: Sqlite.real(stmt,6), notes: board_recent(db)?,
+        current_tree_sha: tree.clone() }
+}
+
+priv fn board_reasons(mut state: BoardState) {
+    if state.total == 0 { state.reasons.push("board has zero specs") }
+    if !state.lock_ok { state.reasons.push("spec lock hash mismatch (specs were altered outside CLI)") }
+    if !state.tampered_ids.is_empty() { state.reasons.push("tampered/unbacked 100 receipts on: ${std.text.join(state.tampered_ids,", ")}") }
+    if !state.stale_ids.is_empty() { state.reasons.push("stale specs after repo edits (run reverify-all): ${std.text.join(state.stale_ids,", ")}") }
+    if !state.open_ids.is_empty() { state.reasons.push("specs below 100: ${std.text.join(state.open_ids,", ")}") }
+    state.passed = state.reasons.is_empty()
+    if state.passed { state.verdict = "SPEC_RUBRIC_100_PASSED" }
+    else if state.paused { state.verdict = "SPEC_RUBRIC_PAUSED" }
+}
+
+priv fn board_score(mut state: BoardState, mut row: BoardSpec, status: str, allow_blocked: bool) {
+    row.effective_score = row.score
+    match status {
+        "fresh" => { state.verified_fresh += 1 }
+        "stale" => {
+            row.stale = true
+            row.effective_score = 80
+            row.gap_to_100 = "STALE: repo files changed after last verify; run reverify-all"
+            row.next_action = "Run dmb spec reverify-all --root . --slug ${state.slug} --stale-only"
+            state.stale_ids.push(row.id.clone())
+        }
+        "tampered" => {
+            row.tampered = true
+            row.effective_score = 0
+            row.gap_to_100 = "TAMPERED: receipt/lock mismatch; re-verify cleanly"
+            state.tampered_ids.push(row.id.clone())
+        }
+        "blocked" => {
+            state.blocked_ids.push(row.id.clone())
+            if !allow_blocked { state.open_ids.push(row.id.clone()) }
+        }
+        _ => { state.open_ids.push(row.id.clone()) }
+    }
+}
+
+priv fn board_evaluate(root: str, slug: str, allow_blocked: bool) -> BoardState needs { std.sys.Process, std.sys.Env, std.sys.Fs, Sqlite, std.Unsafe } fails { DbError } {
+    let db = board_open(root,slug)?
+    defer { let _ = Sqlite.close(db) }
+    let snapshot = board_snapshot(root)
+    execute(db,"BEGIN")?
+    let state = board_header(db,slug,snapshot.tree)?
+    let locks: Vec<Vec<str>> = []
+    let sum: i64 = 0
+    let sql = "SELECT id,title,proof_kind,proof_cmd,subchecks_json,score,status,gap_to_100,next_action,proof_receipt,receipt_sha256,verified_tree_sha,rounds,block_evidence,block_unblock FROM specs ORDER BY id"
+    let stmt = prepare(db,sql)?
+    defer { let _ = Sqlite.finalize(stmt) }
+    while next_row(db,stmt)? {
+        let id = column_text(stmt,0)
+        let raw = column_text(stmt,4)
+        let checks = std.json.decode<Vec<BoardCheck>>(raw) catch {
+            bad => { fail DbError { message: "invalid subchecks for $id: ${guard_json_error(raw,bad)}" } }
+        }
+        let row = BoardSpec { id: id.clone(), title: column_text(stmt,1), proof_kind: column_text(stmt,2),
+            proof_cmd: column_text(stmt,3), subchecks: std.json.Value.parse(raw) ?? .Null,
+            score: Sqlite.number(stmt,5), status: column_text(stmt,6), gap_to_100: column_text(stmt,7),
+            next_action: column_text(stmt,8), verified_tree_sha: column_text(stmt,11), rounds: Sqlite.number(stmt,12),
+            block_evidence: column_text(stmt,13), block_unblock: column_text(stmt,14) }
+        locks.push([id.clone(),row.proof_kind.clone(),board_locked_proof(row.proof_cmd,checks)])
+        row.current_proof_sha = board_stamp(snapshot,row)
+        let status = board_proof_status(root,slug,row,column_text(stmt,9),column_text(stmt,10),snapshot.tree)
+        board_score(mut state,mut row,status,allow_blocked)
+        sum += row.effective_score
+        state.specs.push(move row)
+    }
+    let lock = prepare_bound(db,"SELECT spec_lock_sha256 FROM boards WHERE slug=?1",[.Text(slug.clone())])?
+    defer { let _ = Sqlite.finalize(lock) }
+    state.lock_ok = next_row(db,lock)? && column_text(lock,0) == std.enc.hex_32(std.crypto.sha256(std.json.encode(locks)))
+    state.total = state.specs.len()
+    if state.total > 0 { state.avg_score = std.f64.round(sum.to_f64()/state.total.to_f64()*10.0)/10.0 }
+    board_reasons(mut state)
+    state
+}
+

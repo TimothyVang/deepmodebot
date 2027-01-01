@@ -1,0 +1,152 @@
+namespace dmb
+
+const LAND_T_HEAD: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const LAND_T_REVIEWS: str = "[{\"author\":{\"login\":\"reviewer\"},\"commit\":{\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}]"
+const LAND_T_ROLLUP: str = "{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[{\"name\":\"test\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"databaseId\":1,\"detailsUrl\":\"u\",\"checkSuite\":{\"workflowRun\":{\"databaseId\":2}}},{\"context\":\"old style\",\"state\":\"SUCCESS\",\"targetUrl\":\"v\"}]}}"
+
+/// A pull request that is ready to merge.
+priv fn land_t_pull() -> str {
+    "{\"number\":7,\"url\":\"https://example.com/pull/7\",\"headRefOid\":\"$LAND_T_HEAD\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\",\"isDraft\":false,\"body\":\"\",\"labels\":{\"nodes\":[]},\"commits\":{\"nodes\":[{\"commit\":{\"statusCheckRollup\":$LAND_T_ROLLUP}}]},\"reviewThreads\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"comments\":{\"nodes\":[]},\"reviews\":{\"nodes\":$LAND_T_REVIEWS}}"
+}
+
+/// The same pull request with one part of its text changed.
+priv fn land_t_changed(part: str, other: str) -> str fails { DbError } {
+    let pull = land_t_pull()
+    if !pull.contains(part) { fail DbError { message:"the pull request has no $part" } }
+    pull.replace(part,other)
+}
+
+priv fn land_t_judge(pull: str, reviewers: Vec<LandReviewer>, tested: bool) -> LandFinding fails { DbError } {
+    land_judge_pull(land_answer(pull)?,LAND_T_HEAD,"main",reviewers,true,tested)
+}
+
+priv fn land_t_reviewers() -> Vec<LandReviewer> { [LandReviewer { login:"Reviewer[bot]",ask:.None }] }
+
+priv fn land_t_name(finding: LandFinding) -> str {
+    match finding {
+        .Failed { checks } => {
+            let text = "failed"
+            for check in checks { text.push(" ${check.check} ${check.run} ${check.what}") }
+            text
+        }
+        .Unreviewed { at } => "unreviewed $at"
+        .Decided { verdict } => match verdict {
+            .Ready => "ready"
+            .Pending { .. } => "pending"
+            .Rejected { why } => "rejected $why"
+            .Conflicts => "conflicts"
+            .Merged => "merged"
+        }
+    }
+}
+
+priv fn land_t_seen(pull: str) -> str fails { DbError } { land_t_name(land_t_judge(pull,land_t_reviewers(),false)?) }
+
+/// Why this pull request is not merged after its checks, or an empty text.
+priv fn land_t_late(pull: str) -> str fails { DbError } {
+    land_no_longer_ready(land_t_judge(pull,land_t_reviewers(),true)?) ?? ""
+}
+
+priv fn land_t_thread(resolved: bool, association: str, kind: str, login: str) -> str fails { DbError } {
+    let empty = "\"reviewThreads\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]"
+    land_t_changed(empty,"\"reviewThreads\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[{\"id\":\"T1\",\"isResolved\":$resolved,\"comments\":{\"nodes\":[{\"path\":\"a.rs\",\"line\":3,\"body\":\"broken\",\"authorAssociation\":\"$association\",\"author\":{\"login\":\"$login\",\"__typename\":\"$kind\"}}]}}]")?
+}
+
+test "a check without a machine waits for the rest of its run" {
+    assert land_again("1 in_progress") is .Later
+    assert land_again("1 completed") is .Now
+    assert land_again("4 completed") is .Never
+    assert land_again("") is .Never
+}
+
+test "only a checked, reviewed and mergeable commit is ready" {
+    assert land_t_seen(land_t_pull())? == "ready"
+    let waits: Vec<(str,str)> = [
+        ("\"headRefOid\":\"$LAND_T_HEAD\"","\"headRefOid\":\"b\""),
+        ("\"isDraft\":false","\"isDraft\":true"),
+        ("\"MERGEABLE\"","\"UNKNOWN\""),
+        ("\"labels\":{\"nodes\":[]}","\"labels\":{\"nodes\":[{\"name\":\"Hold\"}]}"),
+        (LAND_T_ROLLUP,"null"),
+        ("\"COMPLETED\"","\"IN_PROGRESS\""),
+        ("\"state\":\"SUCCESS\"","\"state\":\"PENDING\""),
+        ("\"contexts\":{\"pageInfo\":{\"hasNextPage\":false}","\"contexts\":{\"pageInfo\":{\"hasNextPage\":true}"),
+        ("\"reviewThreads\":{\"pageInfo\":{\"hasNextPage\":false}","\"reviewThreads\":{\"pageInfo\":{\"hasNextPage\":true}"),
+    ]
+    for pair in waits {
+        let (part,other) = pair
+        let found = land_t_seen(land_t_changed(part,other)?)?
+        assert "$other $found" == "$other pending"
+    }
+    assert land_t_seen(land_t_changed("\"MERGEABLE\"","\"CONFLICTING\"")?)? == "conflicts"
+    assert land_t_seen(land_t_changed("\"baseRefName\":\"main\"","\"baseRefName\":\"release\"")?)?.starts_with("rejected ")
+    assert land_t_seen(land_t_changed("\"oid\":\"$LAND_T_HEAD\"","\"oid\":\"older\"")?)? == "unreviewed 0"
+    assert land_t_seen(land_t_changed("\"conclusion\":\"SUCCESS\"","\"conclusion\":\"CANCELLED\"")?)? == "failed 1 2 the check test failed: u"
+}
+
+priv fn land_t_comment(body: str) -> str fails { DbError } {
+    let pull = land_t_changed(LAND_T_REVIEWS,"[]")?
+    let text = std.json.encode<std.json.Value>(cockpit_str(body))
+    land_t_seen(pull.replace("\"comments\":{\"nodes\":[]}","\"comments\":{\"nodes\":[{\"body\":$text,\"author\":{\"login\":\"reviewer\"}}]}"))?
+}
+
+priv fn land_t_state(commit: str, status: str) -> str {
+    "<!-- codex-review-state:v1 {\"code_review\":{\"commit_sha\":\"$commit\",\"status\":\"$status\"}} -->\nCode Review of `$LAND_T_HEAD`"
+}
+
+test "a review that has only started is no review" {
+    assert land_t_comment(land_t_state(LAND_T_HEAD,"in_progress"))? == "unreviewed 0"
+    assert land_t_comment(land_t_state("older","completed"))? == "unreviewed 0"
+    assert land_t_comment("<!-- codex-review-state:v1 unreadable\n$LAND_T_HEAD")? == "unreviewed 0"
+    assert land_t_comment(land_t_state(LAND_T_HEAD,"completed"))? == "ready"
+    assert land_t_comment("No problems in $LAND_T_HEAD.")? == "ready"
+}
+
+test "what comes up during the checks stops the merge" {
+    assert land_t_late(land_t_pull())? == ""
+    assert land_t_late(land_t_changed("\"MERGEABLE\"","\"UNKNOWN\"")?)? == ""
+    assert land_t_late(land_t_changed("\"MERGEABLE\"","\"CONFLICTING\"")?)? != ""
+    assert land_t_late(land_t_thread(false,"NONE","Bot","reviewer")?)?.contains("a.rs:3 broken")
+    assert land_t_late(land_t_changed("\"labels\":{\"nodes\":[]}","\"labels\":{\"nodes\":[{\"name\":\"Hold\"}]}")?)? != ""
+    assert land_t_late(land_t_changed(LAND_T_REVIEWS,"[]")?)? != ""
+    assert land_t_late(land_t_changed("\"baseRefName\":\"main\"","\"baseRefName\":\"side\"")?)?.contains("side instead of main")
+    assert land_t_late(land_t_changed("\"conclusion\":\"SUCCESS\"","\"conclusion\":\"FAILURE\"")?)? != ""
+}
+
+priv fn land_t_review(state: str, commit: str, association: str) -> str {
+    "{\"state\":\"$state\",\"body\":\"rename it\",\"authorAssociation\":\"$association\",\"author\":{\"login\":\"reviewer\",\"__typename\":\"User\"},\"commit\":{\"oid\":\"$commit\"}}"
+}
+
+priv fn land_t_given(reviews: Vec<str>) -> str fails { DbError } {
+    land_t_name(land_t_judge(land_t_changed(LAND_T_REVIEWS,"[${std.text.join(reviews,",")}]")?,[],false)?)
+}
+
+test "a reviewer who asks for changes blocks until they approve" {
+    let asks = land_t_review("CHANGES_REQUESTED",LAND_T_HEAD,"OWNER")
+    assert land_t_given([asks.clone()])?.contains("reviewer asks for changes: rename it")
+    assert land_t_given([asks,land_t_review("APPROVED",LAND_T_HEAD,"OWNER")])? == "ready"
+    assert land_t_given([land_t_review("CHANGES_REQUESTED","older","OWNER")])? == "ready"
+    assert land_t_given([land_t_review("CHANGES_REQUESTED",LAND_T_HEAD,"NONE")])? == "ready"
+}
+
+priv fn land_t_method(squash: bool, merge: bool) -> str fails { DbError } {
+    land_merge_method(land_answer("{\"squashMergeAllowed\":$squash,\"mergeCommitAllowed\":$merge}")?) ?? "none"
+}
+
+test "a merge uses a method the repository allows and can undo" {
+    assert land_t_method(true,true)? == "--squash"
+    assert land_t_method(false,true)? == "--merge"
+    assert land_t_method(false,false)? == "none"
+}
+
+test "open comments of the project send a job back and those of strangers do not" {
+    let people: Vec<(str,str,str)> = [("OWNER","User","me"),("NONE","Bot","robot"),("NONE","User","reviewer")]
+    for person in people {
+        let (association,kind,login) = person
+        let why = land_t_seen(land_t_thread(false,association,kind,login)?)?
+        assert why.starts_with("rejected ")
+        let parts: Vec<str> = ["a.rs:3 broken","https://example.com/pull/7","Thread T1","resolveReviewThread(input:{threadId:$$id})"]
+        for part in parts { assert why.contains(part) }
+    }
+    assert land_t_seen(land_t_thread(true,"OWNER","User","me")?)? == "ready"
+    assert land_t_seen(land_t_thread(false,"NONE","User","stranger")?)? == "ready"
+}

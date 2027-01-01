@@ -1,0 +1,74 @@
+namespace dmb
+
+priv fn chart_path_order(a:std.json.Value,b:std.json.Value) -> Ordering {
+    let left = chart_report_size(a,"path")
+    let right = chart_report_size(b,"path")
+    if left < right { return .Less }
+    if left > right { return .Greater }
+    .Equal
+}
+
+priv fn chart_find_bugs(result:std.json.Value,graph:std.json.Value,walked:std.json.Value) -> Vec<std.json.Value> {
+    let found = if result.get_view("paths").is_some() { rules_rows(result,"paths") } else { chart_bugs(graph,walked) }
+    found.sort_by(chart_path_order)
+    for property in rules_rows(result,"properties") {
+        let bug = property.get("bug") ?? .Null
+        if !(bug is .Null) {
+            found.push(tour_put(bug,"rule",property.get("rule") ?? .Null))
+        }
+    }
+    found
+}
+
+priv fn chart_project(input:std.json.Value,graph:std.json.Value,walked:std.json.Value,found:Vec<std.json.Value>)
+    -> (std.json.Value,std.json.Value) fails { UsageError } {
+    let ordering = chart_draw_order(walked)
+    let rank = ordering.get("rank") ?? .Null
+    let order = ordering.get("order") ?? .Null
+    let view = input.get("view") ?? .Null
+    let answers = if mcp_bool(input,"defaultView") { chart_default_answers(graph,walked)? }
+        else if view.get_view("regions").is_some() { chart_validate_view(view)?; chart_view_answers(graph,walked,view)? }
+        else { input.get("answers") ?? { fail UsageError { message:"Expected statechart view answers." } } }
+    let bugs = tour_rows(found)
+    let first = chart_label_graph(graph,walked,answers,rank,bugs)?
+    let labels = first.clone()
+    let chart = chart_draw_regions(walked,labels,order,bugs,view)?
+    let lie = chart_regions_lie(chart.get("regions") ?? .Null,labels,walked,order)?
+    if lie.as_str().is_some() {
+        let parents = chart_as_parents(walked,answers)?
+        labels = chart_label_graph(graph,walked,parents,rank,bugs)?
+        chart = tour_put(chart_draw_regions(walked,labels,order,bugs,view)?,"lie",lie)
+    }
+    chart_loop_check(chart,labels,walked,found)?
+    (chart_lift(chart),chart_stories(graph,bugs,walked,first)?)
+}
+
+priv fn chart_render_result(input:std.json.Value) -> std.json.Value fails { UsageError } {
+    let result = input.get("result") ?? { fail UsageError { message:"Expected a statechart result." } }
+    let graph = result.get("graph") ?? .Null
+    let walked = chart_walk(graph)?
+    let found = chart_find_bugs(result,graph,walked)
+    let report = cockpit_object([("result",result.clone()),("found",tour_rows(found))])
+    let files = Map.new<str,std.json.Value>()
+    if !found.is_empty() || result.get_view("paths").is_none() {
+        let (chart,stories) = chart_project(input,graph,walked,found)?
+        report = tour_put(tour_put(report,"chart",chart),"stories",stories)
+        files.insert("chart.mmd",cockpit_str(chart_mermaid(chart)?))
+    }
+    files.insert("report.md",cockpit_str(chart_report(report)?))
+    let drawn = Set.new<str>()
+    for bug in found {
+        let rule = bug.get("rule") ?? .Null
+        if board_display(rule,"kind") != "property" { let _ = drawn.insert(chart_rule_key(rule)) }
+    }
+    let logs:Vec<str> = []
+    for field in ["rules","properties"] {
+        for item in rules_rows(result,field) {
+            let rule = item.get("rule") ?? .Null
+            if board_display(item,"outcome") == "broken" && item.get_view("messages").is_some() && !drawn.contains(chart_rule_key(rule)) {
+                logs.push(chart_rule_key(rule))
+            }
+        }
+    }
+    cockpit_object([("files",rules_obj(files)),("logs",model_list(logs))])
+}

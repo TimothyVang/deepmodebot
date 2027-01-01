@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood does not bootstrap local projects or build role plans yet",
+    "domain": "cli",
+    "files": [
+      "native/blood/project_setup.blood",
+      "native/blood/model_setup.blood"
+    ],
+    "fixed": [
+      "setup"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "parity",
+    "predicted": [
+      "setup"
+    ],
+    "proposal_sha256": "37f7e80d6baa31df68c4462ae5c9cc06aea51536b1ea2221b689d5a82778f417",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Port project setup and model setup commands including managed instructions, hooks and config migrations"
+  },
+  "name": "Blood does not bootstrap local projects or build role plans yet",
+  "opened_round": 1,
+  "problem_id": "P-c4838fc6",
+  "proposal_id": "r1-s1-37f7e80d6b",
+  "schema_version": 1
+}

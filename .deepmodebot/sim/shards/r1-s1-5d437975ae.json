@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Waiting runs block Studio requests and there is no real-time HTTP streaming",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_server.blood",
+      "native/blood/http_async.blood",
+      "native/blood/http_routes.blood",
+      "native/blood/live.blood",
+      "native/blood/child.blood",
+      "native/blood/http.test.mjs"
+    ],
+    "fixed": [
+      "sse"
+    ],
+    "missed": [],
+    "passed": 13,
+    "policy": "parity",
+    "predicted": [
+      "sse"
+    ],
+    "proposal_sha256": "5d437975aefdfeb750a75073fc47db36347414572d3c9173ff1eca7ff657282e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 13,
+    "what": "Forward harness and gate events to SSE clients while keeping cancellation responsive for waiting and streaming runs"
+  },
+  "name": "Waiting runs block Studio requests and there is no real-time HTTP streaming",
+  "opened_round": 1,
+  "problem_id": "P-821b38e0",
+  "proposal_id": "r1-s1-5d437975ae",
+  "schema_version": 1
+}

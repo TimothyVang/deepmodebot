@@ -1,0 +1,238 @@
+namespace dmb
+
+priv fn chart_unkey(key:str) -> Vec<str> fails { UsageError } {
+    let invalid = UsageError { message:"The chart cannot read the key $key." }
+    let value = std.json.Value.parse(key) ?? { fail invalid }
+    let .List { items } = value else { fail invalid }
+    let parts = model_values(value,false)
+    if parts.len() != items.len() { fail invalid }
+    parts
+}
+
+priv fn chart_holds(condition:std.json.Value,others:Vec<str>) -> bool {
+    let kind = board_display(condition,"kind")
+    if kind == "tuples" {
+        return cockpit_strings(condition,"otherTuples").contains(std.json.encode(others))
+    }
+    let keys = rules_rows(condition,"otherKeys")
+    if keys.len() < others.len() { return false }
+    for j in 0..others.len() {
+        let hit = model_values(keys[j],false).contains(others[j])
+        if kind == "and" && !hit { return false }
+        if kind == "or" && hit { return true }
+    }
+    kind == "and"
+}
+
+priv fn chart_combo_words(names:Vec<str>,combo:Vec<str>) -> str fails { UsageError } {
+    let parts:Vec<str> = []
+    for i in 0..names.len() {
+        let path = std.text.join(chart_unkey(combo[i])?," / ")
+        parts.push("${names[i]} $path")
+    }
+    std.text.join(parts,", ")
+}
+
+// Advance in the same order as nested loops without storing the entire product.
+priv fn chart_product_next(mut positions:Vec<u64>,choices:Vec<Vec<str>>) -> bool {
+    let i = positions.len()
+    while i > 0 {
+        i -= 1
+        positions[i] += 1
+        if positions[i] < choices[i].len() { return true }
+        positions[i] = 0
+    }
+    false
+}
+
+priv fn chart_product_row(positions:Vec<u64>,choices:Vec<Vec<str>>) -> Vec<str> {
+    let row:Vec<str> = []
+    for i in 0..positions.len() { row.push(choices[i][positions[i]].clone()) }
+    row
+}
+
+priv fn chart_false_start(regions:Vec<std.json.Value>,data:ChartRegionData,starts:Vec<u64>) -> Option<Vec<str>> {
+    let choices:Vec<Vec<str>> = []
+    for r in regions {
+        let paths:Vec<str> = []
+        for state in rules_rows(r,"states") {
+            if mcp_bool(state,"start") { paths.push(std.json.encode(cockpit_strings(state,"path"))) }
+        }
+        if paths.is_empty() { return .None }
+        choices.push(paths)
+    }
+    let valid = Set.new<str>()
+    for i in starts { let _ = valid.insert(std.json.encode(chart_region_tuple(data,i,data.names.len()))) }
+    let pos = Vec.filled<u64>(choices.len(),0)
+    loop {
+        let row = chart_product_row(pos,choices)
+        if !valid.contains(std.json.encode(row)) { return .Some(row) }
+        if !chart_product_next(mut pos,choices) { break }
+    }
+    .None
+}
+
+priv struct ChartMove {
+    source:Vec<str>,
+    label:str,
+    target:Vec<str>,
+}
+
+priv fn chart_move_key(source:Vec<str>,label:str,target:Vec<str>) -> str {
+    model_list([std.json.encode(source),label.clone(),std.json.encode(target)]).encode()
+}
+
+priv fn chart_real_moves(data:ChartRegionData) -> Vec<ChartMove> {
+    let moves:Vec<ChartMove> = []
+    for j in data.sorted {
+        let source = chart_region_tuple(data,data.sources[j],data.names.len())
+        let target = chart_region_tuple(data,data.targets[j],data.names.len())
+        if std.json.encode(source) == std.json.encode(target) { continue }
+        let label = data.labels[j].as_str() ?? ""
+        moves.push(ChartMove { source,label:label.clone(),target })
+    }
+    moves
+}
+
+priv struct ChartEnabled {
+    label:str,
+    choices:Vec<Vec<str>> = [],
+    regions:Vec<u64> = [],
+}
+
+priv fn chart_enabled_arrows(regions:Vec<std.json.Value>,combo:Vec<str>) -> Vec<ChartEnabled> {
+    let enabled:Vec<ChartEnabled> = []
+    let index = Map.new<str,u64>()
+    for i in 0..regions.len() {
+        let rest:Vec<str> = []
+        for k in 0..combo.len() { if k != i { rest.push(combo[k].clone()) } }
+        for arrow in rules_rows(regions[i],"arrows") {
+            if board_display(arrow,"from") != combo[i] { continue }
+            if !chart_holds(arrow.get("condition") ?? .Null,rest) { continue }
+            let label = board_display(arrow,"label")
+            let n = index.get(label) ?? enabled.len()
+            if n == enabled.len() {
+                index.insert(label.clone(),n)
+                enabled.push(ChartEnabled { label })
+            }
+            let count = enabled[n].regions.len()
+            if count == 0 || enabled[n].regions[count-1] != i {
+                enabled[n].regions.push(i)
+                enabled[n].choices.push([])
+            }
+            let at = enabled[n].choices.len()-1
+            enabled[n].choices[at].push(board_display(arrow,"to"))
+        }
+    }
+    enabled
+}
+
+priv struct ChartTransitions {
+    real:Set<str> = Set.new<str>(),
+    drawn:Set<str> = Set.new<str>(),
+}
+
+priv fn chart_extra_target(mut moves:ChartTransitions,combo:Vec<str>,action:ChartEnabled,sync:bool) -> Option<Vec<str>> {
+    let pos = Vec.filled<u64>(action.choices.len(),0)
+    let i:u64 = 0
+    loop {
+        let target = combo.clone()
+        if sync {
+            for j in 0..action.regions.len() {
+                target[action.regions[j]] = action.choices[j][pos[j]].clone()
+            }
+        } else {
+            target[action.regions[i]] = action.choices[i][pos[i]].clone()
+        }
+        let key = chart_move_key(combo,action.label,target)
+        if !moves.real.contains(key) { return .Some(target) }
+        let _ = moves.drawn.insert(key)
+        if sync {
+            if !chart_product_next(mut pos,action.choices) { break }
+        } else {
+            pos[i] += 1
+            if pos[i] == action.choices[i].len() { i += 1 }
+            if i == action.choices.len() { break }
+        }
+    }
+    .None
+}
+
+priv fn chart_move_lie(regions:Vec<std.json.Value>,data:ChartRegionData,together:Vec<str>) -> std.json.Value fails { UsageError } {
+    let moves = ChartTransitions {}
+    let real = chart_real_moves(data)
+    for m in real { let _ = moves.real.insert(chart_move_key(m.source,m.label,m.target)) }
+    let seen = Set.new<str>()
+    for i in data.order {
+        let combo = chart_region_tuple(data,i,data.names.len())
+        let key = std.json.encode(combo)
+        if seen.contains(key) { continue }
+        let _ = seen.insert(key)
+        for action in chart_enabled_arrows(regions,combo) {
+            let .Some(target) = chart_extra_target(mut moves,combo,action,together.contains(action.label)) else { continue }
+            let before = chart_combo_words(data.names,combo)?
+            let after = chart_combo_words(data.names,target)?
+            return cockpit_str("The regions chart lets $before go to $after by ${action.label}, which the model never does.")
+        }
+    }
+    for m in real {
+        if moves.drawn.contains(chart_move_key(m.source,m.label,m.target)) { continue }
+        let before = chart_combo_words(data.names,m.source)?
+        let after = chart_combo_words(data.names,m.target)?
+        return cockpit_str("The model goes from $before to $after by ${m.label}, which the regions chart cannot show.")
+    }
+    .Null
+}
+
+priv fn chart_regions_lie(regions:std.json.Value,labels:std.json.Value,walked:std.json.Value,order:std.json.Value)
+    -> std.json.Value fails { UsageError } {
+    if cockpit_strings(labels,"names").len() < 2 { return .Null }
+    let data = chart_region_data(walked,labels,order)?
+    let rows = rv_array(regions,"regions")?
+    if rows.len() != data.names.len() { fail UsageError {message:"The chart needs one region per name."} }
+    let starts = chart_region_nums(walked.get("starts") ?? .Null,data.states.len())?
+    if chart_false_start(rows,data,starts) is .Some(combo) {
+        let words = chart_combo_words(data.names,combo)?
+        return cockpit_str("The regions chart starts at $words, where the model never starts.")
+    }
+    for i in 0..rows.len() {
+        for arrow in rules_rows(rows[i],"arrows") {
+            if board_display(arrow.get("condition") ?? .Null,"kind") != "tuples" { continue }
+            let path = std.text.join(chart_unkey(board_display(arrow,"from"))?," / ")
+            let label = board_display(arrow,"label")
+            return cockpit_str("In ${data.names[i]}, $label from $path depends on the other regions in a way that one \"and\" or \"or\" condition cannot say.")
+        }
+    }
+    chart_move_lie(rows,data,cockpit_strings(labels,"together"))?
+}
+
+test "statechart detects impossible starts before drawing arrows" {
+    let labels = std.json.Value.parse(r#"{"names":["A","B"],"keys":[["[\"a\"]","[\"b\"]"],["[\"a\"]","[\"b\"]"]],"sorted":[],"drawnLabels":[],"pathSteps":[]}"#)?
+    let walked = std.json.Value.parse(r#"{"starts":[0,1],"states":[{},{}],"from":[],"to":[]}"#)?
+    let states = std.json.Value.parse(r#"{"states":[{"path":["a"],"start":true},{"path":["b"],"start":true}]}"#)?
+    let lie = chart_regions_lie(tour_rows([states.clone(),states.clone()]),labels,walked,chart_indices([0,1]))?
+    assert (lie.as_str() ?? "") == "The regions chart starts at A a, B b, where the model never starts."
+}
+
+test "statechart region conditions distinguish unions, intersections and ordered tuples" {
+    let keys = std.json.Value.parse(r#"{"kind":"or","otherKeys":[["a"],["b"]]}"#)?
+    assert chart_holds(keys,["a","c"])
+    assert !chart_holds(tour_put(keys,"kind",cockpit_str("and")),["a","c"])
+    let exact = std.json.Value.parse(r#"{"kind":"tuples","otherTuples":["[\"a\",\"b\"]"]}"#)?
+    assert chart_holds(exact,["a","b"]) && !chart_holds(exact,["b","a"])
+    assert (try chart_unkey("[1]")).is_err()
+}
+
+test "statechart checks synchronized steps, extra moves and missing moves" {
+    let labels = std.json.Value.parse(r#"{"names":["A","B"],"keys":[["[\"a\"]","[\"b\"]"],["[\"a\"]","[\"b\"]"]],"sorted":[0],"drawnLabels":["go"],"pathSteps":[0],"together":["go"]}"#)?
+    let walked = std.json.Value.parse(r#"{"starts":[0],"states":[{},{}],"from":[0],"to":[1]}"#)?
+    let area = std.json.Value.parse(r#"{"arrows":[{"from":"[\"a\"]","to":"[\"b\"]","label":"go","condition":{"kind":"and","otherKeys":[["[\"a\"]"]]}}]}"#)?
+    let regions = tour_rows([area.clone(),area.clone()])
+    let order = chart_indices([0,1])
+    assert chart_regions_lie(regions,labels,walked,order)? is .Null
+    let separate = tour_put(labels,"together",tour_rows([]))
+    let extra = chart_regions_lie(regions,separate,walked,order)?
+    assert (extra.as_str() ?? "") == "The regions chart lets A a, B a go to A b, B a by go, which the model never does."
+    let missing = chart_regions_lie(tour_rows([.Null,.Null]),labels,walked,order)?
+    assert (missing.as_str() ?? "") == "The model goes from A a, B a to A b, B b by go, which the regions chart cannot show."
+}

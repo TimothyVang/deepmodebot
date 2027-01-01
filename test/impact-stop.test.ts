@@ -26,27 +26,13 @@ test('native hooks receive agent and task budget without unrelated session data'
   expect(ctx).toEqual({...task, cwd: '/repo', sessionId: 's1', sessionFile: ''});
 });
 
-test('unchanged proof pauses without claiming approval; a changed failure still requests recovery', () => {
-  const notices: string[] = [];
-  const notify = (message: string) => notices.push(message);
-  const first = { decision: 'block', pause: false, reason: 'Missing proof in worktree A' };
-  expect(stopDecision(first, notify)).toEqual(first);
-  const repeat = stopDecision({ ...first, pause: true }, notify);
-  expect(repeat).toEqual({ continue: false });
-  expect(notices).toHaveLength(1);
-  expect(notices[0]).toContain('verification incomplete');
-  expect(notices[0]).toContain('worktree A');
-  const changed = { ...first, reason: 'Test regression in worktree A' };
-  expect(stopDecision(changed, notify)).toEqual(changed);
-  expect(stopDecision(undefined, notify)).toBeUndefined();
-  expect(notices).toHaveLength(1);
-});
-
-test('a failed native transport is not silently treated as a verified run', () => {
-  const notices: string[] = [];
-  const response = stopDecision({ block: true, reason: 'native timeout' }, m => notices.push(m));
-  expect(response).toEqual({ continue: false });
-  expect(notices[0]).toContain('native timeout');
+test('an unfinished goal keeps the session going; nothing else holds or halts it', () => {
+  const goal = { decision: 'block', reason: 'Goal still open in worktree A' };
+  expect(stopDecision(goal)).toEqual(goal);
+  expect(stopDecision(goal)).toEqual(goal);
+  expect(stopDecision(undefined)).toBeUndefined();
+  expect(stopDecision({ ...goal, pause: true })).toBeUndefined();
+  expect(stopDecision({ block: true, reason: 'native timeout' })).toBeUndefined();
 });
 
 test('ship commands get the long hook budget; ordinary tool calls keep the short one', () => {

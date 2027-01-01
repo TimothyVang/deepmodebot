@@ -1,0 +1,122 @@
+namespace dmb
+
+priv fn ghb_validate_bot_options(cmd: str,rest: Vec<str>) fails {UsageError} {
+    let allowed: Vec<str> = match cmd {
+        "preflight" | "status" => ["--json"]
+        "cleanup" => ["--repo","--apply","--json"]
+        "once" | "watch" => ["--repo","--item","--dry-run","--interval","--backlog"]
+        "update" => ["--target","--repo","--source","--prefix","--dry-run","--json"]
+        "install-autostart" | "uninstall-autostart" => []
+        _ => { fail UsageError {message:"unknown bot command"} }
+    }
+    let seen = Set.new<str>()
+    let i: u64 = 0
+    while i < rest.len() {
+        let flag = rest[i].clone()
+        if !allowed.contains(flag) { fail UsageError {message:"unknown bot argument"} }
+        if !seen.insert(flag.clone()) { fail UsageError {message:"duplicate $flag"} }
+        i += 1
+        if ci_in(["--json","--backlog","--apply","--dry-run"],flag) { continue }
+        if i == rest.len() || rest[i].is_empty() || rest[i].starts_with("-") {
+            fail UsageError {message:"$flag requires a value"}
+        }
+        if flag == "--interval" && (std.num.parse_u64(rest[i]) ?? 0) < 5 {
+            fail UsageError {message:"--interval must be an integer of at least 5 seconds"}
+        }
+        i += 1
+    }
+}
+
+priv fn ghb_bot_invalid(message: str) -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let data = cockpit_object([("ok",.Bool {value:false}),("error",cockpit_str(message))])
+    std.sys.Stdio.write_out("${ordered_json(data)}\n")?
+    2
+}
+
+@derive(std.Json)
+priv struct GhbBotState {
+    since: Option<str> = .None,
+    items: Map<str,std.json.Value>,
+}
+
+priv fn ghb_bot_state(path: str) -> (u64,std.json.Value) needs {std.sys.Fs} {
+    let raw = std.sys.Fs.read_text(path) ?? { return (0,.Null) }
+    let state = std.json.decode<GhbBotState>(raw) ?? { return (0,.Null) }
+    let since: std.json.Value = if state.since is .Some(s) { cockpit_str(s) } else { .Null }
+    (state.items.len(),since)
+}
+
+priv fn ghb_bot_status(brand: std.json.Value,dir: str,json: bool) -> str needs {std.sys.Fs,std.sys.Env} {
+    let (tracked,since) = ghb_bot_state(native_join(dir,"bot-state.json"))
+    let name = board_display(brand,"name")
+    let app = ghb_load_config(brand) ?? .Null
+    let configured = app.is_object()
+    let login = if configured { ghb_login(app) } else { "not configured" }
+    if !json { return "$name status: app=$login, tracked_items=$tracked, config_dir=$dir" }
+    let exists = if (try std.sys.Fs.stat(native_join(dir,"bot.json"))) is .Ok(meta) { meta.kind == .File } else { false }
+    let data = cockpit_object([
+        ("brand",cockpit_str(name)),("config_dir",cockpit_str(dir)),("cache_dir",cockpit_str(ghb_cache_dir(brand))),
+        ("bot_config_exists",.Bool {value:exists}),("app_configured",.Bool {value:configured}),
+        ("bot_login",if configured { cockpit_str(login) } else { .Null }),
+        ("tracked_items",cockpit_num(tracked)),("since",since)])
+    pretty_json(ordered_json(data))
+}
+
+// The CLI routes validated commands here after the shared argument check.
+priv fn ghb_bot(brand: std.json.Value,cmd: str,rest: Vec<str>) -> u8
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Env,std.sys.Process,std.sys.Stdio,Sqlite,std.Unsafe} fails {std.sys.IoError} {
+    let dir = ghb_config_dir(brand)
+    if cmd == "status" {
+        std.sys.Stdio.write_out("${ghb_bot_status(brand,dir,rest.contains("--json"))}\n")?
+        return 0
+    }
+    if cmd == "preflight" {
+        let result = ghb_preflight_reviewers(native_join(dir,"bot.json")) catch {
+            UsageError {message} => { let _ = ghb_bot_invalid(message)?; return 1 }
+        }
+        std.sys.Stdio.write_out("${pretty_json(ordered_json(result))}\n")?
+        return 0
+    }
+    if cmd == "once" || cmd == "watch" { return ghb_poll(brand,cmd,rest,dir)? }
+    ghb_bot_invalid("unknown bot command")?
+}
+
+test "bot rejects malformed arguments before polling" {
+    for args in [["--interval","NaN"],["--interval","4"],["--repo","--dry-run"]] {
+        assert (try ghb_validate_bot_options("once",[args[0].clone(),args[1].clone()])) is .Err(_)
+    }
+    assert (try ghb_validate_bot_options("once",["--repo"])) is .Err(_)
+    assert (try ghb_validate_bot_options("watch",["--unknown"])) is .Err(_)
+    assert (try ghb_validate_bot_options("status",["--json","--json"])) is .Err(_)
+    assert (try ghb_validate_bot_options("preflight",["--model","p/m"])) is .Err(_)
+    ghb_validate_bot_options("watch",["--interval","5","--dry-run","--repo","example/test","--item","pr:7"])?
+    ghb_validate_bot_options("cleanup",["--apply","--json"])?
+}
+
+test "bot state falls back to empty for invalid or incomplete files" {
+    provide {std.sys.MemFs} {
+        assert ghb_bot_state("/missing").0 == 0
+        std.sys.write_text("/state",r#"{"since":"yesterday","items":{"a":{},"b":{}}}"#)?
+        let (count,since) = ghb_bot_state("/state")
+        assert count == 2 && (since.as_str() ?? "") == "yesterday"
+        std.sys.write_text("/state",r#"{"since":1,"items":{"a":{}}}"#)?
+        assert ghb_bot_state("/state").0 == 0
+    }
+}
+
+test "bot status reports local app identity without starting a poll" {
+    provide {std.sys.MemFs,std.sys.Env.Test} {
+        let brand = cockpit_object([("name",cockpit_str("Demo")),("configDirName",cockpit_str("demo"))])
+        let dir = "/fixture"
+        std.sys.Env.Test.set("DEEPMODEBOT_CONFIG_DIR",dir)
+        std.sys.Env.Test.set("HOME",dir)
+        std.sys.Env.Test.set("USERPROFILE",dir)
+        std.sys.Fs.make_dir_all(dir)?
+        assert ghb_bot_status(brand,dir,false) == "Demo status: app=not configured, tracked_items=0, config_dir=/fixture"
+        std.sys.write_text(native_join(dir,"github-app.json"),r#"{"app_id":12,"client_id":"example","slug":"demo","html_url":"","owner":"team","app_owner":"team","private_key_path":"unused"}"#)?
+        std.sys.write_text(native_join(dir,"bot-state.json"),r#"{"items":{"team/demo#pr:7":{}}}"#)?
+        let status = std.json.Value.parse(ghb_bot_status(brand,dir,true))?
+        assert mcp_bool(status,"app_configured") && board_display(status,"bot_login") == "demo[bot]"
+        assert visual_count(status,"tracked_items") == 1 && !mcp_bool(status,"bot_config_exists")
+    }
+}

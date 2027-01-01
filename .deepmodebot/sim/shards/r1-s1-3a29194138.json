@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "blood-test",
+    "cause_key": "Collect-everything prompts routed to a tournament and jobs closed before every listed source was read",
+    "domain": "harness",
+    "files": [
+      "native/blood/loop_manifest.blood",
+      "native/blood/loop_validation.blood",
+      "native/blood/prompt_classify.blood",
+      "native/blood/prompt_upgrade.blood",
+      "native/blood/quota_rules.blood",
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/full-scope.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/end-to-end.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/self-authoring.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/scrape.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1629,
+    "policy": "P1",
+    "predicted": [],
+    "proposal_sha256": "3a2919413823ee46b7eebaa7e7c6c5648f47c49d0c433a6bc19667b502772660",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1629,
+    "what": "Port collect-everything routing, nudge routing and the coverage gate to Blood"
+  },
+  "name": "Collect-everything prompts routed to a tournament and jobs closed before every listed source was read",
+  "opened_round": 1,
+  "problem_id": "P-0043b491",
+  "proposal_id": "r1-s1-3a29194138",
+  "schema_version": 1
+}

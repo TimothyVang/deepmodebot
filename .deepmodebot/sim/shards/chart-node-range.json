@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The Windows pipe replaced the version separator with a question mark.",
+    "domain": "statechart",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/SKILL.md"
+    ],
+    "fixed": [
+      "version-range"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "version-range"
+    ],
+    "proposal_sha256": "3ba9bd92b916469ca2819fc8c56debee75e1b9a2b190b4850bc5851a5beda198",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Preserve the documented Node version range in plain ASCII across Windows shell encodings."
+  },
+  "name": "The Windows pipe replaced the version separator with a question mark.",
+  "opened_round": 1,
+  "problem_id": "P-c0315b14",
+  "proposal_id": "chart-node-range",
+  "schema_version": 1
+}

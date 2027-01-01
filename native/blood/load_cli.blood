@@ -1,0 +1,156 @@
+namespace dmb
+
+const LOAD_USAGE: str = "Usage: dmb load <command>\n\n  show [--json]             Who uses how many cores, and who waits\n  run [OPTIONS] -- COMMAND  Run a heavy command when its cores are free\n\nOptions of run:\n  --cores N   Cores the command may use (default: a quarter of the machine). Cargo gets this limit too.\n  --who NAME  Name in the list (default: the program)\n  --land      The last check before a merge: starts before all waiting work\n  --alone     A measurement: waits until nothing else runs, and nothing else starts meanwhile"
+
+struct LoadRequest { kind: str, cores: u64, who: str, command: Vec<str> }
+
+@derive(std.Json)
+struct LoadShown { cores: u64, budget: u64, used: u64, jobs: Vec<LoadEntry> }
+
+priv fn load_cores_flag(text: str) -> u64 fails { UsageError } {
+    let cores = std.num.parse_u64(text) ?? 0
+    if cores == 0 { fail UsageError { message:"--cores must be a whole number above 0" } }
+    cores
+}
+
+priv fn load_request(args: Vec<str>, machine: u64) -> LoadRequest fails { UsageError } {
+    let split = args.len()
+    for i in 0..args.len() {
+        if args[i] == "--" { split = i; break }
+    }
+    if split == args.len() { fail UsageError { message:"put -- before the command to run" } }
+    let command = args.slice(split+1,args.len())
+    if command.is_empty() { fail UsageError { message:"name a command to run after --" } }
+    let request = LoadRequest { kind:LOAD_NORMAL.clone(),cores:std.num.max<u64>(1,machine/4),who:command[0].clone(),command:command }
+    let i: u64 = 0
+    while i < split {
+        let flag = args[i]
+        if flag == "--land" && request.kind == LOAD_NORMAL {
+            request.kind = LOAD_LANDING.clone()
+        } else if flag == "--alone" && request.kind == LOAD_NORMAL {
+            request.kind = LOAD_ALONE.clone()
+        } else if flag == "--who" || flag == "--cores" {
+            i += 1
+            if i >= split { fail UsageError { message:"$flag needs a value" } }
+            if flag == "--who" { request.who = args[i].clone() } else { request.cores = load_cores_flag(args[i])? }
+        } else {
+            fail UsageError { message:"unexpected argument $flag" }
+        }
+        i += 1
+    }
+    request
+}
+
+/// Children end with this process, however it ends.
+priv fn load_bind_children() needs { CiVolumes,std.Unsafe } {
+    if std.os.target() != .Windows { return }
+    let job = CiVolumes.create_job(0,0)
+    if job == 0 { return }
+    let limits = Vec.filled<u64>(18,0)
+    limits[2] = 0x2000
+    if CiVolumes.job_limits(job,9,limits,144) == 0 || CiVolumes.assign_job(job,CiVolumes.current_process()) == 0 {
+        let _ = CiVolumes.close(job)
+    }
+}
+
+priv fn load_command(command: Vec<str>) -> std.sys.Command needs { std.sys.Fs,std.sys.Env } {
+    let found = harness_path(command[0])
+    let program = if found.is_empty() { command[0].clone() } else { found }
+    let lower = std.text.ascii_lower_str(program)
+    if std.os.target() == .Windows && (lower.ends_with(".cmd") || lower.ends_with(".bat")) {
+        let words: Vec<str> = [bench_quote(program)]
+        for arg in command.slice(1,command.len()) { words.push(bench_quote(arg)) }
+        let cmd = std.sys.command("cmd.exe")
+        cmd.raw_win_args = .Some("/d /s /c \"${std.text.join(words," ")}\"")
+        return cmd
+    }
+    let cmd = std.sys.command(program)
+    cmd.args = command.slice(1,command.len())
+    cmd
+}
+
+priv fn load_run(command: Vec<str>, extra: Vec<str>) -> u8
+    needs { CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process } fails { std.sys.IoError } {
+    load_bind_children()
+    let cmd = load_command(command)
+    if !extra.is_empty() { cmd.env = .Some(load_env(extra)) }
+    let options = std.sys.SpawnOptions { stdin:.Inherit,stdout:.Inherit,stderr:.Inherit,own_group:false,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,options)?
+    match std.sys.IoChild.wait(move child)? {
+        .Code { code } => code
+        _ => 1
+    }
+}
+
+priv fn load_show(dir: str, machine: u64, as_json: bool)
+    needs { LoadCpu,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let turn = load_turn(dir)?
+    let list = try load_entries(dir)
+    std.sys.Fs.close(turn) ?? ()
+    let entries = list?
+    entries.sort_by(load_order)
+    if as_json {
+        let used: u64 = 0
+        for entry in entries { if entry.running { used += entry.cores } }
+        rules_print(std.json.encode(LoadShown { cores:machine,budget:load_budget(machine),used:used,jobs:entries }))
+        return
+    }
+    let percent = std.f64.round(load_busy(LOAD_LOOK_MS)*100.0).to_u64()
+    rules_print("${load_budget(machine)} of $machine cores may be shared out. The processor is $percent% busy.")
+    let now = load_now_ms()
+    for entry in entries {
+        let minutes = (if now > entry.since { now-entry.since } else { 0 })/60000
+        let state = if entry.running { "runs with" } else { "waits for" }
+        rules_print("  ${outcome_judge_pad(entry.who,24)} $state ${entry.cores} cores, $minutes min")
+    }
+    if entries.is_empty() { rules_print("  Nobody runs or waits.") }
+}
+
+priv fn load_run_cli(args: Vec<str>, machine: u64) -> u8
+    needs { LoadCpu,CiVolumes,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let request = load_request(args,machine) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("load: $message\n$LOAD_USAGE"); return 2 }
+    }
+    if std.sys.Env.var(LOAD_INSIDE).is_some() { return load_run(request.command,[])? }
+    let held = load_take(load_directory(),machine,request.kind,request.cores,request.who)?
+    defer { load_release(move held) }
+    load_run(request.command,load_limits(held,false))?
+}
+
+priv fn load_cli(args: Vec<str>) -> u8
+    needs { LoadCpu,CiVolumes,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio } {
+    let machine = std.tasks.Tasks.width()
+    let first = args.get(0) ?? "show"
+    let help: Vec<str> = ["--help","-h","help"]
+    if (args.len() == 1 && ci_in(help,first)) || (args.len() == 2 && ci_in(["--help","-h"],args[1])) {
+        rules_print(LOAD_USAGE)
+        return 0
+    }
+    let as_json = args.len() == 2 && args[1] == "--json"
+    let result: std.Result<u8,std.sys.IoError> = if first == "show" && (args.len() < 2 || as_json) {
+        try { load_show(load_directory(),machine,as_json)?; 0 }
+    } else if first == "run" {
+        try load_run_cli(args.slice(1,args.len()),machine)
+    } else {
+        std.sys.Stdio.eprintln("load: unknown command ${std.text.join(args," ")}\n$LOAD_USAGE")
+        return 2
+    }
+    match result {
+        .Ok(code) => code
+        .Err(err) => { std.sys.Stdio.eprintln("load: ${gate_map_error(err.kind)}"); 1 }
+    }
+}
+
+test "load run explains what is missing" {
+    let ok = load_request(["--cores","3","--who","tests","--land","--","npm","test"],32)?
+    assert ok.cores == 3 && ok.who == "tests" && ok.kind == LOAD_LANDING && ok.command.len() == 2
+    assert load_request(["--","cargo"],2)?.cores == 1
+    for (line,want) in [("npm test","put -- before the command to run"),("--","name a command to run after --"),
+        ("--who -- x","--who needs a value"),("--cores 0 -- x","--cores must be a whole number above 0"),
+        ("--land --alone -- x","unexpected argument --alone")] {
+        let said = ""
+        let _ = load_request(line.split(" "),32) catch { UsageError { message } => { said = message.clone(); continue } }
+        assert said == want
+    }
+}

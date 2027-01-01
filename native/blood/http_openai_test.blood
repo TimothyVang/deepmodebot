@@ -1,0 +1,66 @@
+namespace dmb
+
+test "studio chat request preserves supported options and rejects malformed messages" {
+    let body = r#"{"model":"demo/one","messages":[{"role":"user","content":"hi"}],"max_tokens":32,"temperature":0.25,"ignored":true}"#
+    let job = http_openai_parse(body,false)?
+    let encoded = ordered_json(std.json.Value.parse(std.json.encode(job))?)
+    let decoded = std.json.decode<OpenAiJob>(encoded)?
+    assert !decoded.responses && !decoded.request.stream && decoded.request.model == "demo/one"
+    assert decoded.request.temperature == .Some(0.25) && decoded.request.max_tokens == 32
+    assert decoded.request.messages[0].content == "hi"
+    assert !http_openai_inputs(decoded.request).contains("ignored")
+    assert (try http_openai_parse(r#"{"messages":[{"role":"user"}]}"#,false)).is_err()
+    assert (try http_openai_parse(r#"{"messages":[{"role":"user","content":[]} ]}"#,false)).is_err()
+}
+
+test "studio responses accepts text and role objects and emits nested output" {
+    let simple = http_openai_parse(r#"{"input":"hello","stream":true}"#,true)?
+    assert simple.request.messages[0].role == "user" && simple.request.messages[0].content == "hello"
+    assert !simple.request.stream
+    let job = http_openai_parse(r#"{"input":[false,{"role":"system","content":"setup"},{"role":"","content":[]}]}"#,true)?
+    assert job.request.messages.len() == 2 && job.request.messages[0].role == "system"
+    assert job.request.messages[1].role == "user" && job.request.messages[1].content.is_empty()
+    let result = CompletionResult { provider:"demo",model:"tiny",text:"a\n\"b\"",prompt_tokens:8,completion_tokens:3,total_tokens:11 }
+    let data = std.json.Value.parse(http_openai_reply(job,result,"12345678-901abc",42))?
+    assert board_display(data,"id") == "resp_12345678-901" && board_display(data,"model") == "demo/tiny"
+    let item = rules_rows(data,"output")[0]
+    assert board_display(rules_rows(item,"content")[0],"text") == result.text
+    assert board_display(data,"output_text") == result.text
+    assert data.get("usage")?.get("input_tokens")?.as_i64() == .Some(8)
+}
+
+test "studio chat SSE uses two chunks and a final terminator without splitting embedded newlines" {
+    let result = CompletionResult { provider:"demo",model:"tiny",text:"ok\n\ndata: test",prompt_tokens:5,completion_tokens:2,total_tokens:7 }
+    let job = http_openai_parse("{}",false)?
+    let data = std.json.Value.parse(http_openai_reply(job,result,"12345678-901abc",42))?
+    assert board_display(data,"object") == "chat.completion"
+    assert board_display(rules_rows(data,"choices")[0].get("message")?,"content") == result.text
+    assert data.get("usage")?.get("total_tokens")?.as_i64() == .Some(7)
+    job.request.stream = true
+    let body = http_openai_reply(job,result,"12345678-901abc",42)
+    let parts = body.split("\n\n")
+    assert parts.len() >= 3 && parts[2] == "data: [DONE]" && body.ends_with("\n\n")
+    let start = std.json.Value.parse(parts[0][6..])?
+    let stop = std.json.Value.parse(parts[1][6..])?
+    assert board_display(start,"id") == "chatcmpl-12345678-901" && board_display(stop,"id") == board_display(start,"id")
+    assert board_display(rules_rows(start,"choices")[0].get("delta")?,"content") == result.text
+    assert board_display(rules_rows(stop,"choices")[0],"finish_reason") == "stop"
+    let worker = std.bytes.Bytes.new()
+    worker.push_str("200\n$body")
+    let frame = http_wait_wire(worker,"").to_str()?
+    assert frame.contains("Content-Type: text/event-stream\r\n") && frame.contains("Cache-Control: no-cache\r\n")
+    assert frame.ends_with(body)
+}
+
+test "studio chat traces store normalized request, token counts and searchable output" {
+    provide { Sqlite,std.Unsafe,std.sys.Clock.Fixed } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        migrate_studio_db(db)?
+        let req = CompletionRequest { model:"demo/tiny" }
+        let result = CompletionResult { provider:"demo",model:"tiny",text:"fixture",prompt_tokens:4,completion_tokens:1,total_tokens:5 }
+        http_openai_trace(db,req,result,"2025-01-01T00:00:00Z",20)?
+        assert scalar(db,"SELECT count(*) FROM runs WHERE session_name='provider-gateway' AND name='gateway:demo/tiny' AND total_tokens=5 AND latency_ms=20 AND inputs_json NOT LIKE '%max_tokens%' AND inputs_json NOT LIKE '%temperature%'")? == 1
+        assert scalar(db,"SELECT count(*) FROM runs_fts WHERE runs_fts MATCH 'fixture'")? == 1
+    }
+}

@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Agent checks previously accepted dead managed npm scripts and identified Blood as Rust",
+    "domain": "testing",
+    "files": [
+      "native/blood/agents.blood",
+      "native/blood/agents_audit.blood",
+      "native/blood/README.md",
+      "test/cli/instructions.blood"
+    ],
+    "fixed": [
+      "drift",
+      "engine"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [
+      "drift",
+      "engine"
+    ],
+    "proposal_sha256": "1369d453ab1a6f71d31ccd6a18cbd944fbc04a4c89c91fe953abc77f7224f56b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Report stale npm checks and the actual engine for managed instructions"
+  },
+  "name": "Agent checks previously accepted dead managed npm scripts and identified Blood as Rust",
+  "opened_round": 1,
+  "problem_id": "P-9f8bb3aa",
+  "proposal_id": "blood-instruction-drift",
+  "schema_version": 1
+}

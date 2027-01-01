@@ -1,0 +1,70 @@
+namespace dmb
+
+priv fn scheduler_parity_args(attempts:str,budget:str) -> Vec<str> {
+    ["--id","test-run","--request","request.json","--count","2","--interval","1","--delay","0",
+        "--max-attempts",attempts.clone(),"--wall-seconds","120","--budget",budget.clone(),"--min-free-mib","1"]
+}
+
+test "scheduler preparation rejects overbooked controls and model costs without creating leases" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed,std.sys.Process.Test,Sqlite,std.Unsafe } {
+        let root = "/repo"
+        std.sys.Fs.make_dir_all(root)?
+        let controls = r#"{"mode":"controls","limit":3}"#
+        let models = r#"{"model":["org/one","org/two"],"max_cost":0.1,"max_time":"5m","baseline":"HEAD~1","candidate":"HEAD","pool":"request.json","history":"history.db"}"#
+        for (request,args) in [(controls,scheduler_parity_args("4","0")),(models,scheduler_parity_args("720","71.99"))] {
+            std.sys.write_text("/repo/request.json",request)?
+            let .Err(err) = try scheduler_prepare(root,args) else { assert false; return }
+            assert err.message.contains("reserved")
+            assert !ws_is_dir("/repo/.scratch/impact/schedules/test-run")
+            assert !file_exists("/repo/history.db")
+        }
+    }
+}
+
+// The scheduler launches a fresh copy of its own executable for each job.
+// Set DMB_SCHEDULER_BIN to the built Blood CLI on a host with Docker and node:24-slim.
+test "live Docker scheduler executes two real controls once and preserves the first claim" {
+    provide { std.sys.Host,Sqlite,std.Unsafe,CiVolumes } {
+        let repo = local_repo_root("")?
+        let root = freeze_work(repo,"scheduler-parity")?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let corpus = "evals/impact/corpus.json"
+        freeze_write(root,corpus,freeze_read(native_join(repo,corpus),false)?)?
+        freeze_write(root,"request.json",r#"{"mode":"controls","limit":2}"#)?
+        // Budget validation precedes image resolution, including on hosts without Docker.
+        let request = impact_read_corpus(native_join(root,"request.json"))?
+        let limits = cockpit_object([("max_attempts",cockpit_num(4)),("budget",cockpit_num(0))])
+        let (_,attempts,cost) = scheduler_request(request,2,limits)?
+        assert attempts == 4 && cost == "0"
+        let .Some(binary) = std.sys.Env.var("DMB_SCHEDULER_BIN") else { return }
+        let prepared = scheduler_prepare(root,scheduler_parity_args("4","0"))?
+        let approval = board_display(prepared,"approve")
+        assert e2e_hex64(approval)
+        let cmd = std.sys.command(binary)
+        cmd.cwd = root.clone()
+        cmd.args = ["verify-control","run","--root",root.clone(),"--id","dispatch","impact","--","scheduler","run",
+            "--id","test-run","--approve",approval.clone()]
+        let output = f2p_capture(cmd)?
+        let evidence = native_join(root,".scratch/evidence/dispatch")
+        assert output.status is .Code {code:0}
+        assert std.sys.Fs.read_text(native_join(evidence,"stderr.txt"))?.is_empty()
+        let actual = schedule_result(evidence,"stdout.txt")?
+        let jobs = rules_rows(actual,"completed")
+        assert jobs.len() == 2
+        for i in 0..jobs.len() {
+            let id = board_display(jobs[i],"id")
+            assert id == "test-run-job-${i+1}"
+            let report = isum_frozen_report(root,impact_frozen(root,id)?)?
+            let arms = report.get("arms")?
+            assert isum_count(arms.get("candidate")?.get("statuses")?,"passed")? == 1
+            assert isum_count(arms.get("baseline")?.get("statuses")?,"failed")? == 1
+        }
+        let (folder,data) = impact_schedule_plan(root,"test-run")?
+        let claim = native_join(folder,"claimed.json")
+        let first = std.sys.Fs.read_text(claim)?
+        assert board_display(std.json.Value.parse(first)?,"snapshot") == std.enc.hex_32(std.crypto.sha256(data))
+        assert (try schedule_launch(root,["--id","test-run","--approve",approval])) is .Err(UsageError {message:"schedule already claimed"})
+        assert std.sys.Fs.read_text(claim)? == first
+        assert isum_count(impact_schedule_control(root,"status","test-run")?,"results")? == 2
+    }
+}

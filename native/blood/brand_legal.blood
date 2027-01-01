@@ -1,0 +1,111 @@
+namespace dmb
+
+// Keep every original byte, including non-UTF-8 licenses and CRLF line ends.
+priv fn brand_append_credit(path: str, line: str) needs { std.sys.Fs } fails { DbError } {
+    let data = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:"failed reading $path: ${gate_map_error(kind)}" } }
+    }
+    if data.len() == 0 || data.view_of()[data.len()-1] != 10 { data.push_byte(10) }
+    data.push_byte(10)
+    data.push_str(line)
+    data.push_byte(10)
+    std.sys.Fs.write_atomic(path,data.view_of()) catch {
+        std.sys.IoError { kind,.. } => { fail DbError { message:"failed writing $path: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn brand_legal_notes(src: BrandSpec, dst: BrandSpec, notice: str, year: str) -> (str,str) {
+    let credit = "Copyright (c) $year ${dst.author.name} (the ${dst.name} rebrand of this software)"
+    let lines: Vec<str> = [
+        "## ${dst.name}","",
+        "${dst.name} is a rebranded copy of ${src.name} (https://github.com/${src.repo}), built with its brand kit. $credit.","",
+        "The paths above are the upstream layout. In this copy:","",
+    ]
+    let rb = rebrand_new(src,dst)
+    let moved = Map.new<str,str>()
+    for hit in craft_hits(notice,compile_rule(r"`(plugins/[^`]+)`")) {
+        let path = hit.groups[1]
+        let trimmed = gap_trim_end(path,"/")
+        let start: u64 = 0
+        // Only directory prefixes qualify. An ancestor rename should not
+        // trigger a second notice for every unchanged directory beneath it.
+        for end in 0..trimmed.len()+1 {
+            if end == trimmed.len() {
+                if !path.ends_with("/") { break }
+            } else if trimmed.byte(end) != 47 { continue }
+            let old = trimmed[0..end].clone()
+            let new = rebrand_path(rb,old)
+            let after = if (try new.rfind("/")) is .Ok(i) { i+1 } else { 0 }
+            if new[after..] != trimmed[start..end] {
+                moved.insert(old.clone(),"- `$old/` is `$new/` here.")
+            }
+            start = end+1
+        }
+    }
+    let keys = moved.keys()
+    keys.sort()
+    for key in keys { lines.push(moved.get(key) ?? { continue }) }
+    (credit,std.text.join(lines,"\n"))
+}
+
+priv fn brand_credits(src: BrandSpec, dst: BrandSpec, root: str, out: str)
+    needs { std.sys.Fs,std.sys.Clock } fails { DbError } {
+    let license = native_join(out,"LICENSE")
+    let notice = native_join(out,"NOTICE.md")
+    if !file_exists(license) || !file_exists(notice) { return }
+    let original = std.sys.Fs.read_text(native_join(root,"NOTICE.md")) ?? ""
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    let (credit,notes) = brand_legal_notes(src,dst,original,stamp[0..4])
+    brand_append_credit(license,credit)?
+    brand_append_credit(notice,notes)?
+}
+
+test "brand legal credits preserve bytes and add a single blank separator" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/LICENSE",[255,13,10])?
+        brand_append_credit("/LICENSE","MIT")?
+        let bytes = std.sys.Fs.read("/LICENSE")?
+        let expected: Vec<u8> = [255,13,10,10,77,73,84,10]
+        assert bytes.len() == expected.len()
+        for i in 0..expected.len() { assert bytes.view_of()[i] == expected[i] }
+        std.sys.write_text("/NOTICE.md","original")?
+        brand_append_credit("/NOTICE.md","note")?
+        assert std.sys.Fs.read_text("/NOTICE.md")? == "original\n\nnote\n"
+        brand_append_credit("/NOTICE.md","revision")?
+        assert std.sys.Fs.read_text("/NOTICE.md")? == "original\n\nnote\n\nrevision\n"
+    }
+}
+
+test "brand credits require both legal files and list only distinct renamed directories" {
+    let src = BrandSpec { name:"Acme",displayName:"Acme",slug:"acme",commandName:"go",mainSkillName:"acme",
+        stackSkillName:"acme-stack",envPrefix:"ACME",botTrigger:"/review",tagline:"sample",description:"fixture",
+        author:BrandAuthor { name:"Sam",url:"https://example.org/author" },homepage:"https://example.org/",
+        repo:"example/acme",supportUrl:"https://example.org/help",logo:"logo.svg",favicon:"favicon.svg",
+        colors:BrandColors { primary:"#123456",accent:"#aabbcc",background:"#000000",surface:"#000000",text:"#ffffff",muted:"#aaaaaa" } }
+    let dst = src.clone()
+    dst.name = "Demo"
+    dst.displayName = "Demo"
+    dst.slug = "demo"
+    dst.mainSkillName = "demo"
+    dst.stackSkillName = "demo-stack"
+    dst.author.name = "Alex"
+    dst.repo = "team/demo"
+    let original = "`plugins/acme/skills/acme/LICENSE` and `plugins/acme/skills/acme/` and `plugins/other/acme`"
+    let (credit,notes) = brand_legal_notes(src,dst,original,"2026")
+    assert credit == "Copyright (c) 2026 Alex (the Demo rebrand of this software)"
+    assert notes.contains("Demo is a rebranded copy of Acme (https://github.com/example/acme)")
+    assert notes.ends_with("\n\n- `plugins/acme/` is `plugins/demo/` here.\n- `plugins/acme/skills/acme/` is `plugins/demo/skills/demo/` here.")
+    provide { std.sys.MemFs,std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/source")?
+        std.sys.Fs.make_dir_all("/copy")?
+        std.sys.write_text("/source/NOTICE.md",original)?
+        std.sys.write_text("/copy/LICENSE","upstream\n")?
+        brand_credits(src,dst,"/source","/copy")?
+        assert std.sys.Fs.read_text("/copy/LICENSE")? == "upstream\n"
+        std.sys.write_text("/copy/NOTICE.md","notices\n")?
+        brand_credits(src,dst,"/source","/copy")?
+        assert std.sys.Fs.read_text("/copy/LICENSE")?.starts_with("upstream\n\nCopyright (c) ")
+        assert std.sys.Fs.read_text("/copy/NOTICE.md")?.starts_with("notices\n\n## Demo\n\n")
+        assert std.sys.Fs.read_text("/source/NOTICE.md")? == original
+    }
+}

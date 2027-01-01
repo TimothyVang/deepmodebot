@@ -1,0 +1,110 @@
+namespace dmb
+
+priv fn ledger_value(mut a:LedgerArgs,flag:str,args:Vec<str>,mut i:u64) {
+    let val = args[i].clone()
+    match flag {
+        "--root" => a.root = val
+        "--slug" => a.slug = val
+        "--state-dir" => a.state_dir = .Some(val)
+        "--goal" => a.goal = val
+        "--verify-cmd" => a.verify_cmd = val
+        "--artifact" => a.artifact = val
+        "--receipt" => a.receipt = val
+        "--notes" => a.notes = val
+        "--model" => a.model = val
+        "--signer-name" => a.signer_name = val
+        "--transcript" => a.transcript = .Some(val)
+        _ => { return }
+    }
+    i += 1
+}
+
+priv fn ledger_list(mut a:LedgerArgs,flag:str,args:Vec<str>,mut i:u64) {
+    while i < args.len() && !args[i].starts_with("--") {
+        match flag {
+            "--gates" => a.gates.push(args[i].clone())
+            "--references" => a.references.push(args[i].clone())
+            "--thresholds" => a.thresholds.push(args[i].clone())
+            "--required-producers" => a.required_producers.push(args[i].clone())
+            "--trusted-pubkeys" => a.trusted_pubkeys.push(args[i].clone())
+            "--artifacts" => a.artifacts.push(args[i].clone())
+            "--inputs" => a.inputs.push(args[i].clone())
+            "--renders" => a.renders.push(args[i].clone())
+            _ => {}
+        }
+        i += 1
+    }
+}
+
+priv fn ledger_args(args: Vec<str>) -> LedgerArgs needs { std.sys.Env } {
+    let a = LedgerArgs { model: std.sys.Env.var("DEEPMODEBOT_JUDGE_MODEL") ?? "@smol" }
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        match flag {
+            "--strict" => a.strict = true
+            "--force" => a.force = true
+            "--json" => a.json = true
+            "--gates" | "--references" | "--thresholds" | "--required-producers" | "--trusted-pubkeys" | "--artifacts" | "--inputs" | "--renders" => {
+                ledger_list(mut a,flag,args,mut i)
+            }
+            _ => {
+                if i == args.len() { break }
+                ledger_value(mut a,flag,args,mut i)
+            }
+        }
+    }
+    a
+}
+
+priv fn ledger_action(cmd: str, a: LedgerArgs) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env,Sqlite,std.Unsafe,std.tasks.Tasks } fails { DbError } {
+    match cmd {
+        "lock-contract" => ledger_lock(a)?
+        "record-provenance" => {
+            if a.artifact.is_empty() || a.receipt.is_empty() {
+                fail DbError { message: "record-provenance requires --artifact and --receipt" }
+            }
+            ledger_provenance(a)?
+        }
+        "run-judge" => {
+            if a.transcript.is_none() {
+                fail DbError { message: "run-judge requires --transcript <sealed-ndjson> (spawning external model tokens from gate binary is disabled)" }
+            }
+            ledger_judge(a)?
+        }
+        "verdict" => ledger_verdict(a.root,a.slug,a.state_dir)?
+        _ => { fail DbError { message: "unknown reward subcommand `$cmd`" } }
+    }
+}
+
+priv fn ledger_output(cmd: str, value: std.json.Value) -> str {
+    if cmd == "lock-contract" {
+        let gates = decision_fields(value.get("gates") ?? .Null).len()
+        let refs = decision_fields(value.get("references") ?? .Null).len()
+        return "locked contract ${board_display(value,"slug")} ($gates gate(s), $refs ref(s))"
+    }
+    if cmd == "record-provenance" {
+        return "verified ${board_display(value,"signature_scheme")} provenance for ${board_display(value,"artifact")} (${board_display(value,"producer")}:${board_display(value,"job_id")})"
+    }
+    "${board_display(value,"verdict")} (failed: ${ordered_json(value.get("failed_gates") ?? .Null)})"
+}
+
+priv fn ledger_cli(args: Vec<str>) -> u8
+    needs { std.sys.Stdio,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env,Sqlite,std.Unsafe,std.tasks.Tasks } fails { std.sys.IoError } {
+    let cmd = args[0]
+    if cmd == "record-judge" {
+        std.sys.Stdio.eprintln("dmb-gate reward error: self-reported `record-judge` is banned; use `run-judge` with a sealed judge transcript.")
+        return 2
+    }
+    let a = ledger_args(args)
+    if a.slug.is_empty() { std.sys.Stdio.eprintln("reward-guard error: --slug is required"); return 2 }
+    let value = ledger_action(cmd,a) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("reward-guard error: $message"); return 1 }
+    }
+    let out = if a.json { pretty_json(ordered_json(value)) } else { ledger_output(cmd,value) }
+    std.sys.Stdio.write_out("$out\n")?
+    if (cmd == "run-judge" || (cmd == "verdict" && a.strict)) && board_display(value,"verdict") != "REWARD_GUARD_PASSED" { 1 } else { 0 }
+}
+

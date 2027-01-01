@@ -1,0 +1,127 @@
+namespace dmb
+
+priv struct RecoverSession {
+    root:str, plan:std.json.Value, paths:std.json.Value, hashes:std.json.Value,
+    target:str, receipt:str, state:std.json.Value,
+}
+
+priv fn recover_verify(session:RecoverSession,current:str) needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    if board_now() >= recover_param(session.plan,"expires")? { fail UsageError { message:"approval expired" } }
+    for key in RECOVER_FILES {
+        let path = board_display(session.paths,key)
+        let expected = if key == "target" { board_display(session.hashes,current) } else { board_display(session.hashes,key) }
+        if recover_path(session.root,path)? != path || recover_hash(path)? != expected { fail UsageError { message:"$key drifted" } }
+    }
+}
+
+priv fn recover_record(mut session:RecoverSession,phase:str) needs { std.sys.Fs,std.sys.Random } fails { UsageError } {
+    session.state = tour_put(session.state,"state",cockpit_str(phase))
+    let text = impact_canonical(session.state,false,true)
+    recover_replace(session.receipt,std.bytes.of_str(text))?
+}
+
+priv fn recover_install(session:RecoverSession,source:str,current:str)
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { UsageError } {
+    recover_verify(session,current)?
+    let bytes = recover_bytes(board_display(session.paths,source))?
+    if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != board_display(session.hashes,source) {
+        fail UsageError { message:"$source drifted" }
+    }
+    recover_replace(session.target,bytes.view_of(),board_display(session.hashes,current))?
+}
+
+priv fn recover_probe(session:RecoverSession,timeout:u64) -> std.json.Value
+    needs { std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let cmd = std.sys.command(board_display(session.paths,"probe"))
+    cmd.args = [session.target.clone()]
+    cmd.cwd = session.root.clone()
+    let options = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true }
+    let deadline = std.sys.Clock.now()+timeout
+    let child = std.sys.spawn_io(cmd,options) ?? { fail UsageError { message:"cannot start health probe" } }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    if (try route_pump(mut child,"",deadline,mut out,mut err,true)).is_err() {
+        std.sys.IoChild.abort(move child)
+        fail UsageError { message:"health probe failed or timed out" }
+    }
+    let .Ok(.Code { code:0 }) = try std.sys.IoChild.close_exit(move child) else { fail UsageError { message:"health probe failed" } }
+    let result = impact_schedule_json(out.view_of())?
+    let value = result.get("value") ?? .Null
+    let _ = recover_number(value)?
+    value
+}
+
+priv fn recover_ns(seconds:f64) -> u64 fails { UsageError } {
+    if seconds <= 0.0 || seconds > 9223372036.0 { fail UsageError { message:"invalid monitoring window" } }
+    std.num.max<u64>(1,std.f64.round(seconds*1000000000.0).to_u64())
+}
+
+priv fn recover_monitor(mut session:RecoverSession,baseline:f64,interval:u64,duration:u64)
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process } fails { UsageError } {
+    let end = std.sys.Clock.now()+duration
+    let threshold = recover_param(session.plan,"threshold")?
+    while std.sys.Clock.now() < end {
+        recover_verify(session,"deploy")?
+        let now = std.sys.Clock.now()
+        if now >= end { break }
+        let value = recover_probe(session,std.num.max<u64>(1000000,std.num.min<u64>(interval,end-now)))?
+        recover_verify(session,"deploy")?
+        if recover_number(value)?-baseline >= threshold {
+            session.state = tour_put(session.state,"observed",value)
+            recover_record(mut session,"rolling_back")?
+            recover_install(session,"rollback","deploy")?
+            recover_record(mut session,"rolled_back")?
+            return
+        }
+        let after = std.sys.Clock.now()
+        if after < end { std.sys.Clock.sleep(std.time.millis(((std.num.min<u64>(interval,end-after)+999999)/1000000).to_i64())) }
+    }
+    recover_verify(session,"deploy")?
+    recover_record(mut session,"healthy")?
+}
+
+priv fn recover_deploy(mut session:RecoverSession)
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process } fails { UsageError } {
+    recover_verify(session,"target")?
+    let expires = recover_param(session.plan,"expires")?
+    let duration = recover_param(session.plan,"duration")?
+    let span = recover_ns(duration)?
+    let interval = recover_ns(recover_param(session.plan,"interval")?)?
+    let timeout = std.num.min<u64>(interval,recover_ns(expires-board_now())?)
+    let value = recover_probe(session,timeout)?
+    recover_verify(session,"target")?
+    let baseline = recover_number(value)?
+    if baseline > recover_param(session.plan,"baseline_max")? { fail UsageError { message:"baseline is not healthy" } }
+    if board_now()+duration >= expires { fail UsageError { message:"approval expires before monitoring deadline" } }
+    session.state = tour_put(session.state,"baseline",value)
+    recover_record(mut session,"deploying")?
+    recover_install(session,"deploy","target")?
+    recover_record(mut session,"monitoring")?
+    recover_monitor(mut session,baseline,interval,span)?
+}
+
+priv fn recover_run(root:str,plan:std.json.Value,digest:str) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process } fails { UsageError } {
+    let paths = plan.get("paths") ?? .Null
+    let target = board_display(paths,"target")
+    let lock = "$target.recovery-lock"
+    let receipt = "$target.recovery-$digest.json"
+    for key in RECOVER_FILES {
+        if board_display(paths,key) == receipt { fail UsageError { message:"receipt conflicts with approved files" } }
+    }
+    // Exclusive creation also conflicts with the checkout runner's directory lock.
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(lock),.CreateNew,384) ?? { fail UsageError { message:"cannot acquire target lock" } }
+    defer { std.sys.Fs.close(fd) ?? (); std.sys.Fs.remove(lock) ?? () }
+    let state = cockpit_object([("approval",cockpit_str(digest)),("state",cockpit_str("started")),("target",cockpit_str(target))])
+    recover_create(receipt,state)?
+    let session = RecoverSession { root:root.clone(),plan:plan.clone(),paths,hashes:plan.get("sha256") ?? .Null,target,receipt,state }
+    recover_deploy(mut session) catch {
+        UsageError { message } => {
+            session.state = tour_put(session.state,"failed_phase",session.state.get("state") ?? .Null)
+            session.state = tour_put(session.state,"error",cockpit_str("ValueError: $message"))
+            recover_record(mut session,"error")?
+            fail UsageError { message }
+        }
+    }
+    session.state
+}

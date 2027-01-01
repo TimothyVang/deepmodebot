@@ -1,0 +1,403 @@
+namespace dmb
+
+// Keep tournament and autoroute patterns separate when the two classify
+// similar inputs differently (e.g. env anchors and sensitive paths).
+priv fn quota_rules() -> Map<str, Pattern> {
+    let rules = Map.new<str, Pattern>()
+    rules.insert("factory_queue", compile_rule(r"\b(?:run|start|work|drive|check|status\s+of)\s+(?:the\s+)?factory\b|\bfactory\s+(?:queue|board|backlog|run|loop|workers?)\b"))
+    rules.insert("concrete_anchor", compile_rule(r"(?i)(?:`[^`]+`|#\d+\b|\bPR\s*#?\d+\b|\bspec\s*#?\d+\b|[A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|rs|go|java|cs|rb|php|md|json|ya?ml|toml|sql|sh|html|css)\b|\b(?:src|lib|app|packages|plugins|scripts|docs|tests|evals)/[A-Za-z0-9_./-]+|/[A-Za-z0-9_-]+/[A-Za-z0-9_/-]+|\bp9[059]\b|\b\d+\s*(?:ms|s|mb|gb|x)\b)"))
+    rules.insert("env_anchor", compile_rule(r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b"))
+    rules.insert("clause_marker", compile_rule(r"(?i)(?::\s+\w|,\s+(?:handle|store|show|create|add|mark|and\s+\w+\s+the)\b)"))
+    rules.insert("clause_count", compile_rule(r",\s+(?:and\s+)?[a-z]+\b"))
+    rules.insert("tournament_explicit", compile_rule(r"(?i)(?:^\s*tournament\b|\b(?:run|start|use|hold|do|launch)\s+(?:a\s+|the\s+)?(?:agent\s+|idea\s+|design\s+|architecture\s+|research\s+)?tournament\b|\btournament\s+(?:mode|bracket|debate|of\s+ideas|to\s+decide|on\s+(?:our|this|the)|and\s+(?:build|implement|let|wait|create|deliver|only))\b|\barena\s+debate\b|\bdebate\s+(?:research|architecture|design|system|ideas|the\s+best)\b|\b(?:architecture|architectural|research)\s+(?:gaps?|blind\s*spots?)\b|\bblind\s*spots?\b|\bwhat\s+(?:are\s+we|is\s+this\s+repo)\s+missing\b|\bpropose\s+the\s+best\s+(?:system|architecture|research|design|approach)\b|\bbest\s+(?:sota\s+)?research\s+ideas?\b|\bcompete\b.*\b(?:ideas?|agents?|proposals?|designs?)\b|\bsota\s+(?:approach|architecture|methods?|ideas?|research)\b)"))
+    rules.insert("open_ambition", compile_rule(r"(?i)(?:\brethink\b|\bre-?architect\b|\bfrom\s+first\s+principles\b|\bnext[- ]gen(?:eration)?\b|\b10x\b|\bmake\s+(?:it|this|our\s+[\w\s-]+?)\s+(?:way\s+|much\s+)?(?:better|smarter|stronger|faster|modern)\b|\bupgrade\s+(?:our|the)\s+(?:architecture|system|agent|ai|stack|pipeline)\b|\bfix\s+(?:our|the)\s+(?:whole\s+)?(?:architecture|system|design)\b|\bhow\s+(?:should|would|could)\s+(?:we|i)\s+(?:build|design|evolve|redesign|rethink|architect)\b|\bfind\s+better\s+(?:examples?|ideas?|ways?|repos?|approaches?)\b|\bwhat\s+should\s+we\s+build\s+next\b|\bfigure\s+out\s+the\s+best\s+(?:way|system|architecture|direction)\b|\bexplore\s+(?:research|architectural|design)\s+(?:directions|ideas|options)\b)"))
+    rules.insert("concrete_action", compile_rule(r"(?i)\b(?:add|create|implement|wire|store|expose|render|show|support|track|remember|allow|parse|validate|export|send|delete|remove|update|change|sort|filter|replace|move|configure|set\s+up|enable|disable|hide|limit|block|log|notify|sync|import|download|upload|convert|converts|compute|enforce|deploy|provision|migrate|optimize|instrument)\b"))
+    rules.insert("concrete_surface", compile_rule(r"(?i)\b(?:page|endpoint|button|toggle|table|cli|flag|modal|form|route|webhook|webhooks|test|tests|file|column|header|footer|sidebar|menu|dialog|banner|card|list|row|field|input|dropdown|tab|api|command|hook|job|queue|email|emails|invoice|invoices|order|orders|cart|session|login|checkout|billing|settings|profile|user|users|token|cache|report|reports|rule|rules|siem|subscription|subscriptions|terraform|iam|policy|s3|bucket|docker|kubernetes|k8s|oauth|dashboard|animation|animations|worker|scheduler|serializer|postgres|sqlite|redis|pipeline)\b"))
+    rules.insert("greenfield_lead", compile_rule(r"(?i)^\s*(?:please\s+)?(?:start|build|create|make)\s+(?:me\s+)?(?:a|an)\s+(?:[\w-]+\s+){0,3}?(?:app|tool|cli|service|site)\b"))
+    rules.insert("sensitive_prompt", compile_rule(r"(?i)\b(?:auth|authentication|authori[sz]ation|oauth|jwt|session|token|secret|secrets|password|credential|credentials|rbac|acl|permission|permissions|migration|migrations|stripe|billing|payment|payments|webhook|webhooks|security|encrypt|decrypt|crypto|signature|ci\s+(?:workflow|pipeline|config|yaml|yml)|\.github/workflows|hooks?\.json|mcp_config|agents\.md|claude\.md|env\s+var|\.env|trust\s+boundary|sanitiz|parser)\b"))
+    rules.insert("small_fix", compile_rule(r"(?i)\b(?:typo|one[- ]line|two[- ]line|single[- ]line|quick\s+fix|spelling|readme\.md|says\s+`[^`]+`\.\s*it\s+should\s+be)\b"))
+    rules.insert("cross_cutting", compile_rule(r"(?i)\b(?:migration|migrations|across\s+the\s+repo|every\s+api|every\s+route|end[- ]to[- ]end|multi[- ]pr|sprint|sprints|new\s+module|whole\s+suite|all\s+the\s+tickets)\b"))
+    rules.insert("self_grill_core", compile_rule(r"(?i)(?:\bself[- ]grill\b|\bgrill\s+(?:my|our|the|this)\s+(?:checks?|diff|tests?|code|work|evidence|assumptions?|pr|implementation)\b|\b(?:audit|stress[- ]test|challenge)\s+(?:my|our|the|this)\s+(?:checks?|tests?|evidence|assumptions?)\b|\bcheck\s+(?:my|our)\s+(?:assumptions?|blind\s*spots?|checks?)\b|\bcheck\s+if\s+(?:my|our)\s+tests?\s+are\s+actually\b|\bcheck\s+theater\b|\bjust\s+mocking\s+stuff\b|\bsanity[- ]check\s+(?:my|our|this)\s+(?:diff|checks?|work|plan)\b|\badversarial\s+self[- ]check\b|\b(?:are\s+there\s+(?:any\s+)?|find\s+(?:\d+\s+)?|look\s+for\s+(?:\d+\s+)?)overclaims?\b|\bwhat\s+(?:gaps?\s+)?did\s+(?:you|we)\s+miss\b|^\s*are\s+you\s+sure\s*[?!.]*\s*$)"))
+    rules.insert("self_grill_gaps", compile_rule(r"(?i)\b(?:find|look\s+for|hunt(?:\s+for)?|check\s+for)\s+(?:\d+\s+)?gaps?\b"))
+    rules.insert("arch_research_gaps", compile_rule(r"(?i)\b(?:architecture|architectural|research)\s+gaps?\b"))
+    rules.insert("tournament_build", compile_rule(r"(?i)(?:^|[,;.!?]\s*|\b(?:and|then)\s+)(?:(?:please|also)\s+)*(?:(?:i\s+(?:want|need)\s+you\s+to|you\s+should)\s+)?(?:build|implement|code)\b"))
+    rules.insert("grill", compile_rule(r"(?i)(?:^\s*grill\s*[?!.]*\s*$|\bgrill\s+(?:me|this|it|my|our|with\s+docs)\b|\bare\s+you\s+sure\W+grill\b|\brecord\s+the\s+decisions\b|\bstress[- ]test\s+(?:this|my|our|the)\s+(?:plan|idea|design|spec|approach)\b|\bpoke\s+holes\s+in\b|^\s*(?:here(?:'s|\s+is)\s+(?:my|our|a)\s+)?draft\s+(?:plan|design|spec)\b|\b(?:review|check|critique)\s+(?:my|our|this)\s+draft\s+(?:plan|design|spec)\b)"))
+    rules.insert("prior_art_new", compile_rule(r"\b(?:new|small|build|start|create)\b.*\b(?:app|tool|cli|service|site)\b"))
+    rules.insert("pr_review", compile_rule(r"^\s*review\s+(?:pr\s*#?\d+|#\d+|https?://\S+/pull/\d+)\b|^\s*(?:pr\s*#?\d+|https?://\S+/pull/\d+)\s*$|\breview\s+since\s+\S+|\breview\s+my\s+branch\b"))
+    rules.insert("pr_conv", compile_rule(r"\b(?:land|merge|finish)\b.*\b(?:on\s+your\s+own|no\s+human|bots\s+talk\s+it\s+out)\b|^\s*(?:land|merge|finish)\s+pr\s*#?\d+\b"))
+    rules.insert("pr_num", compile_rule(r"\bpr\s*#?\d+\b"))
+    rules.insert("land_it", compile_rule(r"\bland\s+it\b"))
+    rules.insert("babysit", compile_rule(r"\b(?:babysit|check\s+on)\s+pr\b|\bget\s+pr\s*#?\d+\s+green\b|\bpr\s*#?\d+\b.*\b(?:until\s+it'?s\s+green|when\s+it'?s\s+green)\b"))
+    rules.insert("issue_conv", compile_rule(r"(?:^|[^\w.~/-])@deepmodebot\s+implement\b|\bbots\s+(?:plan|discuss|implement)\s+this\s+issue\b"))
+    rules.insert("github_app", compile_rule(r"\binstall\s+deepmodebot\s+on\s+my\s+repos\b|\brun\s+the\s+bots\s+on\s+their\s+own\b|\bauto[- ]update\s+(?:local\s+)?deepmodebot\s+copies\b|\bai\s+review\s+on\s+my\s+own\s+subscription\b|\b(?:start|stop|opt\b.*\bout\s+of)\s+the\s+bots\b"))
+    rules.insert("project_brief", compile_rule(r"\b(?:set\b.*\bup|publish\b.*)\s+for\s+contributors\b|\bmake\s+(?:some\s+)?issues\s+(?:people|helpers)\s+can\s+pick\s+up\b"))
+    rules.insert("contribute", compile_rule(r"\bwhat\s+can\s+i\s+work\s+on\b|\b(?:how\s+(?:can|do)\s+i\s+|want\s+to\s+|i'?d\s+like\s+to\s+|looking\s+to\s+)?contribute\s+to\s+(?:this|the)\s+(?:repo|project|codebase|open[- ]source)\b|\bhelp\s+(?:out\s+)?on\s+(?:this|the)\s+(?:repo|project)\b"))
+    rules.insert("work_queue", compile_rule(r"\brun\s+the\s+factory\b|\bwork\s+the\s+issue\s+queue\b|\bturn\s+issues\s+into\s+prs\b|\bset\s+up\s+a\s+software\s+factory\b|\b(?:drive|work)\s+the\s+(?:board|backlog)\b|\brun\s+this\s+project\s+autonomously\b|\bkeep\s+going\s+on\s+the\s+roadmap\b|\bautopilot\b|\bstack\s+them,\s+don'?t\s+ship\b|\bbuild\s+the\s+stack,\s+i'?ll\s+land\s+it\b"))
+    rules.insert("setup", compile_rule(r"\bset\s+up\s+deepmodebot\b|\bconfigure\s+the\s+(?:tracker|labels)\b|\badd\s+a\s+glossary\s+and\s+adrs\b"))
+    rules.insert("triage", compile_rule(r"^\s*triage\b|\btriage\s+(?:the\s+|our\s+|open\s+|new\s+|incoming\s+)?(?:issues?|prs?|pull\s+requests?|bugs?|backlog|queue|inbox|tickets?)\b|\bwhat\s+needs\s+my\s+attention\b|\bis\s+#\d+\s+ready\s+for\s+an\s+agent\b|\bmove\s+#\d+\s+to\s+agent-ready\b"))
+    rules.insert("sme_review", compile_rule(r"\bsme[- ]review\b|\bsme\s+in\s+the\s+loop\b|\bsubject\s+matter\s+expert\s+review\b|\bsme[-_ ]?gate\b|\bcheck\s+domain\s+invariants\b|\bcomplex[- ]domain\s+(?:customer\s+)?spec\s+(?:sanity\s+check|review)\b"))
+    rules.insert("goal_review", compile_rule(r"\bgoal[- ]review\b|\breview\s+(?:my|our|this)\s+goal\s+with\s+(?:three|3)\s+(?:agents|reviewers)\b|\bvague\s+goal\s+into\s+measurable\s+milestones\b"))
+    rules.insert("suggest", compile_rule(r"\b(?:deepmode(?:bot)?\s+suggest)\b|\bsuggest\s+(?:me\s+)?(?:some\s+)?(?:full[- ]scope\s+|next\s+)?prompts?\b|\bwhat\s+prompts?\s+should\s+i\s+run\b|\bwhat\s+should\s+i\s+(?:fix|work\s+on)\s+next\s+in\s+(?:this|the)\s+repo\b|\bdid\s+we\s+overclaim\b|\baudit\s+(?:for\s+)?gaps?\s+and\s+overclaims?\b"))
+    rules.insert("gen_ui", compile_rule(r"\b(?:a2ui|gen[- ]ui)\b|\b(?:generate|build|render)\b.{0,30}\b(?:interactive\s+cockpit|ui\s+to\s+talk\s+to\s+(?:the\s+)?human)\b"))
+    rules.insert("spec", compile_rule(r"\b(?:write|draft)\s+(?:the|a)\s+spec\b|\bturn\s+this\s+into\s+a\s+spec\b|\bspec\s+it\s+up\b"))
+    rules.insert("tickets", compile_rule(r"\bbreak\s+this\s+into\s+tickets\b|\bsplit\s+the\s+spec\s+into\s+issues\b|\bmake\s+tickets\s+for\s+this\b"))
+    rules.insert("phased_build", compile_rule(r"\b(?:implement|build|ship)\s+(?:the\s+)?spec(?:\s*#?\d+)?(?:\s+in\s+(?:incremental\s+)?sprints)?\b|\bbuild\s+all\s+the\s+tickets\s+on\s+one\s+branch\b|\bship\s+(?:this|it)\s+in\s+(?:incremental\s+)?sprints\b"))
+    rules.insert("author_skill", compile_rule(r"\b(?:write|author|create|edit)\s+(?:me\s+)?a\s+skill\b|\bedit\s+skill\.md\b"))
+    rules.insert("writing_agents", compile_rule(r"\b(?:write|edit|update|generate|regenerate|build|create|overwrite|refresh)\s+(?:an?\s+|the\s+|our\s+)?(?:agents\.md|claude\.md|a\s+rule\s+file|a?\s*subagent\s+brief)\b"))
+    rules.insert("self_authoring", compile_rule(r"\b(?:write|improve)\s+your\s+own\s+(?:prompt|skill|goal|loop)\b|\bmake\s+yourself\s+able\s+to\b"))
+    rules.insert("domain_model", compile_rule(r"\bwhat\s+do\s+we\s+call\s+this\b|\badd\b.*\bto\s+the\s+glossary\b|\bwrite\s+an\s+adr\b"))
+    rules.insert("research", compile_rule(r"\bresearch\b.*\bwrite\s+it\s+up\b|\bgather\s+the\s+docs\s+on\b"))
+    rules.insert("flows", compile_rule(r"\bwhich\s+flow\s+fits\b|\bwhat'?s\s+the\s+process\s+for\b|\bexplain\s+the\s+deepmodebot\s+workflow\b"))
+    rules.insert("tdd", compile_rule(r"\btdd\b|\btest-first\b|\bred-green-refactor\b|\bwrite\s+integration\s+tests\b"))
+    rules.insert("arch_review", compile_rule(r"\breview\s+the\s+architecture\b|\bwhere\s+should\s+we\s+refactor\b|\bfind\s+deepening\s+opportunities\b|\bshallow\s+modules?\b|\bmake\s+the\s+codebase\s+easier\s+for\s+agents\b"))
+    rules.insert("retro", compile_rule(r"^\s*retro(?:spective)?\b|\bretrospective\b|\b(?:run|do|write|hold|start)\s+(?:a\s+|the\s+|our\s+)?retro\b|\b(?:session|sprint|post[- ]merge|project)\s+retro\b|\bwhat\s+should\s+we\s+change\s+after\s+this\s+session\b"))
+    rules.insert("wizard", compile_rule(r"\bmake\s+me\s+a\s+setup\s+script\b|\bwalk\s+me\s+through\s+setting\s+up\b|\bsteps\s+only\s+a\s+human\s+can\s+do\b"))
+    rules.insert("course", compile_rule(r"\bteach\s+me\b.*\bover\s+the\s+next\b|\bmake\s+me\s+a\s+course\b|\bcontinue\s+my\s+course\b"))
+    rules.insert("questionnaire", compile_rule(r"\bwrite\s+questions\s+for\s+the\s+client\b|\bmake\s+a\s+questionnaire\b"))
+    rules.insert("re_explain", compile_rule(r"\bwait,\s+what\??|\bi'?m\s+lost\b|\bsay\s+that\s+again\s+simply\b|\btoo\s+dense\b"))
+    rules.insert("handoff", compile_rule(r"\bhand\s+this\s+off\b|\bwrite\s+a\s+handoff\b|\bcontinue\s+in\s+a\s+new\s+session\b|\bstart\s+a\s+background\s+agent\s+on\s+the\s+rest\b"))
+    rules.insert("git_guardrails", compile_rule(r"\bblock\s+dangerous\s+git\b|\b(?:add|set\s+up)\s+git\s+safety\s+hooks\b|\bstop\s+the\s+agent\s+from\s+force-pushing\b"))
+    rules.insert("pre_commit", compile_rule(r"\b(?:add|set\s+up)\s+pre-commit\s+hooks\b|\bset\s+up\s+(?:husky|lint-staged|lefthook|pre-commit)\b|\bformat\s+and\s+typecheck\s+on\s+commit\b"))
+    rules.insert("run_goal", compile_rule(r"\bbe\s+my\s+chief\s+of\s+staff\b|\bgoing\s+to\s+bed\b|\bkeep\s+going\s+until\b|(?:^|[.;,]\s*)loop\s+until\b|\b(?:run|iterate|work|keep\s+running)\s+in\s+a\s+loop\s+until\b|\bloop\s+until\s+(?:it'?s?\s+|all\s+)?(?:green|done|passing|passes|clean|tests?\s+pass)\b|\bkeep\s+pushing\s+(?:it|this\s+goal)\s+forward\s+across\s+sessions\b|\bown\s+this\s+(?:goal|migration)\b|\byou\s+can\s+do\s+more\b[\s.!]*$|\byou\s+g[ai]ve\s+up\s+too\s+(?:soon|early|easily)\b|^\s*(?:(?:ok|yes|please)[\s,]+)*(?:do\s+(?:all|it\s+all|all\s+of\s+(?:it|them))|keep\s+going)[\s.!]*$"))
+    rules.insert("scrape", compile_rule(r"\b(?:scrape|pull|archive)\b.*\b(?:page|video|channel|playlist)\b|\bget\s+his\s+diagram\b"))
+    rules.insert("collect_all", compile_rule(r"^(?:https?://\S+\s+|please\s+|go\s+)*scrape\s|\b(?:find|get|collect|gather|clone|download|list|enumerate|catalog|scrape|archive)\s+(?:me\s+)?(?:all|every|each)\s+(?:[\w'-]+\s+){0,8}?(?:winners?|winning|hack\w{0,3}thons?|githubs?|repos?|repositories|listings?|datasets?|papers?|companies|products?)\b|\bcheck\s+(?:all|every|each)\s+(?:[\w'-]+\s+){0,4}?(?:winners?|hack\w{0,3}thons?)\b|\bput\s+(?:all|every|each)\s+(?:of\s+)?(?:(?:their|the|these|those|his|her|your|winning)\s+){0,2}(?:githubs|repos|repositories)\b|\b(?:we|you|still)(?:'re|\s+are)?\s+(?:still\s+)?miss(?:ing|ed)\s+(?:[\w'-]+\s+){0,4}?(?:winners|hack\w{0,3}thons|githubs|repos|repositories|listings|datasets|papers)\b"))
+    rules.insert("collect_all_excluded", compile_rule(r"\b(?:fix|build|implement|refactor|debug|change|remove|delete|update)\b|\b(?:all|every|each)\s+(?:[\w'-]+\s+){0,8}?(?:bugs?|errors?|failures?|tests?|callers?|usages?|references?|places?|functions?|vulnerabilit\w+|secrets?|leaks?|todos?)\b"))
+    rules.insert("wayfinder", compile_rule(r"\bwayfinder\b|\bchart\s+the\s+way\b|\bplan\s+this\s+migration\s+before\s+anyone\s+builds\b"))
+    rules.insert("refactoring", compile_rule(r"\b(?:rename|extract|dedupe)\b|^\s*inline\b|\binline\s+(?:the|this|that|these|those|helper|function|method|variable|const|class|module)\b|\b(?:port|rewrite|migrate)\b.*\bto\s+another\s+language\b|\b(?:port|rewrite)\b.*\bpreserving\s+behavior\b"))
+    rules.insert("security_audit", compile_rule(r"\bsecurity-audit\b|\baudit\s+every\s+pr\b|\badd\s+a\s+security\s+gate\b|\bsecurity\s+audit\s+of\b"))
+    rules.insert("no_comments", compile_rule(r"\bno[- ]comments\b|\bcomment[- ]sicko\b|\b(?:remove|strip|delete|clean(?:\s+up)?)\b.{0,30}\bcomments\b"))
+    rules.insert("formal_verif", compile_rule(r"\bformal\s+verification\b|\bmodel[- ]check(?:ing)?\b|\btla\+(?:$|[^A-Za-z0-9_])|\bstatechart\b|\blean\s*(?:4|proof|theorem|formalization)\b|\bmathlib\b|\bcomparator\b|\bnanoda\b|\b(?:formalize|prove)\s+(?:this|the)\s+(?:theorem|lemma|conjecture|invariant)\b|\bproperty[- ]based\s+ui\b|\bbombadil\b|(?:^|[^A-Za-z0-9_])\.(?:lean|tla|smt2)\b"))
+    rules.insert("correct", compile_rule(r"\bgarden(?:ing)?\s+(?:the\s+|this\s+)?(?:codebase|repo)\b|\bcodebase\s+gardening\b|\bpattern\s+buffer\b|\bban\s+this\s+anti[- ]pattern\b|\bencode\s+(?:this\s+)?correction\b"))
+    rules.insert("fuzz", compile_rule(r"\bfuzz\s+(?:the\s+|this\s+)?(?:release|build|app)\b|\brelease\s+fuzz(?:ing)?\b"))
+    rules.insert("prompt_upgrade", compile_rule(r"\b(?:review|improve|upgrade|rewrite|fix|clean\s+up)\s+(?:my|this|the|a\s+user'?s?)\s+prompt\b|\bmake\s+(?:my|this)\s+prompt\s+better\b|\bconvert\s+(?:this|it|my\s+prompt)\s+to\s+a?\s*deepmode(?:bot)?\s*prompt\b|\bturn\s+this\s+into\s+a\s+(?:full[- ]scope\s+)?deepmode(?:bot)?\s+prompt\b|\bprompt[- ]upgrade\b"))
+    rules.insert("video_forensics", compile_rule(r"\b(?:rea[- ]video|videomd|video\.md)\b|\b(?:reverse[- ]engineer|break\s+down|remake|deconstruct)\b.{0,35}\bvideo\b|\bis\s+this\s+video\s+ai\b"))
+    rules.insert("pr_agent", compile_rule(r"\brun\s+pr-agent\b|\bwith\s+pr-agent\b"))
+    rules.insert("prior_art", compile_rule(r"\bis\s+there\s+a\s+(?:library|project|example)\s+for\b|\bfind\s+something\s+we\s+can\s+(?:fork|copy)\b"))
+    rules.insert("inner_loop", compile_rule(r"\binner[- ]loop\b|\b(?:ai\s+)?code\s+slop\b|\bblock\s+agent\s+slop\b"))
+    rules.insert("eval_mode", compile_rule(r"\brun\s+(?:an?\s+|the\s+)?(?:(?:blinded|skill|prompt|workflow|routing)\s+)*eval(?:s|uation)?\b|\bbuild\s+(?:a\s+|an\s+)?(?:blinded\s+)?eval\b|\beval\s+this\s+(?:skill|prompt)\b|\beval\s+(?:playbook|suite)\b|\bcompare\s+(?:this|the)\s+(?:skill|prompt)\s+against\s+(?:baseline|the\s+version\s+without)\b"))
+    rules.insert("hillclimb", compile_rule(r"\bhillclimb\b|\bautoresearch\b|\bfrom\s+\d+\s*(?:ms|s|%)\s+(?:down\s+(?:to|below|under)|below|under)\s+\d+|\bbelow\s+\d+\s*ms\b|\bunder\s+\d+\s*ms\b|\boptimize\s+(?:this|the)\s+(?:metric|score|pass\s+rate|throughput|latency)\s+(?:in\s+a\s+loop|iteratively|until)\b"))
+    rules.insert("visual_e2e", compile_rule(r"\bvisual[- ]e2e\b|\be2e\s+video\b|\brecord\s+(?:a\s+|an\s+)?(?:visual\s+)?e2e\s+(?:video|recording|walkthrough)\b|\bvisual\s+e2e\s+(?:recording|review)\b"))
+    rules.insert("open_design", compile_rule(r"\bopen[- ]design[- ]evidence\b|\bpenpot\b|\beditable\s+design\s+evidence\b"))
+    rules.insert("agent_collab", compile_rule(r"\bagent[- ]collaboration\b|\bacp\s+session\s+identity\b|\bnative\s+sibling\s+messaging\b|\bmulti[- ]agent\s+handoff\s+mechanics\b"))
+    rules.insert("tool_routing", compile_rule(r"\btool[- ]routing\b|\btool\s+router\b|\bwhich\s+(?:tool|capability|mcp)\s+should\s+(?:we|i)\s+use\b"))
+    rules.insert("prototype", compile_rule(r"\bprototype\s+(?:this|it|both|the\s+two|to\s+settle)\b|\b(?:build\s+a\s+|quick\s+|throwaway\s+)(?:quick\s+|throwaway\s+|empirical\s+)?(?:prototype|spike)\b|\bsettle\s+(?:this|the)\s+fork\s+by\s+(?:running|prototyping)\b"))
+    rules.insert("opening_pr", compile_rule(r"\bopen(?:ing)?\s+(?:a|the)\s+pr\b|\bcut\s+a\s+pr\s+for\s+(?:this|my)\s+branch\b|\bprepare\s+(?:this|my)\s+branch\s+for\s+a\s+pr\b"))
+    rules.insert("shipping", compile_rule(r"\b(?:ship|land)\s+(?:this|the)\s+(?:pr|branch|change|release|stack)\b|\bshipping\s+playbook\b|\bverify\s+trunk\s+after\s+merge\b"))
+    rules.insert("pause_safely", compile_rule(r"\bpause[- ]safely\b|\bpause\s+(?:safely|this\s+safely|work\s+safely|for\s+now\s+safely)\b|\bcheckpoint\s+and\s+pause\b|\bresume\s+tomorrow\b|\bstop\s+for\s+now\s+and\s+(?:save|leave)\s+a\s+resume\s+note\b"))
+    rules.insert("session_pickup", compile_rule(r"\bsession[- ]pickup\b|\bpick\s+up\s+(?:where\s+(?:the\s+)?(?:previous|last)\s+agent|(?:this|the|a)\s+(?:handoff|paused\s+session))\b|\btake\s+over\b.*\bin[- ]flight\b|\bresume\s+from\s+(?:this|the)\s+(?:handoff|resume\s+note)\b"))
+    rules.insert("worktree_cleanup", compile_rule(r"\bworktree[- ]cleanup\b|\b(?:clean\s*up|prune|delete|remove)\s+(?:(?:old|stale|merged|my|the)\s+)*(?:git\s+)?worktrees?\b"))
+    rules.insert("workspace_map", compile_rule(r"\bworkspace[- ]map\b|\b(?:index|map|reindex|sync)\s+(?:(?:this|the|my|our)\s+)?(?:workspace|repo\s+symbols?|codebase\s+symbols?)\b|\b(?:list|show|map|inspect)\s+(?:(?:my|our|all|active|open|current)\s+)*(?:(?:orca|git)\s+)?worktrees?\b|\b(?:list|show)\s+(?:(?:my|our|all)\s+)?open\s+prs?\b|\b(?:find|search|locate|query|lookup|look\s+up)\s+(?:a\s+|the\s+|this\s+)?symbols?\b"))
+    rules.insert("visual_parity", compile_rule(r"\bvisual[- ]parity\b|\bpixel[- ]exact\b|\bpixel\s+diff\b|\bpixel[- ]diff\s+zero\b|\bpixel[- ]for[- ]pixel\b|\bmatch\s+(?:this|the)\s+(?:figma|mockup|screenshot)\s+pixel\b"))
+    rules.insert("ref_rebuild", compile_rule(r"\breference[- ]rebuild\b|\brebuild\s+(?:this|our|the)\s+[\w\s-]{0,25}ui\s+(?:to\s+match|like)\b|\bto\s+the\s+standard\s+of\b|\bclone\s+the\s+ui\s+of\b"))
+    rules.insert("runtime_forensics", compile_rule(r"\bruntime[- ]forensics\b|\b(?:memory\s+leak|leaking\s+ram|idle\s+cpu|cpu\s+(?:100%|spike|stuck)|freez(?:e|es|ing))\b|\bdebug\s+(?:a|this)\s+live\s+(?:symptom|process|hanging\s+service)\b|\bdiagnose\s+(?:why|this)\s+live\s+(?:server|process|worker)\b"))
+    rules.insert("trace_forensics", compile_rule(r"\btrace[- ]forensics\b|(?:^|[^A-Za-z0-9_])\.(?:cpuprofile|heapsnapshot)\b|\b(?:cpuprofile|cpu\s+profile|flame\s*graph|heap\s+dump|heap\s+snapshot|chrome\s+trace|memory\s+leak\s+trace|perf\s+trace)\b"))
+    rules.insert("teach_me", compile_rule(r"\bteach\s+me\b|\bhelp\s+me\s+really\s+understand\b"))
+    rules.insert("over_the_next", compile_rule(r"\bover\s+the\s+next\b"))
+    rules.insert("blast_radius", compile_rule(r"\bblast\s+radius\b|\bwhat\s+could\s+this\s+break\b"))
+    rules.insert("sharpen", compile_rule(r"\bsharpen\s+(?:this|my|our|the)\s+(?:prompt|task|ask|request)\b|\bmake\s+this\s+(?:prompt|task)\s+deeper\b"))
+    rules.insert("reflect", compile_rule(r"^\s*reflect\b|\breflect\s+on\s+(?:this|the)\s+(?:session|chat|conversation|run)\b"))
+    rules.insert("recall", compile_rule(r"\bcatch\s+me\s+up\b|\bwhere\s+did\s+i\s+leave\s+off\b|\brecall\s+my\s+work\b"))
+    rules.insert("arena", compile_rule(r"\bthrow\s+it\s+in\s+the\s+arena\b|\barena\s+this\b"))
+    rules.insert("interrogate", compile_rule(r"\badversarial\s+review\b|\binterrogate\s+(?:this|my|our|the)\b"))
+    rules.insert("deep_stack", compile_rule(r"\bwhat\s+stack\b|\bpick\s+(?:a|the)\s+stack\b"))
+    rules.insert("end_to_end", compile_rule(r"\bend[- ]to[- ]end\b.*\b(?:product|project|app)\b|\b(?:product|project|app)\b.*\bend[- ]to[- ]end\b|\bdon'?t\s+stop\s+at\s+(?:a|the)\s+(?:first\s+)?(?:slice|mvp)\b|\bidea\s+into\s+a\s+complete\b"))
+    rules.insert("question_lead", compile_rule(r"^(?:how|where|why|what|are\s+we\s+sure|explain\s+(?:how|why|the))\b"))
+    rules.insert("mutation_verb", compile_rule(r"\b(?:fix|build|implement|add|change|rethink|propose|make|create|remove|delete|update)\b"))
+    rules.insert("perf_issue", compile_rule(r"\b(?:\d+(?:\.\d+)?x\s+slower|got\s+slower|slowness|p9[59]\s+(?:went\s+from|jumped|is\s+\d+|(?:tail\s+)?latency)|tail\s+latency|latency\s+(?:spike|regression)|cache\s+misses|memory\s+layout|hits\s+oom|n\+1\s+quer(?:y|ies)|(?:optimize|speed\s+up)\b.{0,45}\b(?:endpoint|route|query|queries|api|backend|server|db\s+pooling|memory\s+layout|throughput|latency|serialization|pool))\b"))
+    rules.insert("new_app", compile_rule(r"\bnew\s+(?:app|tool|cli|service|site)\b"))
+    rules.insert("behavior_hint", compile_rule(r"(?i)\bthat\s+\w+|\bfor\s+\w+ing\b"))
+    rules.insert("repo_link", compile_rule(r"(?i)^(?:https?://)?(?:www\.)?github\.com/[^/]+/[^/]+"))
+    rules.insert("connector", compile_rule(r"(?i)\b(?:like|similar\s+to|inspired\s+by|based\s+on|modell?ed\s+(?:on|after)|such\s+as|e\.g\.|for\s+example,?|along\s+the\s+lines\s+of|(?:clone|copy|version)\s+of)\s+$"))
+    rules.insert("build_request", compile_rule(r"\b(?:build|create|make|start|implement|port|ship|turn|app|tool|cli|service|agent|system)\b"))
+    rules.insert("sensitive_path", compile_rule(r"(?i)(?:^|/)(?:\.github/workflows/|hooks\.json$|mcp_config\.json$|AGENTS\.md$|CLAUDE\.md$|migrations?/|contain/)|(?:^|[/.])\.env(?:\.|$)|(?:^|[/._-])(?:auth|authentication|authori[sz]ation|oauth|jwt|password|passwords|login|sso|mfa|session|token|tokens|secret|secrets|credential|credentials|cred|rbac|acl|permission|permissions|policy|security|guard|sanitize|sanitizer|crypto|signature|billing|stripe|payment|payments)(?:$|[/._-])"))
+    rules.insert("sensitive", compile_rule(r"(?i)(?:^|[^A-Za-z0-9_])(?:\.env\b|\.github/workflows\b)|\b(?:auth|authentication|authori[sz]ation|oauth|jwt|session|token|tokens|secret|secrets|password|passwords|credential|credentials|rbac|acl|permission|permissions|migration|migrations|stripe|billing|payment|payments|webhook|webhooks|security|encrypt|decrypt|crypto|signature|ci\s+(?:workflow|pipeline|config|yaml|yml)|hooks?\.json|mcp_config|agents\.md|claude\.md|env\s+var|trust\s+boundary|sanitiz\w*|parser)\b"))
+    rules.insert("minimal_opt_out", compile_rule(r"(?i)\b(?:minimal\s+(?:fix|patch|change|diff|mvp)|quick\s+(?:spike|hack|fix|typo)|throwaway\s+(?:prototype|spike)|just\s+a\s+typo|one[- ]line\s+(?:fix|tweak)|tiny\s+(?:fix|tweak)|no\s+hardcore|skip\s+hardcore)\b"))
+    rules.insert("negation_clause", compile_rule(r"(?i)\b(?:no|not|never|without|don'?t|do\s+not|avoid|instead\s+of|refuse|forbid)\b"))
+    rules.insert("hardcore_system", compile_rule(r"(?i)\b(?:hardcore\s+mode|volumetric|density\s+field|domain\s+warp|hydraulic\s+erosion|wave\s+function\s+collapse|wfc|dual\s+contouring|surface\s+nets|editablemesh|voxel\s+mesh|parallel\s+luau|actor\s+pool|custom\s+(?:engine|compiler|solver|renderer|scheduler|allocator|mesher)|distributed\s+consensus|zero[- ]copy|lock[- ]free|full\s+rewrite|from\s+scratch|real[- ]time\s+physics|procedural\s+generation|n\+1|query\s+plan|connection\s+pool|backpressure|transactional\s+outbox|singleflight|cursor\s+pagination|tail\s+latency|simd|arena\s+allocator|ring\s+buffer|flat\s+hash)\b"))
+    rules.insert("fix", compile_rule(r"(?i)\bfix(?:es|ing)?\b"))
+    rules.insert("fix_whole_system", compile_rule(r"(?i)\bfix\s+(?:everything|it\s+all|(?:our|the)\s+(?:whole\s+)?(?:architecture|system|design))\b"))
+    rules.insert("build_lead", compile_rule(r"(?i)^\s*(?:please\s+)?(?:build|rebuild|create|design|implement)\b"))
+    rules.insert("defect", compile_rule(r"(?i)\b(?:wrong\s+total|is\s+wrong|typo|bug|crash(?:es|ed|ing)?|fail(?:s|ed|ing)|throws?|broken|regression|error|40[0134]|50[0234]|redirect\s+loop|deadlock|race\s+condition|should\s+be|i'?m\s+(?:struggling|stuck)|struggling\s+with|stuck\s+on|keeps?\s+(?:breaking|failing|crashing)|does(?:n'?t|\s+not)\s+work)\b"))
+    rules.insert("question", compile_rule(r"(?i)^\s*(?:what|why|where|when|who|how (?:does|do|is|can)|explain|describe|read[- ]only|explore|list|investigate|summarize)\b"))
+    rules.insert("link", compile_rule(r"(?i)(?:https?://|(?:www\.)?github\.com/)[^\s<>()\u{22}'\u{60}]+"))
+    rules.insert("github_item", compile_rule(r"(?i)^(?:https?://)?(?:www\.)?github\.com/[^/]+/[^/]+/(?:pull|issues|discussions|actions/runs)/\d+\b"))
+    rules.insert("whitespace", compile_rule(r"\s+"))
+    rules.insert("clause", compile_rule(r"[.;!?]"))
+    rules.insert("loopback", compile_rule(r"(?i)^https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:[/?#]|$)"))
+    rules.insert("pin", compile_rule(r"(?i)\b(?:(?:must|have\s+to|has\s+to|required\s+to|only|strictly)\s+use|stick\s+(?:with|to)|keep\s+using|(?:do\s+not|don'?t|don\u{2019}t)\s+(?:replace|switch|swap|deviate)|exact\s+(?:1:1|clone|port|copy))\b"))
+    rules
+}
+
+priv struct QuotaRoute {
+    mode: str,
+    intent: str,
+}
+
+priv fn quota_route(mode: str, intent: str) -> QuotaRoute {
+    QuotaRoute { mode: mode.clone(), intent: intent.clone() }
+}
+
+priv fn quota_anchor_count(rules: Map<str, Pattern>, text: str) -> u64 {
+    let seen = Set.new<str>()
+    for hit in captures(rules, "concrete_anchor", text) {
+        let _ = seen.insert(std.text.ascii_lower_str(hit.groups[0]))
+    }
+    for hit in captures(rules, "env_anchor", text) {
+        let _ = seen.insert(hit.groups[0].clone())
+    }
+    if captures(rules, "clause_marker", text).len() >= 2 { return seen.len() + 1 }
+    seen.len()
+}
+
+priv fn quota_tournament(rules: Map<str, Pattern>, text: str) -> QuotaRoute {
+    let build = matches(rules, "greenfield_lead", text) || matches(rules, "tournament_build", text)
+    quota_route("tournament", if build { "execute" } else { "discover" })
+}
+
+test "explicit routes honor compound triggers, precedence and exclusions" {
+    let rules = quota_rules()
+    let cases: Vec<(str,str,str)> = [
+        ("PR #19, land it","pr-conversation","execute"),
+        ("PR #19","pr-review","audit"),
+        ("Find gaps","self-grill","audit"),
+        ("GRILL MY CODE","self-grill","audit"),
+        ("inner-loop","inner-loop","execute"),
+        ("AUDIT the inner loop","inner-loop","audit"),
+        ("memory leak trace","runtime-forensics","audit"),
+        ("teach me over the next week","course","question"),
+        ("pick a stack","deep-stack","question"),
+        ("build a tool and pick a stack","",""),
+    ]
+    for row in cases {
+        let (text,mode,intent) = row
+        let route = quota_explicit(rules,text,false)
+        assert route.mode == mode && route.intent == intent
+    }
+    assert quota_explicit(rules,"find gaps in research gaps",false).mode != "self-grill"
+    assert quota_explicit(rules,"self-grill research gaps",false).mode == "self-grill"
+}
+
+test "collect-everything prompts route to scrape and bare nudges resume the goal" {
+    let rules = quota_rules()
+    for text in [
+        "find all 2026 devpost and chinese hackathon winners and get every one of their open source github repos",
+        "clone every repo from the AdventureX hackathon",
+        "we are missing chinese hackthons thaya e better too",
+        "thats pretty good can you put all their githubs in one private repo? i dont need the refrence i need to clone",
+        "go get it t enumerate each devpost  and find the winners",
+        "is it all 2026 use omp relay and check every devpost and winners",
+        "https://devpost.com/?x=1  scrape devpost the usally  share winning githubs",
+    ] {
+        let route = quota_explicit(rules,text,false)
+        assert route.mode == "scrape" && route.intent == "execute"
+    }
+    for text in [
+        "find all bugs in every repo",
+        "fix the scrape command so it handles all repos",
+        "build a page that can list all hackathon winners",
+        "find every place repositories are opened",
+        "list all callers of the products endpoint",
+        "we are missing error handling in the repo loader",
+        "we are missing tests for the login page",
+        "put all docs in the repo",
+        "fix the page, you missed the winners",
+    ] { assert quota_explicit(rules,text,false).mode != "scrape" }
+    for text in ["i think you can do more","do all","keep going","you give up too soon"] {
+        assert quota_explicit(rules,text,false).mode == "run-a-goal"
+    }
+    for text in ["do all the login forms validate email?","what can you do more cheaply here?"] {
+        assert quota_explicit(rules,text,false).mode != "run-a-goal"
+    }
+}
+
+// First match wins. Each entry is a rule key, a workflow mode and its default intent.
+priv const QUOTA_WORKFLOWS: Vec<(str,str,str)> = [
+    ("pr_review","pr-review","audit"),
+    ("pr_conv","pr-conversation","execute"),
+    ("babysit","babysit","execute"),
+    ("issue_conv","issue-conversation","execute"),
+    ("github_app","github-app","execute"),
+    ("project_brief","project-brief","execute"),
+    ("contribute","contribute","execute"),
+    ("work_queue","work-a-queue","execute"),
+    ("setup","setup","execute"),
+    ("triage","triage","execute"),
+    ("sme_review","sme-review","audit"),
+    ("goal_review","goal-review","audit"),
+    ("suggest","suggest","audit"),
+    ("gen_ui","gen-ui","execute"),
+    ("self_grill_core","self-grill","audit"),
+    ("grill","grill","stress-test"),
+    ("spec","spec","execute"),
+    ("tickets","tickets","execute"),
+    ("phased_build","phased-build","execute"),
+    ("author_skill","authoring-a-skill","execute"),
+    ("writing_agents","writing-for-agents","execute"),
+    ("self_authoring","self-authoring","execute"),
+    ("domain_model","domain-model","execute"),
+    ("research","research","question"),
+    ("flows","flows","question"),
+    ("tdd","tdd","execute"),
+    ("arch_review","architecture-review","audit"),
+    ("retro","retro","audit"),
+    ("wizard","wizard","execute"),
+    ("course","course","question"),
+    ("questionnaire","questionnaire","question"),
+    ("re_explain","re-explain","question"),
+    ("handoff","handoff","execute"),
+    ("git_guardrails","git-guardrails","execute"),
+    ("pre_commit","pre-commit","execute"),
+    ("run_goal","run-a-goal","execute"),
+    ("scrape","scrape","execute"),
+    ("collect_all","scrape","execute"),
+    ("wayfinder","wayfinder","chart"),
+    ("refactoring","refactoring","execute"),
+    ("security_audit","security-audit","audit"),
+    ("no_comments","no-comments","execute"),
+    ("formal_verif","formal-verification","audit"),
+    ("correct","correct","execute"),
+    ("fuzz","swarm","audit"),
+    ("prompt_upgrade","prompt-upgrade","stress-test"),
+    ("video_forensics","video-forensics","audit"),
+    ("pr_agent","pr-agent","audit"),
+    ("prior_art","prior-art","question"),
+    ("inner_loop","inner-loop","execute"),
+    ("eval_mode","eval","audit"),
+    ("hillclimb","hillclimb","execute"),
+    ("visual_e2e","visual-e2e","execute"),
+    ("open_design","open-design-evidence","execute"),
+    ("agent_collab","agent-collaboration","question"),
+    ("tool_routing","tool-routing","question"),
+    ("prototype","prototype","execute"),
+    ("opening_pr","opening-a-pr","execute"),
+    ("shipping","shipping","execute"),
+    ("pause_safely","pause-safely","execute"),
+    ("session_pickup","session-pickup","execute"),
+    ("worktree_cleanup","worktree-cleanup","execute"),
+    ("workspace_map","workspace-map","question"),
+    ("visual_parity","visual-parity","execute"),
+    ("ref_rebuild","reference-rebuild","execute"),
+    ("runtime_forensics","runtime-forensics","audit"),
+    ("trace_forensics","trace-forensics","audit"),
+    ("teach_me","teach","question"),
+    ("blast_radius","blast-radius","audit"),
+    ("sharpen","sharpen","stress-test"),
+    ("reflect","reflect","audit"),
+    ("recall","recall","question"),
+    ("arena","arena","discover"),
+    ("interrogate","interrogate","audit"),
+    ("deep_stack","deep-stack","question"),
+    ("end_to_end","end-to-end","execute"),
+]
+
+priv fn quota_workflow_matches(rules: Map<str,Pattern>, key: str, text: str, lower: str, has_factory: bool) -> bool {
+    match key {
+        "pr_conv" => matches(rules,key,lower) || (matches(rules,"pr_num",lower) && matches(rules,"land_it",lower))
+        "work_queue" => matches(rules,key,lower) || (has_factory && matches(rules,"factory_queue",lower))
+        "self_grill_core" => matches(rules,key,text) || (matches(rules,"self_grill_gaps",text) && !matches(rules,"arch_research_gaps",text))
+        "grill" => matches(rules,key,text)
+        "teach_me" => matches(rules,key,lower) && !matches(rules,"over_the_next",lower)
+        "deep_stack" => matches(rules,key,lower) && !matches(rules,"greenfield_lead",text)
+        "collect_all" => matches(rules,key,lower) && !matches(rules,"collect_all_excluded",lower)
+        _ => matches(rules,key,lower)
+    }
+}
+
+// Explicit workflows precede broad questions and repository-dependent fallback routes.
+priv fn quota_explicit(rules: Map<str, Pattern>, text: str, has_factory: bool) -> QuotaRoute {
+    let lower = std.text.ascii_lower_str(text)
+    for workflow in QUOTA_WORKFLOWS {
+        let (key,mode,intent) = workflow
+        if !quota_workflow_matches(rules,key,text,lower,has_factory) { continue }
+        if key == "inner_loop" && lower.contains("audit") { return quota_route(mode,"audit") }
+        return quota_route(mode,intent)
+    }
+    quota_route("","")
+}
+
+priv fn quota_link_context(rules:Map<str,Pattern>,text:str,defect:bool) -> (str,bool) {
+    let prose = text.clone()
+    let external = false
+    for hit in captures(rules, "link", text) {
+        let url = hit.groups[0]
+        if matches(rules, "loopback", url) || matches(rules, "github_item", url) { continue }
+        if defect && url.contains("/blob/") { continue }
+        external = external || matches(rules, "repo_link", url) || matches(rules, "connector", text[0..hit.start])
+        prose = prose.replace(url, " ")
+    }
+    (prose,external)
+}
+
+priv fn quota_new_app(rules:Map<str,Pattern>,text:str,lower:str,anchors:u64) -> Option<QuotaRoute> {
+    if matches(rules, "new_app", lower) {
+        let leads = captures(rules, "greenfield_lead", text)
+        if !leads.is_empty() {
+            let lead = leads[0]
+            let remainder = text[lead.end..text.len()].trim()
+            if anchors > 0 || matches(rules, "concrete_action", remainder) || matches(rules, "behavior_hint", remainder) {
+                return .Some(quota_route("prior-art", "execute"))
+            }
+            return .Some(quota_route("tournament", "execute"))
+        }
+    }
+    .None
+}
+
+priv fn quota_classify(rules: Map<str, Pattern>, text: str) -> QuotaRoute {
+    let explicit = quota_explicit(rules,text,false)
+    if !explicit.mode.is_empty() { return explicit }
+    let lower = std.text.ascii_lower_str(text)
+    let defect = (matches(rules, "fix", text) && !matches(rules, "fix_whole_system", text)) ||
+        (!matches(rules, "build_lead", text) && matches(rules, "defect", text))
+    let (prose,external) = quota_link_context(rules,text,defect)
+    let anchors = quota_anchor_count(rules, prose)
+    if matches(rules, "tournament_explicit", text) || (matches(rules, "open_ambition", text) && anchors <= 1) {
+        return quota_tournament(rules, text)
+    }
+    if matches(rules, "question_lead", lower) && !matches(rules, "mutation_verb", lower) {
+        return quota_route("investigation", "question")
+    }
+    if matches(rules, "perf_issue", lower) { return quota_route("perf-issue", "execute") }
+    if quota_new_app(rules,text,lower,anchors) is .Some(route) { return route }
+    if defect { return quota_route("bug-fix", "execute") }
+    if anchors == 0 && external && !matches(rules, "pin", text) && !quota_minimal(rules, text) {
+        if matches(rules, "build_request", lower) { return quota_route("prior-art", "execute") }
+        return quota_route("research", "question")
+    }
+    let action = matches(rules, "concrete_action", text)
+    if anchors > 0 || (action && matches(rules, "concrete_surface", text)) { return quota_route("feature", "execute") }
+    if action { return quota_route("grill", "stress-test") }
+    quota_tournament(rules, text)
+}
+
+priv fn quota_minimal(rules: Map<str, Pattern>, prompt: str) -> bool {
+    for hit in captures(rules, "minimal_opt_out", prompt) {
+        let token = std.text.ascii_lower_str(hit.groups[0])
+        if token == "no hardcore" || token == "skip hardcore" { return true }
+        let start: u64 = 0
+        for stop in captures(rules, "clause", prompt[0..hit.start]) { start = stop.end }
+        if !matches(rules, "negation_clause", prompt[start..hit.start]) { return true }
+    }
+    false
+}
+
+priv fn quota_requested(rules: Map<str, Pattern>, prompt: str, text: str, route: QuotaRoute) -> str {
+    if prompt.is_empty() { return "" }
+    if route.intent == "question" || route.intent == "audit" ||
+        (route.intent != "execute" && matches(rules, "question", prompt)) { return "none" }
+    let lower = std.text.ascii_lower_str(text)
+    let mode = route.mode
+    let sensitive = matches(rules, "sensitive_prompt", text) || matches(rules, "env_anchor", text)
+    let cross = matches(rules, "cross_cutting", lower)
+    let large = match mode {
+        "work-a-queue" | "run-a-goal" | "phased-build" | "wayfinder" | "shipping" | "swarm" | "end-to-end" => true
+        "prior-art" => matches(rules, "prior_art_new", lower)
+        "inner-loop" => cross
+        "feature" | "refactoring" | "tdd" => cross || (sensitive && captures(rules, "clause_count", lower).len() >= 2)
+        _ => false
+    }
+    if large || matches(rules, "hardcore_system", prompt) { return "L" }
+    let fix = mode == "bug-fix" || mode == "pr-conversation" || mode == "refactoring"
+    if (fix && !sensitive && !cross && matches(rules, "small_fix", text)) || quota_minimal(rules, prompt) { return "S" }
+    ""
+}

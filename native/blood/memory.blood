@@ -1,0 +1,169 @@
+namespace dmb
+
+priv fn project_root(root: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = real_path(root)?
+    if path.replace("\\", "/").split("/").contains(".scratch") {
+        let gitfile = std.path.join(path, ".git")
+        if !std.sys.Fs.exists(gitfile)? || std.sys.Fs.stat(gitfile)?.kind != .File { return path }
+    }
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C", path.clone(), "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    let output = std.sys.Process.run(cmd) ?? { return path }
+    let common = output.stdout.trim().replace("\\", "/")
+    if common.ends_with("/.git") {
+        return real_path(std.path.parent(common) ?? path)?
+    }
+    path
+}
+
+priv fn scratch_dir(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, DbError } {
+    let dir = std.path.join(root, ".scratch")
+    if std.sys.Fs.exists(dir)? && std.sys.Fs.lstat(dir)?.kind == .Symlink {
+        fail DbError { message: "refusing symlinked .scratch dir: $dir" }
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    let ignore = std.path.join(dir, ".gitignore")
+    if !std.sys.Fs.exists(ignore)? {
+        let fd = std.sys.Fs.open(ignore, .CreateNew) catch {
+            std.sys.IoError { kind:.Exists,.. } => { return dir }
+            err => { fail err }
+        }
+        defer { std.sys.Fs.close(fd) ?? () }
+        std.sys.Fs.write_all(fd, "*\n")?
+    }
+    dir
+}
+
+priv fn memory_path(root: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, DbError } {
+    let base = project_root(root)?
+    let path = native_join(scratch_dir(base)?, "deepmode-memory.db")
+    if std.sys.Fs.exists(path)? && std.sys.Fs.lstat(path)?.kind == .Symlink {
+        fail DbError { message: "refusing symlinked memory DB: $path" }
+    }
+    path
+}
+
+priv fn init_schema(db: u64) needs { Sqlite, std.Unsafe } fails { DbError } {
+    execute(db, "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON;")?
+    execute(db, "BEGIN IMMEDIATE")?
+    errdefer { execute(db, "ROLLBACK") ?? () }
+    execute(db, MEMORY_SCHEMA)?
+    if scalar(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='memories_au' AND upper(sql) NOT LIKE '%AFTER UPDATE OF%'")? > 0 {
+        execute(db, UPDATE_TRIGGER)?
+    }
+    if scalar(db, "SELECT COUNT(*) FROM pragma_table_info('memory_audit') WHERE name='override_digest'")? > 0 {
+        execute(db, AUDIT_MIGRATION)?
+    }
+    execute(db, "INSERT OR IGNORE INTO kv_meta(k,v) VALUES('schema_version','1'); COMMIT")?
+}
+
+priv struct MemoryStats {
+    records: i64 = 0,
+    tokens: i64 = 0,
+    kinds: Map<str, i64>,
+    expired: i64 = 0,
+    trimmed: i64 = 0,
+}
+
+priv fn read_stats(db: u64, mut stats: MemoryStats) needs { Sqlite, std.Unsafe } fails { DbError } {
+    let stmt = prepare(db, "SELECT kind, COUNT(*), SUM(tokens_est) FROM memories GROUP BY kind ORDER BY kind")?
+    defer { let _ = Sqlite.finalize(stmt) }
+    while next_row(db, stmt)? {
+        let count = Sqlite.number(stmt, 1)
+        stats.records += count
+        stats.tokens += Sqlite.number(stmt, 2)
+        stats.kinds.insert(column_text(stmt, 0), count)
+    }
+}
+
+priv fn compact_db(db: u64, limit: i64, mut stats: MemoryStats) needs { Sqlite, std.Unsafe } fails { DbError } {
+    execute(db, "BEGIN IMMEDIATE")?
+    errdefer { execute(db, "ROLLBACK") ?? () }
+    execute(db, "DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= (julianday('now')-2440587.5)*86400.0")?
+    stats.expired = Sqlite.changes(db).to_i64()
+    let total = scalar(db, "SELECT COUNT(*) FROM memories")?
+    if total > limit {
+        let excess = total - std.num.max(0, limit)
+        execute(db, "DELETE FROM memories WHERE id IN (SELECT id FROM memories WHERE priority > 0 ORDER BY priority DESC, last_accessed ASC LIMIT $excess)")?
+        stats.trimmed = Sqlite.changes(db).to_i64()
+    }
+    stats.records = total - stats.trimmed
+    execute(db, "COMMIT")?
+    execute(db, "PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;") ?? ()
+}
+
+priv fn memory_db(path: str, action: str, limit: i64, mut stats: MemoryStats) needs { Sqlite, std.Unsafe } fails { DbError } {
+    let db = open_db(path, action == "stats")?
+    defer { let _ = Sqlite.close(db) }
+    execute(db, "PRAGMA busy_timeout=5000; PRAGMA mmap_size=0; PRAGMA cache_size=-8000;")?
+    if action == "stats" {
+        execute(db, "PRAGMA query_only=ON")?
+        read_stats(db, mut stats)?
+    } else {
+        init_schema(db)?
+        if action == "compact" { compact_db(db, limit, mut stats)? }
+    }
+}
+
+priv fn memory_report(action: str, root: str, limit: i64, json: bool) -> str needs { Sqlite, std.Unsafe, std.sys.Fs, std.sys.Process } fails { DbError, std.sys.IoError } {
+    let path = memory_path(root)?
+    let exists = std.sys.Fs.exists(path)?
+    let stats = MemoryStats { kinds: Map.new<str, i64>() }
+    let size: u64 = 0
+    if exists || action == "init" {
+        memory_db(path, action, limit, mut stats)?
+        size = std.sys.Fs.stat(path)?.len
+    }
+    if !json {
+        return match action {
+            "init" => "initialized $path"
+            "compact" => "compacted $path: ${stats.records} records ($size B)"
+            _ => "${stats.records} records, $size B ($path)"
+        }
+    }
+    let file = std.json.encode(path)
+    let raw = match action {
+        "init" => "{\"bytes\":$size,\"db\":$file,\"initialized\":true}"
+        "compact" => "{\"bytes\":$size,\"db\":$file,\"expired_removed\":${stats.expired},\"remaining\":${stats.records},\"trimmed\":${stats.trimmed}}"
+        _ => if exists {
+            "{\"by_kind\":${std.json.encode(stats.kinds)},\"bytes\":$size,\"db\":$file,\"exists\":true,\"records\":${stats.records},\"total_tokens_est\":${stats.tokens}}"
+        } else {
+            "{\"bytes\":0,\"db\":$file,\"exists\":false,\"records\":0}"
+        }
+    }
+    std.json.format_pretty(raw) ?? raw
+}
+
+test "old audit rows and FTS triggers migrate together" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:", false)?
+        defer { let _ = Sqlite.close(db) }
+        init_schema(db)?
+        execute(db, "ALTER TABLE memory_audit ADD COLUMN override_digest TEXT; INSERT INTO memory_audit(key, categories, created_at) VALUES ('demo','flag',1); DROP TRIGGER memories_au; CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN SELECT 1; END;")?
+        init_schema(db)?
+        assert scalar(db, "SELECT COUNT(*) FROM memory_audit WHERE key='demo' AND categories='flag'")? == 1
+        assert scalar(db, "SELECT COUNT(*) FROM pragma_table_info('memory_audit') WHERE name='override_digest'")? == 0
+        execute(db, "INSERT INTO memories(key,kind,content,content_hash,tokens_est,created_at,updated_at,last_accessed) VALUES ('item','fact','original','abc',5,0,0,0); UPDATE memories SET content='replacement'")?
+        assert scalar(db, "SELECT count(*) FROM memories_fts WHERE memories_fts MATCH 'replacement'")? == 1
+        assert scalar(db, "SELECT count(*) FROM memories_fts WHERE memories_fts MATCH 'original'")? == 0
+    }
+}
+
+test "compaction rolls back expiry when trimming fails" {
+    provide { Sqlite, std.Unsafe } {
+        let db = open_db(":memory:", false)?
+        defer { let _ = Sqlite.close(db) }
+        init_schema(db)?
+        execute(db, "INSERT INTO memories(key,kind,content,content_hash,tokens_est,created_at,updated_at,last_accessed,expires_at) VALUES ('expired','fact','past','a',1,0,0,0,1),('live','fact','current','b',2,0,0,0,NULL); CREATE TRIGGER reject_live BEFORE DELETE ON memories WHEN old.key='live' BEGIN SELECT RAISE(ABORT,'protected'); END;")?
+        let stats = MemoryStats { kinds: Map.new<str, i64>() }
+        let result = try compact_db(db, 0, mut stats)
+        assert result.is_err()
+        assert scalar(db, "SELECT COUNT(*) FROM memories")? == 2
+        execute(db, "DROP TRIGGER reject_live")?
+        compact_db(db, 1, mut stats)?
+        assert stats.expired == 1
+        assert stats.trimmed == 0
+        assert stats.records == 1
+        assert scalar(db, "SELECT count(*) FROM memories_fts WHERE memories_fts MATCH 'past'")? == 0
+    }
+}

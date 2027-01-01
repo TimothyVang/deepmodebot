@@ -1,0 +1,115 @@
+/// The AI workers that `dmb work` can start, and what they use.
+namespace dmb
+
+/// Every step sends the whole conversation again, so what a worker starts with is paid for at each one.
+const WORK_LEAN: str = "--no-title --auto-approve --wait-async --no-skills --no-rules --no-lsp --no-extensions --no-tools --tools"
+const WORK_PROMPT: str = "You are a careful software engineer who works alone in a Git worktree. Every step sends the whole conversation again: do several things in one step, read only the lines you need and keep the output of commands short."
+const WORK_REVIEW: str = "You review one change before it is merged without any person looking at it. Look for what is really wrong: wrong results, lost data, security holes, races, broken callers, weakened tests, and parts of the job that are missing. Check a suspicion in the code before you report it, several places in one step. Leave out style, taste and what might matter one day. Write one line per finding: path:line, what goes wrong, and when. Write nothing about what is right. End with a line that says only VERDICT: PASS or, if there is a finding, VERDICT: CHANGES"
+/// Makes omp sum up its conversation early.
+const WORK_SETTINGS: str = "compaction:\n  enabled: true\n  thresholdTokens: 60000\n"
+
+/// How a worker is started: any command, or omp with a model and nothing a job does not need.
+@derive(std.Eq)
+struct Worker { name: str, model: bool }
+
+/// Text used so far. What was sent again counts each time.
+@derive(Copy)
+struct WorkUse { tokens: u64, steps: u64 }
+
+/// A path that the shell takes as it is.
+priv fn work_quoted(path: str) -> str {
+    if std.os.target() == .Windows { "\"$path\"" } else { "'${path.replace("'","'\\''")}'" }
+}
+
+priv fn worker_model(name: str) -> Worker fails { UsageError } {
+    let good = !name.starts_with("-") && name.contains("/")
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let plain = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        // Besides letters and digits: / : . _ - @
+        if !plain && c != 47 && c != 58 && c != 46 && c != 95 && c != 45 && c != 64 { good = false }
+    }
+    if !good { fail UsageError { message:"$name is not a PROVIDER/MODEL" } }
+    Worker { name:name.clone(),model:true }
+}
+
+/// From the option that names it, `--model` or `--agent`.
+priv fn worker_given(flag: str, value: str) -> Worker fails { UsageError } {
+    if flag == "--model" { return worker_model(value)? }
+    if value.trim().is_empty() { fail UsageError { message:"--agent needs a command" } }
+    Worker { name:value.clone(),model:false }
+}
+
+/// The command line. `sessions` is where omp writes down what this try uses.
+priv fn worker_command(worker: Worker, review: bool, logs: str, sessions: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !worker.model { return worker.name.clone() }
+    std.sys.Fs.make_dir_all(sessions)?
+    let settings = native_join(logs,"omp.yml")
+    std.sys.Fs.write_atomic(settings,WORK_SETTINGS)?
+    let tools = if review { "read,grep" } else { "read,bash,edit,write,grep" }
+    let prompt = if review { WORK_REVIEW } else { WORK_PROMPT }
+    "omp -p $WORK_LEAN $tools --model ${worker.name} --config ${work_quoted(settings)} --session-dir ${work_quoted(sessions)} --system-prompt \"$prompt\""
+}
+
+/// The place of the worker for a job that failed this often. The first one is meant to be the
+/// cheapest. Those in `resting` could not work just now and are passed over, unless all rest.
+priv fn worker_choose(count: u64, failed: u64, resting: Vec<u64>) -> u64 {
+    let able: Vec<u64> = []
+    for at in 0..count { if !resting.contains(at) { able.push(at) } }
+    if able.is_empty() { return 0 }
+    able[std.num.min<u64>(failed,able.len()-1)]
+}
+
+priv fn work_used_line(line: str) -> Option<u64> {
+    if !line.contains("\"usage\"") { return .None }
+    let entry = std.json.decode<std.json.Value>(line) ?? { return .None }
+    let spent = (entry.get("message") ?? { return .None }).get("usage") ?? { return .None }
+    let sum: u64 = 0
+    for kind in ["input","cacheRead","cacheWrite","output"] { sum += (spent.get(kind) ?? .Null).as_u64() ?? 0 }
+    .Some(sum)
+}
+
+/// What the sessions in this folder have used so far.
+priv fn work_used(sessions: str) -> WorkUse needs { std.sys.Fs } {
+    let sum = WorkUse { tokens:0,steps:0 }
+    let entries = std.sys.Fs.list(sessions) ?? { return sum }
+    for entry in entries {
+        let path = native_join(sessions,entry.name)
+        if entry.kind == .Dir {
+            let inner = work_used(path)
+            sum.tokens += inner.tokens
+            sum.steps += inner.steps
+        } else if entry.name.ends_with(".jsonl") {
+            let bytes = std.sys.Fs.read(path) ?? { continue }
+            for line in std.text.from_utf8_lossy(bytes).split("\n") {
+                if work_used_line(line) is .Some(tokens) {
+                    sum.steps += 1
+                    sum.tokens += tokens
+                }
+            }
+        }
+    }
+    sum
+}
+
+test "a dearer worker comes only after a failure or when the cheap one cannot work" {
+    assert worker_choose(3,0,[]) == 0 && worker_choose(3,1,[]) == 1 && worker_choose(3,9,[]) == 2
+    assert worker_choose(3,0,[0]) == 1 && worker_choose(3,1,[0]) == 2 && worker_choose(3,9,[2]) == 1
+    assert worker_choose(3,4,[0,1,2]) == 0
+}
+
+test "a model name cannot smuggle in a command" {
+    for name in ["","sonnet","a/b & del","a/b\"","-a/b","a/$$(b)"] { assert (try worker_model(name)) is .Err(_) }
+    assert (try worker_model("openrouter/vendor/model-1.5@route:high")) is .Ok(_)
+}
+
+test "what a try used is added up over all its sessions" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s/inner")?
+        std.sys.Fs.write_atomic("/s/a.jsonl","{\"message\":{\"usage\":{\"input\":1,\"cacheRead\":20,\"cacheWrite\":300,\"output\":4000}}}\nnoise \"usage\"\n{\"message\":{}}\n")?
+        std.sys.Fs.write_atomic("/s/inner/b.jsonl","{\"message\":{\"usage\":{\"output\":5}}}")?
+        std.sys.Fs.write_atomic("/s/c.txt","{\"message\":{\"usage\":{\"output\":5}}}")?
+        let sum = work_used("/s")
+        assert sum.tokens == 4326 && sum.steps == 2 && work_used("/none").steps == 0
+    }
+}

@@ -1,0 +1,219 @@
+namespace dmb
+
+priv const WF_DRIFT_NAMES:Vec<str> = [WF_PLUGIN,WF_SKILLS]
+
+// Workflow inventory dates follow the host calendar. Trend reports stay in UTC.
+priv extern service HostCalendar {
+    fn windows(@ptr mut tm: [u64], @ptr seconds: [i64]) -> i32 = "_localtime64_s"
+    fn posix(@ptr seconds: [i64], @ptr mut tm: [u64]) -> u64 = "localtime_r"
+    fn format(@ptr mut out: [u8], size: u64, @ptr pattern: [u8], @ptr tm: [u64]) -> u64 = "strftime"
+}
+
+priv fn wf_calendar_day(seconds: i64) -> str needs { HostCalendar } fails { UsageError } {
+    // Reserve aligned storage for struct tm, including the POSIX extension fields.
+    let tm = Vec.filled<u64>(16,0)
+    let stamp: [i64;1] = [seconds]
+    let ok = if std.os.target() == .Windows { HostCalendar.windows(mut tm,stamp) == 0 }
+        else { HostCalendar.posix(stamp,mut tm) != 0 }
+    if !ok { fail UsageError { message:"workflow local time unavailable" } }
+    let pattern = std.bytes.of_str("%Y-%m-%d")
+    pattern.push(0)
+    let out = Vec.filled<u8>(11,0)
+    if HostCalendar.format(mut out,11,pattern,tm) != 10 { fail UsageError { message:"invalid workflow date" } }
+    std.text.from_utf8_lossy(out[0..10])
+}
+
+test "workflow local calendar converts a Unix timestamp across host time zones" {
+    provide { HostCalendar } {
+        let date = wf_calendar_day(1798416000)?
+        assert ci_in(["2026-12-27","2026-12-28"],date)
+    }
+}
+
+priv fn wf_local_day() -> str needs { HostCalendar,std.sys.Clock } fails { UsageError } {
+    wf_calendar_day(std.sys.Clock.wall().ns/1000000000)?
+}
+
+priv fn wf_inventory_path(path:str) -> bool {
+    path.ends_with("/SKILL.md") ||
+        (path.ends_with(".md") && (path.starts_with("$WF_MODE/playbooks/") || path.starts_with("agents/"))) ||
+        path == "$WF_MODE/worker.md" || path == "automations/benny/README.md"
+}
+
+@derive(std.Json)
+priv struct WfDriftFile { path:str,sha:str,size:u64 }
+
+@derive(std.Json)
+priv struct WfDriftSnapshot {
+    repository:str,commit:str,prefix:str,observed_date:str,tree_sha:str,source_url:str,truncated:bool,files:Vec<WfDriftFile>,
+}
+
+priv fn wf_drift_inventory(snapshot:WfDriftSnapshot,refresh:bool = false) -> Map<str,str> fails { UsageError } {
+    if snapshot.truncated { fail UsageError { message:"truncated inventory: ${snapshot.repository}" } }
+    let files = Map.new<str,str>()
+    for file in snapshot.files {
+        if !wf_inventory_path(file.path) { continue }
+        if files.contains(file.path) {
+            let label = if refresh { file.path.clone() } else { snapshot.repository.clone() }
+            fail UsageError { message:"duplicate workflow path: $label" }
+        }
+        files.insert(file.path.clone(),file.sha.clone())
+    }
+    files
+}
+
+priv fn wf_gh_tree_request(root:str,endpoint:str) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let gh = doctor_tool("gh") ?? { fail UsageError { message:"GitHub CLI `gh` not found on PATH" } }
+    let cmd = omp_command(gh,["api","--hostname","github.com","--method","GET",endpoint.clone()])?
+    cmd.cwd = root.clone()
+    let options = std.sys.SpawnOptions { stdin:.Null,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true }
+    let child = std.sys.spawn_io(cmd,options) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"gh api: ${gate_map_error(kind)}" } }
+    }
+    // Keep the full JSON bytes up to the same 4 MiB limit as repo_get_execute.
+    let (out,err) = replay_docker_drain(mut child,std.sys.Clock.now()+60000000000) catch {
+        std.sys.IoError { kind,.. } => {
+            std.sys.IoChild.abort(move child)
+            if kind == .TimedOut { fail UsageError { message:"GitHub request timed out: $endpoint" } }
+            fail UsageError { message:"gh api: ${gate_map_error(kind)}" }
+        }
+        UsageError { .. } => {
+            std.sys.IoChild.abort(move child)
+            fail UsageError { message:"response body too large" }
+        }
+    }
+    let status = std.sys.IoChild.close_exit(move child) ?? { fail UsageError { message:"gh api: $endpoint" } }
+    if status != (.Code { code:0 }) {
+        let detail = std.text.from_utf8_lossy(err.view_of()).trim()
+        fail UsageError { message:"gh api $endpoint: $detail" }
+    }
+    wf_parse(out.view_of(),endpoint)?
+}
+
+priv fn wf_gh_oid(entry:std.json.Value) -> str fails { UsageError } {
+    let sha = hook_string(entry,"sha") ?? ""
+    if sha.len() != 40 || !loop_base_oid(sha) || std.text.ascii_lower_str(sha) != sha {
+        fail UsageError { message:"GitHub response is missing a full object ID" }
+    }
+    sha
+}
+
+priv fn wf_subtree(tree:std.json.Value,repo:str,commit:str,name:str) -> str fails { UsageError } {
+    if (tree.get("truncated") ?? .Null).as_bool() != .Some(false) {
+        fail UsageError { message:"incomplete root tree: $repo@$commit" }
+    }
+    for entry in rules_rows(tree,"tree") {
+        if hook_string(entry,"path") == .Some(name.clone()) && hook_string(entry,"type") == .Some("tree") {
+            return wf_gh_oid(entry)?
+        }
+    }
+    fail UsageError { message:"$repo@$commit has no subtree ${std.json.encode(name)}" }
+}
+
+priv fn wf_tree_files(response:std.json.Value) -> Vec<WfDriftFile> fails { UsageError } {
+    let files:Vec<WfDriftFile> = []
+    let tree = impact_summary_array(response.get("tree") ?? .Null,"missing GitHub tree entries")?
+    for item in tree {
+        if hook_string(item,"type") != .Some("blob") { continue }
+        let path = hook_string(item,"path") ?? { fail UsageError { message:"missing GitHub tree path" } }
+        let size = (item.get("size") ?? .Null).as_u64() ?? 0
+        files.push(WfDriftFile { path,sha:wf_gh_oid(item)?,size })
+    }
+    files.sort_by(|a,b| if a.path < b.path { .Less } else if a.path > b.path { .Greater } else { .Equal })
+    files
+}
+
+priv fn wf_live_snapshot(root:str,name:str) -> WfDriftSnapshot
+    needs { HostCalendar,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let repo = if name == WF_PLUGIN { WF_PLUGIN_REPO } else { WF_SKILLS_REPO }
+    let head = wf_gh_tree_request(root,"repos/$repo/commits/main")?
+    let commit = wf_gh_oid(head)?
+    let tree = commit.clone()
+    let prefix = ""
+    if name == WF_PLUGIN {
+        let source = head.get("commit") ?? .Null
+        let oid = wf_gh_oid(source.get("tree") ?? .Null)?
+        let top = wf_gh_tree_request(root,"repos/$repo/git/trees/$oid")?
+        tree = wf_subtree(top,repo,commit,name)?
+        prefix = "$name/"
+    }
+    let endpoint = "repos/$repo/git/trees/$tree?recursive=1"
+    let response = wf_gh_tree_request(root,endpoint)?
+    let files = wf_tree_files(response)?
+    let truncated = (response.get("truncated") ?? .Null).as_bool() ?? { fail UsageError { message:"missing GitHub tree completeness" } }
+    WfDriftSnapshot { repository:repo,commit,prefix,observed_date:wf_local_day()?,tree_sha:tree,
+        source_url:"https://api.github.com/$endpoint",truncated,files }
+}
+
+priv fn wf_compare_snapshots(pinned:WfDriftSnapshot,live:WfDriftSnapshot) -> std.json.Value fails { UsageError } {
+    if pinned.repository != live.repository { fail UsageError { message:"source repository mismatch" } }
+    let before = wf_drift_inventory(pinned)?
+    let after = wf_drift_inventory(live)?
+    let added:Vec<str> = []
+    let removed:Vec<str> = []
+    let modified:Vec<str> = []
+    for path in loop_changed_keys(before,after) {
+        if !before.contains(path) { added.push(path.clone()) }
+        else if !after.contains(path) { removed.push(path.clone()) }
+        else { modified.push(path.clone()) }
+    }
+    let drift = !(added.is_empty() && removed.is_empty() && modified.is_empty())
+    cockpit_object([("repository",cockpit_str(pinned.repository)),("pinned_commit",cockpit_str(pinned.commit)),
+        ("live_commit",cockpit_str(live.commit)),("pinned_tree",cockpit_str(pinned.tree_sha)),("live_tree",cockpit_str(live.tree_sha)),
+        ("tree_changed",.Bool { value:pinned.tree_sha != live.tree_sha }),("inventory_drift",.Bool { value:drift }),
+        ("added_workflows",outcome_model_list(added)),("removed_workflows",outcome_model_list(removed)),
+        ("modified_workflows",outcome_model_list(modified))])
+}
+
+priv fn wf_drift_line(name:str,row:std.json.Value,changed:bool) -> str {
+    let status = if changed { "DRIFT" } else { "OK" }
+    let pinned = first_chars(board_display(row,"pinned_commit"),10)
+    let live = first_chars(board_display(row,"live_commit"),10)
+    let added = rules_rows(row,"added_workflows").len()
+    let removed = rules_rows(row,"removed_workflows").len()
+    let modified = rules_rows(row,"modified_workflows").len()
+    "$name: $status (pinned=$pinned, live=$live, +$added/-$removed/~$modified)\n"
+}
+
+priv fn workflow_check_live(root:str,args:Vec<str>) -> (bool,str)
+    needs { HostCalendar,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { UsageError } {
+    let strict = false
+    let json = false
+    let out:Option<str> = .None
+    let i:u64 = 0
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        if flag == "--strict" { strict = true }
+        else if flag == "--json" { json = true }
+        else if flag == "--out" && out.is_none() {
+            if i == args.len() || args[i].starts_with("-") { fail UsageError { message:"expected --out FILE" } }
+            out = .Some(workflow_inside(root,args[i])?)
+            i += 1
+        } else { fail UsageError { message:"unexpected check-live option: $flag" } }
+    }
+    let drift = false
+    let sources = Map.new<str,std.json.Value>()
+    let stdout = ""
+    for name in WF_DRIFT_NAMES {
+        let path = workflow_inside(root,"evals/workflows/sources/$name.json")?
+        let raw = wf_load(path)?
+        let pinned = std.json.decode<WfDriftSnapshot>(raw.encode()) ?? { fail UsageError { message:"$path: invalid workflow snapshot" } }
+        let row = wf_compare_snapshots(pinned,wf_live_snapshot(root,name)?)?
+        let changed = (row.get("inventory_drift") ?? .Null).as_bool() ?? false
+        drift = drift || changed
+        stdout.push(wf_drift_line(name,row,changed))
+        sources.insert(name.clone(),row)
+    }
+    let report = cockpit_object([("checked_date",cockpit_str(wf_local_day()?)),("has_drift",.Bool { value:drift }),("sources",rules_obj(sources))])
+    let serialized = "${pretty_json(ordered_json(report))}\n"
+    if out is .Some(path) {
+        let parent = std.path.parent_in(std.path.host_flavor(),path) ?? { fail UsageError { message:"missing output parent" } }
+        std.sys.Fs.make_dir_all(parent) catch {
+            std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }
+        }
+        wf_drift_write(path,serialized)?
+    }
+    (!strict || !drift,if json { serialized } else { stdout })
+}

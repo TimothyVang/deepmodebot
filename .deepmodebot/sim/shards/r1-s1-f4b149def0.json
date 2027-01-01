@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Outcome replay and grading are missing from the Blood port",
+    "domain": "cli",
+    "files": [
+      "native/blood/outcome_replay.blood",
+      "native/blood/replay_stage.blood",
+      "native/blood/replay_receipt.blood",
+      "native/blood/replay_docker.blood"
+    ],
+    "fixed": [
+      "replay"
+    ],
+    "missed": [],
+    "passed": 11,
+    "policy": "parity",
+    "predicted": [
+      "replay"
+    ],
+    "proposal_sha256": "f4b149def04a2e2d686b18be30a03c5c6e1bd7c91a171c28298a929cf83c37c9",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 11,
+    "what": "Port verification replay receipts, staged inputs and isolated Docker test runner to Blood"
+  },
+  "name": "Outcome replay and grading are missing from the Blood port",
+  "opened_round": 1,
+  "problem_id": "P-2181b50e",
+  "proposal_id": "r1-s1-f4b149def0",
+  "schema_version": 1
+}

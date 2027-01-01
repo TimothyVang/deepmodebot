@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The standalone worker still interprets TLC output in TypeScript",
+    "domain": "runtime",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/run.ts",
+      "plugins/deepmodebot/skills/statechart/scripts/blood.ts",
+      "native/blood/chart_verdict.blood",
+      "native/blood/front.blood"
+    ],
+    "fixed": [
+      "chart-bridge"
+    ],
+    "missed": [],
+    "passed": 33,
+    "policy": "Preserve plugin commands and compatibility tests",
+    "predicted": [
+      "chart-bridge"
+    ],
+    "proposal_sha256": "2054e7f435d411e9fe0f09da5ee3011b28a544a354bf3a2963680fb8f9e65ffe",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 33,
+    "what": "Connect the statechart skill to Blood for TLC input, graph processing and run verdicts"
+  },
+  "name": "The standalone worker still interprets TLC output in TypeScript",
+  "opened_round": 1,
+  "problem_id": "P-1ad193d9",
+  "proposal_id": "r1-s1-2054e7f435",
+  "schema_version": 1
+}

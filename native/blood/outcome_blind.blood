@@ -1,0 +1,53 @@
+namespace dmb
+
+priv struct BlindCandidate { number:u64, index:u64, id:str }
+
+priv fn outcome_blind(seed:i64,candidates:Vec<str>) -> std.json.Value fails { UsageError } {
+    let ids:Vec<BlindCandidate> = []
+    let labels:Vec<str> = []
+    for id in candidates {
+        let digits = if id.starts_with("+") { id[1..].clone() } else { id.clone() }
+        let n = std.num.parse_u64(digits) ?? { fail UsageError { message:"invalid candidate number: $id" } }
+        let index = ids.len()
+        ids.push(BlindCandidate { number:n,index,id:id.clone() })
+        let cp = index+65
+        if cp >= 0xd800 { fail UsageError { message:"too many candidate labels" } }
+        let label = ""
+        std.text.push_char(mut label,std.text.Char(cp.to_u32()))
+        labels.push(label)
+    }
+    ids.sort_by(|a,b| {
+        if a.number < b.number { .Less } else if a.number > b.number { .Greater }
+        else if a.index < b.index { .Less } else if a.index > b.index { .Greater } else { .Equal }
+    })
+    // The label stream uses seed + 1, including the endpoints of signed i64.
+    let magnitude = if seed < 0 { (-(seed+1)).to_u64() } else { seed.to_u64()+1 }
+    let rng = impact_random(cockpit_num(magnitude))?
+    let n = labels.len()
+    while n > 1 {
+        let j = impact_below(mut rng,n)
+        n -= 1
+        labels.swap(n,j)
+    }
+    let pairs:Vec<std.json.Value> = []
+    for i in 0..ids.len() {
+        pairs.push(tour_rows([cockpit_str(ids[i].id),cockpit_str(labels[i])]))
+    }
+    tour_rows(pairs)
+}
+
+priv fn outcome_blind_packet(packet:std.json.Value) -> std.json.Value fails { UsageError } {
+    let seed = (packet.get("seed") ?? .Null).as_i64() ?? { fail UsageError { message:"expected integer seed" } }
+    let .List { items } = packet.get("candidates") ?? .Null else { fail UsageError { message:"expected candidate IDs" } }
+    let ids:Vec<str> = []
+    for i in 0..items.len() {
+        ids.push(items[i].as_str() ?? { fail UsageError { message:"expected candidate number" } })
+    }
+    outcome_blind(seed,ids)?
+}
+
+test "outcome blind assignments use one stream after the trial shuffle" {
+    let ids:Vec<str> = ["10","2","3","1","7","5"]
+    assert ordered_json(outcome_blind(6,ids)?) == r#"[["1","E"],["2","A"],["3","F"],["5","D"],["7","B"],["10","C"]]"#
+    assert (try outcome_blind(0,["1","bad"])) is .Err(_)
+}

@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood cannot evaluate the persisted task board or detect changed worktrees",
+    "domain": "cli",
+    "files": [
+      "native/blood/board_render.blood",
+      "native/blood/board_state.blood",
+      "native/blood/board_tree.blood",
+      "native/blood/board_status.blood",
+      "native/blood/main.blood",
+      "native/blood/spec.test.mjs"
+    ],
+    "fixed": [
+      "spec-status"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "parity",
+    "predicted": [
+      "spec-status"
+    ],
+    "proposal_sha256": "fab44d8df817d3cb6c5b2d14dc1098731ffcf82c70092b79dd19be82b4973f76",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Port spec board evaluation and proof freshness reports to Blood"
+  },
+  "name": "Blood cannot evaluate the persisted task board or detect changed worktrees",
+  "opened_round": 1,
+  "problem_id": "P-395aa494",
+  "proposal_id": "r1-s1-fab44d8df8",
+  "schema_version": 1
+}

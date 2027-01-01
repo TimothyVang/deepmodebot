@@ -1,0 +1,70 @@
+namespace dmb
+
+priv fn campaign_trial_fixture(model:str,batch:str = "",compress:str = "",image:str = "") -> ImpactTrial fails { UsageError } {
+    let cases = Map.new<str,std.json.Value>()
+    let lanes = ["feature","review","workflow","bugfix","ui"]
+    let rows:Vec<std.json.Value> = []
+    let assignments:Vec<std.json.Value> = []
+    for i in 0..30 {
+        let id = "${batch}task-$i"
+        let task = cockpit_object([("lane",cockpit_str(lanes[i%5])),("id",cockpit_str(id)),
+            ("prompt",cockpit_str("request $id")),("oracle",cockpit_str("verify $id"))])
+        cases.insert(id.clone(),cockpit_str(task.encode()))
+        for j in 0..6 {
+            let arm = if j < 3 { "baseline" } else { "candidate" }
+            assignments.push(cockpit_object([("attempt",cockpit_str("$i-$j")),("arm",cockpit_str(arm)),
+                ("task",cockpit_str(id)),("trial",cockpit_num(1+j%3))]))
+        }
+    }
+    let refs = cockpit_object([("baseline",cockpit_str("a")),("candidate",cockpit_str(if compress.is_empty() { "b" } else { "a" }))])
+    let settings = cockpit_object([("model",cockpit_str(model)),("mode",cockpit_str("agent")),("refs",refs),("public_controls",.Bool { value:false })])
+    if !compress.is_empty() { settings = tour_put(settings,"compress_skill",cockpit_str(compress)) }
+    if !image.is_empty() { settings = tour_put(settings,"image",cockpit_str(image)) }
+    let plan = cockpit_object([("settings",settings.clone()),("assignments",tour_rows(assignments))])
+    let digest = review_score_digest(plan)
+    for job in assignments {
+        let row = decision_fields(job)
+        row.insert("manifest",cockpit_str(digest))
+        row.insert("status",cockpit_str("passed"))
+        row.insert("models",outcome_model_list([model.clone()]))
+        row.insert("contaminated",.Bool { value:false })
+        row.insert("oracle_passed",.Bool { value:true })
+        row.insert("exit",cockpit_num(0))
+        row.insert("wall_seconds",cockpit_num(2))
+        row.insert("tokens",cockpit_num(if board_display(job,"arm") == "baseline" { 100 } else { 75 }))
+        rows.push(rules_obj(row))
+    }
+    let indexes = isum_indexes(plan,rows,digest)?
+    let frozen = ImpactFrozen { relative:"",folder:"",digest,plan,cases:rules_obj(cases) }
+    ImpactTrial { frozen,settings,model:model.clone(),cohort:"paired",rows,notes:Map.new<str,std.json.Value>(),indexes }
+}
+
+priv fn campaign_fixture_fail(mut trial:ImpactTrial,arm:str,start:u64,end:u64) {
+    for task in start..end {
+        for index in task*6..task*6+6 {
+            if board_display(trial.rows[index],"arm") != arm { continue }
+            let row = tour_put(trial.rows[index],"status",cockpit_str("failed"))
+            trial.rows[index] = tour_put(row,"oracle_passed",.Bool { value:false })
+        }
+    }
+}
+
+test "campaign family correction and skill savings require paired verified evidence" {
+    let schedule = std.json.Value.parse(r#"{"models":["p/m"],"cycles":2,"family_size":4,"runs":[["pilot-c1-m0"],["pilot-c2-m0"]],"plan_only":false}"#)?
+    let (_,alpha) = campaign_schedule("pilot",schedule)?
+    assert alpha == 0.00625
+    assert (try campaign_schedule("other",schedule)).is_err()
+    assert (try campaign_schedule("pilot",tour_put(schedule,"family_size",cockpit_num(0)))).is_err()
+    let trial = campaign_trial_fixture("p/m")?
+    let saving = promotion_decision(trial,true,alpha)?
+    assert mcp_bool(saving,"eligible") && isum_number(saving,"effect")? == 0.25
+    assert !mcp_bool(promotion_decision(trial,false,alpha)?,"eligible")
+    for i in 0..5 {
+        trial.rows[i*6] = tour_put(trial.rows[i*6],"status",cockpit_str("failed"))
+    }
+    assert !mcp_bool(promotion_decision(trial,true,0.05)?,"eligible")
+    assert mcp_bool(promotion_decision(trial,false,0.05)?,"eligible")
+    assert !mcp_bool(promotion_decision(trial,false,0.025)?,"eligible")
+    trial.rows[1] = trial.rows[0].clone()
+    assert (try promotion_decision(trial,false,alpha)).is_err()
+}

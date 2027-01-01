@@ -1,0 +1,46 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Startup, recovery, loop resume and rollback checks depend on JavaScript.",
+    "domain": "cli",
+    "files": [
+      "test/cli/start.blood",
+      "test/cli/recovery.blood",
+      "test/cli/health.blood",
+      "test/cli/main.blood",
+      "test/cli/fixtures.blood",
+      "test/cli/package.blood",
+      "test/cli/snapshots.blood",
+      "test/fixtures/main.blood",
+      "native/blood/start.test.mjs",
+      "native/blood/recovery.test.mjs",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "start",
+      "resume",
+      "rollback"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "blood",
+    "predicted": [
+      "start",
+      "resume",
+      "rollback"
+    ],
+    "proposal_sha256": "d350fbdcf5217d3c0413710d2b52808a6c7227d2b06865e5d20b78385f2ecb61",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Use the Blood parity runner for read-only database snapshots, board scenarios, approvals and a native health probe."
+  },
+  "name": "Startup, recovery, loop resume and rollback checks depend on JavaScript.",
+  "opened_round": 1,
+  "problem_id": "P-bfe582d7",
+  "proposal_id": "blood-start-recovery",
+  "schema_version": 1
+}

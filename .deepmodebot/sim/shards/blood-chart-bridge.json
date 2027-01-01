@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Report publication and CLI error handling still depend on legacy test modules",
+    "domain": "runtime",
+    "files": [
+      "plugins/deepmodebot/skills/statechart/scripts/run.ts",
+      "native/blood/chart_publish.blood",
+      "native/blood/statechart.test.mjs",
+      "plugins/deepmodebot/skills/statechart/scripts/statechart.ts",
+      "test/pack-blood.mjs"
+    ],
+    "fixed": [
+      "bridge"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "bridge"
+    ],
+    "proposal_sha256": "09ed8668d3487dedccda0c8253914a4e53003aa33bfeacd5adeef8b623d14a8f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Exercise packaged declarative reports and isolate the callback bridge from reference parsers"
+  },
+  "name": "Report publication and CLI error handling still depend on legacy test modules",
+  "opened_round": 1,
+  "problem_id": "P-849bf656",
+  "proposal_id": "blood-chart-bridge",
+  "schema_version": 1
+}

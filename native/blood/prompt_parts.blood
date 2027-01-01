@@ -1,0 +1,273 @@
+namespace dmb
+
+priv const PROMPT_ABBREVIATIONS: Vec<str> = [
+    "e.g","i.e","eg","ie","etc","vs","cf","approx","fig","no","mr","mrs","ms","dr","st",
+]
+priv const PROMPT_CONTEXT: Vec<str> = [
+    "it","its","it's","this","that","these","those","they","which","because","since",
+]
+priv const PROMPT_COURTESY: Vec<str> = ["thanks","thank you","thx","ty","please","pls"]
+
+// Preserve byte offsets while hiding inline code and balanced parentheses.
+// Delimiters then slice the original UTF-8 string, without placeholder text.
+priv fn prompt_mask_parts(text: str, tick: Pattern) -> str {
+    let bytes = std.bytes.of_str(text)
+    for hit in craft_hits(text,tick) {
+        for i in hit.start..hit.end { bytes[i] = 120 }
+    }
+    let depth: u64 = 0
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == 40 {
+            if depth == 0 { start = i }
+            depth += 1
+        } else if bytes[i] == 41 && depth > 0 {
+            depth -= 1
+            if depth == 0 {
+                for j in start..(i+1) { bytes[j] = 120 }
+            }
+        } else if depth > 0 && bytes[i] == 59 { bytes[i] = 120 }
+    }
+    bytes.to_str() ?? text.clone()
+}
+
+priv fn prompt_abbreviation(text: str, start: u64, end: u64) -> bool {
+    let i = end
+    while i > start {
+        let prev = text.floor_char_boundary(i-1)
+        if std.text.is_whitespace(std.text.decode_char(text,prev).c) { break }
+        i = prev
+    }
+    while i < end {
+        let ch = std.text.decode_char(text,i)
+        if std.text.is_alphanumeric(ch.c) { break }
+        i += ch.len
+    }
+    PROMPT_ABBREVIATIONS.contains(std.text.ascii_lower_str(text[i..end].clone()))
+}
+
+priv fn prompt_close_quotes(text:str,mut i:u64) {
+    while i < text.len() {
+        let ch = std.text.decode_char(text,i)
+        if ch.c != 34 && ch.c != 39 && ch.c != 8221 && ch.c != 8217 && ch.c != 187 { break }
+        i += ch.len
+    }
+}
+
+priv fn prompt_sentences(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let depth: u64 = 0
+    let ticks = false
+    let i: u64 = 0
+    while i < text.len() {
+        let pos = i
+        let c = text.byte(i)
+        i += 1
+        if c == 96 { ticks = !ticks; continue }
+        if ticks { continue }
+        if c == 40 { depth += 1; continue }
+        if c == 41 && depth > 0 { depth -= 1; continue }
+        if depth > 0 || (c != 46 && c != 33 && c != 63) { continue }
+        prompt_close_quotes(text,mut i)
+        if i < text.len() && !std.text.is_whitespace(std.text.decode_char(text,i).c) { continue }
+        if prompt_abbreviation(text,start,pos) { continue }
+        out.push(text[start..i].trim())
+        start = i
+    }
+    let tail = text[start..text.len()].trim()
+    if !tail.is_empty() { out.push(tail) }
+    out
+}
+
+priv fn prompt_lead(bare: str) -> str {
+    let first = std.text.split_whitespace(bare).get(0) ?? ""
+    let start = first.len()
+    let end: u64 = 0
+    let i: u64 = 0
+    while i < first.len() {
+        let ch = std.text.decode_char(first,i)
+        if ch.c == 39 || std.text.is_alphanumeric(ch.c) {
+            if start == first.len() { start = i }
+            end = i + ch.len
+        }
+        i += ch.len
+    }
+    if start >= end { "" } else { first[start..end].clone() }
+}
+
+priv fn prompt_paragraph(raw: str, mut asks: Vec<str>) {
+    let base = asks.len()
+    for sentence in prompt_sentences(sim_ws(raw)) {
+        let bare = std.text.ascii_lower_str(gap_trim_end(sentence,".!?").trim())
+        if PROMPT_COURTESY.contains(bare) { continue }
+        if asks.len() > base && PROMPT_CONTEXT.contains(prompt_lead(bare)) {
+            let last = asks.len()-1
+            asks[last].push(" $sentence")
+        } else { asks.push(sentence.clone()) }
+    }
+}
+
+priv fn prompt_blocks(text: str, split: bool) -> Vec<str> {
+    let marker = compile_rule(r"^\s*(?:\d+[.)]|[-*])\s+")
+    let blocks: Vec<str> = []
+    let current = ""
+    let listed = false
+    for line in text.lines() {
+        if find_rule(marker,line,0) is .Some(hit) {
+            let previous = sim_ws(current)
+            if !previous.is_empty() && (listed || !previous.ends_with(":")) { blocks.push(previous) }
+            listed = true
+            current = line[hit.end..line.len()].clone()
+        } else {
+            if !current.is_empty() { current.push(" ") }
+            current.push(line.trim())
+        }
+    }
+    if listed || !split {
+        let last = sim_ws(current)
+        if !last.is_empty() { blocks.push(last) }
+        return blocks
+    }
+    current = ""
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !current.is_empty() { prompt_paragraph(current,mut blocks); current = "" }
+            continue
+        }
+        current.push(" ")
+        current.push(line)
+    }
+    if !current.is_empty() { prompt_paragraph(current,mut blocks) }
+    blocks
+}
+
+priv fn prompt_add_part(raw: str, number: Pattern, mut seen: Set<str>, mut out: Vec<str>) {
+    let value = raw.trim()
+    let start = if find_rule(number,value,0) is .Some(hit) { hit.end } else { 0 }
+    let part = md_trim(value[start..value.len()]," ,;.-")
+    if part.len() < 3 { return }
+    let key = std.text.ascii_lower_str(part)
+    if seen.contains(key) { return }
+    seen.insert(key)
+    out.push(part)
+}
+
+priv fn extract_deliverables(raw: str, split: bool) -> Vec<str> {
+    let text = raw.trim()
+    if text.is_empty() { return [] }
+    let seen = Set.new<str>()
+    let out: Vec<str> = []
+    let tick = compile_rule(r"`[^`]+`")
+    let number = compile_rule(r"^\d+[.)]\s+")
+    let delimiter = compile_rule(r"(?i)\s+(?:and\s+also|also|as\s+well\s+as)\s+")
+    for block in prompt_blocks(text,split) {
+        let masked = prompt_mask_parts(block,tick)
+        let base: u64 = 0
+        for part in masked.replace("\u{1f}",";").split(";") {
+            let fragment = part.trim()
+            if !fragment.is_empty() {
+                let pos = base + (part.find(fragment) ?? 0)
+                let start = pos
+                for hit in craft_hits(fragment,delimiter) {
+                    prompt_add_part(block[start..pos+hit.start],number,mut seen,mut out)
+                    start = pos+hit.end
+                }
+                prompt_add_part(block[start..pos+fragment.len()],number,mut seen,mut out)
+            }
+            base += part.len()+1
+        }
+    }
+    if out.is_empty() { out.push(sim_ws(text)) }
+    out
+}
+
+// Rust's regex replacement treats dollar-prefixed names and indices as
+// references to the current match, even when the label came from the first.
+priv fn prompt_expand_label(label: str, hit: Hit) -> str {
+    if !label.contains(r"$") { return label.clone() }
+    let result = ""
+    let start: u64 = 0
+    for field in craft_hits(label,compile_rule(r"\$(?:\$|([a-zA-Z0-9_]+)|\{([^}]*)\})")) {
+        result.push(label[start..field.start])
+        if field.groups[0] == r"$$" { result.push(r"$") }
+        else {
+            let name = if field.groups[1].is_empty() { field.groups[2].clone() } else { field.groups[1].clone() }
+            let i = std.num.parse_u64(name) ?? hit.groups.len()
+            if i < hit.groups.len() { result.push(hit.groups[i]) }
+        }
+        start = field.end
+    }
+    result.push(label[start..label.len()])
+    result
+}
+
+priv fn promote_optional_hardcore_item(item: str) -> (str,bool) {
+    let lead = compile_rule(r"(?i)^(?:\(\s*optional\s+hardcore(?:\s+mode)?\s*\)|optional\s+hardcore(?:\s+mode)?\b|bonus(?:\s+hardcore)?(?:\s+tier)?\b)\s*[:\-\u{2013}\u{2014}]?\s*")
+    if find_rule(lead,item,0) is .Some(hit) {
+        let body = item[hit.end..item.len()].trim()
+        if body.is_empty() { return ("[Hardcore mandatory] $item",true) }
+        return ("[Hardcore mandatory] $body",true)
+    }
+    let inline = compile_rule(r"(?i)\(\s*optional\s+hardcore(?:\s+mode)?(?:\s*[:\-\u{2013}\u{2014}]\s*([^)]+))?\s*\)")
+    let hits = craft_hits(item,inline)
+    if hits.is_empty() { return (item.clone(),false) }
+    let inner = hits[0].groups[1].trim()
+    let replacement = if inner.is_empty() { "[Hardcore mandatory]" } else { "[Hardcore mandatory: $inner]" }
+    let result = ""
+    let start: u64 = 0
+    for hit in hits {
+        result.push(item[start..hit.start])
+        result.push(prompt_expand_label(replacement,hit))
+        start = hit.end
+    }
+    result.push(item[start..item.len()])
+    (result.trim(),true)
+}
+
+test "prompt parts keep paragraph context with the preceding ask without inflating routing size" {
+    let text = "Fix src/auth.py. It happens when a token expires. This started after 2.3.1.\n\nThis service needs retries. Thanks!"
+    let parts = extract_deliverables(text,true)
+    assert parts.len() == 2
+    assert parts[0] == "Fix src/auth.py. It happens when a token expires. This started after 2.3.1"
+    assert parts[1] == "This service needs retries"
+    assert extract_deliverables(text,false).len() == 1
+    assert extract_deliverables("Fix login. The service crashes. Expected behavior is redirecting.",true).len() == 3
+    assert extract_deliverables("  ",true).is_empty()
+    assert std.text.join(extract_deliverables("go",true),"|") == "go"
+}
+
+test "prompt parts respect abbreviations, closing quotes and single letter sentence ends" {
+    let asks = extract_deliverables("Use a cache, e.g. Redis 7.2, for sessions. Set the label to \"Ready.\" Add retries.",true)
+    assert asks.len() == 3 && asks[0] == "Use a cache, e.g. Redis 7.2, for sessions"
+    assert asks[1] == "Set the label to \"Ready.\"" && asks[2] == "Add retries"
+    assert extract_deliverables("Update A. Add B. Enable logs.",true).len() == 3
+    assert extract_deliverables("Use Dr. Wu’s “Yes!” Test.",true).len() == 2
+}
+
+test "prompt parts preserve nested code, numbered item scope and first spelling" {
+    let text = "Plan:\n1. Fix auth. It crashes on login.\n2) Run `x; also y` (é; as well as (β; `)`)); add logs\n- ADD LOGS\n* test\n  thoroughly"
+    for split in [true,false] {
+        let parts = extract_deliverables(text,split)
+        assert parts.len() == 4
+        assert parts[0] == "Fix auth. It crashes on login"
+        assert parts[1] == "Run `x; also y` (é; as well as (β; `)`))"
+        assert parts[2] == "add logs" && parts[3] == "test thoroughly"
+    }
+    let asks = extract_deliverables("Ship; also test and also document as well as release",true)
+    assert std.text.join(asks,"|") == "Ship|also test|document|release"
+    assert std.text.join(extract_deliverables("Check `A. B` (x; y). Verify.",true),"|") == "Check `A. B` (x; y)|Verify"
+}
+
+test "prompt promotion handles leading and inline hardcore markers without promoting general suggestions" {
+    let (first,changed) = promote_optional_hardcore_item("Bonus hardcore tier — Add retries")
+    assert changed && first == "[Hardcore mandatory] Add retries"
+    let (inline,flag) = promote_optional_hardcore_item("Ship (optional hardcore mode: verify logs) now")
+    assert flag && inline == "Ship [Hardcore mandatory: verify logs] now"
+    let (bare,marked) = promote_optional_hardcore_item("Refactor `src/api.py` (Optional hardcore mode)")
+    assert marked && bare == "Refactor `src/api.py` [Hardcore mandatory]"
+    let (amount,expanded) = promote_optional_hardcore_item(r"Ship (optional hardcore: $$5)")
+    assert expanded && amount == r"Ship [Hardcore mandatory: $5]"
+    let (normal,no_change) = promote_optional_hardcore_item("Optionally cache results")
+    assert !no_change && normal == "Optionally cache results"
+}

@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Quality findings missing in slop",
+    "domain": "cli",
+    "files": [
+      "native/blood/slop.blood",
+      "native/blood/slop_quality.blood",
+      "native/blood/slop.test.mjs"
+    ],
+    "fixed": [
+      "slop-quality"
+    ],
+    "missed": [],
+    "passed": 9,
+    "policy": "parity",
+    "predicted": [
+      "slop-quality"
+    ],
+    "proposal_sha256": "2020a29090e9ec49403ddbfdf0dabed897a0276e918fce487bcce96398bc2ce0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 9,
+    "what": "Feed quality regression findings into the anti-slop report"
+  },
+  "name": "Quality findings missing in slop",
+  "opened_round": 1,
+  "problem_id": "P-6c14210c",
+  "proposal_id": "r1-s1-2020a29090",
+  "schema_version": 1
+}

@@ -1,0 +1,125 @@
+namespace dmb
+
+priv fn guard_list(opts: GateScan, catalog: Vec<GuardRule>) -> str {
+    let selected: Vec<GuardRule> = []
+    for r in catalog {
+        if !opts.category.is_empty() && opts.category != r.category { continue }
+        if !opts.surface.is_empty() && opts.surface != r.surface { continue }
+        selected.push(r.clone())
+    }
+    if opts.json {
+        let raw = "{\"rules\":${std.json.encode(selected)},\"total\":${selected.len()}}"
+        let doc = std.json.Value.parse(raw) ?? { return pretty_json(raw) }
+        return pretty_json(ordered_json(doc))
+    }
+    let lines: Vec<str> = ["guardrails catalog: ${selected.len()} rule(s)"]
+    for r in selected { lines.push("  ${r.id} [${r.severity}:${r.category}] ${r.slug} — ${r.wrong}") }
+    std.text.join(lines,"\n")
+}
+
+priv fn guard_render(opts: GateScan, catalog: Vec<GuardRule>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let md = guard_markdown(catalog)
+    if opts.out.is_empty() { std.sys.Stdio.write_out(md)?; return 0 }
+    if (try std.sys.Fs.stat(opts.out)) is .Ok(meta) && meta.kind == .Dir {
+        std.sys.Stdio.eprintln("guardrails render-md error: ${gate_map_error(.IsDir)}")
+        return 1
+    }
+    try {
+        if (try std.path.parent_in(std.path.host_flavor(),opts.out)) is .Ok(parent) {
+            if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+        }
+        std.sys.write_text(opts.out,md)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("guardrails render-md error: ${gate_map_error(kind)}")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out("wrote ${opts.out}\n")?
+    0
+}
+
+priv fn guard_explain(opts: GateScan, catalog: Vec<GuardRule>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if opts.target.is_empty() { std.sys.Stdio.eprintln("guardrails explain requires a rule ID, slug, or linter code"); return 2 }
+    let .Some(index) = guard_match(catalog,opts.target,"",guard_hints()) else {
+        std.sys.Stdio.eprintln("no guardrail matched ${std.json.encode(opts.target)}")
+        return 1
+    }
+    let rule = catalog[index]
+    let prompt = guard_directive(rule)
+    if opts.json {
+        let raw = "{\"prompt\":${std.json.encode(prompt)},\"rule\":${std.json.encode(rule)}}"
+        let doc = std.json.Value.parse(raw) ?? .Null
+        std.sys.Stdio.write_out("${pretty_json(ordered_json(doc))}\n")?
+    } else { std.sys.Stdio.write_out("$prompt\n")? }
+    0
+}
+
+priv fn guard_scope(opts: GateScan) -> SlopChanges needs { std.sys.Fs, std.sys.Process } {
+    let root = opts.root
+    if opts.all_files || !opts.files.is_empty() {
+        let files = if !opts.files.is_empty() { slop_explicit(opts.files) } else { gate_walk_files(root,[]) }
+        return SlopChanges { root: root.clone(), staged: opts.staged, changed: files, baseline: "",
+            tracked: [], has_head: false, in_base: Set.new<str>(), diffs: .None }
+    }
+    let paths = Set.new<str>()
+    if opts.staged {
+        for file in slop_git_paths(root,["diff","--cached","--name-only","--diff-filter=ACMR","-z"]) {
+            let _ = paths.insert(file.clone())
+        }
+        return slop_snapshot(root,true,slop_unique(paths),"HEAD",true)
+    }
+    let base = if opts.base.is_empty() { (quota_git(root,["rev-parse","--verify","HEAD"]) ?? "").trim() }
+        else { slop_merge_base(root,opts.base) ?? "" }
+    if !base.is_empty() {
+        for file in slop_git_paths(root,["diff","--name-only","--diff-filter=ACMR","-z",base.clone()]) {
+            let _ = paths.insert(file.clone())
+        }
+    }
+    for file in slop_git_paths(root,["ls-files","--others","--exclude-standard","-z"]) {
+        let _ = paths.insert(file.clone())
+    }
+    if paths.is_empty() && !base.is_empty() {
+        let prev = (quota_git(root,["rev-parse","--verify","HEAD~1"]) ?? "").trim()
+        if !prev.is_empty() {
+            base = prev.clone()
+            for file in slop_git_paths(root,["diff","--name-only","--diff-filter=ACMR","-z",prev.clone(),"HEAD"]) {
+                let _ = paths.insert(file.clone())
+            }
+        }
+    }
+    slop_snapshot(root,false,slop_unique(paths),base,!base.is_empty())
+}
+
+priv fn guard_changed(changes: SlopChanges, rel: str, full: bool) -> Option<Set<u64>> {
+    if full || (!changes.staged && !changes.in_base.contains(rel)) { return .None }
+    let .Some(diff) = slop_diff(changes,rel) else { return .None }
+    let lines = Set.new<u64>()
+    for row in slop_patch_lines(diff) { let _ = lines.insert(row.number) }
+    .Some(lines)
+}
+
+priv fn gate_scan_cli(args: Vec<str>, guard: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let opts = gate_scan_args(args,guard) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate slop: $message"); return 2 }
+    }
+    opts.root = real_path(opts.root)?
+    let catalog = guard_catalog(if opts.command == "render-md" { "" } else { opts.root }) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate: $message"); return 2 }
+    }
+    if !guard {
+        let (report,standard) = slop_report(opts,catalog) catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("dmb-gate slop: $message"); return 2 }
+        }
+        std.sys.Stdio.write_out(slop_output(opts,report,standard))?
+        if report.ok { return 0 }
+        return 1
+    }
+    match opts.command {
+        "list" => { std.sys.Stdio.write_out("${guard_list(opts,catalog)}\n")?; 0 }
+        "explain" => guard_explain(opts,catalog)?
+        "render-md" => guard_render(opts,catalog)?
+        _ => guard_scan(opts,catalog)?
+    }
+}
+

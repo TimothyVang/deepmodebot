@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Blood exposes experiments but cannot run dataset evaluations",
+    "domain": "studio",
+    "files": [
+      "native/blood/http_evals.blood",
+      "native/blood/eval_cases.blood",
+      "native/blood/http_routes.blood"
+    ],
+    "fixed": [
+      "eval-run"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "eval-run"
+    ],
+    "proposal_sha256": "c608b7fbf40bd52ebd674bfa302c7f96548e4ab9f6da2fe3f70b0184bf15f0c3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Execute Studio datasets and persist evaluation runs and oracle feedback in Blood"
+  },
+  "name": "Blood exposes experiments but cannot run dataset evaluations",
+  "opened_round": 1,
+  "problem_id": "P-a76b2038",
+  "proposal_id": "r1-s1-c608b7fbf4",
+  "schema_version": 1
+}

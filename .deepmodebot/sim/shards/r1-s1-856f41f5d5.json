@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "npm package and Blood executable depend on assets inside Rust-only source directories",
+    "domain": "cli",
+    "files": [
+      "native/blood/*.blood",
+      "native/blood/pr_thread.test.mjs",
+      "native/data/*",
+      "native/crates/*/src/*.rs",
+      "native/dmb-gate/src/guardrails.rs",
+      "package.json",
+      "test/prebuilt.test.mjs"
+    ],
+    "fixed": [
+      "assets"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "Preserve runtime assets byte for byte across both consumers",
+    "predicted": [
+      "assets"
+    ],
+    "proposal_sha256": "856f41f5d585f330e0fb6afd642c72de7291b59a2815e700feb47e454a38bd2e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Move runtime assets from Rust crate directories into shared native data and verify the Blood package contains them"
+  },
+  "name": "npm package and Blood executable depend on assets inside Rust-only source directories",
+  "opened_round": 1,
+  "problem_id": "P-a339cdb5",
+  "proposal_id": "r1-s1-856f41f5d5",
+  "schema_version": 1
+}

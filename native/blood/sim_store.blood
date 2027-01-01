@@ -1,0 +1,271 @@
+namespace dmb
+
+priv enum SimSource {
+    Disk,
+    Index,
+    Commit(str),
+}
+
+priv struct SimError { message: str, fix: str }
+priv struct SimStore { value: std.json.Value, sha: str }
+priv struct SimRaw {
+    sim: Option<std.bytes.Bytes> = .None,
+    shards: Vec<(str,std.bytes.Bytes)> = [],
+}
+
+priv fn sim_present(root: str) -> bool needs { std.sys.Fs } {
+    for rel in [SIM_REL,".deepmodebot/sim"] {
+        if (try std.sys.Fs.lstat(native_join(root,rel))) is .Ok(_) { return true }
+    }
+    false
+}
+
+priv fn sim_main(root: str) -> str needs { std.sys.Process } {
+    if root.replace("\\","/").split("/").contains(".scratch") { return root.clone() }
+    let .Some(raw) = rules_git_bytes(root,["rev-parse","--path-format=absolute","--git-common-dir"]) else { return root.clone() }
+    let common = std.text.from_utf8_lossy(raw.view_of()).trim().replace("\\","/")
+    if common.ends_with("/.git") { return std.path.parent(common) ?? root.clone() }
+    root.clone()
+}
+
+priv fn sim_os_meta(name: str) -> bool {
+    match name { ".DS_Store" | "desktop.ini" | "Thumbs.db" | ".gitkeep" => true, _ => false }
+}
+
+priv fn sim_disk_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { SimError } {
+    let names: Vec<str> = []
+    if dir.is_empty() { return names }
+    for item in std.sys.Fs.list(dir) ?? [] {
+        let name = item.name
+        if item.kind == .Symlink {
+            fail SimError { message: "SIM shard $name must not be a symlink.", fix: "Use regular files." }
+        }
+        if item.kind != .Dir && sim_os_meta(name) { continue }
+        if item.kind != .File || !name.ends_with(".json") {
+            fail SimError { message: "Unexpected non-shard entry $name under `$SIM_SHARDS`.", fix: "Keep only top-level `<proposal_id>.json` shard files." }
+        }
+        names.push(name.clone())
+    }
+    names.sort()
+    names
+}
+
+priv fn sim_linked_parent(path: str) -> bool needs { std.sys.Fs } {
+    if cq_symlink(path) { return true }
+    let dir = std.path.parent_in(std.path.host_flavor(),path) ?? { return false }
+    cq_symlink(dir)
+}
+
+priv fn sim_disk_raw(file: str, dir: str) -> SimRaw needs { std.sys.Fs } fails { SimError } {
+    if sim_linked_parent(file) {
+        fail SimError { message: "SIM store or `.deepmodebot` directory must not be a symlink.", fix: "Use regular directories and files." }
+    }
+    if !dir.is_empty() && sim_linked_parent(dir) {
+        fail SimError { message: "SIM shard directory must not be a symlink.", fix: "Use regular directories." }
+    }
+    let raw = SimRaw {}
+    for name in sim_disk_names(dir)? {
+        let data = std.sys.Fs.read(native_join(dir,name)) catch {
+            std.sys.IoError { kind, .. } => { fail SimError { message: "Cannot read SIM shard $name: ${gate_map_error(kind)}", fix: SIM_RESTORE } }
+        }
+        raw.shards.push((name.clone(),std.bytes.Bytes.from_vec(move data)))
+    }
+    if (try std.sys.Fs.read(file)) is .Ok(bytes) { raw.sim = .Some(std.bytes.Bytes.from_vec(bytes.clone())) }
+    raw
+}
+
+priv fn sim_git_paths(names: Vec<str>) -> Vec<str> fails { SimError } {
+    let paths: Vec<str> = []
+    let prefix = "$SIM_SHARDS/"
+    for path in names {
+        if !path.starts_with(prefix) { fail SimError { message: "Invalid SIM shard path $path.", fix: SIM_RESTORE } }
+        let name = path[prefix.len()..path.len()]
+        if sim_os_meta(name) { continue }
+        if name.contains("/") || !name.ends_with(".json") {
+            fail SimError { message: "Nested or non-JSON SIM shard $path is forbidden.", fix: "Keep shards directly under `.deepmodebot/sim/shards/<proposal_id>.json`." }
+        }
+        paths.push(path.clone())
+    }
+    paths.sort()
+    paths
+}
+
+priv fn sim_git_raw(root: str, source: SimSource) -> SimRaw needs { std.sys.Fs, std.sys.Process } fails { SimError } {
+    let prefix = ":"
+    let names: Vec<str> = []
+    match source {
+        .Disk => { return sim_disk_raw(native_join(root,SIM_REL),native_join(root,SIM_SHARDS))? }
+        .Index => { names = rules_git_list(root,["ls-files","-z","--",SIM_SHARDS]) }
+        .Commit(reference) => {
+            if reference.starts_with("-") || reference.contains("\n") || reference.contains("\r") ||
+                rules_git_bytes(root,["rev-parse","--verify","--end-of-options",reference.clone()]).is_none() { return SimRaw {} }
+            prefix = "$reference:"
+            names = rules_git_list(root,["ls-tree","-r","-z","--name-only",reference.clone(),"--",SIM_SHARDS])
+        }
+    }
+    let paths: Vec<str> = [SIM_REL]
+    for path in sim_git_paths(names)? { paths.push(path.clone()) }
+    let blobs = Map.new<str,std.bytes.Bytes>()
+    // Digest the exact Git bytes, including CRLF sequences.
+    let count = rules_read_batch(root,paths,mut blobs,prefix,false)
+    for i in count..paths.len() {
+        if rules_git_bytes(root,["cat-file","blob","$prefix${paths[i]}"]) is .Some(bytes) { blobs.insert(paths[i].clone(),bytes.clone()) }
+    }
+    let raw = SimRaw {}
+    if (try blobs.get(SIM_REL)) is .Ok(bytes) { raw.sim = .Some(bytes.clone()) }
+    for i in 1..paths.len() {
+        let path = paths[i]
+        let data = blobs.get(path) ?? { fail SimError { message: "Cannot read SIM shard $path.", fix: SIM_RESTORE } }
+        raw.shards.push((path[SIM_SHARDS.len()+1..path.len()].clone(),data))
+    }
+    raw
+}
+
+priv fn sim_store_json(data: std.bytes.Bytes, shard: str) -> std.json.Value fails { SimError } {
+    let label = if shard.is_empty() { "Invalid JSON" } else { "Invalid JSON in SIM shard $shard" }
+    let text = std.text.from_utf8_slice(data.view_of()) ?? { fail SimError { message: "$label: invalid UTF-8", fix: SIM_RESTORE } }
+    let doc = match try std.json.Value.parse(text) {
+        .Ok(value) => value
+        .Err(bad) => { fail SimError { message: "$label: ${seo_json_error(text,bad)}", fix: SIM_RESTORE } }
+    }
+    if shard.is_empty() && !doc.is_object() { fail SimError { message: "Invalid JSON: root must be an object", fix: SIM_RESTORE } }
+    doc
+}
+
+priv fn sim_shard_alias(aliases: std.json.Value, id: str) -> str {
+    if !aliases.is_object() { return id.clone() }
+    let target = id.trim()
+    let seen = Set.new<str>()
+    while seen.insert(target.clone()) {
+        let .Some(next) = (aliases.get(target) ?? .Null).as_str() else { break }
+        target = next.trim()
+    }
+    target
+}
+
+priv fn sim_shard_index(problems: Vec<std.json.Value>, target: str, cause: str) -> Option<u64> {
+    let same: Option<u64> = .None
+    for i in 0..problems.len() {
+        let problem = problems[i]
+        if !problem.is_object() { continue }
+        if (problem.get("id") ?? .Null).as_str() == .Some(target.clone()) { return .Some(i) }
+        if same.is_none() && !cause.is_empty() && sim_cause((problem.get("name") ?? .Null).as_str() ?? "") == cause { same = .Some(i) }
+    }
+    same
+}
+
+priv fn sim_store_value(encoded: str) -> std.json.Value fails { SimError } {
+    std.json.Value.parse(encoded) ?? { fail SimError { message: "Cannot serialize merged SIM store.", fix: SIM_RESTORE } }
+}
+
+priv fn sim_shard_values(value: std.json.Value) -> Vec<std.json.Value> {
+    let values: Vec<std.json.Value> = []
+    if value is .List { items } {
+        for i in 0..items.len() { values.push(items[i].clone()) }
+    }
+    values
+}
+
+priv fn sim_attach_shard(mut problems: Vec<std.json.Value>, valid: bool, aliases: std.json.Value, file: str, bytes: std.bytes.Bytes) fails { SimError } {
+    let shard = sim_store_json(bytes,file)?
+    if (shard.get("schema_version") ?? .Null).as_i64() != .Some(1) {
+        fail SimError { message: "SIM shard $file must have `schema_version: 1`.", fix: SIM_RESTORE }
+    }
+    let stem = if file.ends_with(".json") { file[0..file.len()-5].clone() } else { file.clone() }
+    if (shard.get("proposal_id") ?? .Null).as_str() != .Some(stem) {
+        fail SimError { message: "SIM shard $file `proposal_id` must match shard filename.", fix: SIM_RESTORE }
+    }
+    let missing = SimError { message: "SIM shard $file needs string `problem_id` and `name`.", fix: SIM_RESTORE }
+    let .Some(id) = (shard.get("problem_id") ?? .Null).as_str() else { fail missing }
+    let .Some(name) = (shard.get("name") ?? .Null).as_str() else { fail missing }
+    let attempt = shard.get("attempt") ?? .Null
+    if !attempt.is_object() { fail SimError { message: "SIM shard $file needs an `attempt` object.", fix: SIM_RESTORE } }
+    if !valid { fail SimError { message: "SIM shard $file cannot attach to a store without `problems`.", fix: SIM_RESTORE } }
+    let target = sim_shard_alias(aliases,id)
+    let found = sim_shard_index(problems,target,sim_cause(name))
+    let fields = Map.new<str,std.json.Value>()
+    if found is .Some(i) { fields = decision_fields(problems[i]) }
+    else {
+        fields.insert("id",.Str { value: target })
+        fields.insert("name",.Str { value: sim_ws(name) })
+        fields.insert("opened_round",shard.get("opened_round") ?? .Null)
+    }
+    let attempts = sim_shard_values(fields.get("attempts") ?? .Null)
+    attempts.push(attempt)
+    fields.insert("attempts",sim_store_value(std.json.encode(attempts))?)
+    let problem = sim_store_value(std.json.encode(fields))?
+    if found is .Some(i) { problems[i] = problem } else { problems.push(problem) }
+}
+
+priv fn sim_fold_raw(raw: SimRaw) -> Option<SimStore> fails { SimError } {
+    if raw.sim.is_none() && raw.shards.is_empty() { return .None }
+    let value = sim_empty(.Null)
+    let digest = "empty"
+    if raw.sim is .Some(bytes) {
+        value = sim_store_json(bytes,"")?
+        digest = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    }
+    if raw.shards.is_empty() { return .Some(SimStore { value, sha: digest }) }
+    let base = value.get("problems") ?? .Null
+    let problems = sim_shard_values(base)
+    let aliases = value.get("aliases") ?? .Null
+    for (name,data) in raw.shards {
+        sim_attach_shard(mut problems,base.is_array(),aliases,name,data)?
+        digest.push("\n$name:${std.enc.hex_32(std.crypto.sha256(data.view_of()))}")
+    }
+    let fields = decision_fields(value)
+    fields.insert("problems",sim_store_value(std.json.encode(problems))?)
+    .Some(SimStore { value: sim_store_value(std.json.encode(fields))?, sha: std.enc.hex_32(std.crypto.sha256(digest)) })
+}
+
+priv fn sim_load(root: str, source: SimSource) -> Option<SimStore> needs { std.sys.Fs, std.sys.Process } fails { SimError } {
+    sim_fold_raw(sim_git_raw(root,source)?)?
+}
+
+test "SIM store folds sorted disk shards with alias and normalized cause matching" {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("/repo/.deepmodebot/sim/shards")?
+        assert sim_present("/repo") && sim_load("/repo",.Disk)?.is_none()
+        let base = "{\"aliases\":{\"old\":\"middle\",\"middle\":\"p1\"},\"problems\":[{\"id\":\"p1\",\"name\":\"A choice\",\"attempts\":[{}]}]}\r\n"
+        let a = r#"{"schema_version":1,"proposal_id":"a","problem_id":"old","name":"different","attempt":{"sequence":1}}"#
+        let b = r#"{"schema_version":1,"proposal_id":"b","problem_id":"other","name":" a   CHOICE ","attempt":{"sequence":2}}"#
+        std.sys.write_text("/repo/.deepmodebot/sim.json",base)?
+        std.sys.write_text("/repo/.deepmodebot/sim/shards/b.json",b)?
+        std.sys.write_text("/repo/.deepmodebot/sim/shards/.gitkeep","")?
+        std.sys.write_text("/repo/.deepmodebot/sim/shards/a.json",a)?
+        let .Some(store) = sim_load("/repo",.Disk)? else { assert false; return }
+        let problems = store.value.get("problems")?
+        assert problems.len() == 1
+        let attempts = problems.at(0)?.get("attempts")?
+        assert attempts.len() == 3 && attempts.at(1)?.get("sequence")?.as_u64() == .Some(1)
+        assert attempts.at(2)?.get("sequence")?.as_u64() == .Some(2)
+        let sha = std.enc.hex_32(std.crypto.sha256(base))
+        let first = std.enc.hex_32(std.crypto.sha256(a))
+        let last = std.enc.hex_32(std.crypto.sha256(b))
+        assert store.sha == std.enc.hex_32(std.crypto.sha256("$sha\na.json:$first\nb.json:$last"))
+    }
+}
+
+test "SIM store handles shard-only stores and refuses mismatched or nested shards" {
+    let doc = r#"{"schema_version":1,"proposal_id":"x","problem_id":"p","name":" A   choice ","opened_round":7,"attempt":{}}"#
+    let .Some(store) = sim_fold_raw(SimRaw { shards: [("x.json",rules_bytes(doc))] })? else { assert false; return }
+    let problem = store.value.get("problems")?.at(0)?
+    assert problem.get("name")?.as_str() == .Some("A choice")
+    assert problem.get("opened_round")?.as_u64() == .Some(7)
+    let .Err(mismatch) = try sim_fold_raw(SimRaw { shards: [("y.json",rules_bytes(doc))] }) else { assert false; return }
+    assert mismatch.message.contains("must match shard filename") && mismatch.fix == SIM_RESTORE
+    assert (try sim_git_paths(["$SIM_SHARDS/dir/x.json"])) is .Err(_)
+    assert sim_git_paths(["$SIM_SHARDS/desktop.ini","$SIM_SHARDS/b.json","$SIM_SHARDS/a.json"])? == ["$SIM_SHARDS/a.json","$SIM_SHARDS/b.json"]
+}
+
+test "SIM store rejects symbolic links before reading a shard or main file" {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("/repo/.deepmodebot/sim/shards")?
+        std.sys.Fs.symlink("/outside","/repo/.deepmodebot/sim/shards/x.json")?
+        let .Err(bad) = try sim_load("/repo",.Disk) else { assert false; return }
+        assert bad.message == "SIM shard x.json must not be a symlink."
+        std.sys.Fs.symlink("/outside","/repo/.deepmodebot/sim.json")?
+        let .Err(link) = try sim_load("/repo",.Disk) else { assert false; return }
+        assert link.message.contains("SIM store or")
+    }
+}

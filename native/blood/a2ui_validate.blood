@@ -1,0 +1,293 @@
+namespace dmb
+
+// Match the diagnostic syntax used for optional serde_json values.
+priv fn a2ui_debug(value: std.json.Value) -> str {
+    if value is .Null { return "Null" }
+    if value is .Str { value: s } { return "String(${sim_debug(s)})" }
+    if value is .Bool { .. } { return "Bool(${value.encode()})" }
+    let entries: Vec<str> = []
+    if value is .List { items } {
+        for i in 0..items.len() { entries.push(a2ui_debug(items[i])) }
+        return "Array [${std.text.join(entries,", ")}]"
+    }
+    if value is .Object { .. } {
+        for k in omp_keys(value) { entries.push("${sim_debug(k)}: ${a2ui_debug(value.get(k) ?? .Null)}") }
+        return "Object {${std.text.join(entries,", ")}}"
+    }
+    "Number(${value.encode()})"
+}
+
+priv fn a2ui_got(obj: std.json.Value, key: str) -> str {
+    let v = obj.get(key) ?? { return "None" }
+    "Some(${a2ui_debug(v)})"
+}
+
+priv fn a2ui_early(errors: Vec<str>) -> std.json.Value {
+    std.json.Value.parse("{\"component_count\":0,\"errors\":${std.json.encode(errors)},\"valid\":false}") ?? .Null
+}
+
+priv fn a2ui_operations(msg:std.json.Value,i:u64,required:Vec<str>,mut errors:Vec<str>) -> Vec<str> {
+    let ops: Vec<str> = []
+    let unknown: Vec<str> = []
+    for op in omp_keys(msg) {
+        if op == "version" { continue }
+        ops.push(op.clone())
+        if !required.contains(op) && op != "deleteSurface" { unknown.push(op.clone()) }
+    }
+    if !unknown.is_empty() { errors.push("messages[$i] has unknown operation key(s): ${sim_debug_list(unknown)}") }
+    ops
+}
+
+priv fn a2ui_messages(bundle: std.json.Value, mut errors: Vec<str>) -> Map<str,std.json.Value> {
+    let messages = rules_rows(bundle,"messages")
+    let result = Map.new<str,std.json.Value>()
+    if messages.len() < 3 {
+        errors.push("messages must be a list containing createSurface, updateComponents, and updateDataModel")
+        return result
+    }
+    let required: Vec<str> = ["createSurface","updateComponents","updateDataModel"]
+    for i in 0..messages.len() {
+        let msg = messages[i]
+        if !(msg is .Object { .. }) { errors.push("messages[$i] must be an object"); continue }
+        if board_display(msg,"version") != "1.0" {
+            errors.push("messages[$i].version must be '1.0', got ${a2ui_got(msg,"version")}")
+        }
+        let ops = a2ui_operations(msg,i,required,mut errors)
+        if ops.len() != 1 {
+            errors.push("messages[$i] must contain exactly one A2UI operation key, got ${sim_debug_list(ops)}")
+            continue
+        }
+        let key = ops[0]
+        if !required.contains(key) { continue }
+        let payload = msg.get(key) ?? .Null
+        if result.contains(key) { errors.push("duplicate $key message in initial bundle") }
+        else if payload is .Object { .. } { result.insert(key.clone(),payload) }
+    }
+    for key in required { if !result.contains(key) { errors.push("missing $key message") } }
+    result
+}
+
+priv fn a2ui_catalog_check(bundle: std.json.Value, mut errors: Vec<str>) -> (str,std.json.Value) {
+    if board_display(bundle,"version") != "1.0" {
+        errors.push("bundle version must be '1.0', got ${a2ui_got(bundle,"version")}")
+    }
+    let catalog = bundle.get("catalog") ?? .Null
+    if !(catalog is .Object { .. }) {
+        errors.push("missing or invalid 'catalog' object")
+        return ("",.Null)
+    }
+    if board_display(catalog,"protocolVersion") != "1.0" {
+        errors.push("catalog.protocolVersion must be '1.0', got ${a2ui_got(catalog,"protocolVersion")}")
+    }
+    let id = board_display(catalog,"catalogId")
+    if id.is_empty() { errors.push("catalog.catalogId must be non-empty") }
+    let types = catalog.get("components") ?? .Null
+    if omp_keys(types).is_empty() { errors.push("catalog.components must be a non-empty object") }
+    (id,types)
+}
+
+priv fn a2ui_surface(messages: Map<str,std.json.Value>, catalog: str, mut errors: Vec<str>) -> (str,std.json.Value) {
+    let create = messages.get("createSurface") ?? .Null
+    let surface = board_display(create,"surfaceId")
+    if surface.trim().is_empty() { errors.push("createSurface.surfaceId must be a non-empty string") }
+    if board_display(create,"catalogId") != catalog {
+        errors.push("createSurface.catalogId ${a2ui_got(create,"catalogId")} does not match catalog ${sim_debug(catalog)}")
+    }
+    for op in ["updateComponents","updateDataModel"] {
+        let msg = messages.get(op) ?? .Null
+        let id = (msg.get("surfaceId") ?? .Null).as_str()
+        if id.is_none() || (id ?? "") != surface { errors.push("${op}.surfaceId does not match createSurface.surfaceId") }
+    }
+    let update = messages.get("updateDataModel") ?? .Null
+    if board_display(update,"path") != "/" {
+        errors.push("initial updateDataModel.path must be '/', got ${a2ui_got(update,"path")}")
+    }
+    let data = update.get("value") ?? .Null
+    if data is .Object { .. } { a2ui_scan_data(data,"",mut errors,0) }
+    else {
+        errors.push("updateDataModel.value must be a JSON object")
+        data = std.json.Value.parse("{}") ?? .Null
+    }
+    (surface,data)
+}
+
+priv fn a2ui_refs(comp: std.json.Value, id: str, mut errors: Vec<str>) -> Vec<str> {
+    let refs: Vec<str> = []
+    if (try comp.get("child")) is .Ok(child) {
+        let name = child.as_str() ?? ""
+        if name.is_empty() { errors.push("component '$id'.child must be a non-empty component id string") }
+        else { refs.push(name.clone()) }
+    }
+    if (try comp.get("children")) is .Ok(children) {
+        let valid = false
+        let names: Vec<str> = []
+        if children is .List { items } {
+            valid = true
+            for i in 0..items.len() {
+                let name = items[i].as_str() ?? ""
+                if name.is_empty() { valid = false; break }
+                names.push(name.clone())
+            }
+        }
+        if valid { for name in names { refs.push(name.clone()) } }
+        else { errors.push("component '$id'.children must be a list of component id strings") }
+    }
+    refs
+}
+
+priv fn a2ui_schema(comp: std.json.Value, id: str, types: std.json.Value, mut errors: Vec<str>) -> std.json.Value {
+    let .Some(kind) = (comp.get("component") ?? .Null).as_str() else {
+        errors.push("component '$id' uses uncataloged component type None")
+        return .Null
+    }
+    let schema = types.get(kind) ?? {
+        errors.push("component '$id' uses uncataloged component type Some(${sim_debug(kind)})")
+        return .Null
+    }
+    for item in rules_rows(schema,"required") {
+        let .Some(key) = item.as_str() else { continue }
+        if (try comp.get(key)) is .Err(_) {
+            errors.push("component '$id' ($kind) missing required property ${sim_debug(key)}")
+        }
+    }
+    schema.get("properties") ?? .Null
+}
+
+priv fn a2ui_prop_error(value: std.json.Value, expected: Vec<str>, data: std.json.Value) -> str {
+    if value is .Object { keys, .. } {
+        if keys.len() == 1 && keys[0] == "@path" {
+            let .Some(ptr) = (value.get("@path") ?? .Null).as_str() else { return "" }
+            let .Some(target) = a2ui_pointer(data,ptr) else { return "" }
+            let types: Vec<str> = []
+            for name in expected { if name != "object" { types.push(name.clone()) } }
+            if types.is_empty() { types = expected.clone() }
+            if a2ui_matches_type(target,types) { return "" }
+            return " @path target has invalid type ${a2ui_type_name(target)} (expected ${sim_debug_list(types)})"
+        }
+    }
+    if a2ui_matches_type(value,expected) { return "" }
+    " has invalid type ${a2ui_type_name(value)} (expected ${sim_debug_list(expected)})"
+}
+
+priv fn a2ui_edges(components: Vec<std.json.Value>, types: std.json.Value, data: std.json.Value, mut errors: Vec<str>) -> Map<str,Vec<str>> {
+    let edges = Map.new<str,Vec<str>>()
+    for i in 0..components.len() {
+        let comp = components[i]
+        if !(comp is .Object { .. }) { errors.push("components[$i] must be an object"); continue }
+        let id = board_display(comp,"id")
+        if id.trim().is_empty() { errors.push("components[$i] missing valid string 'id'"); continue }
+        if edges.contains(id) { errors.push("duplicate component id ${sim_debug(id)}"); continue }
+        let props = a2ui_schema(comp,id,types,mut errors)
+        edges.insert(id.clone(),a2ui_refs(comp,id,mut errors))
+        for key in omp_keys(comp) {
+            if ci_in(["id","component","child","children"],key) { continue }
+            let val = comp.get(key) ?? .Null
+            a2ui_scan_component(val,id,data,mut errors)
+            let schema = props.get(key) ?? { continue }
+            let expected = schema.get("type") ?? { continue }
+            let problem = a2ui_prop_error(val,a2ui_types(expected),data)
+            if !problem.is_empty() { errors.push("component '$id'.$key$problem") }
+        }
+    }
+    edges
+}
+
+// Each frame resumes at its next child after visiting a subtree.
+priv struct A2uiFrame { node: str, next: u64 = 0 }
+
+priv fn a2ui_check_graph(edges: Map<str,Vec<str>>, mut errors: Vec<str>) {
+    if !edges.contains("root") {
+        errors.push("updateComponents.components must include an entry with id='root'")
+        return
+    }
+    for id in edges.keys_view() {
+        let .Some(children) = edges.get_view(id) else { continue }
+        for child in children {
+            if !edges.contains(child) { errors.push("component '$id' references non-existent child id ${sim_debug(child)}") }
+        }
+    }
+    let state = Map.new<str,u8>()
+    state.insert("root",1)
+    let stack: Vec<A2uiFrame> = [A2uiFrame { node:"root" }]
+    while !stack.is_empty() {
+        let last = stack.len()-1
+        let node = stack[last].node.clone()
+        let next = stack[last].next
+        let .Some(children) = edges.get_view(node) else { break }
+        if next == children.len() {
+            state.insert(node.clone(),2)
+            let _ = stack.pop() ?? { break }
+            continue
+        }
+        stack[last].next += 1
+        let child = children[next]
+        if !edges.contains(child) { continue }
+        let seen = state.get(child) ?? 0
+        if seen == 1 { errors.push("cycle detected in component graph involving '$node' -> '$child'") }
+        if seen == 0 {
+            state.insert(child.clone(),1)
+            stack.push(A2uiFrame { node:child.clone() })
+        }
+    }
+    let orphans: Vec<str> = []
+    for id in edges.keys_view() { if !state.contains(id) { orphans.push(id.clone()) } }
+    if !orphans.is_empty() {
+        orphans.sort()
+        errors.push("unreachable orphan component(s) not connected from 'root': ${sim_debug_list(orphans)}")
+    }
+}
+
+priv fn a2ui_validate(bundle: std.json.Value) -> std.json.Value {
+    if !(bundle is .Object { .. }) { return a2ui_early(["bundle root must be a JSON object"]) }
+    let errors: Vec<str> = []
+    let (catalog,types) = a2ui_catalog_check(bundle,mut errors)
+    let messages = a2ui_messages(bundle,mut errors)
+    if !errors.is_empty() { return a2ui_early(errors) }
+    let (surface,data) = a2ui_surface(messages,catalog,mut errors)
+    let components = rules_rows(messages.get("updateComponents") ?? .Null,"components")
+    if components.is_empty() {
+        errors.push("updateComponents.components must be a non-empty flat list")
+        return a2ui_early(errors)
+    }
+    let edges = a2ui_edges(components,types,data,mut errors)
+    a2ui_check_graph(edges,mut errors)
+    let report = "{\"catalog_id\":${std.json.encode(catalog)},\"component_count\":${edges.len()},\"errors\":${std.json.encode(errors)},\"surface_id\":${std.json.encode(surface)},\"valid\":${errors.is_empty()}}"
+    std.json.Value.parse(report) ?? .Null
+}
+
+test "A2UI rejects incomplete envelopes before evaluating the surface" {
+    let report = a2ui_validate(std.json.Value.parse(r#"{"version":2,"messages":[]}"#)?)
+    let errors = rules_rows(report,"errors")
+    assert errors.len() == 3
+    assert (errors[0].as_str() ?? "") == "bundle version must be '1.0', got Some(Number(2))"
+    assert (errors[1].as_str() ?? "") == "missing or invalid 'catalog' object"
+    assert (report.get("component_count") ?? .Null).as_u64() is .Some(0)
+}
+
+test "A2UI resolves data bindings and validates the target against non-object types" {
+    let raw = r#"{"version":"1.0","catalog":{"protocolVersion":"1.0","catalogId":"sample","components":{"Label":{"required":["text"],"properties":{"text":{"type":["string","object"]}}}}},"messages":[{"version":"1.0","createSurface":{"surfaceId":"view","catalogId":"sample"}},{"version":"1.0","updateComponents":{"surfaceId":"view","components":[{"id":"root","component":"Label","text":{"@path":"/title"}}]}},{"version":"1.0","updateDataModel":{"surfaceId":"view","path":"/","value":{"title":"Hello"}}}]}"#
+    let report = a2ui_validate(std.json.Value.parse(raw)?)
+    assert mcp_bool(report,"valid") && board_display(report,"surface_id") == "view"
+    let bad = a2ui_validate(std.json.Value.parse(raw.replace("\"Hello\"","{}"))?)
+    let errors = rules_rows(bad,"errors")
+    assert errors.len() == 1
+    assert (errors[0].as_str() ?? "") == "component 'root'.text @path target has invalid type dict (expected [\"string\"])"
+}
+
+test "A2UI distinguishes shared children, back edges, missing references, and sorted orphans" {
+    let edges = Map.new<str,Vec<str>>()
+    edges.insert("root",["a","b"])
+    edges.insert("a",["b"])
+    edges.insert("b",[])
+    let errors: Vec<str> = []
+    a2ui_check_graph(edges,mut errors)
+    assert errors.is_empty()
+    edges.insert("b",["root","gone"])
+    edges.insert("z",[])
+    edges.insert("c",[])
+    a2ui_check_graph(edges,mut errors)
+    assert errors.len() == 3
+    assert errors[0] == "component 'b' references non-existent child id \"gone\""
+    assert errors[1] == "cycle detected in component graph involving 'b' -> 'root'"
+    assert errors[2] == "unreachable orphan component(s) not connected from 'root': [\"c\", \"z\"]"
+}

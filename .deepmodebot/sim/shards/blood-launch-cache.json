@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Source bootstrapping and locked executable replacement are implemented in Node",
+    "domain": "runtime",
+    "files": [
+      "native/blood/prebuilt.blood",
+      "native/blood/source_cache.blood",
+      "bin/blood-source.mjs",
+      "native/blood/README.md",
+      "test/rust-cli.test.mjs",
+      ".github/workflows/test.yml"
+    ],
+    "fixed": [
+      "cache"
+    ],
+    "missed": [],
+    "passed": 18,
+    "policy": "blood",
+    "predicted": [
+      "cache"
+    ],
+    "proposal_sha256": "188bc5e6e58066a1275556cd39f01f439d9e6127c8c45b4d950a0e77542dc373",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 18,
+    "what": "Publish the compiler-built executable via Blood and keep only the pre-execution freshness check in npm"
+  },
+  "name": "Source bootstrapping and locked executable replacement are implemented in Node",
+  "opened_round": 1,
+  "problem_id": "P-db29ffc2",
+  "proposal_id": "blood-launch-cache",
+  "schema_version": 1
+}

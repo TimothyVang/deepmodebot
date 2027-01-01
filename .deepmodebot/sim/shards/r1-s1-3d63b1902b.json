@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Verification procedure missing local approval isolation probe",
+    "domain": "ci",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "workflow-probe"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "workflow-probe"
+    ],
+    "proposal_sha256": "3d63b1902b0245e5dcfffa5f6874fca52ef4c6c8b743f56aebbffdaa1b8978e7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document workflow approval checks for both accepted and rejected local runs"
+  },
+  "name": "Verification procedure missing local approval isolation probe",
+  "opened_round": 1,
+  "problem_id": "P-99705b2b",
+  "proposal_id": "r1-s1-3d63b1902b",
+  "schema_version": 1
+}

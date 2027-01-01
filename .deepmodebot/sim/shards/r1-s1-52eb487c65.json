@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Statechart executable currently requires a standalone TypeScript runtime",
+    "domain": "runtime",
+    "files": [
+      "native/blood/chart_messages.blood",
+      "native/blood/chart_config.blood",
+      "native/blood/chart_cli.blood",
+      "native/blood/dispatch.blood"
+    ],
+    "fixed": [
+      "statechart"
+    ],
+    "missed": [],
+    "passed": 33,
+    "policy": "Preserve TLC input and output contracts",
+    "predicted": [
+      "statechart"
+    ],
+    "proposal_sha256": "52eb487c654b1fd6b4213df9a3fc637b08c943bb28c2b9a79558c849d9b94edf",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 33,
+    "what": "Move executable statechart plugin processing into the Blood CLI with comparison coverage"
+  },
+  "name": "Statechart executable currently requires a standalone TypeScript runtime",
+  "opened_round": 1,
+  "problem_id": "P-084860aa",
+  "proposal_id": "r1-s1-52eb487c65",
+  "schema_version": 1
+}

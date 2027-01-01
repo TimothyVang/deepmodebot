@@ -1,0 +1,212 @@
+namespace parity
+
+priv struct Maintenance { local:GitFixture, exe:str, records:Vec<std.json.Value>, errors:Vec<str> }
+
+priv fn maint_run(mut c:Maintenance,args:Vec<str>,status:u8 = 0) -> std.json.Value
+    needs {std.sys.Process,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let r = input_run(c.local,c.exe,extended(["github-app"],args),"",30000000000)?
+    require(r.status == status,"maintenance ${std.json.encode(args)}: ${r.status} ${r.out} ${r.err}")?
+    let doc = if args.contains("--json") { parse(r.out)? } else { parse(std.json.encode(r.out.replace("\r\n","\n")))? }
+    c.records.push(doc.clone())
+    c.errors.push(r.err.clone())
+    doc
+}
+
+priv fn maint_git(c:Maintenance,dir:str,args:Vec<str>) -> str needs {std.sys.Process} fails {Failure} {
+    git_output(c.local,extended(["-C",dir.clone()],args))?
+}
+
+priv fn maint_init(c:Maintenance,dir:str) needs {std.sys.Process,std.sys.Fs} fails {Failure,std.sys.IoError} {
+    std.sys.Fs.make_dir_all(dir)?
+    let _ = maint_git(c,dir,["init","-qb","main"])?
+    let _ = maint_git(c,dir,["config","user.name","Offline Fixture"])?
+    let _ = maint_git(c,dir,["config","user.email","test@example.invalid"])?
+    let _ = maint_git(c,dir,["config","protocol.allow","never"])?
+    std.sys.write_text(join(dir,"file.txt"),"original\n")?
+    std.sys.write_text(join(dir,".gitignore"),"personal.tmp\n")?
+    let _ = maint_git(c,dir,["add","."])?
+    let _ = maint_git(c,dir,["commit","-qm","Initial"])?
+}
+
+priv fn maint_file(dir:str,file:str,expected:str) needs {std.sys.Fs} fails {Failure} {
+    let data = std.sys.Fs.read_text(join(dir,file)) ?? { fail Failure {message:"cannot read $dir/$file"} }
+    require(data == expected,"unexpected contents of $dir/$file")?
+}
+
+priv fn maint_refusal(mut c:Maintenance,args:Vec<str>,why:str)
+    needs {std.sys.Process,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let response = maint_run(mut c,args,1)?
+    require((field(response,"error")?.as_str() ?? "").contains(why),"missing refusal: $why")?
+}
+
+priv fn maint_checkout(mut c:Maintenance) needs {std.sys.Process,std.sys.Fs,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let source = join(c.local.home,"source")
+    let target = join(c.local.home,"checkout")
+    maint_init(c,source)?
+    let _ = maint_git(c,source,["switch","-qc","source"])?
+    let _ = maint_git(c,source,["worktree","add","-q",target.clone(),"main"])?
+    let _ = maint_git(c,source,["remote","add","origin","https://github.com/TimothyVang/deepmodebot.git"])?
+    let before = maint_git(c,target,["rev-parse","HEAD"])?
+    let preview:Vec<str> = ["update","--target",target.clone(),"--source",source.clone(),"--dry-run","--json"]
+    require(field(maint_run(mut c,preview)?,"action")?.as_str() == .Some("current"),"checkout not current")?
+    std.sys.write_text(join(source,"file.txt"),"source\n")?
+    let _ = maint_git(c,source,["commit","-qam","New version"])?
+    let plan = maint_run(mut c,preview)?
+    require(field(plan,"action")?.as_str() == .Some("would fast-forward"),"wrong update plan")?
+    require(field(field(plan,"record")?,"sha")?.as_str() == .Some(maint_git(c,source,["rev-parse","HEAD"])?),"incorrect target commit")?
+    require(maint_git(c,target,["rev-parse","HEAD"])? == before,"preview advanced checkout")?
+    maint_file(target,"file.txt","original\n")?
+    let _ = maint_git(c,target,["switch","-qc","feature"])?
+    maint_refusal(mut c,preview,"feature branches")?
+    let _ = maint_git(c,target,["switch","-q","main"])?
+    std.sys.write_text(join(target,"file.txt"),"personal edits\n")?
+    maint_refusal(mut c,preview,"dirty checkout")?
+    maint_file(target,"file.txt","personal edits\n")?
+    let _ = maint_git(c,target,["commit","-qam","Local work"])?
+    let local = maint_git(c,target,["rev-parse","HEAD"])?
+    maint_refusal(mut c,preview,"diverged history")?
+    let _ = maint_git(c,target,["remote","set-url","origin",source.clone()])?
+    maint_refusal(mut c,preview,"fork or unknown")?
+    require(maint_git(c,target,["rev-parse","HEAD"])? == local,"local commit lost")?
+}
+
+priv fn maint_copy(mut c:Maintenance) needs {std.sys.Process,std.sys.Fs,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let source = join(c.local.home,"source")
+    let target = join(c.local.home,"copy")
+    let plugin = join(source,"plugins/deepmodebot")
+    maint_init(c,source)?
+    if std.os.target() != .Windows { let _ = maint_git(c,source,["config","core.filemode","true"])? }
+    for dir in [target.clone(),plugin.clone()] {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(join(dir,"note.md"),"old\n")?
+    }
+    std.sys.write_text(join(target,"local.md"),"personal\n")?
+    let _ = maint_git(c,source,["add","."])?
+    let _ = maint_git(c,source,["commit","-qm","Old snapshot"])?
+    std.sys.write_text(join(plugin,"note.md"),"new\n")?
+    std.sys.Fs.make_dir_all(join(plugin,"skills"))?
+    std.sys.write_text(join(plugin,"skills/help.md"),"help\n")?
+    let _ = maint_git(c,source,["add","."])?
+    let _ = maint_git(c,source,["commit","-qm","New snapshot"])?
+    let update:Vec<str> = ["update","--source",source.clone(),"--target",target.clone(),"--prefix","plugins/deepmodebot","--json"]
+    let preview = extended(update,["--dry-run"])
+    require(field(maint_run(mut c,preview)?,"action")?.as_str() == .Some("would update"),"wrong local copy plan")?
+    maint_file(target,"note.md","old\n")?
+    require(!std.sys.Fs.exists(join(target,"skills/help.md"))?,"preview wrote help")?
+    let applied = maint_run(mut c,update)?
+    require(field(applied,"action")?.as_str() == .Some("updated"),"copy not updated")?
+    require(field(field(applied,"record")?,"sha")?.as_str() == .Some(maint_git(c,source,["rev-parse","HEAD"])?),"incorrect snapshot commit")?
+    maint_file(target,"note.md","new\n")?
+    maint_file(target,"skills/help.md","help\n")?
+    require(field(maint_run(mut c,update)?,"action")?.as_str() == .Some("current"),"copy not current")?
+    std.sys.write_text(join(target,"note.md"),"private\n")?
+    maint_refusal(mut c,preview,"historical snapshot")?
+    maint_file(target,"note.md","private\n")?
+    maint_file(target,"local.md","personal\n")?
+}
+
+priv fn maint_preview(mut c:Maintenance,config:str) needs {std.sys.Process,std.sys.Fs,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let cleanup:Vec<str> = ["cleanup","--json"]
+    require(array_of(maint_run(mut c,cleanup)?)?.len() == 0,"unexpected initial workspace")?
+    std.sys.Fs.make_dir_all(config)?
+    std.sys.write_text(join(config,"bot-state.json"),r#"{"items":{
+        "org/repo#pr:1":{"status":"reviewed","workspaceCleanupReady":true,"workspacePaths":["pr1-review","pr1-review","pr2-review"]},
+        "org/repo#pr:2":{"status":"reviewed","workspaceCleanupReady":true,"workspaceActive":true},
+        "org/repo#pr:3":{"status":"reviewed","workspaceCleanupReady":true,"workspaceSessions":["open"]},
+        "org/repo#issue:4":{"status":"discussed"},"org/other#issue:5":{"status":"blocked"}}}"#)?
+    let rows = array_of(maint_run(mut c,extended(cleanup,["--repo","org/repo"]))?)?
+    require(rows.len() == 5,"wrong filtered cleanup length")?
+    let absent:u64 = 0
+    let reasons:Vec<str> = []
+    for i in 0..rows.len() {
+        let action = field(rows[i],"action")?.as_str() ?? ""
+        if action == "absent" { absent += 1 }
+        if action == "retain" { reasons.push(field(rows[i],"reason")?.as_str() ?? "") }
+    }
+    require(absent == 1,"wrong absent count")?
+    for part in ["does not belong","unfinished","sessions","legacy"] {
+        require(std.text.join(reasons,"\n").contains(part),"missing retain reason $part")?
+    }
+    require(array_of(maint_run(mut c,cleanup)?)?.len() == 6,"wrong unfiltered cleanup length")?
+    let missing = maint_run(mut c,["cleanup","--repo","org/missing"])?
+    require((missing.as_str() ?? "").contains("no recorded workspaces"),"unexpected workspace match")?
+}
+
+priv fn maint_dirty(mut c:Maintenance,config:str) needs {std.sys.Process,std.sys.Fs,std.sys.Clock} fails {Failure,std.sys.IoError} {
+    let cache = join(c.local.home,".cache/deepmodebot/bot")
+    let repo = join(cache,"repos/org-project")
+    let trees = join(cache,"worktrees/org-project")
+    maint_init(c,repo)?
+    let items:Vec<str> = []
+    let files:Vec<str> = []
+    for (n,name) in [("1","file.txt"),("2","unknown.txt"),("3","personal.tmp")] {
+        let tree = join(trees,"issue$n")
+        let _ = maint_git(c,repo,["worktree","add","-q","--detach",tree.clone(),"HEAD"])?
+        let path = join(tree,name)
+        std.sys.write_text(path,"personal\n")?
+        files.push(path)
+        items.push("\"org/project#issue:$n\":{\"status\":\"discussed\",\"workspaceCleanupReady\":true,\"workspacePaths\":[\"issue$n\"]}")
+    }
+    std.sys.Fs.make_dir_all(config)?
+    let state = join(config,"bot-state.json")
+    let data = "{\"items\":{${std.text.join(items,",")}}}"
+    std.sys.write_text(state,data)?
+    let list:Vec<str> = ["worktree","list","--porcelain"]
+    let before = maint_git(c,repo,list)?
+    let preview = maint_run(mut c,["cleanup","--json"])?
+    let rows = array_of(preview)?
+    require(rows.len() == 4,"wrong worktree count")?
+    let dirty:u64 = 0
+    for i in 0..rows.len() {
+        require(field(rows[i],"action")?.as_str() == .Some("retain"),"unsafe cleanup plan")?
+        let reason = field(rows[i],"reason")?.as_str() ?? ""
+        if reason.contains("modified or untracked") { dirty += 1 }
+        if i == 2 { require(reason.contains("ignored files remain without"),"missing ignored file warning")? }
+        if i == 3 { require(reason.contains("preexisting clone"),"missing ownership warning")? }
+    }
+    require(dirty == 2,"wrong dirty tree count")?
+    require(equivalent(maint_run(mut c,["cleanup","--json","--apply"])?,preview),"cleanup ignored refusals")?
+    require(maint_git(c,repo,list)? == before,"worktree list changed")?
+    for file in files { require((std.sys.Fs.read_text(file) ?? "") == "personal\n","lost personal file $file")? }
+    require(equivalent(parse(std.sys.Fs.read_text(state) ?? "")?,parse(data)?),"cleanup changed state")?
+}
+
+priv fn maintenance_suite(pair:Pair,base:str)
+    needs {std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    let git = discover("git") ?? { fail Failure {message:"Git required for app maintenance"} }
+    let path = std.sys.Env.var("PATH") ?? ""
+    for label in ["checkout","copy","preview","dirty"] {
+        let expected:Vec<std.json.Value> = []
+        let errors:Vec<str> = []
+        for exe in [pair.reference.clone(),pair.candidate.clone()] {
+            let home = fixture(base,label)?
+            let config = join(home,"config")
+            let env = isolated_env(home,home,path)
+            env.push("DEEPMODEBOT_CONFIG_DIR=$config")
+            env.push("XDG_CONFIG_HOME=$home")
+            env.push("GIT_ALLOW_PROTOCOL=")
+            env.push("GIT_AUTHOR_DATE=2025-01-01T00:00:00Z")
+            env.push("GIT_COMMITTER_DATE=2025-01-01T00:00:00Z")
+            std.sys.write_text(join(home,"gitconfig"),"[protocol]\n\tallow = never\n[core]\n\tautocrlf = false\n")?
+            let local = GitFixture {home:home.clone(),repo:home.clone(),git:git.clone(),env}
+            let c = Maintenance {local,exe:exe.clone(),records:[],errors:[]}
+            match label {
+                "checkout" => maint_checkout(mut c)?
+                "copy" => maint_copy(mut c)?
+                "preview" => maint_preview(mut c,config)?
+                _ => maint_dirty(mut c,config)?
+            }
+            if exe == pair.reference {
+                expected = c.records.clone()
+                errors = c.errors.clone()
+                std.sys.Fs.rename(home,"$home-reference")?
+            } else {
+                require(c.errors == errors && expected.len() == c.records.len(),"maintenance $label stderr or count mismatch")?
+                for i in 0..expected.len() {
+                    require(equivalent(expected[i],c.records[i]),"maintenance $label [$i] ${expected[i].encode()} vs ${c.records[i].encode()}")?
+                }
+            }
+        }
+        std.sys.Stdio.write_out("ok: github-app maintenance $label\n")?
+    }
+}

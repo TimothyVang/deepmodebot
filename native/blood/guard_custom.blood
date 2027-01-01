@@ -1,0 +1,270 @@
+namespace dmb
+
+priv fn guard_custom_glob(path: str, glob: str) -> bool {
+    let name = std.path.file_name(path) ?? path.clone()
+    let short = glob.replace("**/","")
+    slop_glob(glob,path) || slop_glob(glob,name) ||
+        (!short.is_empty() && (slop_glob(short,path) || slop_glob(short,name)))
+}
+
+// Custom expressions come from the repository. Use a fallible, bounded parser
+// and the existing Thompson emitter, never the trusted literal parser.
+@derive(Copy)
+priv struct InvalidGuardPattern {}
+
+priv fn guard_repeat_count(mut p: Parser) -> u64 fails { InvalidGuardPattern } {
+    let start = p.pos
+    let n: u64 = 0
+    while peek(p) >= 48 && peek(p) <= 57 {
+        n = n * 10 + peek(p).to_u64() - 48
+        if n > 4096 { fail InvalidGuardPattern {} }
+        p.pos += 1
+    }
+    if p.pos == start { fail InvalidGuardPattern {} }
+    n
+}
+
+priv fn guard_escape_hex(mut p: Parser, width: u64) -> u32 fails { InvalidGuardPattern } {
+    let braces = eat(mut p,123)
+    let value: u32 = 0
+    let start = p.pos
+    while (braces && peek(p) != 125) || (!braces && p.pos-start < width) {
+        let .Some(n) = std.enc.hex_nibble(peek(p)) else { fail InvalidGuardPattern {} }
+        if p.pos-start >= 8 { fail InvalidGuardPattern {} }
+        value = value * 16 + n.to_u32()
+        p.pos += 1
+    }
+    if p.pos == start || value > 1114111 || (value >= 55296 && value <= 57343) { fail InvalidGuardPattern {} }
+    if braces { p.pos += 1 }
+    value
+}
+
+priv fn guard_char(mut p: Parser, mut atom: Atom, bracket: bool) -> Option<u32> fails { InvalidGuardPattern } {
+    if p.pos >= p.source.len() { fail InvalidGuardPattern {} }
+    if !eat(mut p,92) {
+        let scalar = std.text.decode_char(p.source,p.pos)
+        p.pos += scalar.len
+        return .Some(scalar.c)
+    }
+    if p.pos >= p.source.len() || peek(p) >= 128 { fail InvalidGuardPattern {} }
+    let c = peek(p)
+    p.pos += 1
+    match c {
+        119 => { atom.word = true; .None }
+        115 => { atom.space = true; .None }
+        83 => { atom.nonspace = true; .None }
+        100 => { atom.ranges.push(Range { low: 48, high: 57 }); .None }
+        68 | 87 => {
+            if bracket { fail InvalidGuardPattern {} }
+            atom.negate = true
+            if c == 87 { atom.word = true } else { atom.ranges.push(Range { low: 48, high: 57 }) }
+            .None
+        }
+        110 => .Some(10)
+        114 => .Some(13)
+        116 => .Some(9)
+        102 => .Some(12)
+        118 => .Some(11)
+        97 => .Some(7)
+        120 => .Some(guard_escape_hex(mut p,2)?)
+        117 => .Some(guard_escape_hex(mut p,4)?)
+        85 => .Some(guard_escape_hex(mut p,8)?)
+        _ => {
+            if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { fail InvalidGuardPattern {} }
+            .Some(c.to_u32())
+        }
+    }
+}
+
+priv fn guard_quantifier_start(b:u8) -> bool {
+    b == 42 || b == 43 || b == 63 || b == 123
+}
+
+priv fn guard_range(mut p:Parser,mut atom:Atom,bracket:bool,low:u32) fails { InvalidGuardPattern } {
+    let high = low
+    if bracket && peek(p) == 45 && p.pos+1 < p.source.len() && p.source.byte(p.pos+1) != 93 {
+        p.pos += 1
+        let .Some(end) = guard_char(mut p,mut atom,true)? else { fail InvalidGuardPattern {} }
+        if end < low { fail InvalidGuardPattern {} }
+        high = end
+    }
+    atom.ranges.push(Range { low, high })
+}
+
+priv fn guard_atom(mut p: Parser, dot_all: bool) -> Node fails { InvalidGuardPattern } {
+    if eat(mut p,94) { return Node { op: .Start } }
+    if eat(mut p,36) { return Node { op: .End } }
+    if peek(p) == 92 && p.pos + 1 < p.source.len() && p.source.byte(p.pos+1) == 98 {
+        p.pos += 2
+        return Node { op: .Boundary }
+    }
+    let atom = Atom {}
+    if eat(mut p,46) {
+        atom.negate = true
+        if !dot_all { atom.ranges.push(Range { low: 10, high: 10 }) }
+    } else {
+        if guard_quantifier_start(peek(p)) { fail InvalidGuardPattern {} }
+        let bracket = eat(mut p,91)
+        atom.negate = bracket && eat(mut p,94)
+        loop {
+            if bracket && peek(p) == 91 { fail InvalidGuardPattern {} }
+            if guard_char(mut p,mut atom,bracket)? is .Some(low) {
+                guard_range(mut p,mut atom,bracket,low)?
+            }
+            if !bracket || eat(mut p,93) { break }
+        }
+    }
+    p.atoms.push(atom)
+    Node { op: .Consume, value: p.atoms.len()-1 }
+}
+
+priv fn guard_term(mut p:Parser,depth:u64,dot_all:bool) -> (Node,u64) fails { InvalidGuardPattern } {
+    let size: u64 = 1
+    let node = if eat(mut p,40) {
+        if eat(mut p,63) && !eat(mut p,58) { fail InvalidGuardPattern {} }
+        let (inner,n) = guard_expression(mut p,depth+1,dot_all)?
+        if !eat(mut p,41) { fail InvalidGuardPattern {} }
+        size = n
+        Node { op: .Mark, children: [inner] }
+    } else { guard_atom(mut p,dot_all)? }
+    (node,size)
+}
+
+priv fn guard_quantifier(mut p:Parser,mut node:Node) fails { InvalidGuardPattern } {
+    let repeat = true
+    if eat(mut p,42) { node.min = 0; node.max = std.u64.MAX }
+    else if eat(mut p,43) { node.max = std.u64.MAX }
+    else if eat(mut p,63) { node.min = 0 }
+    else if eat(mut p,123) {
+        node.min = guard_repeat_count(mut p)?
+        node.max = node.min
+        if eat(mut p,44) {
+            node.max = if peek(p) == 125 { std.u64.MAX } else { guard_repeat_count(mut p)? }
+        }
+        if !eat(mut p,125) || node.max < node.min { fail InvalidGuardPattern {} }
+    } else { repeat = false }
+    node.lazy = repeat && eat(mut p,63)
+}
+
+priv fn guard_expression(mut p: Parser, depth: u64, dot_all: bool) -> (u64,u64) fails { InvalidGuardPattern } {
+    if depth > 32 { fail InvalidGuardPattern {} }
+    let branches: Vec<u64> = []
+    let cost: u64 = 1
+    loop {
+        let seq: Vec<u64> = []
+        while p.pos < p.source.len() && peek(p) != 41 && peek(p) != 124 {
+            let (node,size) = guard_term(mut p,depth,dot_all)?
+            guard_quantifier(mut p,mut node)?
+            // Bound expanded instructions as well as syntax size for nested repetitions.
+            cost += if node.max == std.u64.MAX { size * (node.min+1) + 1 } else { size * node.max + node.max-node.min }
+            if cost > 8192 { fail InvalidGuardPattern {} }
+            seq.push(add_node(mut p,node))
+        }
+        branches.push(add_node(mut p,Node { op: .Mark, children: seq }))
+        if !eat(mut p,124) { break }
+        cost += 1
+    }
+    (add_node(mut p,Node { op: .Choice, children: branches }),cost)
+}
+
+priv fn guard_compile(source: str) -> Pattern fails { InvalidGuardPattern } {
+    if source.len() > 4096 { fail InvalidGuardPattern {} }
+    let p = Parser { source: source.clone() }
+    let insensitive = false
+    let dot_all = false
+    while p.source[p.pos..p.source.len()].starts_with("(?") {
+        let start = p.pos
+        p.pos += 2
+        while peek(p) == 105 || peek(p) == 109 || peek(p) == 115 {
+            if peek(p) == 105 { insensitive = true }
+            if peek(p) == 115 { dot_all = true }
+            p.pos += 1
+        }
+        if p.pos == start+2 { p.pos = start; break }
+        if !eat(mut p,41) { fail InvalidGuardPattern {} }
+    }
+    let (root,_) = guard_expression(mut p,0,dot_all)?
+    if p.pos != source.len() { fail InvalidGuardPattern {} }
+    let pattern = Pattern { insensitive, groups: 0, atoms: p.atoms }
+    let end = emit(mut pattern,.Accept,0,0)
+    let entry = emit_node(mut pattern,p.nodes,root,end)
+    pattern.entry = entry
+    pattern
+}
+
+priv fn guard_custom_match(rule:GuardRule,rel:str,text:str,added:Option<Set<u64>>,mut out:Vec<SlopFinding>) {
+    if (try guard_compile(rule.pattern)) is .Ok(pattern) {
+        let line: u64 = 0
+        for raw in text.lines() {
+            line += 1
+            if added is .Some(lines) && !lines.contains(line) { continue }
+            if find_rule(pattern,raw,0).is_some() {
+                out.push(guard_finding([rule.clone()],rule.id,rel,line,rule.wrong))
+                break
+            }
+        }
+    }
+}
+
+priv fn guard_custom_absent(rule:GuardRule,rel:str,text:str,mut out:Vec<SlopFinding>) {
+    let pattern = guard_compile(rule.absent_pattern) ?? { return }
+    let present = find_rule(pattern,text,0).is_some()
+    if !present && (rule.absent_pattern.contains("^") || rule.absent_pattern.contains("$")) {
+        for raw in text.split("\n") {
+            if find_rule(pattern,raw,0).is_some() { present = true; break }
+        }
+    }
+    if !present { out.push(guard_finding([rule.clone()],rule.id,rel,1,rule.wrong)) }
+}
+
+priv fn guard_custom(rel: str, text: str, catalog: Vec<GuardRule>, added: Option<Set<u64>>) -> Vec<SlopFinding> {
+    if rel.starts_with(".deepmodebot/guardrails/") { return [] }
+    let out: Vec<SlopFinding> = []
+    for rule in catalog {
+        if rule.category != "custom" { continue }
+        let applies = rule.globs.is_empty()
+        for glob in rule.globs {
+            if guard_custom_glob(rel,glob) { applies = true; break }
+        }
+        if !applies { continue }
+        if !rule.pattern.is_empty() {
+            guard_custom_match(rule,rel,text,added,mut out)
+        }
+        if !rule.absent_pattern.is_empty() {
+            guard_custom_absent(rule,rel,text,mut out)
+        }
+    }
+    out
+}
+
+test "custom guardrails skip invalid or excessive expressions" {
+    for source in ["[","a\\","[a-","[z-a]","(","a)","a{","a{3,2}","a{99999999999999999999999}","(?=test)","(a{500}){500}",r"\u{FFFFFF}","*","[\\"] {
+        assert (try guard_compile(source)) is .Err(_)
+    }
+    let pattern = guard_compile(r"(?i)^(?:foo|bar)[A-Z]{1,3}\d+\b")?
+    assert find_rule(pattern,"FoOb42",0).is_some()
+}
+
+test "custom guardrails honor glob scope, added lines and whole-file requirements" {
+    let raw = "---\nid: CUSTOM-X\npattern: legacy_api\\(\nabsent_pattern: ^marker$\nglobs: src/**/*.rs\n---\nUse a newer API."
+    let .Some(rule) = guard_custom_rule("custom.md",raw,Set.new<str>()) else { assert false; return }
+    let lines = Set.new<u64>()
+    let _ = lines.insert(3)
+    let findings = guard_custom("src/lib.rs","legacy_api()\nmarker\nlegacy_api()\nlegacy_api()",[rule.clone()],.Some(lines))
+    assert findings.len() == 1 && findings[0].line == 3
+    assert guard_custom("src/sub/test.rs","empty",[rule.clone()],.None).len() == 1
+    assert guard_custom("not.rs","legacy_api()",[rule.clone()],.None).is_empty()
+    assert guard_custom(".deepmodebot/guardrails/test.md","bad",[rule],.None).is_empty()
+}
+
+test "one malformed custom rule cannot suppress or shadow another rule" {
+    let raw = "---\nid: CUSTOM-DUP\npattern: [\n---\nShould be skipped."
+    let .Some(rule) = guard_custom_rule("invalid.md",raw,Set.new<str>()) else { assert false; return }
+    let valid = rule.clone()
+    valid.pattern = r"\bfixme\b"
+    valid.must_do = "Check the exact issue"
+    valid.slug = "valid"
+    let results = guard_custom("sample.ts","fixme",[rule,valid],.None)
+    assert results.len() == 1 && results[0].fix == "Check the exact issue" && results[0].rule == "valid"
+}
+

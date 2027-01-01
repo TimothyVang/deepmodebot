@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "On the live coding agent search, title weight kept every GitHub repo out of the first ten despite full coverage in repo descriptions",
+    "domain": "research",
+    "files": [
+      "native/blood/research_rank.blood",
+      "plugins/deepmodebot/skills/deepmodebot/references/research-sources.md"
+    ],
+    "fixed": [
+      "mixed-source"
+    ],
+    "missed": [],
+    "passed": 32,
+    "policy": "blood",
+    "predicted": [
+      "mixed-source"
+    ],
+    "proposal_sha256": "53e6b466dcec6bff185c0d7a2e1b1a00568bcf304c12fdfdc815cb57082338ad",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 32,
+    "what": "Diversify over equal term coverage before preferring title hits, retaining exact-title priority"
+  },
+  "name": "On the live coding agent search, title weight kept every GitHub repo out of the first ten despite full coverage in repo descriptions",
+  "opened_round": 1,
+  "problem_id": "P-906459b5",
+  "proposal_id": "r1-s1-53e6b466dc",
+  "schema_version": 1
+}

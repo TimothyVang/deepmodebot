@@ -1,0 +1,231 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct ProviderAccount {
+    source: str,
+    credential_type: str,
+    @std.Json(omit_empty)
+    identity: str = "",
+    @std.Json(omit_empty)
+    email: str = "",
+    @std.Json(omit_empty)
+    org_name: str = "",
+    @std.Json(omit_empty)
+    expires_at: str = "",
+    expired: bool = false,
+    active: bool = true,
+    @std.Json(omit_empty)
+    blocked_until: str = "",
+    @std.Json(omit_empty)
+    disabled_cause: str = "",
+}
+
+@derive(std.Json)
+priv struct ProviderSummary {
+    id: str,
+    name: str,
+    login_kind: str,
+    @std.Json(omit_empty)
+    disabled: str = "",
+    @std.Json(omit_empty)
+    login_warning: str = "",
+    @std.Json(omit_empty)
+    base_url: str = "",
+    @std.Json(omit_empty)
+    api_dialect: str = "",
+    @std.Json(omit_empty)
+    default_model: str = "",
+    @std.Json(omit_empty)
+    models: Vec<str> = [],
+    connected: bool = false,
+    @std.Json(omit_empty)
+    accounts: Vec<ProviderAccount> = [],
+    @std.Json(omit_empty)
+    custom: Option<bool> = .None,
+    @std.Json(omit_empty)
+    env_vars: Vec<str> = [],
+}
+
+priv fn add_env_names(mut row: ProviderSummary, names: std.json.Value) {
+    if names is .List { items } {
+        for i in 0..items.len() {
+            let name = items[i].as_str() ?? ""
+            if !name.is_empty() && !row.env_vars.contains(name) { row.env_vars.push(name.clone()) }
+        }
+    }
+}
+
+priv fn provider_seed_models(mut row:ProviderSummary,models:std.json.Value) {
+    if models is .List { items } {
+        for i in 0..items.len() {
+            let id = stream_string(items[i],["id"])
+            if i == 0 {
+                row.api_dialect = stream_string(items[i],["api"])
+                let url = stream_string(items[i],["baseUrl"])
+                let end = url.len()
+                while end > 0 && url.byte(end-1) == 47 { end -= 1 }
+                row.base_url = url[0..end].clone()
+                if row.default_model.is_empty() { row.default_model = id.clone() }
+            }
+            row.models.push(id.clone())
+        }
+    }
+}
+
+priv fn provider_summary(rule: std.json.Value, data: std.json.Value) -> ProviderSummary {
+    let kind = stream_string(rule.get("login") ?? .Null,["kind"])
+    let row = ProviderSummary {
+        id: stream_string(rule,["id"]), name: stream_string(rule,["name"]),
+        login_kind: if kind.is_empty() { "none" } else { kind },
+        disabled: stream_string(rule,["disabled"]), login_warning: stream_string(rule,["loginWarning"]),
+        default_model: stream_string(data,["defaultModel"]),
+    }
+    let env = rule.get("env") ?? .Null
+    add_env_names(mut row,env.get("vars") ?? .Null)
+    add_env_names(mut row,data.get("envVars") ?? .Null)
+    let seed = data.get("seed") ?? .Null
+    let models = seed.get("models") ?? .Null
+    provider_seed_models(mut row,models)
+    match row.id {
+        "anthropic" => {
+            if row.base_url.is_empty() { row.base_url = "https://api.anthropic.com" }
+            row.api_dialect = "anthropic-messages"
+        }
+        "openai" => {
+            if row.base_url.is_empty() { row.base_url = "https://api.openai.com/v1" }
+            if row.api_dialect.is_empty() { row.api_dialect = "openai-responses" }
+        }
+        "openai-codex" => {
+            if row.base_url.is_empty() { row.base_url = "https://chatgpt.com/backend-api/codex" }
+            row.api_dialect = "openai-codex-responses"
+        }
+        "openrouter" => {
+            if row.base_url.is_empty() { row.base_url = "https://openrouter.ai/api/v1" }
+            if row.api_dialect.is_empty() { row.api_dialect = "openai-completions" }
+        }
+        "google" => {
+            if row.base_url.is_empty() { row.base_url = "https://generativelanguage.googleapis.com/v1beta" }
+            if row.api_dialect.is_empty() { row.api_dialect = "google-generative-ai" }
+        }
+        _ => {}
+    }
+    row
+}
+
+priv fn studio_executable() -> str needs { std.sys.Fs, std.sys.Env } fails { DbError } {
+    let bytes = std.os.argv0_bytes() ?? { fail DbError { message: "missing executable path" } }
+    let exe = std.text.from_utf8_lossy(bytes.view_of())
+    let executable = if exe.contains("/") || exe.contains("\\") {
+        exe.clone()
+    } else {
+        std.sys.which(exe,.BinaryOnly) ?? { fail DbError { message:"cannot locate Studio executable on PATH" } }
+    }
+    std.sys.Fs.resolve(executable) ?? { fail DbError { message:"cannot resolve Studio executable" } }
+}
+
+priv fn studio_asset(name: str) -> str needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    package_asset("native/data/$name") catch {
+        DbError { .. } => { fail DbError { message: "cannot locate Studio asset $name" } }
+    }
+}
+
+
+
+priv fn provider_catalog() -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { DbError } {
+    let raw = studio_asset("catalog.json")?
+    std.json.Value.parse(raw) ?? { fail DbError { message: "invalid provider catalog" } }
+}
+
+// Only project display fields out of SQLite. Private authentication values
+// stay in the database and cannot enter the command's JSON serializer.
+priv fn account_metadata(path: str, local: bool, mut accounts: Map<str,Vec<ProviderAccount>>) needs { Sqlite, std.Unsafe, std.sys.Fs } fails { DbError } {
+    if !(std.sys.Fs.exists(path) ?? false) { return }
+    let db = open_db(path,true)?
+    defer { let _ = Sqlite.close(db) }
+    let table = if local { "local_credentials" } else { "auth_credentials" }
+    let data = if local { "c.data_json" } else { "c.data" }
+    let block = if !local && has_block_table(db)? {
+        "(SELECT max(blocked_until_ms) FROM auth_credential_blocks WHERE credential_id=c.id)"
+    } else { "0" }
+    let sql = "WITH meta AS (SELECT provider,credential_type,identity_key,disabled_cause,json_extract($data,'$.email') email,json_extract($data,'$.organizationName') org,coalesce(json_extract($data,'$.expires'),0) exp,coalesce($block,0) until_ms,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) now_ms FROM $table c WHERE json_valid($data) ORDER BY c.id) SELECT provider,credential_type,identity_key,disabled_cause,email,org,CASE WHEN exp>0 THEN strftime('%Y-%m-%dT%H:%M:%SZ',exp/1000,'unixepoch') END,exp>0 AND exp<now_ms,CASE WHEN until_ms>now_ms THEN strftime('%Y-%m-%dT%H:%M:%SZ',until_ms/1000,'unixepoch') END FROM meta"
+    let stmt = prepare(db,sql)?
+    defer { let _ = Sqlite.finalize(stmt) }
+    while next_row(db,stmt)? {
+        let id = column_text(stmt,0)
+        let kind = column_text(stmt,1)
+        let disabled = column_text(stmt,3)
+        let blocked = column_text(stmt,8)
+        let list = accounts.get(id) ?? []
+        list.push(ProviderAccount {
+            source: if local { "local" } else { "omp" }, credential_type: kind.clone(),
+            identity: column_text(stmt,2), disabled_cause: disabled.clone(),
+            email: column_text(stmt,4), org_name: column_text(stmt,5), expires_at: column_text(stmt,6),
+            expired: kind == "oauth" && Sqlite.number(stmt,7) != 0,
+            active: disabled.is_empty() && blocked.is_empty(), blocked_until: blocked,
+        })
+        accounts.insert(id.clone(),move list)
+    }
+}
+
+priv fn list_providers(cfg: StudioConfig, connected: bool) -> Vec<ProviderSummary> needs { Sqlite, std.Unsafe, std.sys.Fs, std.sys.Env } fails { DbError } {
+    let catalog = provider_catalog()?
+    let auth = catalog.get("auth") ?? .Null
+    let rules = auth.get("providers") ?? .Null
+    let data = catalog.get("providers") ?? .Null
+    let accounts = Map.new<str,Vec<ProviderAccount>>()
+    account_metadata(cfg.db_path,true,mut accounts) ?? ()
+    let omp = cfg.omp_agent_dir ?? ""
+    if !omp.is_empty() { account_metadata(native_join(omp,"agent.db"),false,mut accounts) ?? () }
+    let custom = provider_custom(cfg)
+    let providers = Map.new<str,ProviderSummary>()
+    if rules is .List { items } {
+        for i in 0..items.len() {
+            let id = stream_string(items[i],["id"])
+            let row = provider_summary(items[i],data.get(id) ?? .Null)
+            providers.insert(id.clone(),move row)
+        }
+    }
+    for id in custom.keys() {
+        if !providers.contains(id) {
+            let row = ProviderSummary { id:id.clone(),name:"$id (omp models.yml)",login_kind:"api-key" }
+            add_env_names(mut row,(data.get(id) ?? .Null).get("envVars") ?? .Null)
+            providers.insert(id.clone(),move row)
+        }
+    }
+    let ids = providers.keys()
+    ids.sort()
+    let out: Vec<ProviderSummary> = []
+    for id in ids {
+        let row = providers.get(id) ?? { continue }
+        row.accounts = accounts.get(id) ?? []
+        if (try custom.get(id)) is .Ok(entry) { provider_apply_custom(mut row,entry) }
+        for key in row.env_vars {
+            if !(std.sys.Env.var(key) ?? "").trim().is_empty() {
+                row.accounts.push(ProviderAccount { source: "env", credential_type: "api_key", identity: "env:$key" })
+                break
+            }
+        }
+        for account in row.accounts { if account.active { row.connected = true; break } }
+        if !connected || row.connected { out.push(move row) }
+    }
+    out
+}
+
+priv fn providers_cli(args: Vec<str>) -> u8 needs { std.sys.Random,std.sys.Net,Sqlite, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let sub = args.get(0) ?? "list"
+    if !sub.starts_with("-") && sub != "list" { return provider_login_cli(args)? }
+    let rows = list_providers(studio_config(""),args.contains("--connected") || args.contains("-connected")) catch {
+        DbError { message } => { std.sys.Stdio.eprintln("dmb-studio providers: $message"); return 1 }
+    }
+    if args.contains("--json") || args.contains("-json") {
+        std.sys.Stdio.write_out("${pretty_json(std.json.encode(rows))}\n")?
+    } else {
+        for row in rows {
+            let mark = if row.connected { "*" } else { " " }
+            std.sys.Stdio.write_out("[$mark] ${pad_field(row.id,24)} ${pad_field(row.login_kind,12)} ${row.name}\n")?
+        }
+    }
+    0
+}
+
+

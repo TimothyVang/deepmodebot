@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The PR template invokes a retired script",
+    "domain": "runtime",
+    "files": [
+      ".github/PULL_REQUEST_TEMPLATE.md"
+    ],
+    "fixed": [
+      "overlap"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "overlap"
+    ],
+    "proposal_sha256": "af26c0df256c19b40bae1e9f9e9e1977d4d53e64a12edc38b048d79709717050",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Direct contributors to the Blood CLI for overlap checks"
+  },
+  "name": "The PR template invokes a retired script",
+  "opened_round": 1,
+  "problem_id": "P-055bc781",
+  "proposal_id": "blood-github-pr",
+  "schema_version": 1
+}

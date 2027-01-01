@@ -1,0 +1,359 @@
+namespace dmb
+
+priv struct IntelSymbol {
+    name: str,
+    kind: str,
+    line: u64,
+    signature: str,
+}
+
+@derive(std.Json)
+priv struct CodeExcerpt {
+    excerpt: str,
+    line: u64,
+    symbol: str,
+}
+
+priv fn intel_lang(path: str) -> str {
+    let parts = std.text.ascii_lower_str(path).replace("\\", "/").split("/")
+    let base = parts.pop() ?? ""
+    if base == "makefile" || base == "justfile" || base == "dockerfile" { return base }
+    if !base.contains(".") { return "text" }
+    let extensions = base.split(".")
+    match extensions.pop() ?? "" {
+        "py" | "pyi" => "python"
+        "ts" | "tsx" | "mts" | "cts" => "typescript"
+        "js" | "jsx" | "mjs" | "cjs" => "javascript"
+        "rs" => "rust"
+        "blood" => "blood"
+        "go" => "go"
+        "cs" => "csharp"
+        "java" => "java"
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" => "cpp"
+        "c" | "h" => "c"
+        "md" | "mdx" => "markdown"
+        "json" => "json"
+        "toml" => "toml"
+        "yaml" | "yml" => "yaml"
+        "sh" | "bash" => "shell"
+        "ps1" => "powershell"
+        "html" => "html"
+        "css" => "css"
+        "sql" => "sql"
+        _ => "text"
+    }
+}
+
+priv fn safe_excerpt(text: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(text)
+    for marker in ["password", "secret", "api_key", "private_key", "-----begin", "bearer "] {
+        if lower.contains(marker) { return .None }
+    }
+    let clean = text.trim()
+    if clean.len() <= 240 { return .Some(clean) }
+    let end: u64 = 236
+    while clean.byte(end) >= 128 && clean.byte(end) < 192 { end -= 1 }
+    .Some("${clean[0..end].trim()}\n...")
+}
+
+priv fn cap_signature(text: str, limit: u64) -> str {
+    let output = ""
+    let space = false
+    let count: u64 = 0
+    let prefix: u64 = 0
+    for c in text.trim().chars() {
+        if c == 32 || (c >= 9 && c <= 13) { space = true; continue }
+        if space { output.push(" "); space = false; count += 1 }
+        if count == limit - 3 { prefix = output.len() }
+        std.text.push_char(mut output, c)
+        count += 1
+        if count == limit - 3 { prefix = output.len() }
+        if count > limit { return "${output[0..prefix].trim()}..." }
+    }
+    output
+}
+
+priv fn symbol_rule(key: str) -> Pattern {
+    compile_rule(match key {
+        "js_func" => r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s+([A-Za-z_$][\w$]*)\s*(?:<[^>{]*>)?\s*\([^)]*\)"
+        "js_class" => r"^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)"
+        "js_iface" => r"^\s*(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)"
+        "js_type" => r"^\s*(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*="
+        "js_enum" => r"^\s*(?:export\s+)?(?:const\s+)?enum\s+([A-Za-z_$][\w$]*)"
+        "js_arrow" => r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]{1,60})?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"
+        "rs_fn" => r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:extern\s+\u{22}[^\u{22}]*\u{22}\s+)?fn\s+([A-Za-z_]\w*)"
+        "rs_struct" => r"^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)"
+        "rs_enum" => r"^\s*(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_]\w*)"
+        "rs_trait" => r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_]\w*)"
+        "rs_impl" => r"^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+([A-Za-z_][\w:<>,\s]*?)(?:\s+where\b|\s*\{|$)"
+        "rs_type" => r"^\s*(?:pub(?:\([^)]*\))?\s+)?type\s+([A-Za-z_]\w*)\b"
+        "go_func" => r"^func\s+(?:\(([^)]*)\)\s+)?([A-Za-z_]\w*)\s*\("
+        "go_type" => r"^type\s+([A-Za-z_]\w*)\s+(struct|interface|\S+)"
+        "clan_type" => r"^\s*(?:(?:public|private|protected|internal|static|final|abstract|sealed|partial|readonly|export)\s+)*(class|struct|interface|enum|record)\s+([A-Za-z_]\w*)"
+        "clan_func" => r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|async|inline|extern|constexpr|const|final|synchronized|abstract|native|unsafe)\s+)*(?:[\w:<>\[\],*&~]+\s+)+([A-Za-z_~]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:noexcept\s*)?(?:override\s*)?(?:throws\s+[\w.,\s]+)?(?:\{|=>|$)"
+        "md_fence" => r"^\s*(`{3,}|~{3,})"
+        "md_heading" => r"^(#{1,2})\s+(.+?)\s*#*\s*$"
+        "py_class" => r"^\s*class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:"
+        "py_def" => r"^\s*(async\s+)?def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?:->\s*([^:#]+?))?\s*:"
+        _ => { assert false; "" }
+    })
+}
+
+priv fn python_skip(raw:str,clean:str,mut triple:str) -> bool {
+    if !triple.is_empty() {
+        if raw.split(triple).len() % 2 == 0 { triple = "" }
+        return true
+    }
+    if clean.is_empty() || clean.starts_with("#") || clean.starts_with("@") { return true }
+    if clean.starts_with("\"\"\"") || clean.starts_with("'''") {
+        if raw.split(clean[0..3]).len() % 2 == 0 { triple = clean[0..3].clone() }
+        return true
+    }
+    false
+}
+
+priv fn python_indent(raw:str) -> u64 {
+    let indent: u64 = 0
+    for c in raw.chars() {
+        if c == 32 { indent += 1 } else if c == 9 { indent += 4 } else { break }
+    }
+    indent
+}
+
+priv fn python_def(def_rule:Pattern,clean:str,parent:str,line:u64,mut out:Vec<IntelSymbol>) {
+    let .Some(hit) = find_rule(def_rule, clean, 0) else { return }
+    let name = "$parent${hit.groups[2]}"
+    let kind = if parent.is_empty() { "function" } else { "method" }
+    let prefix = if hit.groups[1].is_empty() { "def" } else { "async def" }
+    let args = hit.groups[3].trim()
+    let sig = "$prefix $name($args)"
+    if !hit.groups[4].is_empty() { sig.push(" -> ${hit.groups[4].trim()}") }
+    out.push(IntelSymbol { name, kind, line, signature: cap_signature(sig,120) })
+}
+
+priv fn python_symbols(text: str) -> Vec<IntelSymbol> {
+    let classes: Vec<str> = []
+    let levels: Vec<u64> = []
+    let out: Vec<IntelSymbol> = []
+    let class_rule = symbol_rule("py_class")
+    let def_rule = symbol_rule("py_def")
+    let triple = ""
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line += 1
+        let clean = raw.trim()
+        if python_skip(raw,clean,mut triple) { continue }
+        let indent = python_indent(raw)
+        while !levels.is_empty() && levels[levels.len() - 1] >= indent {
+            let _ = classes.pop() ?? ""
+            let _ = levels.pop() ?? 0
+        }
+        let parent = if classes.is_empty() { "" } else { "${classes[classes.len() - 1]}." }
+        if clean.starts_with("class") {
+            let .Some(hit) = find_rule(class_rule, clean, 0) else { continue }
+            let name = "$parent${hit.groups[1]}"
+            let bases = hit.groups[2].trim()
+            let sig = if bases.is_empty() { "class $name" } else { "class $name($bases)" }
+            levels.push(indent)
+            classes.push(name.clone())
+            out.push(IntelSymbol { name, kind: "class", line, signature: cap_signature(sig,120) })
+        } else if clean.starts_with("async") || clean.starts_with("def") {
+            python_def(def_rule,clean,parent,line,mut out)
+        }
+    }
+    out
+}
+
+// Reject lines missing a mandatory literal before running an anchored pattern.
+priv fn symbol_candidate(key: str, line: str) -> bool {
+    match key {
+        "js_func" => line.contains("function")
+        "js_class" => line.contains("class")
+        "js_iface" => line.contains("interface")
+        "js_type" | "rs_type" | "go_type" => line.contains("type")
+        "js_enum" | "rs_enum" => line.contains("enum")
+        "js_arrow" => line.contains("=>")
+        "rs_fn" => line.contains("fn")
+        "rs_struct" => line.contains("struct")
+        "rs_trait" => line.contains("trait")
+        "rs_impl" => line.contains("impl")
+        "go_func" => line.starts_with("func")
+        "clan_func" => line.contains("(")
+        "clan_type" => line.contains("class") || line.contains("struct") || line.contains("interface") || line.contains("record") || line.contains("enum")
+        "md_fence" => line.starts_with("~~~") || line.starts_with("```")
+        "md_heading" => line.starts_with("#")
+        _ => true
+    }
+}
+
+// Both maps use the same declaration boundary. Ignore the initializer of a
+// constant when recording signatures so workspace queries never expose it.
+priv fn blood_declaration(clean: str) -> Option<(str,str)> {
+    if !clean.starts_with("pub") && !clean.starts_with("priv") && !clean.starts_with("fn") &&
+        !clean.starts_with("struct") && !clean.starts_with("enum") && !clean.starts_with("const") &&
+        !clean.starts_with("type") && !clean.starts_with("service") && !clean.starts_with("linear") &&
+        !clean.starts_with("extern") { return .None }
+    let words = std.text.split_whitespace(clean)
+    let i: u64 = 0
+    if words[i] == "pub" || words[i] == "priv" { i += 1 }
+    if i < words.len() && (words[i] == "linear" || words[i] == "extern") { i += 1 }
+    if i+1 >= words.len() { return .None }
+    let kind = match words[i] {
+        "fn" => "function"
+        "struct" | "enum" | "const" | "type" | "service" => words[i].clone()
+        _ => { return .None }
+    }
+    let raw = words[i+1].clone()
+    let start: u64 = if raw.starts_with("r#") { 2 } else { 0 }
+    let end = start
+    while end < raw.len() && token_ident(raw.byte(end)) { end += 1 }
+    if end == start || (raw.byte(start) >= 48 && raw.byte(start) <= 57) { return .None }
+    .Some((kind,raw[start..end].clone()))
+}
+
+// Only visit lines with actual source tokens. Multiline strings and block
+// comments often contain example declarations in test and template files.
+priv fn blood_symbols(text: str) -> Vec<IntelSymbol> {
+    let lines = text.split("\n")
+    let tokens = cq_tokens(text,".blood")
+    let out: Vec<IntelSymbol> = []
+    let last: u64 = 0
+    for line in tokens.lines {
+        if line == last { continue }
+        last = line
+        let clean = lines[line-1].trim()
+        let .Some((kind,name)) = blood_declaration(clean) else { continue }
+        let sig = if kind == "const" { clean.split("=")[0].trim() } else { clean.split("{")[0].trim() }
+        out.push(IntelSymbol { name,kind,line,signature:cap_signature(sig,120) })
+    }
+    out
+}
+
+priv fn symbol_hit(key:str,hit:Hit,clean:str,source:str,line:u64,lang:str,mut fence:str,mut out:Vec<IntelSymbol>) {
+    let name = hit.groups[1].clone()
+    let sig = clean.split("{")[0].trim()
+    let kind = match key {
+        "md_fence" => {
+            if fence.is_empty() { fence = name } else if name.starts_with(fence) { fence = "" }
+            return
+        }
+        "md_heading" => {
+            sig = "$name ${hit.groups[2].trim()}"
+            name = cap_signature(hit.groups[2],80)
+            "heading"
+        }
+        "go_func" => {
+            let method = source.split("(")[0].trim() == "func"
+            name = hit.groups[2].clone()
+            if method { "method" } else { "function" }
+        }
+        "go_type" => match hit.groups[2] {
+            "struct" => "struct"
+            "interface" => "interface"
+            _ => "type"
+        }
+        "clan_type" => { name = hit.groups[2].clone(); hit.groups[1].clone() }
+        "clan_func" => {
+            let control: Vec<str> = ["if", "for", "while", "switch", "catch", "return", "else", "sizeof", "typeof", "delete", "new", "throw", "case", "do", "using", "lock", "fixed"]
+            if control.contains(std.text.ascii_lower_str(name)) { return }
+            sig = sig.split("=>")[0].trim()
+            "function"
+        }
+        "js_type" | "rs_type" => "type"
+        "js_class" => "class"
+        "js_iface" => "interface"
+        "js_enum" | "rs_enum" => "enum"
+        "rs_struct" => "struct"
+        "rs_trait" => "trait"
+        "rs_impl" => { name = cap_signature(name,name.len()+4); "impl" }
+        _ => "function"
+    }
+    if lang == "rust" {
+        while sig.ends_with(";") { sig = sig[0..sig.len()-1].trim() }
+    }
+    out.push(IntelSymbol { name, kind, line, signature: cap_signature(sig,120) })
+}
+
+priv fn intel_symbols(path: str, text: str) -> Vec<IntelSymbol> {
+    let lang = intel_lang(path)
+    let keys: Vec<str> = match lang {
+        "python" => { return python_symbols(text) }
+        "blood" => { return blood_symbols(text) }
+        "javascript" | "typescript" => ["js_func", "js_class", "js_iface", "js_type", "js_enum", "js_arrow"]
+        "rust" => ["rs_fn", "rs_struct", "rs_enum", "rs_trait", "rs_impl", "rs_type"]
+        "go" => ["go_func", "go_type"]
+        "csharp" | "java" | "cpp" | "c" => ["clan_type", "clan_func"]
+        "markdown" => ["md_fence", "md_heading"]
+        _ => { return [] }
+    }
+    let rules = Map.new<str, Pattern>()
+    for key in keys { rules.insert(key.clone(), symbol_rule(key)) }
+    let out: Vec<IntelSymbol> = []
+    let line: u64 = 0
+    let fence = ""
+    for raw in text.split("\n") {
+        line += 1
+        let clean = raw.trim()
+        if clean.is_empty() || clean.starts_with("//") || clean.starts_with("/*") || clean.starts_with("*") { continue }
+        let source = if raw.ends_with("\r") { raw[0..raw.len()-1].clone() } else { raw.clone() }
+        for key in keys {
+            if key == "md_heading" && !fence.is_empty() { break }
+            if !symbol_candidate(key, clean) { continue }
+            let .Some(rule) = rules.get_view(key) else { continue }
+            let .Some(hit) = find_rule(rule, source, 0) else { continue }
+            symbol_hit(key,hit,clean,source,line,lang,mut fence,mut out)
+            break
+        }
+    }
+    out
+}
+
+test "Blood declarations retain names, kinds and source locations without constant values" {
+    let text = "namespace demo\npub fn main() -> u8 { 0 }\npriv fn helper<T>(arg:T) {}\npriv linear struct Record<T> {}\npub enum Kind {}\npriv const LIMIT:u64 = 10\npriv extern service Host {}\n// priv fn hidden() {}\nlet value = helper(1)"
+    let rows = intel_symbols("src/main.BLOOD","${text}\n/*\npriv fn in_comment() {}\n*/\nlet sample = r#\"\npub fn example() {}\n\"#")
+    assert rows.len() == 6
+    assert rows[0].kind == "function" && rows[0].name == "main" && rows[0].line == 2
+    assert rows[1].name == "helper" && rows[1].signature == "priv fn helper<T>(arg:T)"
+    assert rows[2].kind == "struct" && rows[2].name == "Record"
+    assert rows[3].kind == "enum" && rows[4].signature == "priv const LIMIT:u64"
+    assert rows[5].name == "Host" && rows[5].kind == "service"
+}
+
+priv fn code_excerpts(path: str, text: str, task: str) -> Vec<CodeExcerpt> {
+    let symbols = intel_symbols(path,text)
+    let lower = std.text.ascii_lower_str(task)
+    let out: Vec<CodeExcerpt> = []
+    for priority in [true,false] {
+        for item in symbols {
+            if lower.contains(std.text.ascii_lower_str(item.name)) != priority { continue }
+            let sig = item.signature.split("{")[0].trim()
+            if sig.is_empty() || sig.contains("\"") || sig.contains("'") { continue }
+            let .Some(excerpt) = safe_excerpt(sig) else { continue }
+            out.push(CodeExcerpt { excerpt, line: item.line, symbol: item.name.clone() })
+            if out.len() == 2 { return out }
+        }
+    }
+    out
+}
+
+test "workspace code excerpts favor task symbols and remove sensitive signatures" {
+    let rows = code_excerpts("src/Core.RS", "pub struct App;\nfn secret_key() {}\nfn parse() {}\npub async fn jump() {}", "fix JUMP")
+    assert rows.len() == 2
+    assert rows[0].line == 4 && rows[0].excerpt == "pub async fn jump()"
+    assert rows[1].symbol == "App" && rows[1].excerpt == "pub struct App"
+    assert safe_excerpt("PASSWORD").is_none()
+    assert safe_excerpt("   public data   ") == .Some("public data")
+    assert intel_lang("src\\DOCKERFILE") == "dockerfile"
+}
+
+test "workspace symbols preserve scopes and ignore fenced examples" {
+    let py = intel_symbols("app.py", "class A(B):\n    class C:\n        async def run(self) -> int:\n            pass\ndef other():")
+    assert py.len() == 4
+    assert py[2].signature == "async def A.C.run(self) -> int"
+    assert py[3].name == "other"
+    let md = intel_symbols("about.md", "# Title\n~~~\n# Hidden\n~~~\n## Visible ##")
+    assert md.len() == 2 && md[1].name == "Visible"
+    assert intel_symbols("lib.ts","export const inc = x => x+1")[0].name == "inc"
+    assert intel_symbols("main.go","func (a A) Process() {")[0].kind == "method"
+    assert intel_symbols("main.c","int count(void) {")[0].name == "count"
+}

@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Portable Windows compiler binaries are outside the PATH and their identities were missed by full receipts.",
+    "domain": "verification",
+    "files": [
+      "native/blood/ci_receipt.blood"
+    ],
+    "fixed": [
+      "compiler-fingerprint"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "Full verification must not reuse a stale Blood tool identity.",
+    "predicted": [
+      "compiler-fingerprint"
+    ],
+    "proposal_sha256": "395747fbb36e15efefe9801e8bba293c62653bc2b8f008af082384da1800d9e3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Evaluate existing full CI receipt fingerprint change for Blood and its compiler; omitted from first proposal file list."
+  },
+  "name": "Portable Windows compiler binaries are outside the PATH and their identities were missed by full receipts.",
+  "opened_round": 1,
+  "problem_id": "P-898f35d0",
+  "proposal_id": "r1-s1-395747fbb3",
+  "schema_version": 1
+}

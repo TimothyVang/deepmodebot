@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Offline loops required two Node test harnesses",
+    "domain": "testing",
+    "files": [
+      "native/blood/loop_run.test.mjs",
+      "native/blood/loop_check.test.mjs",
+      "test/cli/loop_run.blood",
+      "test/cli/loop_check.blood",
+      "test/cli/main.blood",
+      "test/fixtures/live.blood",
+      "test/fixtures/main.blood",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "run",
+      "check"
+    ],
+    "missed": [],
+    "passed": 22,
+    "policy": "parity",
+    "predicted": [
+      "run",
+      "check"
+    ],
+    "proposal_sha256": "345e4017f9b0185360fdc5092fdb3e31e06d1aa5187cc9c2a6851cdf889aa296",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 22,
+    "what": "Exercise real loop scenarios through the standalone Blood comparator"
+  },
+  "name": "Offline loops required two Node test harnesses",
+  "opened_round": 1,
+  "problem_id": "P-9be82812",
+  "proposal_id": "blood-loop-tests",
+  "schema_version": 1
+}

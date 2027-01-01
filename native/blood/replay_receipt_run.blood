@@ -1,0 +1,80 @@
+namespace dmb
+
+priv fn replay_deliver(root:str,args:Vec<str>,binding:std.json.Value,oracle:std.json.Value) -> (std.json.Value,str)
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random } fails { UsageError } {
+    if args.len() != 6 { fail UsageError { message:REPLAY_BINDING_ARGS } }
+    let timeout = std.num.parse_u64(args[5]) ?? { fail UsageError { message:"invalid replay timeout" } }
+    let attempt = ReplayAttempt {
+        candidate:args[1].clone(),oracle:"${args[0]}/hidden",image:args[4].clone(),timeout,
+        frozen:if oracle is .Null { .None } else { .Some(oracle.clone()) },
+        candidate_digest:.Some(replay_text(binding,"candidate")?),
+        oracle_digest:.Some(replay_text(binding,"oracle")?),
+    }
+    let result = replay_run_attempt(root,attempt)?
+    if (result.get("timed_out") ?? .Null).as_bool() == .Some(true) { fail UsageError { message:"isolated execution timed out" } }
+    let error = UsageError { message:"invalid replay attempt result" }
+    let .List { items } = result else { fail error }
+    if items.len() != 2 { fail error }
+    let stdout = items[1].as_str() ?? { fail error }
+    (items[0].clone(),stdout.clone())
+}
+
+priv fn replay_seal(root:str,args:Vec<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random } fails { UsageError } {
+    if args.len() != 7 { fail UsageError { message:"$REPLAY_BINDING_ARGS RECEIPT" } }
+    let path = workflow_inside(root,args[6])?
+    if std.sys.Fs.exists(path) ?? false { fail UsageError { message:"receipt already exists: $path" } }
+    let image = outcome_local_image(root,[args[4].clone()])?.trim()
+    let inputs:Vec<str> = [args[0].clone(),args[1].clone(),args[2].clone(),args[3].clone(),image.clone(),args[5].clone()]
+    let (binding,oracle,measurement) = replay_binding_data(root,inputs)?
+    let expected = replay_saved_verdict(measurement,!(oracle is .Null))?
+    let (actual,stdout) = replay_deliver(root,inputs,binding,oracle)?
+    if !eval_json_equal(expected,actual) {
+        fail UsageError { message:"saved verdict mismatch: saved=${ordered_json(expected)}, executed=${ordered_json(actual)}" }
+    }
+    let (after,_,_) = replay_binding_data(root,inputs)?
+    if !eval_json_equal(binding,after) { fail UsageError { message:"inputs changed during sealing" } }
+    let record = cockpit_object([("schema",cockpit_num(1)),("task",cockpit_str(workflow_inside(root,args[0])?)),
+        ("candidate",cockpit_str(workflow_inside(root,args[1])?)),("measurements",cockpit_str(workflow_inside(root,args[2])?)),
+        ("attempt",cockpit_str(args[3])),("binding",binding),("verdict",actual.clone()),("stdout",cockpit_str(stdout))])
+    replay_write_receipt(path,record)?
+    actual
+}
+
+priv fn replay_inputs(root:str,record:std.json.Value,binding:std.json.Value) -> Vec<str> needs { std.sys.Fs } fails { UsageError } {
+    let inputs:Vec<str> = []
+    for key in ["task","candidate","measurements"] { inputs.push(replay_relative(root,replay_text(record,key)?)?) }
+    inputs.push(replay_text(record,"attempt")?)
+    inputs.push(replay_text(binding,"image")?)
+    let timeout = (binding.get("timeout") ?? .Null).as_u64() ?? { fail UsageError { message:"missing replay timeout" } }
+    inputs.push("$timeout")
+    inputs
+}
+
+priv fn replay_command(root:str,args:Vec<str>) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random } fails { UsageError } {
+    if args.len() != 1 { fail UsageError { message:"expected RECEIPT" } }
+    let record = replay_read_receipt(workflow_inside(root,args[0])?)?
+    let binding = record.get("binding") ?? .Null
+    let inputs = replay_inputs(root,record,binding)?
+    let (captured,oracle,_) = replay_binding_data(root,inputs)?
+    if !eval_json_equal(binding,captured) { fail UsageError { message:"replay inputs changed" } }
+    let (actual,stdout) = replay_deliver(root,inputs,binding,oracle)?
+    if !eval_json_equal(actual,record.get("verdict") ?? .Null) || hook_string(record,"output") != .Some(replay_hash_output(stdout)) {
+        fail UsageError { message:"reexecuted verdict or output mismatch" }
+    }
+    let (after,_,_) = replay_binding_data(root,inputs)?
+    if !eval_json_equal(binding,after) { fail UsageError { message:"inputs changed during replay" } }
+    actual
+}
+
+test "replay preflight rejects missing or malformed timeout without running a candidate" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/root")?
+        let record = replay_parse(r#"{"task":"task","candidate":"repo","measurements":"measurements.json","attempt":"one"}"#)?
+        let bad = replay_parse(r#"{"image":"name","timeout":"12"}"#)?
+        assert (try replay_inputs("/root",record,bad)) is .Err(_)
+        let inputs = replay_inputs("/root",record,replay_parse(r#"{"image":"name","timeout":12}"#)?)?
+        assert inputs == ["task","repo","measurements.json","one","name","12"]
+    }
+}

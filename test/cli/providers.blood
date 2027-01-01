@@ -1,0 +1,68 @@
+namespace parity
+
+@derive(std.Json)
+priv struct ProviderConfig { db_path:str, omp_agent_dir:str }
+
+priv fn provider_output(exe:str,home:str,env:Vec<str>,args:Vec<str>) -> str needs {std.sys.Process} fails {Failure} {
+    let argv:Vec<str> = ["providers"]
+    for arg in args { argv.push(arg.clone()) }
+    let result = isolated_run(exe,argv,home,env)?
+    require(!"${result.out}${result.err}".contains("private-fixture"),"provider command disclosed a fixture value")?
+    success(result)?
+}
+
+priv fn account(catalog:std.json.Value,id:str,index:u64) -> std.json.Value fails {Failure} {
+    let .List {items} = catalog else { fail Failure {message:"expected provider list"} }
+    for i in 0..items.len() {
+        let provider = items[i]
+        if field(provider,"id")?.as_str() != .Some(id.clone()) { continue }
+        let .List {items:accounts} = field(provider,"accounts")? else { fail Failure {message:"missing accounts for $id"} }
+        require(accounts.len() > index,"missing $id account $index")?
+        return accounts[index].clone()
+    }
+    fail Failure {message:"missing provider $id"}
+}
+
+priv fn providers(pair:Pair,home:str) needs {FixtureDb,std.Unsafe,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    let agent = fixture(home,"agent")?
+    let db = join(home,"studio.db")
+    let config = ProviderConfig {db_path:db.clone(),omp_agent_dir:agent.clone()}
+    std.sys.write_text(join(home,"runtime.json"),std.json.encode(config))?
+    let env:Vec<str> = [
+        "HOME=$home","USERPROFILE=$home","DEEPMODEBOT_HOME=$home","DMB_STUDIO_DB=$db",
+        "TEMP=$home","TMP=$home","TMPDIR=$home","OPENAI_API_KEY=private-fixture-env",
+    ]
+    for key in ["PATH","SystemRoot"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    let _ = provider_output(pair.reference,home,env,["list"])?
+    seed(db,std.text.join([
+        r#"INSERT INTO local_credentials(provider,credential_type,data_json,identity_key,disabled_cause,created_at,updated_at)"#,
+        r#"  VALUES ('anthropic','oauth','{"email":"example@invalid.test","access":"private-fixture-token","expires":1700000000000,"organizationName":"Fixture"}','test-local','','t','t'),"#,
+        r#"  ('google','api_key','{"key":"private-fixture-disabled"}','test-disabled','revoked','t','t')"#,
+    ],"\n"))?
+    seed(join(agent,"agent.db"),std.text.join([
+        r#"CREATE TABLE auth_credentials(id INTEGER PRIMARY KEY,provider TEXT,credential_type TEXT,data TEXT,identity_key TEXT,disabled_cause TEXT);"#,
+        r#"  CREATE TABLE auth_credential_blocks(credential_id INTEGER,blocked_until_ms INTEGER);"#,
+        r#"  INSERT INTO auth_credentials VALUES"#,
+        r#"  (1,'openrouter','api_key','{"key":"private-fixture-blocked"}','blocked',NULL),"#,
+        r#"  (2,'anthropic','api_key','{"key":"private-fixture-omp"}','available',NULL);"#,
+        r#"  INSERT INTO auth_credential_blocks VALUES(1,4102444800000)"#,
+    ],"\n"))?
+
+    let args:Vec<str> = ["list","--json"]
+    let expected = parse(provider_output(pair.reference,home,env,args)?)?
+    let actual = parse(provider_output(pair.candidate,home,env,args)?)?
+    let .List {items} = expected else { fail Failure {message:"expected reference catalog"} }
+    require(items.len() == 109 && equivalent(actual,expected),"provider catalog changed")?
+    require(field(account(actual,"anthropic",0)?,"expired")?.as_bool() == .Some(true),"expected expired local account")?
+    require(field(account(actual,"anthropic",1)?,"source")?.as_str() == .Some("omp"),"expected OMP account")?
+    require(field(account(actual,"openrouter",0)?,"active")?.as_bool() == .Some(false),"blocked account marked active")?
+    std.sys.Stdio.write_out("ok: provider catalog, account display fields and active flags\n")?
+    let cases:Vec<Vec<str>> = [[],["list","--connected"],["-connected","-json"]]
+    for flags in cases {
+        let reference = provider_output(pair.reference,home,env,flags)?
+        require(provider_output(pair.candidate,home,env,flags)? == reference,"providers output mismatch for ${std.json.encode(flags)}")?
+    }
+    std.sys.Stdio.write_out("ok: connected filter, aliases and column formatting\n")?
+}

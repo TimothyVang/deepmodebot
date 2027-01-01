@@ -12,7 +12,6 @@ node_modules/
 docs/.taste-skill/
 docs/shots/
 native/target/
-native/dmb-gate/target/
 native/dmb-net/bin/
 native/dmb-studio/bin/
 .deepmodebot/studio.db*

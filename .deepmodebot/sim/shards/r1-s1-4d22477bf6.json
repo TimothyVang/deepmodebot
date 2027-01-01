@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Python still exercises precision boundaries and historical model comparisons without equivalent Blood edge-case assertions.",
+    "domain": "evaluation",
+    "files": [
+      "native/blood/impact_portfolio_tests.blood",
+      "native/blood/impact_promotion_tests.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [],
+    "proposal_sha256": "4d22477bf6d30573d6d63d14c256d68cc9e652dafd89b56579453f0e595b9dd1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Port impact portfolio tests using the production Blood trial, trace parsing, ranking, calibration, shadow, and dispatch contracts."
+  },
+  "name": "Python still exercises precision boundaries and historical model comparisons without equivalent Blood edge-case assertions.",
+  "opened_round": 1,
+  "problem_id": "P-5cad41b8",
+  "proposal_id": "r1-s1-4d22477bf6",
+  "schema_version": 1
+}

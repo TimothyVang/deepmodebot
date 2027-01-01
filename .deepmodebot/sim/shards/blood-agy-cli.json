@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The check-agy CLI regression suite still needs a separate Node test runner and compiled C harness.",
+    "domain": "cli",
+    "files": [
+      "native/blood/agy_check.test.mjs",
+      "test/cli/agy.blood",
+      "test/cli/memory.blood",
+      "test/cli/main.blood"
+    ],
+    "fixed": [
+      "agy"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "blood",
+    "predicted": [
+      "agy"
+    ],
+    "proposal_sha256": "2ca0764c2c046d04016d20ea8a044d6ec450a69c106d293c43e00d56c4392ed5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Run plugin validation and MCP shadowing comparisons in a temporary home using the Blood CLI test package."
+  },
+  "name": "The check-agy CLI regression suite still needs a separate Node test runner and compiled C harness.",
+  "opened_round": 1,
+  "problem_id": "P-4b1dcf67",
+  "proposal_id": "blood-agy-cli",
+  "schema_version": 1
+}

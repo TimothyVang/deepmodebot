@@ -1,0 +1,226 @@
+namespace dmb
+
+/// Tokens from `start` up to, but not including, `end`.
+@derive(Copy)
+priv struct TokenSpan { start: u64, end: u64 }
+
+priv struct NamedBody { name: str, span: TokenSpan }
+
+priv const LIVE_SKIPS: Vec<str> = ["skip","xfail","xit(","xtest(","xdescribe(",".todo(","@ignore","@disabled"]
+priv const RUNS_SOMEWHERE: Vec<str> = ["test","unix","windows","target_os","target_family","all","not","<literal>","=",",","(",")"]
+
+priv fn in_spans(spans: Vec<TokenSpan>, at: u64) -> bool {
+    for span in spans { if at >= span.start && at < span.end { return true } }
+    false
+}
+
+priv fn rust_functions(tokens: Vec<SlopToken>) -> Vec<NamedBody> {
+    let out: Vec<NamedBody> = []
+    for at in 0..tokens.len() {
+        if tokens[at].value != "fn" { continue }
+        let body = next_top_level(tokens,at+2,tokens.len(),["{",";","}"])
+        if body >= tokens.len() || tokens[body].value != "{" { continue }
+        let .Some(end) = tokens[body].pair else { continue }
+        out.push(NamedBody { name: tokens[at+1].value.clone(), span: TokenSpan { start: body+1, end } })
+    }
+    out
+}
+
+/// Bindings whose name never appears again, such as a stored closure that
+/// nothing calls.
+priv fn unused_bindings(tokens: Vec<SlopToken>) -> Vec<TokenSpan> {
+    let counts = Map.new<str,u64>()
+    for token in tokens { moved_add(mut counts,token.value,1) }
+    let out: Vec<TokenSpan> = []
+    for at in 0..tokens.len() {
+        let value = tokens[at].value
+        if value != "let" && value != "const" && value != "var" { continue }
+        let name = if token_sequence(tokens,at+1,["mut"]) { at+2 } else { at+1 }
+        if name >= tokens.len() || (counts.get(tokens[name].value) ?? 0) != 1 { continue }
+        out.push(TokenSpan { start: at, end: next_top_level(tokens,name,tokens.len(),[";","}"]) })
+    }
+    out
+}
+
+/// Items behind a `cfg` that may never be on. Tests for one platform run there,
+/// so those stay.
+priv fn switched_off(tokens: Vec<SlopToken>) -> Vec<TokenSpan> {
+    let out: Vec<TokenSpan> = []
+    for at in 0..tokens.len() {
+        if tokens[at].value != "#" { continue }
+        let inner = token_sequence(tokens,at,["#","!","[","cfg","("])
+        if !inner && !token_sequence(tokens,at,["#","[","cfg","("]) { continue }
+        let open = if inner { at+2 } else { at+1 }
+        let .Some(close) = tokens[open].pair else { continue }
+        let runs = for word in (open+2)..close {
+            if !RUNS_SOMEWHERE.contains(tokens[word].value) || token_sequence(tokens,word,["not","(","test"]) { break false }
+        } else { true }
+        if runs { continue }
+        if inner { return [TokenSpan { start: 0, end: tokens.len() }] }
+        let body = next_top_level(tokens,after_attributes(tokens,at),tokens.len(),["{",";"])
+        let end = if body < tokens.len() { tokens[body].pair ?? body } else { body }
+        out.push(TokenSpan { start: at, end: end+1 })
+    }
+    out
+}
+
+/// A call by name alone, without a receiver or a path.
+priv fn plain_call(tokens: Vec<SlopToken>, at: u64) -> bool {
+    if !token_sequence(tokens,at+1,["("]) { return false }
+    if at == 0 { return true }
+    let before = tokens[at-1].value
+    before != "." && before != "::" && before != "fn"
+}
+
+/// Functions without attributes whose name the file uses only for one definition
+/// and plain calls, so that no variable, parameter or method can be meant.
+priv fn plain_helpers(tokens: Vec<SlopToken>) -> Vec<NamedBody> {
+    let other = Map.new<str,u64>()
+    for at in 0..tokens.len() { if !plain_call(tokens,at) { moved_add(mut other,tokens[at].value,1) } }
+    let out: Vec<NamedBody> = []
+    for body in rust_functions(tokens) {
+        if (other.get(body.name) ?? 0) != 1 { continue }
+        let at = body.span.start-1
+        let marked = false
+        while at > 0 {
+            at -= 1
+            let value = tokens[at].value
+            if value == "{" || value == "}" || value == ";" { break }
+            if value == "#" { marked = true; break }
+        }
+        if !marked { out.push(body.clone()) }
+    }
+    out
+}
+
+/// Tokens of a body without the functions defined inside it and without unused
+/// bindings.
+priv fn own_tokens(body: TokenSpan, functions: Vec<NamedBody>, unused: Vec<TokenSpan>) -> Vec<u64> {
+    let left_out: Vec<TokenSpan> = []
+    for f in functions {
+        if f.span.start > body.start && f.span.start < body.end { left_out.push(f.span) }
+    }
+    for span in unused { if span.start < body.end && span.end > body.start { left_out.push(span) } }
+    let out: Vec<u64> = []
+    for at in body.start..body.end { if !in_spans(left_out,at) { out.push(at) } }
+    out
+}
+
+priv fn rust_live_tests(tokens: Vec<SlopToken>, test_file: bool) -> Vec<TokenSpan> {
+    let ranges = cfg_ranges(tokens)
+    let off = switched_off(tokens)
+    let out: Vec<TokenSpan> = []
+    for at in 0..tokens.len() {
+        if tokens[at].value != "#" || in_spans(off,at) { continue }
+        let .Some(body) = test_body(tokens,at,"rs") else { continue }
+        let line = tokens[at].line
+        let compiled = test_file
+        for range in ranges { if line >= range.start && line <= range.end { compiled = true } }
+        if !compiled { continue }
+        let end = next_top_level(tokens,after_attributes(tokens,at),body.start,["fn"])
+        let ignored = for i in before_attributes(tokens,at)..end { if tokens[i].value == "ignore" { break true } } else { false }
+        if !ignored { out.push(TokenSpan { start: body.start, end: body.end }) }
+    }
+    out
+}
+
+/// Tokens of the Rust tests that run, and of the functions in the same file that
+/// they reach. A function inside a test counts only when it is reached too.
+priv fn running_rust(tokens: Vec<SlopToken>, test_file: bool) -> Vec<u64> {
+    let live = rust_live_tests(tokens,test_file)
+    let functions = rust_functions(tokens)
+    let unused = unused_bindings(tokens)
+    let waiting = plain_helpers(tokens)
+    let out: Vec<u64> = []
+    let next: u64 = 0
+    while next < live.len() {
+        let own = own_tokens(live[next],functions,unused)
+        next += 1
+        let called = Set.new<str>()
+        for at in own {
+            if plain_call(tokens,at) { let _ = called.insert(tokens[at].value.clone()) }
+            out.push(at)
+        }
+        let left: Vec<NamedBody> = []
+        for helper in waiting {
+            if called.contains(helper.name) { live.push(helper.span) } else { left.push(helper.clone()) }
+        }
+        waiting = left
+    }
+    out
+}
+
+@derive(Copy)
+priv struct PythonScope { depth: u64, tested: bool }
+
+priv fn python_depth(line: str) -> u64 {
+    let depth: u64 = 0
+    while depth < line.len() && (line.byte(depth) == 32 || line.byte(depth) == 9) { depth += 1 }
+    depth
+}
+
+priv fn python_leave(mut scopes: Vec<PythonScope>, body: str, depth: u64) {
+    if body.starts_with(")") || body.starts_with("]") || body.starts_with("}") { return }
+    while !scopes.is_empty() && scopes[scopes.len()-1].depth >= depth { scopes.truncate(scopes.len()-1) }
+}
+
+/// Lines inside `def test…`, without the triple-quoted text and the functions
+/// defined inside it.
+priv fn live_python_lines(text: str) -> Set<u64> {
+    let out = Set.new<u64>()
+    let in_text = false
+    let scopes: Vec<PythonScope> = []
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        let quotes = line.split("\"\"\"").len()+line.split("'''").len()-2
+        let code = !in_text && quotes == 0
+        if quotes % 2 == 1 { in_text = !in_text }
+        let depth = python_depth(line)
+        let body = line[depth..line.len()].trim()
+        if !code || body.is_empty() || body.starts_with("#") { continue }
+        python_leave(mut scopes,body,depth)
+        let rest = if body.starts_with("async ") { body[6..body.len()].clone() } else { body.clone() }
+        if rest.starts_with("def ") {
+            scopes.push(PythonScope { depth, tested: rest.starts_with("def test") })
+            continue
+        }
+        if scopes.len() == 1 && scopes[0].tested { let _ = out.insert(number) }
+    }
+    out
+}
+
+priv fn live_skipped(text: str) -> bool {
+    let low = std.text.ascii_lower_str(text)
+    for skip in LIVE_SKIPS { if low.contains(skip) { return true } }
+    false
+}
+
+priv fn live_body_tokens(tokens: Vec<SlopToken>, ext: str) -> Vec<u64> {
+    let bodies: Vec<TestBody> = []
+    if ext == "blood" { bodies = blood_test_bodies(tokens) } else {
+        for at in 0..tokens.len() { if test_body(tokens,at,ext) is .Some(body) { bodies.push(body) } }
+    }
+    let unused = unused_bindings(tokens)
+    let live: Vec<u64> = []
+    for body in bodies {
+        for at in own_tokens(TokenSpan { start: body.start, end: body.end },[],unused) { live.push(at) }
+    }
+    live
+}
+
+/// Lines of the tests that a test run reaches: no comments, text, ignored tests
+/// or functions that no test calls. A file in a language without its own ignore
+/// rules here has none once it mentions a skip.
+priv fn live_test_lines(rel: str, text: str) -> Set<u64> {
+    let ext = std.text.ascii_lower_str(std.path.extension(rel) ?? "")
+    if ext != "rs" && ext != "blood" {
+        if !slop_test_file(rel) || live_skipped(text) { return Set.new<u64>() }
+        if ext == "py" { return live_python_lines(text) }
+    }
+    let tokens = slop_tokens(text,ext)
+    let live = if ext == "rs" { running_rust(tokens,slop_test_file(rel)) } else { live_body_tokens(tokens,ext) }
+    let out = Set.new<u64>()
+    for at in live { if tokens[at].value != "<literal>" { let _ = out.insert(tokens[at].line) } }
+    out
+}

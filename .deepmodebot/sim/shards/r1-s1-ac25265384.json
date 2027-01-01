@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Schedule preparation requires the Python checkout",
+    "domain": "blood",
+    "files": [
+      "native/blood/impact_scheduler.blood",
+      "native/blood/impact_controls.blood",
+      "native/blood/impact_operator.blood",
+      "native/blood/impact_campaign.blood",
+      "native/blood/impact_schedule_cost.blood"
+    ],
+    "fixed": [
+      "scheduler"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "runtime",
+    "predicted": [
+      "scheduler"
+    ],
+    "proposal_sha256": "ac25265384d64d991d73ed1401dd046a6ce676df17d54af5fbcd7452f961b371",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Freeze bounded impact schedules and campaign family settings in Blood using existing approval and claim formats"
+  },
+  "name": "Schedule preparation requires the Python checkout",
+  "opened_round": 1,
+  "problem_id": "P-eee84b20",
+  "proposal_id": "r1-s1-ac25265384",
+  "schema_version": 1
+}

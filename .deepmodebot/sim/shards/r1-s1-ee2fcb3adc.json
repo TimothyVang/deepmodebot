@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "CI prepends the directory of dmb.exe but cannot use a sibling named dmb-next.exe as dmb",
+    "domain": "ci",
+    "files": [
+      "native/blood/source_cache.blood",
+      "bin/blood-source.mjs",
+      "native/blood/README.md",
+      "test/rust-cli.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "publication",
+      "reuse",
+      "nested-ci"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "deepmodebot",
+    "predicted": [
+      "publication",
+      "reuse",
+      "nested-ci"
+    ],
+    "proposal_sha256": "ee2fcb3adc548d168bf04ccad161f333a485a28a32cf1d437b60e3605439f7bb",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Publish locked Windows builds as next/dmb.exe so nested CI resolves the active executable and not the installed copy"
+  },
+  "name": "CI prepends the directory of dmb.exe but cannot use a sibling named dmb-next.exe as dmb",
+  "opened_round": 1,
+  "problem_id": "P-73cef58f",
+  "proposal_id": "r1-s1-ee2fcb3adc",
+  "schema_version": 1
+}

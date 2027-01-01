@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "goals",
+    "cause_key": "Public manuals tell automated callers that deferred work exits successfully",
+    "domain": "delivery",
+    "files": [
+      "README.md",
+      "docs/llms-full.txt"
+    ],
+    "fixed": [
+      "consistent-contract"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "full-goal",
+    "predicted": [
+      "consistent-contract"
+    ],
+    "proposal_sha256": "c91471d9dd9e9c7c22458b297f817d5ab200858db3a26134230f4cf0331077a3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document full-goal verification and the difference between a successful sprint and successful delivery in both published manuals"
+  },
+  "name": "Public manuals tell automated callers that deferred work exits successfully",
+  "opened_round": 1,
+  "problem_id": "P-9fd28d3c",
+  "proposal_id": "r1-s1-c91471d9dd",
+  "schema_version": 1
+}

@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Evaluation and test verification parsers have nested branches above the repository complexity limit",
+    "domain": "blood",
+    "files": [
+      "native/blood/f2p.blood",
+      "native/blood/f2p_support.blood",
+      "native/blood/mutate.blood",
+      "native/blood/reward_checks.blood",
+      "native/blood/reward_cli.blood",
+      "native/blood/reward_context.blood",
+      "native/blood/reward_eval.blood",
+      "native/blood/reward_hunks.blood",
+      "native/blood/reward_threshold.blood"
+    ],
+    "fixed": [
+      "eval"
+    ],
+    "missed": [],
+    "passed": 1313,
+    "policy": "runtime",
+    "predicted": [
+      "eval"
+    ],
+    "proposal_sha256": "ad52261e434810d446e2c35c68f06205ba64077e487407c5758404d1957112e6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1313,
+    "what": "Separate evaluator syntax, comparison, and proof runner decisions. Preserve diagnostics and ordering."
+  },
+  "name": "Evaluation and test verification parsers have nested branches above the repository complexity limit",
+  "opened_round": 1,
+  "problem_id": "P-703cc1c8",
+  "proposal_id": "r1-s1-ad52261e43",
+  "schema_version": 1
+}

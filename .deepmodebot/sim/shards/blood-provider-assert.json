@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The comparison helper does not register as an assertion in the project test quality gate",
+    "domain": "testing",
+    "files": [
+      "test/cli/direct.blood"
+    ],
+    "fixed": [
+      "assertions"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "assertions"
+    ],
+    "proposal_sha256": "eca0291c47a86ff8c09a6ae05e5f96eb9318ff22af77f0faef16cc9934b63bf3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Assert each direct provider reply structure and tool outputs with native Blood assertions"
+  },
+  "name": "The comparison helper does not register as an assertion in the project test quality gate",
+  "opened_round": 1,
+  "problem_id": "P-cb1f5303",
+  "proposal_id": "blood-provider-assert",
+  "schema_version": 1
+}

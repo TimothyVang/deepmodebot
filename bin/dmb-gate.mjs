@@ -1,4 +1,4 @@
 #!/usr/bin/env node
 import { runCli } from "./deepmodebot.mjs";
 
-runCli("gate");
+runCli(import.meta.url);

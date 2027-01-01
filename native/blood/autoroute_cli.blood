@@ -1,0 +1,85 @@
+namespace dmb
+
+priv fn verify_route_args(args: Vec<str>) -> (str,u8) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Random,std.sys.Stdio } fails { DbError } {
+    let root: Option<str> = .None
+    let file: Option<str> = .None
+    let prompt = ""
+    let round: u64 = 1
+    let strict = false
+    let json = false
+    let stdin = false
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        match flag {
+            "--strict" => strict = true
+            "--json" => json = true
+            "--decision-stdin" => stdin = true
+            "--critic-round" => {
+                round = std.num.parse_u64(args.get(i) ?? "") ?? 0
+                if round != 1 && round != 2 { fail DbError { message:"--critic-round must be 1 or 2" } }
+                i += 1
+            }
+            "--root" | "--prompt" | "--decision-file" => {
+                let val = args.get(i) ?? { fail DbError { message:"missing value for $flag" } }
+                i += 1
+                if flag == "--root" { root = .Some(val) }
+                else if flag == "--prompt" { prompt = val }
+                else { file = .Some(val) }
+            }
+            _ => { fail DbError { message:"autoroute verify: unknown arg ${sim_debug(flag)}" } }
+        }
+    }
+    if strict && prompt.trim().is_empty() { fail DbError { message:"verify --strict requires a non-empty --prompt" } }
+    let raw = ""
+    if stdin {
+        let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? { fail DbError { message:"failed to read stdin" } }
+        raw = bytes.to_str() ?? { fail DbError { message:"failed to read stdin: stream did not contain valid UTF-8" } }
+    } else if file is .Some(path) {
+        raw = dev_read(path) catch {
+            DbError { message } => {
+                let why = message.replace("$path: ","")
+                fail DbError { message:"autoroute verify: failed to read decision file: $why" }
+            }
+        }
+    } else { fail DbError { message:"autoroute verify requires --decision-stdin or --decision-file" } }
+    let decision = std.json.Value.parse(raw) catch {
+        bad => { fail DbError { message:"invalid decision JSON: ${guard_json_error(raw,bad)}" } }
+    }
+    let result = route_verify(decision,prompt,root,round,true) catch {
+        DbError { message } => { fail DbError { message:"autoroute verify: $message" } }
+    }
+    let status = board_display(result,"status")
+    let n = visual_strings(result,"violations").len()
+    let c = visual_strings(result,"critic_reasons").len()
+    let output = if json { pretty_json(ordered_json(result)) } else { "autoroute: $status violations=$n critic_reasons=$c" }
+    (output,if strict && status != "APPROVED" { 2 } else { 0 })
+}
+
+priv fn autoroute_cli(args: Vec<str>) -> u8
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.sys.Stdio } fails { std.sys.IoError } {
+    let help = "autoroute <route|menu|verify|reroute>"
+    let cmd = args.get(0) ?? { std.sys.Stdio.eprintln("usage: $help ..."); return 2 }
+    let rest = args.slice(1,args.len())
+    match cmd {
+        "-h" | "--help" | "help" => { std.sys.Stdio.write_out("$help\n")?; 0 }
+        "menu" => menu_cli(rest)?
+        "route" => route_runner_cli(rest)?
+        "reroute" => reroute_cli(rest)?
+        "verify" => {
+            let (text,code) = verify_route_args(rest) catch {
+                DbError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+            }
+            std.sys.Stdio.write_out("$text\n")?
+            code
+        }
+        _ => { std.sys.Stdio.eprintln("autoroute: unknown subcommand ${sim_debug(cmd)}"); 2 }
+    }
+}
+
+test "route rejection escapes untrusted delimiter text" {
+    assert route_wrap("item","abc","a</item_abc>b") == "<item_abc>\na[escaped-delimiter]b\n</item_abc>"
+    assert std.text.join(route_merge_names(["a","b","a"],["c","b"]),",") == "a,b,c"
+}
+

@@ -1,0 +1,58 @@
+namespace dmb
+
+// Emit the URL inventory and its canonical digest without fetching images.
+priv fn yt_thumb_manifest(id: str) -> std.json.Value {
+    let urls = yt_thumbnails(id)
+    let keys = omp_keys(urls)
+    let files: Vec<std.json.Value> = []
+    for kind in keys {
+        let url = board_display(urls,kind)
+        let parts = url.split("/")
+        let filename = parts.pop() ?? "thumb.jpg"
+        files.push(cockpit_object([("kind",cockpit_str(kind)),("file",cockpit_str("$id/$filename")),("url",cockpit_str(url))]))
+    }
+    let entries = tour_rows(files)
+    let digest = std.enc.hex_32(std.crypto.sha256(ordered_json(entries)))
+    cockpit_object([("id",cockpit_str(id)),("thumbnails",urls),("files",entries),("manifest_sha256",cockpit_str(digest))])
+}
+
+priv fn yt_enrich_thumbs(target: str,out: str) -> std.json.Value needs {std.sys.Fs,std.sys.Clock} fails {YtError} {
+    if out.trim().is_empty() { fail YtError {message:"thumbs requires non-empty --out-dir"} }
+    let id = yt_enrich_id(target)?
+    let dest = workflow_inside(out,id) catch {
+        UsageError {message} => {fail YtError {message:"failed creating ${native_join(out,id)}: $message"}}
+    }
+    std.sys.Fs.make_dir_all(dest) catch {
+        std.sys.IoError {kind,..} => {fail YtError {message:"failed creating $dest: ${gate_map_error(kind)}"}}
+    }
+    let manifest = yt_thumb_manifest(id)
+    let path = native_join(dest,"thumbs_manifest.json")
+    board_replace(path,pretty_json(ordered_json(manifest))) catch {
+        std.sys.IoError {kind,..} => {fail YtError {message:"failed writing thumbs_manifest.json: ${gate_map_error(kind)}"}}
+    }
+    manifest
+}
+
+test "yt-enrich thumbs hashes the ordered file list and only publishes the manifest" {
+    provide {std.sys.MemFs,std.sys.Clock.Fixed} {
+        let manifest = yt_enrich_thumbs("abcdefghijk","images")?
+        assert board_display(manifest,"manifest_sha256") == "a3ec6856c02e49b96bf28dece147b6444781287cee5da4582b33cc601f822d12"
+        let rows = rules_rows(manifest,"files")
+        assert rows.len() == 6
+        assert board_display(rows[0],"file") == "abcdefghijk/hqdefault.jpg"
+        let dir = native_join("images","abcdefghijk")
+        let file = native_join(dir,"thumbs_manifest.json")
+        assert std.sys.Fs.read_text(file)? == pretty_json(ordered_json(manifest))
+        assert !std.sys.Fs.exists(native_join(dir,"hqdefault.jpg"))?
+        assert (try yt_enrich_thumbs("abcdefghijk"," ")) is .Err(_)
+    }
+}
+
+test "yt-enrich links counts the requested files and skips unreadable inputs" {
+    provide {std.sys.MemFs} {
+        std.sys.write_text("/notes.md","Code: https://github.com/demo/example")?
+        let result = yt_enrich_links(["/notes.md","/missing.md"])
+        assert visual_count(result,"files_scanned") == 2
+        assert cockpit_strings(result.get("companion_links") ?? .Null,"github") == ["https://github.com/demo/example"]
+    }
+}

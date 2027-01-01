@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Missing direct CLI operations and Studio startup management",
+    "domain": "cli",
+    "files": [
+      "native/blood/autostart.blood",
+      "native/blood/provider_login.blood",
+      "native/blood/direct.blood",
+      "native/blood/direct_workspace.blood",
+      "native/blood/board_sync.blood"
+    ],
+    "fixed": [
+      "direct"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "parity",
+    "predicted": [
+      "direct"
+    ],
+    "proposal_sha256": "a04419ea8c376158634f0d01336d03d25d6265fd449c839f9feb7c5dd4a112e1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Connect local Studio startup, sign-in and direct workspace runs to Blood"
+  },
+  "name": "Missing direct CLI operations and Studio startup management",
+  "opened_round": 1,
+  "problem_id": "P-57726e86",
+  "proposal_id": "r1-s1-a04419ea8c",
+  "schema_version": 1
+}

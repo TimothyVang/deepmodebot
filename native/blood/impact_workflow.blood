@@ -1,0 +1,111 @@
+namespace dmb
+
+// Plan generation and replay validation only need the task count at each
+// undo boundary. Keep a stack of counts instead of copying the visible rows.
+priv struct AppCounts { count:u64 = 0, undo:Vec<u64> }
+
+priv fn app_apply(mut state:AppCounts,row:std.json.Value) fails { UsageError } {
+    let op = hook_string(row,"op") ?? ""
+    let fields:u64 = if op == "clear" || op == "undo" { 1 } else { 2 }
+    if omp_keys(row).len() != fields { fail UsageError { message:"unexpected action fields" } }
+    if op == "undo" {
+        state.count = state.undo.pop() ?? state.count
+        return
+    }
+    if op == "add" {
+        let text = hook_string(row,"text") ?? { fail UsageError { message:"missing task text" } }
+        if gap_chars(text) > 256 || text.contains("\u{0}") || text.contains("\n") || text.contains("\r") {
+            fail UsageError { message:"task text must be single-line, at most 256 characters" }
+        }
+        if outcome_trim(text).is_empty() { return }
+    } else if op == "delete" || op == "toggle" {
+        let index = row.get("index") ?? .Null
+        if !eval_integer(index) || (index.as_u64() ?? state.count) >= state.count {
+            fail UsageError { message:"action index is outside the current task list" }
+        }
+    } else if op != "clear" { fail UsageError { message:"unknown action" } }
+    state.undo.push(state.count)
+    if op == "add" { state.count += 1 }
+    if op == "delete" { state.count -= 1 }
+    if op == "clear" { state.count = 0 }
+}
+
+priv fn app_builtin(mut rng:ImpactRandom,mut state:AppCounts) -> std.json.Value fails { UsageError } {
+    let choices = ["add","add","undo","clear","toggle","delete","toggle"]
+    let op = choices[impact_below(mut rng,if state.count == 0 { 4 } else { 7 })]
+    let row = cockpit_object([("op",cockpit_str(op))])
+    if op == "add" {
+        let texts = ["","   "," duplicate ","duplicate","<img src=x onerror=alert(1)>",
+            "\u{65e5}\u{672c}\u{8a9e} caf\u{e9}","\u{1f9ea} task",std.text.repeat("x",256),"quote \" & < >","\ttrim\t"]
+        row = tour_put(row,"text",cockpit_str(texts[impact_below(mut rng,texts.len())]))
+    } else if op == "delete" || op == "toggle" {
+        row = tour_put(row,"index",cockpit_num(impact_below(mut rng,state.count)))
+    }
+    app_apply(mut state,row)?
+    row
+}
+
+priv fn app_generate(seed:std.json.Value,steps:u64,subject:Option<std.json.Value>) -> std.json.Value fails { UsageError } {
+    if steps > 10000 || !eval_integer(seed) { fail UsageError { message:"seed must be integer and steps must be 0..10000" } }
+    let rng = impact_random(seed)?
+    let actions:Vec<std.json.Value> = []
+    let plan = cockpit_object([("seed",seed.clone()),("schema",cockpit_num(if subject.is_some() { 2 } else { 1 }))])
+    if subject is .Some(spec) {
+        let ops = rules_rows(spec,"operations")
+        if ops.is_empty() { fail UsageError { message:"subject requires named operations" } }
+        for _ in 0..steps {
+            let op = ops[impact_below(mut rng,ops.len())]
+            let row = cockpit_object([("op",op.get("name") ?? .Null)])
+            let values = rules_rows(op,"values")
+            if !values.is_empty() { row = tour_put(row,"value",values[impact_below(mut rng,values.len())].clone()) }
+            actions.push(row)
+        }
+        plan = tour_put(plan,"subject",spec)
+    } else {
+        let state = AppCounts { undo:[] }
+        for _ in 0..steps { actions.push(app_builtin(mut rng,mut state)?) }
+    }
+    tour_put(plan,"actions",tour_rows(actions))
+}
+
+priv fn app_validate(root:str,target:str,plan:std.json.Value,trust:bool) needs { std.sys.Fs } fails { UsageError } {
+    let version = plan.get("schema") ?? .Null
+    let n = version.as_u64() ?? 0
+    if !eval_integer(version) || (n != 1 && n != 2) || omp_keys(plan).len() != n+2 {
+        fail UsageError { message:"expected schema 1 or 2 replay" }
+    }
+    let actions = impact_summary_array(plan.get("actions") ?? .Null,"expected actions")?
+    if actions.len() > 10000 || !eval_integer(plan.get("seed") ?? .Null) { fail UsageError { message:"invalid seed or action count" } }
+    if n == 2 {
+        let subject = plan.get("subject") ?? .Null
+        app_subject(root,target,subject,trust)?
+        app_subject_actions(subject,actions)?
+        return
+    }
+    let state = AppCounts { undo:[] }
+    for row in actions { app_apply(mut state,row)? }
+}
+
+test "app workflows reproduce the checkout draw order including empty tasks and undo" {
+    let plan = app_generate(cockpit_num(17),12,.None)?
+    let rows = rules_rows(plan,"actions")
+    assert board_display(rows[0],"op") == "clear"
+    assert board_display(rows[4],"text") == "quote \" & < >"
+    assert hook_string(rows[6],"text") == .Some("")
+    assert board_display(rows[7],"text") == "\u{1f9ea} task"
+    assert board_display(rows[11],"op") == "delete"
+    assert (try app_generate(cockpit_num(0),10001,.None)) is .Err(_)
+}
+
+test "app indices follow undo and ignore whitespace adds" {
+    let state = AppCounts { undo:[] }
+    let add = cockpit_object([("op",cockpit_str("add")),("text",cockpit_str("sample"))])
+    app_apply(mut state,add)?
+    app_apply(mut state,cockpit_object([("op",cockpit_str("clear"))]))?
+    app_apply(mut state,tour_put(add,"text",cockpit_str(" \t ")))?
+    let del = cockpit_object([("op",cockpit_str("delete")),("index",cockpit_num(0))])
+    assert (try app_apply(mut state,del)) is .Err(_)
+    app_apply(mut state,cockpit_object([("op",cockpit_str("undo"))]))?
+    app_apply(mut state,del)?
+    assert state.count == 0
+}

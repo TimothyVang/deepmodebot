@@ -4,7 +4,7 @@ Run `dmb verify-control doctor` first. Keep output under `.scratch/evidence/repo
 
 ## Live CLI
 
-From the worktree root, use the real native Rust CLI, not a substitute implementation:
+From the worktree root, run the built Blood CLI against the live catalog.
 
 ```bash
 dmb trending update --out .scratch/evidence/repositories/catalog
@@ -14,7 +14,7 @@ dmb trending find translation --out .scratch/evidence/repositories/catalog --no-
 
 Capture stdout/stderr, the generated catalog and its reference revision. Inspect actual matching identities, dated analyst topics and complete cautions. Confirm OpenMausBot is a nonclinical synthetic-data prototype lead, not a clinically validated product; its enterprise terms are separate from the core license. A root license badge is not permission for all bundled components or a hosting/resale agreement.
 
-The deterministic regressions (`cargo test --manifest-path native/Cargo.toml -p dmb-tools -p dmb-net`) cover same-day published data, alias/history preservation, and collector/enrichment failures retaining searchable cautions without false freshness.
+Run `npm run test:blood` and verify same-day published data, alias/history preservation, and collector/enrichment failures retaining searchable cautions without false freshness.
 Saved reference choices survive a failed refresh beyond the ordinary 120-day observation window, without changing their last-seen date; unrelated expired observations still disappear. An explicit private observation instead removes its matching cached ID/name, including an ID-less historical row identified by its reviewed reference ID.
 Archived/forked curated aliases retain canonical metadata and cautions with explicit reference-only liveness labels; unrelated inactive inputs remain excluded.
 Repository IDs preserve the original observation and star baseline across consecutive renames, including a cache first created without IDs.
@@ -35,11 +35,11 @@ After `dmb trending update --out <fixture> --offline`, verify the README exclude
 
 ## Performance gate
 
-Run `cargo test --locked --manifest-path native/Cargo.toml -p dmb-gate --lib js_perf`. For live checks, pass equivalent JS, TS, and TSX fixtures to `dmb gate perf --root <fixture> --files quiet.js quiet.ts quiet.tsx --fail-on-high --json`. Use fixtures under `.scratch/`. Pure timer controls must exit 0. Then scan a separate mixed fixture and require exit 1 with the expected `PERF-ASYNC-002` or `PERF-DB-001` lines. Include repeated loop conditions and bindings, one-time initializers, commented callbacks, deferred handlers, and numeric delays. Compare zero-argument resolvers with shadowed, tagged, or spread calls and delays containing work. Do not use a Rust-only file scan as evidence of JavaScript behavior.
+Run `npm run test:blood`. For live checks, pass equivalent JS, TS, and TSX fixtures to `dmb gate perf --root <fixture> --files quiet.js quiet.ts quiet.tsx --fail-on-high --json`. Use fixtures under `.scratch/`. Pure timer controls must exit 0. Then scan a separate mixed fixture and require exit 1 with the expected `PERF-ASYNC-002` or `PERF-DB-001` lines. Include repeated loop conditions and bindings, one-time initializers, commented callbacks, deferred handlers, and numeric delays. Compare zero-argument resolvers with shadowed, tagged, or spread calls and delays containing work. Use the JavaScript fixture results as evidence for the JavaScript checks.
 
 ## Frontend and motion checks
 
-Run `cargo test --manifest-path native/Cargo.toml -p dmb-tools --test tools_tests frontend_motion_100` for repository identities and rule links. Run `cargo test --manifest-path native/Cargo.toml -p dmb-gate --test frontend_motion_100_e2e` to check default CLI exits: violations of all 79 craft rules must fail without flags, and clean projects must pass. The fixtures verify detection, not rendered quality, WCAG conformance or licensing.
+Run `npm run test:blood` for motion detector regressions in `native/blood/motion_craft.blood`. Check the repository identities and rule links, then verify default CLI exits. Violations of all 79 craft rules must fail without flags, and clean projects must pass. The fixtures verify detection, not rendered quality, WCAG conformance or licensing.
 
 Check mixed inputs, not just isolated examples. A guarded element or paused timeline must not excuse its neighbor. Extracting a still from a video is not an encode. Ignore commented commands and report missing package markers without claiming the underlying workflow is absent. Every corrected fixture must exit 0.
 

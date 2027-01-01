@@ -1,0 +1,138 @@
+namespace dmb
+
+priv struct TourPitch {
+    entrant: str, title: str, thesis: str, gap_kind: str, receipts: Vec<str>, counter_risk: str = "",
+}
+
+priv struct TourRebut {
+    match_id: str, entrant: str, target: str, attack: str, receipt: str,
+}
+
+priv fn tour_pitch_fields(opts: TourPitch) fails { DbError } {
+    if opts.title.trim().is_empty() { fail DbError { message:"--title must be non-empty" } }
+    if opts.thesis.trim().is_empty() { fail DbError { message:"--thesis must be non-empty" } }
+    if !ci_in(["architecture","research","hybrid"],opts.gap_kind) {
+        fail DbError { message:"invalid --gap-kind ${sim_debug(opts.gap_kind)}; expected architecture, research, or hybrid" }
+    }
+    if opts.receipts.is_empty() { fail DbError { message:"at least one --receipt is required" } }
+}
+
+priv fn tour_pitch_change(state: std.json.Value, root: str, opts: TourPitch) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let id = opts.entrant
+    for item in rules_rows(state,"matches") {
+        if !((item.get("result") ?? .Null) is .Null) && tour_member(item,id) {
+            fail DbError { message:"entrant $id has an already judged match; its pitch is frozen" }
+        }
+    }
+    let receipts: Vec<std.json.Value> = []
+    for raw in opts.receipts { receipts.push(tour_receipt(raw,root)?) }
+    let entrant = tour_entrant(state,id)
+    if entrant is .Null { fail DbError { message:"unknown entrant: $id" } }
+    let status = board_display(entrant,"status")
+    if status != "active" { fail DbError { message:"entrant $id is $status" } }
+    let pitch = Map.new<str,std.json.Value>()
+    pitch.insert("title",cockpit_str(opts.title.trim()))
+    pitch.insert("thesis",cockpit_str(opts.thesis.trim()))
+    pitch.insert("gap_kind",cockpit_str(opts.gap_kind))
+    pitch.insert("receipts",tour_rows(receipts))
+    pitch.insert("counter_risk",cockpit_str(opts.counter_risk.trim()))
+    tour_replace(state,"entrants",tour_put(entrant,"pitch",rules_obj(pitch)))
+}
+
+priv fn tour_pitch(dir: str, opts: TourPitch) -> u64 needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    tour_pitch_fields(opts)?
+    let (root,path,state) = tour_load(dir)?
+    let updated = tour_pitch_change(state,root,opts)?
+    tour_save(path,root,updated)?
+    opts.receipts.len()
+}
+
+priv fn tour_rebut_match(state: std.json.Value, opts: TourRebut) -> std.json.Value fails { DbError } {
+    let mid = opts.match_id
+    let pending = tour_unfinished(state,mid)
+    if !pending.is_empty() {
+        fail DbError { message:"match $mid waits on feeder matches: ${std.text.join(pending,", ")}" }
+    }
+    let item = tour_match(state,mid)
+    if item is .Null { fail DbError { message:"unknown match: $mid" } }
+    if !((item.get("result") ?? .Null) is .Null) { fail DbError { message:"match $mid is already judged" } }
+    for id in [opts.entrant.clone(),opts.target.clone()] {
+        if !tour_member(item,id) { fail DbError { message:"$id is not in match $mid" } }
+        let entrant = tour_entrant(state,id)
+        if entrant is .Null { fail DbError { message:"unknown entrant: $id" } }
+        let status = board_display(entrant,"status")
+        if status != "active" {
+            fail DbError { message:"entrant $id is $status and cannot participate in rebuttals" }
+        }
+        if !tour_has_pitch(state,id) { fail DbError { message:"entrant $id has not submitted a pitch yet" } }
+    }
+    item
+}
+
+priv fn tour_rebut_change(state: std.json.Value, root: str, opts: TourRebut) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    let item = tour_rebut_match(state,opts)?
+    let fields = Map.new<str,std.json.Value>()
+    fields.insert("entrant",cockpit_str(opts.entrant))
+    fields.insert("target",cockpit_str(opts.target))
+    fields.insert("attack",cockpit_str(opts.attack.trim()))
+    fields.insert("receipt",tour_receipt(opts.receipt,root)?)
+    let rows = rules_rows(item,"rebuttals")
+    rows.push(rules_obj(fields))
+    tour_replace(state,"matches",tour_put(item,"rebuttals",tour_rows(rows)))
+}
+
+priv fn tour_rebut(dir: str, opts: TourRebut) needs { std.sys.Fs,std.sys.Env } fails { DbError } {
+    if opts.attack.trim().is_empty() { fail DbError { message:"--attack must be non-empty" } }
+    if opts.entrant == opts.target { fail DbError { message:"--entrant and --target must differ" } }
+    let (root,path,state) = tour_load(dir)?
+    let updated = tour_rebut_change(state,root,opts)?
+    tour_save(path,root,updated)?
+}
+
+priv fn tour_match(state: std.json.Value, id: str) -> std.json.Value {
+    for item in rules_rows(state,"matches") {
+        if board_display(item,"id") == id { return item.clone() }
+    }
+    .Null
+}
+
+priv fn tour_member(item: std.json.Value, id: str) -> bool {
+    cockpit_strings(item,"entrants").contains(id)
+}
+
+test "tournament pitch validates evidence and freezes judged entrants" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        let state = std.json.Value.parse(r#"{"entrants":[{"id":"A","status":"active","pitch":null}],"matches":[{"id":"M","entrants":["A"],"result":null}]}"#)?
+        let opts = TourPitch { entrant:"A",title:"  Design ",thesis:" Test ",gap_kind:"hybrid",receipts:["cmd:probe -> yes"],counter_risk:" Cost " }
+        tour_pitch_fields(opts)?
+        let next = tour_pitch_change(state,"/repo",opts)?
+        let pitch = tour_entrant(next,"A").get("pitch")?
+        assert board_display(pitch,"title") == "Design" && board_display(pitch,"counter_risk") == "Cost"
+        assert board_display(rules_rows(pitch,"receipts")[0],"kind") == "probe"
+        let judged = tour_replace(next,"matches",tour_put(tour_match(next,"M"),"result",std.json.Value.parse("{}")?))
+        opts.receipts = ["bad"]
+        assert (try tour_pitch_change(judged,"/repo",opts)) is .Err(DbError { message:"entrant A has an already judged match; its pitch is frozen" })
+        assert (try tour_pitch_change(next,"/repo",opts)) is .Err(_)
+        opts.receipts = []
+        assert (try tour_pitch_fields(opts)) is .Err(DbError { message:"at least one --receipt is required" })
+    }
+}
+
+test "tournament rebuttals require pitched opponents and preserve previous submissions" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        let state = std.json.Value.parse(r#"{"entrants":[{"id":"A","status":"active","pitch":{}},{"id":"B","status":"active","pitch":null}],"matches":[{"id":"M","next_match":"final","entrants":["A","B"],"result":null,"rebuttals":[{"entrant":"B"}]}]}"#)?
+        let opts = TourRebut { match_id:"M",entrant:"A",target:"B",attack:"  missing evidence ",receipt:"cmd:probe -> observed" }
+        assert (try tour_rebut_match(state,opts)) is .Err(DbError { message:"entrant B has not submitted a pitch yet" })
+        let active = tour_replace(state,"entrants",tour_put(tour_entrant(state,"B"),"pitch",std.json.Value.parse("{}")?))
+        let updated = tour_rebut_change(active,"/repo",opts)?
+        let rows = rules_rows(tour_match(updated,"M"),"rebuttals")
+        assert rows.len() == 2 && board_display(rows[0],"entrant") == "B"
+        assert board_display(rows[1],"attack") == "missing evidence"
+        opts.match_id = "final"
+        assert (try tour_rebut_match(state,opts)) is .Err(DbError { message:"match final waits on feeder matches: M" })
+        opts.target = "A"
+        assert (try tour_rebut("/repo",opts)) is .Err(DbError { message:"--entrant and --target must differ" })
+    }
+}

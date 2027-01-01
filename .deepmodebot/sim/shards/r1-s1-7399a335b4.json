@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Queued run could not find sibling gate in isolated executable layout",
+    "domain": "studio",
+    "files": [
+      "native/blood/live_gates.blood",
+      "native/blood/http.test.mjs"
+    ],
+    "fixed": [
+      "sibling-gate"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "parity",
+    "predicted": [
+      "sibling-gate"
+    ],
+    "proposal_sha256": "7399a335b438a70b925357a9e14678d1b1b6b5f906ce63a94a5b41eb7d070e8c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Find real gate binaries in configured and adjacent install directories before looking on PATH"
+  },
+  "name": "Queued run could not find sibling gate in isolated executable layout",
+  "opened_round": 1,
+  "problem_id": "P-f19cd888",
+  "proposal_id": "r1-s1-7399a335b4",
+  "schema_version": 1
+}

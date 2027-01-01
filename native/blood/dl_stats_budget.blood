@@ -1,0 +1,93 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct DlBudget {
+    total: i64,
+    used: i64,
+    log: Vec<std.json.Value>,
+}
+
+priv fn dl_read_file(path: str,label: str) -> str needs { std.sys.Fs } fails { UsageError } {
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => { fail UsageError { message:"failed reading $label: stream did not contain valid UTF-8" } }
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"failed reading $label: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn dl_save_budget(path: str,state: DlBudget,action: str) needs { std.sys.Fs } fails { UsageError } {
+    std.sys.Fs.write_atomic(path,pretty_json(std.json.encode(state))) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"failed $action budget: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn dl_open_budget(dir: str,path: str,total: i64) -> DlBudget needs { std.sys.Fs } fails { UsageError } {
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"failed creating $dir: ${gate_map_error(kind)}" } }
+    }
+    if file_exists(path) {
+        let raw = dl_read_file(path,"budget")?
+        return std.json.decode<DlBudget>(raw) catch {
+            bad => { fail UsageError { message:"invalid budget JSON: ${guard_json_error(raw,bad)}" } }
+        }
+    }
+    let state = DlBudget { total,used:0,log:[] }
+    dl_save_budget(path,state,"writing")?
+    state
+}
+
+priv fn dl_budget(args: Vec<str>) -> str needs { std.sys.Fs,std.sys.Clock } fails { UsageError } {
+    let dir = args[0]
+    let path = native_join(dir,"budget.json")
+    let action = args.get(1) ?? "status"
+    let fields = dl_values(args,["--total","--kind","--note"],2)
+    let total = std.num.parse_i64(fields.get("--total") ?? "") ?? 10
+    let note = fields.get("--note") ?? ""
+    let state = dl_open_budget(dir,path,total)?
+    if action == "spend" {
+        if state.used >= state.total { fail UsageError { message:"forward-pass budget exhausted: make the final choice" } }
+        state.used += 1
+        let kind = fields.get("--kind") ?? "generate"
+        let row = "{\"k\":${state.used},\"kind\":${std.json.encode(kind)},\"note\":${std.json.encode(note)},\"t\":\"${cq_iso()}\"}"
+        state.log.push(std.json.Value.parse(row) ?? .Null)
+        dl_save_budget(path,state,"saving")?
+        return "{\"remaining\":${state.total-state.used},\"spent\":${state.used}}"
+    }
+    if action == "refund" {
+        if state.used <= 0 { fail UsageError { message:"cannot refund: budget used is already 0" } }
+        state.used -= 1
+        state.log.push(cockpit_object([("refund",cockpit_str(note))]))
+        dl_save_budget(path,state,"saving")?
+        return "{\"refunded\":true,\"remaining\":${state.total-state.used}}"
+    }
+    "{\"remaining\":${state.total-state.used},\"total\":${state.total},\"used\":${state.used}}"
+}
+
+priv fn dl_budget_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    if args.is_empty() { std.sys.Stdio.eprintln("dl wsp budget: missing <workdir>"); return 2 }
+    let result = dl_budget(args) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("dl wsp budget: $message"); return 1 }
+    }
+    std.sys.Stdio.write_out("${pretty_json(result)}\n")?
+    0
+}
+
+test "forward pass budget reopens existing totals and records spend refund history" {
+    provide { std.sys.MemFs,std.sys.Clock.Fixed } {
+        let dir = "/.scratch/wsp"
+        let first = dl_budget([dir.clone(),"init","--total","1"])?
+        assert first == r#"{"remaining":1,"total":1,"used":0}"#
+        assert dl_budget([dir.clone(),"spend","--kind","eval","--note","trial"])? == r#"{"remaining":0,"spent":1}"#
+        assert (try dl_budget([dir.clone(),"spend","--total","20"])).is_err()
+        assert dl_budget([dir.clone(),"refund","--note","retry"])? == r#"{"refunded":true,"remaining":1}"#
+        assert (try dl_budget([dir.clone(),"refund"])).is_err()
+        assert dl_budget([dir.clone()])? == first
+        let path = native_join(dir,"budget.json")
+        let state = dl_open_budget(dir,path,99)?
+        assert state.log.len() == 2 && board_display(state.log[0],"kind") == "eval"
+        assert board_display(state.log[0],"note") == "trial" && board_display(state.log[1],"refund") == "retry"
+        std.sys.write_text(path,"bad")?
+        assert (try dl_budget([dir])).is_err()
+        assert std.sys.Fs.read_text(path)? == "bad"
+    }
+}
+

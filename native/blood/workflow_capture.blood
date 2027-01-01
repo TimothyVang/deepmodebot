@@ -1,0 +1,141 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct WfPrepared {
+    scenario: str,
+    scenario_digest: str,
+    skill_digest: str,
+    prompts: Vec<WfcFile>,
+    initial_files: Map<str,str>,
+}
+
+priv struct WfCaptureInputs {
+    project: str,
+    phase: str,
+    relative: str,
+    meta: WfPrepared,
+    prompt: std.json.Value,
+    request: Vec<u8>,
+    snapshot: std.json.Value,
+}
+
+priv fn wf_prior_snapshot(folder: str,meta: WfPrepared,phase: u64) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    if phase == 1 { return wf_snapshot_json(meta.initial_files) }
+    let path = workflow_inside(folder,"phase-${phase-1}/capture.json")?
+    let raw = wf_load(path)?.encode()
+    let prev = std.json.decode<WfInventoryCapture>(raw) catch {
+        bad => { fail UsageError {message:"$path: ${guard_json_error(raw,bad)}"} }
+    }
+    let _ = wf_inventory_ref(prev.stdout)?
+    if prev.status != "completed" || prev.exit_code != 0 { fail UsageError {message:"prior phase did not complete successfully"} }
+    prev.snapshot
+}
+
+priv fn wf_checked_inputs(root: str,spec: WfPhaseRequest) -> WfCaptureInputs needs { std.sys.Fs } fails { UsageError } {
+    if !wf_valid_id(spec.id) { fail UsageError {message:"run ID must be a lowercase slug of at most 64 characters"} }
+    let rel = ".scratch/workflows/${spec.id}"
+    let folder = workflow_inside(root,rel)?
+    let path = workflow_inside(folder,"run.json")?
+    let raw = wf_load(path)?.encode()
+    let meta = std.json.decode<WfPrepared>(raw) catch {
+        bad => { fail UsageError {message:"$path: ${guard_json_error(raw,bad)}"} }
+    }
+    let suite = wf_suite(native_join(root,"evals/workflows"))?
+    let scenario = suite.get(meta.scenario) ?? { fail UsageError {message:"unknown prepared scenario"} }
+    if wf_digest(scenario) != meta.scenario_digest { fail UsageError {message:"scenario changed since prepare; create a fresh run"} }
+    let project = workflow_inside(folder,"project")?
+    let skills = wf_snapshot(workflow_inside(project,".omp/skills")?,.None)?
+    if wf_digest(wf_snapshot_json(skills)) != meta.skill_digest { fail UsageError {message:"installed skills changed since prepare"} }
+    if spec.phase < 1 || spec.phase > rules_rows(scenario,"prompts").len() { fail UsageError {message:"invalid phase"} }
+    let name = "phase-${spec.phase}"
+    let phase = workflow_inside(folder,name)?
+    if std.sys.Fs.exists(phase) ?? false { fail UsageError {message:"phase already attempted; never overwrite failed attempts"} }
+    let snapshot = wf_snapshot_json(wf_snapshot(project,.None)?)
+    if !eval_json_equal(snapshot,wf_prior_snapshot(folder,meta,spec.phase)?) {
+        fail UsageError {message:"candidate input changed since prepare or preceding phase capture"}
+    }
+    if spec.model.is_empty() || !spec.argv.contains(spec.model) {
+        fail UsageError {message:"supply an explicit approved model as a command argument and matching --model label"}
+    }
+    let link = meta.prompts.get(spec.phase-1) ?? { fail UsageError {message:"missing phase prompt"} }
+    let prompt = wfc_file(link.path,link.sha256)
+    let request = wf_evidence(root,prompt,true)?
+    WfCaptureInputs {project,phase,relative:"$rel/$name",meta,prompt,request,snapshot}
+}
+
+priv fn wf_capture_log(input: WfCaptureInputs,name: str) -> std.json.Value needs { std.sys.Fs } fails { UsageError } {
+    let file = workflow_inside(input.phase,name)?
+    if !(std.sys.Fs.exists(file) ?? false) { workflow_write_new(file,"")? }
+    wfc_file("${input.relative}/$name",wf_file_hash(file)?)
+}
+
+priv struct WfExecution {
+    status: str,
+    code: std.json.Value = .Null,
+    error: Option<str> = .None,
+}
+
+priv fn wf_execute(input: WfCaptureInputs,spec: WfPhaseRequest) -> WfExecution needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } {
+    let code = wf_run_phase(input.project,input.phase,input.request.view_of(),spec) catch {
+        UsageError {message} => { return WfExecution {status:"launch-error",error:.Some(message.clone())} }
+    }
+    let .Some(value) = code else {
+        return WfExecution {status:"timeout",error:.Some("process exceeded ${spec.timeout} seconds; inspect any descendant processes before retrying")}
+    }
+    WfExecution {status:if value == 0 { "completed" } else { "failed" },code:std.json.Value.parse("$value") ?? .Null}
+}
+
+priv fn wf_capture_artifacts(input: WfCaptureInputs) -> Map<str,str> needs { std.sys.Fs } fails { UsageError } {
+    let folder = workflow_inside(input.phase,"artifacts")?
+    wf_snapshot(input.project,.Some(folder))?
+}
+
+priv fn workflow_capture(root: str,args: Vec<str>) -> (bool,std.json.Value)
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } fails { UsageError } {
+    let spec = wf_capture_args(args)?
+    let input = wf_checked_inputs(root,spec)?
+    freeze_new_dir(input.phase)?
+    let started = live_stamp().replace("Z","+00:00")
+    let timer = std.sys.Clock.now()
+    let run = wf_execute(input,spec)
+    let artifacts = wf_capture_artifacts(input) catch {
+        UsageError {message} => {
+            if run.status == "completed" { run.status = "capture-error" }
+            run.error = if run.error is .Some(prior) { .Some("$prior; artifact capture: $message") } else { .Some(message.clone()) }
+            Map.new<str,str>()
+        }
+    }
+    let wall = std.f64.round((std.sys.Clock.now()-timer).to_f64()/1000000.0)/1000.0
+    let error: std.json.Value = if run.error is .Some(reason) { cockpit_str(reason) } else { .Null }
+    let record = cockpit_object([("phase",cockpit_num(spec.phase)),("scenario",cockpit_str(input.meta.scenario)),
+        ("scenario_digest",cockpit_str(input.meta.scenario_digest)),("model",cockpit_str(spec.model)),
+        ("command",std.json.Value.parse(std.json.encode(spec.argv)) ?? .Null),("started_at",cockpit_str(started)),
+        ("wall_seconds",outcome_judge_real(wall)),("exit_code",run.code),("status",cockpit_str(run.status)),("error",error),
+        ("prompt",input.prompt.clone()),("stdout",wf_capture_log(input,"stdout.txt")?),("stderr",wf_capture_log(input,"stderr.txt")?),
+        ("input_snapshot",input.snapshot.clone()),("snapshot",wf_snapshot_json(artifacts))])
+    wf_write_record(workflow_inside(input.phase,"capture.json")?,record)?
+    (run.status == "completed",record)
+}
+
+test "workflow capture verifies prepared requests and input bytes before starting" {
+    provide { std.sys.MemFs } {
+        let root = "/repo"
+        let here = native_join(root,"evals/workflows")
+        let rel = ".scratch/workflows/demo"
+        let folder = native_join(root,rel)
+        let project = native_join(folder,"project")
+        std.sys.Fs.make_dir_all(project)?
+        std.sys.Fs.make_dir_all(here)?
+        let scenario = std.json.Value.parse(r#"{"id":"demo","runner":"local","prompts":["work"]}"#)?
+        wf_write_record(native_join(here,"scenarios.json"),cockpit_object([("scenarios",tour_rows([scenario.clone()]))]))?
+        let (prompts,_) = wf_prepare_prompts(folder,rel,scenario,"demo")?
+        let empty = wf_snapshot_json(Map.new<str,str>())
+        let meta = cockpit_object([("scenario",cockpit_str("demo")),("scenario_digest",cockpit_str(wf_digest(scenario))),
+            ("skill_digest",cockpit_str(wf_digest(empty))),("prompts",prompts),("initial_files",empty)])
+        wf_write_record(native_join(folder,"run.json"),meta)?
+        let spec = WfPhaseRequest {id:"demo",model:"example",argv:["run","example"]}
+        assert !wf_checked_inputs(root,spec)?.request.is_empty()
+        std.sys.write_text(native_join(project,"extra"),"changed")?
+        assert (try wf_checked_inputs(root,spec)) is .Err(UsageError {message:"candidate input changed since prepare or preceding phase capture"})
+    }
+}
