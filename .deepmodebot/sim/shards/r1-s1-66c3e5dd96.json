@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "A loop check that fails from a missing command, exit 78 or a refused local port looks like a code failure, so the worker edits product code",
+    "domain": "loop",
+    "files": [
+      "native/blood/loop_environment.blood",
+      "native/blood/loop_prompt.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 79,
+    "policy": "maintainer-approved-merge",
+    "predicted": [],
+    "proposal_sha256": "66c3e5dd968438e49465d9dd3f25e5268810682b735c256a6cebc76d3aff2214",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 79,
+    "what": "Port the environment classification from PR 137 to Blood as a prompt note. The PR's rule that a passing rerun of only the failed tests counts as a passed goal is left out because it weakens the completion check"
+  },
+  "name": "A loop check that fails from a missing command, exit 78 or a refused local port looks like a code failure, so the worker edits product code",
+  "opened_round": 1,
+  "problem_id": "P-6414ca22",
+  "proposal_id": "r1-s1-66c3e5dd96",
+  "schema_version": 1
+}
