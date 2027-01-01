@@ -228,8 +228,8 @@ priv fn instruction_link(mut c:Instructions)
     let target = join(c.repo,"local-copy")
     if std.os.target() == .Windows {
         let root = std.sys.Env.var("SystemRoot") ?? { fail Failure {message:"missing Windows directory"} }
-        let shell = join(root,"System32/WindowsPowerShell/v1.0/powershell.exe")
-        let _ = success(isolated_run(shell,["-NoProfile","-NonInteractive","-Command","New-Item -ItemType Junction -Path .omp -Target (Resolve-Path local-copy).Path -ErrorAction Stop"],c.repo,c.env)?)?
+        let shell = join(root,"System32\\cmd.exe")
+        let _ = success(isolated_run(shell,["/d","/c","mklink","/J",".omp","local-copy"],c.repo,c.env)?)?
     } else { std.sys.Fs.symlink(target,link)? }
     require(std.sys.Fs.resolve(link)? == std.sys.Fs.resolve(target)?,"junction target mismatch")?
     instruction_text(mut c,["build"],1,"symlink or junction")?
