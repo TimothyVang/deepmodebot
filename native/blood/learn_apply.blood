@@ -71,7 +71,7 @@ priv fn learn_apply(db: u64) -> bool needs { Sqlite,std.Unsafe,std.sys.Env,std.s
 }
 
 priv fn learn_drop(db: u64, id: i64, why: str) -> bool needs { Sqlite,std.Unsafe,std.sys.Env,std.sys.Fs } fails { DbError } {
-    if learn_count(db,"SELECT count(*) FROM lessons WHERE id=?1 AND state IN ('live','hint','asks','checked','draft')",[.Integer(id)])? == 0 { return false }
+    if learn_count(db,"SELECT count(*) FROM lessons WHERE id=?1 AND state IN ('live','hint','asks','checked','worded','draft')",[.Integer(id)])? == 0 { return false }
     execute_bound(db,"UPDATE lessons SET state='off',reason=?2 WHERE id=?1",[.Integer(id),.Text(why.clone())])?
     let _ = learn_apply(db)?
     true
