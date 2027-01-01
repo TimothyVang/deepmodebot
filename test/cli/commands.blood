@@ -45,11 +45,23 @@ priv fn capture_input(cmd:std.sys.Command,input:[u8],timeout:u64) -> Result
     Result {status:code,out:std.text.from_utf8_lossy(out.view_of()),err:std.text.from_utf8_lossy(err.view_of())}
 }
 
+priv const X_SOURCE_TEXT:str = "  [x] (practitioner-web | x | peer:no) X Post Verifier (FxTwitter API) — https://api.fxtwitter.com/\n"
+priv const X_SOURCE_JSON:str = "    {\n      \"id\": \"x\",\n      \"name\": \"X Post Verifier (FxTwitter API)\",\n      \"domain\": \"practitioner-web\",\n      \"kind\": \"practitioner\",\n      \"url\": \"https://api.fxtwitter.com/\",\n      \"access\": \"native-rust\",\n      \"adapter\": \"x\",\n      \"peer_reviewed\": \"no\",\n      \"university_filter\": false,\n      \"auth_required\": false,\n      \"topics\": [\n        \"practitioner\",\n        \"social\",\n        \"x\",\n        \"twitter\",\n        \"verification\"\n      ],\n      \"notes\": \"Checks posts by link, not by keyword: pass https://x.com/<user>/status/<id> as the query to confirm the post exists, its real text, author and date.\"\n    },\n"
+
+// The reference predates the X source, so its catalog gains exactly that record and its counts.
+priv fn catalog_with_x(raw:str) -> str {
+    let text = raw.replace("161/161 matched","162/162 matched").replace("0/161 matched","0/162 matched")
+        .replace("(34 live Rust adapters,","(35 live Blood adapters,")
+        .replace("\"total_catalog\": 161,","\"total_catalog\": 162,").replace("\"live_adapters\": 34,","\"live_adapters\": 35,")
+        .replace("\"matched\": 161,","\"matched\": 162,").replace("\"practitioner-web\": 10,","\"practitioner-web\": 11,")
+    let row = "  [stackexchange] "
+    let record = "    {\n      \"id\": \"stackexchange\","
+    text.replace(row,"$X_SOURCE_TEXT$row").replace(record,"$X_SOURCE_JSON$record")
+}
+
 priv fn compare_command(pair:Pair,label:str,args:Vec<str>) needs {std.sys.Process,std.sys.Stdio} fails {Failure,std.sys.IoError} {
     let expected = run(pair.reference,args)?
-    if (args.get(1) ?? "") == "sources" {
-        expected.out = expected.out.replace(" live Rust adapters,", " live Blood adapters,")
-    }
+    if (args.get(1) ?? "") == "sources" { expected.out = catalog_with_x(expected.out) }
     same(label,run(pair.candidate,args)?,expected)?
     std.sys.Stdio.write_out("ok: $label\n")?
 }

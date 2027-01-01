@@ -157,8 +157,9 @@ jobs:
           blood run parity.main -- "$candidate" "$reference"
           export DMB_TEST_FIXTURE_BIN="$PWD/.scratch/offline-${{ matrix.binary }}"
           for suite in native/blood/*.test.mjs; do
-            node "$suite" "$candidate" "$reference"
+            node "$suite" "$candidate" "$reference" || failed="${failed:-} $suite"
           done
+          if [ -n "${failed:-}" ]; then echo "Failed suites:$failed"; exit 1; fi
       - name: Node tests against the Rust reference
         if: matrix.os == 'ubuntu-latest'
         working-directory: .scratch/rust-reference
