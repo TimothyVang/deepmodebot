@@ -62,3 +62,4 @@ No file paths or line numbers in a ticket. A short prototype snippet that pins a
 - The ticket table with links, blockers, and the first unblocked frontier.
 - Prefactors found, and any wide change split into Expand, Migrate, Contract.
 - Decisions about granularity, each with how to reverse it.
+- Local tracker: the route, the branch holding the tickets (integration or default), and the SHA of the commit holding them.
