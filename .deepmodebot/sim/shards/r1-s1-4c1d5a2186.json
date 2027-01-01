@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-45fc5d06",
+    "domain": "deepmodebot",
+    "files": [
+      "native/blood/land_queue_tests.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1702,
+    "policy": "efficiency",
+    "predicted": [],
+    "proposal_sha256": "4c1d5a2186790896148b5fdb162f95a5532421b80b524d1b070c32a986fdafff",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1702,
+    "what": "Prove that an idle landing pass does not fetch origin and a ready job still does."
+  },
+  "name": "The Blood runtime still reread whole session logs, left helper requests on the default provider and fetched origin with no ready job.",
+  "opened_round": 1,
+  "problem_id": "P-45fc5d06",
+  "proposal_id": "r1-s1-4c1d5a2186",
+  "schema_version": 1
+}
