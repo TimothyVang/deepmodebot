@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "A proof in the main checkout denied edits in every linked worktree, so parallel jobs froze until it ended",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/hook_scope.blood",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1683,
+    "policy": "P",
+    "predicted": [],
+    "proposal_sha256": "1511ea4aee8b57898dfd1fe9b135527881919c0015137cdd18357caf0a578335",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1683,
+    "what": "Stop the proof edit lock at a linked worktree's own root, since a proof never hashes linked worktrees"
+  },
+  "name": "A proof in the main checkout denied edits in every linked worktree, so parallel jobs froze until it ended",
+  "opened_round": 1,
+  "problem_id": "P-9adfb936",
+  "proposal_id": "r1-s1-1511ea4aee",
+  "schema_version": 1
+}
