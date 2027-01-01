@@ -188,6 +188,43 @@ Around the main line:
 - **Verification skills:** Build and maintain a per-repo `verify-<app>` skill so agents can drive your app and capture proof.
 - **Self-authoring:** Writes, validates and proves a reusable prompt, skill, goal or loop, and runs a goal unattended until its check passes.
 
+## Let AI workers deliver jobs
+
+Put jobs on the work board, and workers and the merge queue carry them to the trunk. Nobody sits in between.
+
+1. Add each job to the work board. `--files` names the files it changes, and `--needs` names the jobs that must land first. Jobs whose files overlap are a clash: one waits for the other.
+
+   ```bash
+   dmb board add parser --title "Fix the CSV parser" --details "Quoted commas split a field" --files src/parser.rs
+   dmb board add export --title "Add CSV export" --files src/export.rs --needs parser
+   ```
+
+2. Start the workers. Each takes the best free job, runs your agent in a worktree of its own with the job on its standard input, and hands the committed result to the merge queue.
+
+   ```bash
+   dmb work --model anthropic/claude-sonnet-5-5 --workers 1 --tokens 1000
+   ```
+
+   Start with one small omp worker to keep CPU use down. `--tokens 1000` gives each try a million tokens, including repeated context. The worker checks every five seconds, so the last step can go over. Give `--model` more than once, cheapest first, to switch after a failure or at a usage limit. `--agent "COMMAND"` starts another agent instead.
+
+3. Start the merge queue in a second terminal. It opens a pull request for every finished job, tests the ready ones together and merges those that pass. Say who reviews: `--review-model` lets a model read each change, `--reviewer LOGIN=ASK` waits for an account on GitHub and asks it with the comment ASK, and `--no-review` merges on passing checks alone. One of the three is required.
+
+   ```bash
+   dmb land --watch --review-model anthropic/claude-sonnet-5-5
+   ```
+
+   Ready jobs are tested with the checks in `.deepmodebot/ci.yml`. A project without that file must name its checks with `--check COMMAND`, for example `dmb land --watch --no-review --check "npm test"`. Without either, the merge queue stops at once and says so.
+
+4. Look at it. `dmb board show` lists every job, what it waits for and which job holds up the most. `dmb load show` shows the traffic light: who uses how many cores, and who waits. Start your own builds with `dmb load run -- COMMAND` so they take their turn.
+
+Both commands run until every job has landed or is set aside, and neither asks anyone.
+
+- **A job fails:** it becomes free again on the work board with the reason, and a worker tries again. A worker that ends without a commit counts as a failure. After `--tries` failures (default 8) the job is set aside with its last reason. A worker that cannot start, as at a usage limit, is tried again later and does not count.
+- **A job comes back:** if a check fails, a conflict needs a fix or a review asks for changes, the merge queue sends the job back with the reason. A worker picks it up again. Returns do not count toward `--tries`, but after 25 returns the job is set aside.
+- **A merge breaks the trunk:** the merge queue undoes the merge with a revert, and the job goes back to the board. The same commit is not merged again until a fix is committed.
+
+For tests that need the running app, `dmb world run [--world NAME] -- COMMAND` lends the test a test world: a running copy that is reset before the test and belongs to it alone, so many tests run at once. Settings are in `.deepmodebot/world.json`. For faults that only show over time in a recording, such as a frozen or black picture, flicker, silence or clipped sound, run `dmb footage RECORDING` (needs FFmpeg). It exits 0 when it finds no fault and 1 when it does.
+
 ## Install
 
 ### All tools at once (npm, auto-updating)
