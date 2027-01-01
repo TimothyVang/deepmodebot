@@ -9,7 +9,7 @@ priv fn hook_record_thrash_signal(mut state: HookThrashState,signal: HookThrashS
             state.sameShellStreak = 0
             let norm = target.trim().replace("\\","/")
             if norm.is_empty() { return .None }
-            let key = if std.os.target() == .Windows { std.text.ascii_lower_str(norm) } else { norm.clone() }
+            let key = fence_case(norm)
             if state.lastEditTarget == key { state.sameFileEditStreak += 1 }
             else { state.lastEditTarget = key; state.sameFileEditStreak = 1 }
             if state.sameFileEditStreak < 5 { return .None }
