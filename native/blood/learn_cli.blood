@@ -59,10 +59,13 @@ priv fn learn_lock() -> Option<std.os.Fd> needs { std.sys.Fs,std.sys.Env } {
 
 priv struct LearnSpent { steps: u64, more: bool }
 
+/// The background worker stops before its next step once learning is off. A run the user typed goes on.
+priv fn learn_may_work(asked: bool) -> bool needs { std.sys.Fs,std.sys.Env } { asked || learn_config().on }
+
 /// Works until nothing is left or the daily limit is near. One replay takes three calls, so a step starts only when three are left.
 priv fn learn_spend(db: u64, config: LearnConfig, loud: bool) -> LearnSpent needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
     let steps: u64 = 0
-    while config.daily_calls > 2 && learn_calls_left(db,config.daily_calls - 2)? {
+    while learn_may_work(loud) && config.daily_calls > 2 && learn_calls_left(db,config.daily_calls - 2)? {
         if !learn_step(db,config)? { return LearnSpent { steps,more:false } }
         steps += 1
         let _ = learn_apply(db)?
@@ -91,8 +94,9 @@ priv fn learn_work(loud: bool) needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,
         if loud && added > 0 { std.sys.Stdio.eprintln("read $added new prompts") }
         let spent = learn_spend(db,config,loud)?
         steps += spent.steps
-        if config.on && !spent.more { learn_deliver(db,config,loud)? }
-        if notes == 0 || !config.on { break }
+        let on = learn_config().on
+        if on && !spent.more { learn_deliver(db,config,loud)? }
+        if notes == 0 || !on { break }
         std.sys.Clock.sleep(std.time.millis(20000))
     }
     if steps > 0 { learn_tell(db,since)? }
@@ -203,6 +207,16 @@ priv fn learn_cli(args: Vec<str>) -> u8 needs { Sqlite,std.Unsafe,std.sys.Fs,std
     }
     std.sys.Stdio.write_out(text)?
     0
+}
+
+test "turning learning off stops the background worker but not a typed run" {
+    provide { std.sys.MemFs,std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/h")
+        learn_write("config.json",std.json.encode(LearnConfig { on:true }))?
+        assert learn_may_work(false)
+        learn_write("config.json",std.json.encode(LearnConfig { on:false }))?
+        assert !learn_may_work(false) && learn_may_work(true)
+    }
 }
 
 test "a prompt that calls a lesson wrong turns off the one shown last" {
