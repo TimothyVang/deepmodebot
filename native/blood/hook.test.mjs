@@ -6,7 +6,7 @@ import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync,symlinkSync} 
 import {join} from "node:path";
 import test from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
-import {bin,blood,referenceOnly,rust,workspace} from "./live.test.mjs";
+import {bin,blood,mapSizes,referenceOnly,rust,workspace} from "./live.test.mjs";
 
 if(process.platform!=="win32") symlinkSync("/bin/sh",join(bin,"sh"));
 
@@ -181,7 +181,7 @@ function lifecycle(label,exercise,bloodOnly=false) {
     // The pinned reference predates the result hooks listed in the usage text.
     for(const record of expected.records) record.stderr=record.stderr
       .replace("|tool-call|session-stop>","|tool-call|tool-result|session-stop>").replace("| enforce | stop]","| enforce | post | stop]");
-    assert.deepEqual(scenario(blood),expected);
+    assert.deepEqual(mapSizes(scenario(blood)),mapSizes(expected));
   });
 }
 

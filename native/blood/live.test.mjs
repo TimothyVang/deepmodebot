@@ -338,7 +338,25 @@ function parseShared(text) {
   });
 }
 
-export {rust, blood, referenceOnly, workspace, fake, image, bin, rows, parseShared};
+// Blood links the macOS system SQLite, whose map files differ in size from the
+// reference's bundled copy. Zero stays distinct because it means no map exists.
+const ownSqlite = process.platform === "darwin";
+function mapSizes(data) {
+  if(!ownSqlite) return data;
+  return JSON.parse(JSON.stringify(data),(key,value)=>{
+    if(typeof value==="string") return value
+      .replace(/\b[1-9]\d*\.\d( ?KB\b)/g,"<size>$1")
+      .replace(/reclaimed \d+ bytes \([1-9]\d* -> [1-9]\d*\)/g,"reclaimed <size> bytes");
+    if(["db_size_kb","before_bytes","after_bytes"].includes(key) && value>0) return "<size>";
+    if(key==="reclaimed_bytes") {
+      assert.ok(Number.isInteger(value) && value>=0);
+      return "<size>";
+    }
+    return value;
+  });
+}
+
+export {rust, blood, referenceOnly, workspace, fake, image, bin, rows, parseShared, mapSizes};
 
 if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) registerLiveTests();
 
