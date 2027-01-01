@@ -1,6 +1,6 @@
 # Deepmodebot catalog
 
-On-demand index of deepmodebot's autonomous modes, all 34 playbooks, 80 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
+On-demand index of deepmodebot's autonomous modes, all 34 playbooks, 81 techniques, 26 principles, and habits. `SKILL.md` holds the binding rules and compact router; read only the section and linked file your task needs. Paths are relative to this skill.
 
 ## Running without the human
 
@@ -69,7 +69,7 @@ Each technique is one file at `references/techniques/<name>.md`. Read only what 
 - **Fast orientation, Orca/git worktrees, own PRs, or manifest state** -> **workspace-map** (`references/techniques/workspace-map.md`): zero-bloat SQLite/FTS5 index (`dmb map` `overview`/`query`/`worktrees`/`prs`/`symbols`/`prune`), shared per repo across worktrees (~300-token turn-1 map).
 - **Semantic auto-routing & prompt upgrade** -> **autoroute** (`references/techniques/autoroute.md`, `dmb autoroute` 3-stage LLM router + route critic) and **prompt-upgrade** (`references/techniques/prompt-upgrade.md`, `dmb prompt upgrade`).
 - **Expert vocabulary & repo gap suggestions** -> **reframe** (`references/techniques/reframe.md`, disambiguate problem shapes, cited expert terms, rewrite spec) and **suggest** (`references/techniques/suggest.md`, `dmb prompt suggest --limit 0 --ui` full-scope leverage map).
-- **Interactive human cockpits, A2UI surfaces & webhook bot UIs** -> **gen-ui** (`references/techniques/gen-ui.md`, `dmb gen-ui` Google A2UI v1.0 compiler/validator + `.scratch/gen-ui/` cap) and **webhook-ui** (`references/techniques/webhook-ui.md`, local + Tailscale dashboard relaying clicks).
+- **Interactive human cockpits, A2UI surfaces & webhook bot UIs** -> **gen-ui** (`references/techniques/gen-ui.md`, `dmb gen-ui` Google A2UI v1.0 compiler/validator + `.scratch/gen-ui/` cap), **live-view** (`references/techniques/live-view.md`, `dmb live-view` local page for the plan, proof and in-page questions) and **webhook-ui** (`references/techniques/webhook-ui.md`, local + Tailscale dashboard relaying clicks).
 - **Per-role model & reasoning-budget configuration** -> **model-setup** (`references/techniques/model-setup.md`, `dmb model-setup` idempotent `.deepmodebot/models.json` writer with `large`/`medium`/`small` ladder).
 - **Before building anything new** -> **prior-art** (`references/techniques/prior-art.md`): check trending first (`dmb trending find <terms>` / `dmb net trending`), then GitHub, registries, and docs; inspect root `LICENSE` before copying or forking.
 - **Module/interface with 2+ viable shapes** -> **architect** (`references/techniques/architect.md`) before coding; skip for small edits crossing one function boundary.

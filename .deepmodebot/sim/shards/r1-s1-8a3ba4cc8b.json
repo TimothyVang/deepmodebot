@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The live page needed a Node server and the show command was unknown to the prompt hooks",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "AGENTS.md",
+      "native/blood/dispatch.blood",
+      "native/blood/front.blood",
+      "native/blood/hook_agy_session.blood",
+      "native/blood/hook_claude_state.blood",
+      "native/blood/live_view.blood",
+      "native/blood/live_view_cli.blood",
+      "native/blood/live_view_server.blood"
+    ],
+    "fixed": [
+      "live-view-blood"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [
+      "live-view-blood"
+    ],
+    "proposal_sha256": "8a3ba4cc8bdd5e248989ed505850375c055a51ca607a6aabf5234e7503948bea",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Add dmb live-view and the show command to the Blood CLI, and list ui/ in the folder map"
+  },
+  "name": "The live page needed a Node server and the show command was unknown to the prompt hooks",
+  "opened_round": 1,
+  "problem_id": "P-859fab9f",
+  "proposal_id": "r1-s1-8a3ba4cc8b",
+  "schema_version": 1
+}
