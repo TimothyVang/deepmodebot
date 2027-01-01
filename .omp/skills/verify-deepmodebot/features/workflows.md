@@ -72,6 +72,16 @@ Keep the prompt, raw events, command, exit, and full answer under `.scratch/`.
 Pass only when candidates match the source map, the answer requests runtime/license verification, Attractor remains a specification, and existing merge/deployment permissions remain unchanged.
 This demonstrates use of the guidance, not candidate functionality or automatic retrieval through the new pointers.
 
+## Investigation recovery
+
+Run `blood test -k investigation` and the other tests in `hook_investigation_tests.blood` from `native/blood/`.
+Use synthetic accounts only. An investigation opens only for prompts about a mailbox, inbox, browser session or reported account; ordinary prompts must leave no state file.
+Two unsuccessful observations of one strategy, even across tools and a resumed prompt, must add a note naming the conflict. The tool call itself is never denied.
+Asking the user the same question again without new evidence, or asking about sign-in, identity or visibility before inspecting another authorized interface, must be denied.
+Access alone is not delivery: the first stop without a verified outcome must continue the work and name the spec to bind, and a repeated stop must end the turn normally.
+Use `/deep cancel investigation` to abandon the objective, not to certify it.
+Codex custom hook installations must route result events as well as pre-call, prompt and stop events to `dmb hook codex auto`.
+
 ## Gotchas
 
 An inventory mapping is not runtime proof. The collector checks artifacts, but those checks do not establish every claim in a human assessment. Platform-only integrations remain explicit gaps. Do not infer that every upstream workflow or harness works from representative journeys.

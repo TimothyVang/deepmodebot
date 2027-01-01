@@ -20,6 +20,12 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command|call_mcp_tool|mcp_.*|browser.*",
+        "hooks": [{ "type": "command", "command": "dmb hook agy", "timeout": 10 }]
+      }
+    ],
     "Stop": [
       {
         "type": "command",

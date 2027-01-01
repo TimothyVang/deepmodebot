@@ -195,13 +195,13 @@ priv fn claude_event(mode: str,dir: str,event: std.json.Value) -> Option<str>
 }
 
 priv fn hook_claude_cli(args: Vec<str>,raw: str) -> u8
-    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes }
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes }
     fails { std.sys.IoError } {
     let event = std.json.Value.parse(raw) ?? {
         std.sys.Stdio.eprintln("deepmodebot contain guard: unreadable hook input; not blocking")
         return 0
     }
-    if claude_event(args.get(0) ?? "enforce",args.get(1) ?? "",event) is .Some(output) {
+    if claude_hook(args.get(0) ?? "enforce",args.get(1) ?? "",event) is .Some(output) {
         std.sys.Stdio.write_out("$output\n")?
     }
     0

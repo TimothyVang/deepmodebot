@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-8c761f04",
+    "domain": "agents",
+    "files": [
+      "native/crates/dmb-hooks/src/investigation.rs",
+      "native/crates/dmb-hooks/src/claude.rs",
+      "native/crates/dmb-hooks/src/omp.rs",
+      "native/crates/dmb-hooks/src/codex.rs",
+      "native/crates/dmb-hooks/src/agy.rs",
+      "native/crates/dmb-hooks/tests/investigation.rs"
+    ],
+    "fixed": [
+      "nested-errors",
+      "no-false-recovery"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "Normalize errors and keep handler boundaries small",
+    "predicted": [
+      "nested-errors",
+      "no-false-recovery"
+    ],
+    "proposal_sha256": "9970b2af2e2448da952ebc5a0d320a60ecd789d45ee8348fe15d7b4ee4c1e910",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Separate failure and alternative observations and share stop response encoding. Strengthen lifecycle regression coverage."
+  },
+  "name": "Pre-call streaks discard failed investigations between prompts and do not distinguish outcome proof, conflicting user observations or repeated escalations",
+  "opened_round": 1,
+  "problem_id": "P-8c761f04",
+  "proposal_id": "investigation-result-integrity",
+  "schema_version": 1
+}

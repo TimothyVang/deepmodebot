@@ -1,6 +1,6 @@
 namespace dmb
 
-priv const CODEX_HOOK_MODES: Vec<str> = ["auto","session-start","session-notice","activate","if-active","enforce","stop"]
+priv const CODEX_HOOK_MODES: Vec<str> = ["auto","session-start","session-notice","activate","if-active","enforce","post","stop"]
 
 @derive(std.Json)
 priv struct HookSessionMark {
@@ -139,6 +139,7 @@ priv fn codex_auto_mode(event: std.json.Value) -> str {
         "SessionStart" => "session-start"
         "UserPromptSubmit" => "activate"
         "PreToolUse" => "if-active"
+        "PostToolUse" | "PostToolUseFailure" => "post"
         "Stop" => "stop"
         _ => ""
     }
@@ -166,10 +167,10 @@ priv fn codex_event(mode: str, dir: str, event: std.json.Value) -> std.json.Valu
     }
 }
 
-priv fn hook_codex_cli(args: Vec<str>, raw: str) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
+priv fn hook_codex_cli(args: Vec<str>, raw: str) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
     let (mode,dir) = codex_args(args)
     if !CODEX_HOOK_MODES.contains(mode) {
-        std.sys.Stdio.eprintln("usage: dmb hook codex [auto | session-start | activate | if-active | enforce | stop] [data-dir | --data-dir <dir>]")
+        std.sys.Stdio.eprintln("usage: dmb hook codex [auto | session-start | activate | if-active | enforce | post | stop] [data-dir | --data-dir <dir>]")
         return 1
     }
     let event = std.json.Value.parse(raw) ?? {
@@ -177,7 +178,7 @@ priv fn hook_codex_cli(args: Vec<str>, raw: str) -> u8 needs { std.sys.Fs,std.sy
         std.sys.Stdio.write_out("{}\n")?
         return 0
     }
-    let out = codex_event(mode,dir,event)
+    let out = codex_hook(mode,dir,event)
     std.sys.Stdio.write_out("${sim_json(out)}\n")?
     0
 }

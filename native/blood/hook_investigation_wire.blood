@@ -1,0 +1,127 @@
+namespace dmb
+
+priv fn investigation_call(mode: str,mark: str,root: str,sid: str,event: std.json.Value) -> InvestigationCall {
+    let tool = investigation_first(event,["tool_name","toolName"])
+    let input = event.get("tool_input") ?? event.get("input") ?? .Null
+    InvestigationCall {
+        mark:mark.clone(),root:root.clone(),sid:sid.clone(),mode:mode.clone(),event:event.clone(),tool,input,prompt:board_display(event,"prompt"),
+    }
+}
+
+priv fn investigation_mode(action: str) -> str {
+    match action {
+        "activate" | "before-agent-start" => "prompt"
+        "if-active" | "enforce" | "tool-call" => "before"
+        "post" | "tool-result" => "after"
+        "stop" | "session-stop" => "stop"
+        _ => ""
+    }
+}
+
+priv fn claude_hook(action: str,dir: str,event: std.json.Value) -> Option<str>
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    let mode = investigation_mode(action)
+    let sid = hook_sanitize_id(board_display(event,"session_id"))
+    let mark = claude_mark_path(dir,sid)
+    if mode == "stop" {
+        let output = claude_event(action,dir,event)
+        if output.is_some() { return output }
+    }
+    let reply = InvestigationReply {}
+    if !mode.is_empty() && !mark.is_empty() {
+        let roots = hook_resolve_project_roots(claude_resolve_cwd(event))
+        reply = investigation(investigation_call(mode,mark,roots[0],sid,event))
+    }
+    if mode == "after" {
+        if reply.note.is_empty() { return .None }
+        return claude_context(board_display(event,"hook_event_name","PostToolUse"),reply.note)
+    }
+    if !reply.reason.is_empty() {
+        return if mode == "stop" { .Some(claude_stop_output(reply.reason)) } else { claude_deny(reply.reason) }
+    }
+    if mode == "stop" { .None } else { claude_event(action,dir,event) }
+}
+
+priv fn codex_hook(given: str,dir: str,event: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    if !event.is_object() { return codex_allow() }
+    let action = if given == "auto" { codex_auto_mode(event) } else { given }
+    let mode = investigation_mode(action)
+    if mode.is_empty() { return codex_event(action,dir,event) }
+    if mode == "stop" {
+        let output = codex_event(action,dir,event)
+        if output.encode() != codex_allow().encode() { return output }
+    }
+    let session = codex_session(event,dir)
+    let reply = investigation(investigation_call(mode,session.mark,session.roots[0],session.sid,event))
+    if mode == "after" {
+        return if reply.note.is_empty() { codex_allow() } else { codex_context("PostToolUse",[reply.note]) }
+    }
+    if !reply.reason.is_empty() {
+        if mode != "stop" { return codex_deny(reply.reason) }
+        return cockpit_object([("decision",cockpit_str("block")),("reason",cockpit_str(reply.reason))])
+    }
+    if mode == "stop" { codex_allow() } else { codex_event(action,dir,event) }
+}
+
+priv fn agy_hook(event: std.json.Value,enforce: bool) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    if !event.is_object() { return cockpit_object([]) }
+    let hook = board_display(event,"hookEventName")
+    let tool = event.get("toolCall") ?? .Null
+    let mode = match hook {
+        "Stop" => "stop"
+        "PostToolUse" => "after"
+        "PreToolUse" => "before"
+        _ => if hook.is_empty() && !(tool is .Null) { "before" } else { "prompt" }
+    }
+    if mode == "stop" {
+        let output = agy_event(event,enforce)
+        let end = board_display(event,"terminationReason")
+        if output.encode() != cockpit_object([]).encode() || (!end.is_empty() && end != "NO_TOOL_CALL") { return output }
+    }
+    let session = agy_session(event)
+    let call = investigation_call(mode,session.mark,session.roots[0],session.sid,event)
+    if mode == "prompt" { call.prompt = agy_first(event,["lastUserInput","prompt"]) }
+    if mode == "before" || mode == "after" {
+        let parsed = agy_call(tool,session.cwd)
+        call.tool = parsed.name
+        call.input = parsed.args
+    }
+    let reply = investigation(call)
+    if mode == "after" { return cockpit_object([]) }
+    if !reply.reason.is_empty() {
+        if mode != "stop" { return agy_deny(reply.reason) }
+        return cockpit_object([("decision",cockpit_str("continue")),("reason",cockpit_str(reply.reason))])
+    }
+    if mode == "stop" { cockpit_object([]) } else { agy_event(event,enforce) }
+}
+
+priv fn omp_hook(kind: str,payload: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } {
+    let action = kind.replace("_","-")
+    let mode = investigation_mode(action)
+    if mode.is_empty() { return hook_handle_omp_event(kind,payload) }
+    let e = hook_omp_event(payload)
+    if e.sub || e.sid.is_empty() { return if mode == "after" { cockpit_object([]) } else { hook_handle_omp_event(kind,payload) } }
+    if mode == "stop" {
+        let output = hook_handle_omp_event(kind,payload)
+        if board_display(output,"decision") == "block" { return output }
+    }
+    let roots = hook_resolve_project_roots(e.cwd)
+    let reply = investigation(investigation_call(mode,hook_omp_session_path(e.sid),roots[0],e.sid,e.ev))
+    if mode == "after" {
+        return if reply.note.is_empty() { cockpit_object([]) } else { hook_omp_note(.Some(reply.note)) }
+    }
+    if mode == "stop" {
+        if reply.reason.is_empty() { return cockpit_object([]) }
+        return cockpit_object([("decision",cockpit_str("block")),("reason",cockpit_str(reply.reason))])
+    }
+    if !reply.reason.is_empty() { return hook_omp_block(reply.reason) }
+    let result = hook_handle_omp_event(kind,payload)
+    if mode != "prompt" || !reply.active { return result }
+    let fields = Map.new<str,std.json.Value>()
+    for key in ["message","specStatus"] { if result.get_view(key) is .Some(value) { fields.insert(key.clone(),value.to_owned()) } }
+    fields.insert("investigation",.Bool { value:true })
+    rules_obj(fields)
+}

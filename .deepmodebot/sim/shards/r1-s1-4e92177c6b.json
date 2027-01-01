@@ -1,0 +1,46 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "investigation",
+    "cause_key": "Pre-call streaks discard failed investigations between prompts and do not distinguish outcome proof, conflicting user observations or repeated escalations",
+    "domain": "agents",
+    "files": [
+      "native/crates/dmb-hooks/src/investigation.rs",
+      "native/crates/dmb-hooks/src/lib.rs",
+      "native/crates/dmb-hooks/src/omp.rs",
+      "native/crates/dmb-hooks/src/claude.rs",
+      "native/crates/dmb-hooks/src/codex.rs",
+      "native/crates/dmb-hooks/src/agy.rs",
+      "native/crates/dmb-hooks/tests/investigation.rs",
+      "plugins/deepmodebot/hooks.json",
+      "plugins/deepmodebot/hooks/hooks.json",
+      "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+      ".omp/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [
+      "equivalent-stall",
+      "premature-stop",
+      "evidence-recovery"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "Rust hooks; isolated session receipts; preserve existing denials",
+    "predicted": [
+      "equivalent-stall",
+      "premature-stop",
+      "evidence-recovery"
+    ],
+    "proposal_sha256": "4e92177c6b3364dc303787e057b4034c88a11abd9e4db0a7446ff88da1241c66",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Track redacted investigation progress from actual hook events. Deny a third equivalent stalled attempt and guard unsupported stops until new evidence or an explicit pause."
+  },
+  "name": "Pre-call streaks discard failed investigations between prompts and do not distinguish outcome proof, conflicting user observations or repeated escalations",
+  "opened_round": 1,
+  "problem_id": "P-8c761f04",
+  "proposal_id": "r1-s1-4e92177c6b",
+  "schema_version": 1
+}

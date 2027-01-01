@@ -202,7 +202,7 @@ priv fn agy_event(event: std.json.Value,enforce: bool) -> std.json.Value needs {
     agy_invocation(event,session)
 }
 
-priv fn hook_agy_cli(args: Vec<str>,raw: str) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
+priv fn hook_agy_cli(args: Vec<str>,raw: str) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
     let start: u64 = 0
     while raw[start..raw.len()].starts_with("\u{feff}") { start += 3 }
     let event = std.json.Value.parse(raw[start..raw.len()]) ?? {
@@ -210,7 +210,7 @@ priv fn hook_agy_cli(args: Vec<str>,raw: str) -> u8 needs { std.sys.Fs,std.sys.P
         std.sys.Stdio.write_out("{}\n")?
         return 0
     }
-    let response = agy_event(event,(args.get(0) ?? "") == "enforce")
+    let response = agy_hook(event,(args.get(0) ?? "") == "enforce")
     std.sys.Stdio.write_out("${sim_json(response)}\n")?
     0
 }
@@ -231,7 +231,7 @@ test "AGY spawn honors explicit models and preserves native prompt spelling" {
 }
 
 test "AGY routes wrapped edits without a hook name and preserves zero exits" {
-    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed,std.sys.Process.Test,std.sys.Stdio.Capture,
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Random.Fixed,std.sys.Clock.Fixed,std.sys.Process.Test,std.sys.Stdio.Capture,
               std.tasks.Tasks.Deterministic,Sqlite,std.Unsafe,CiVolumes } {
         std.sys.Env.Test.set("PLUGIN_DATA","/fixture")
         std.sys.Fs.make_dir_all("/repo/.git")?
