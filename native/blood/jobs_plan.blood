@@ -120,6 +120,22 @@ priv fn job_index(jobs: Vec<WorkJob>, id: str) -> Option<u64> {
     .None
 }
 
+priv fn job_placeable(jobs: Vec<WorkJob>, placed: Vec<bool>, at: u64) -> bool {
+    if placed[at] { return false }
+    for need in jobs[at].needs { if !placed[job_index(jobs,need) ?? at] { return false } }
+    true
+}
+
+priv fn job_first_placeable(jobs: Vec<WorkJob>, placed: Vec<bool>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..jobs.len() {
+        if !job_placeable(jobs,placed,i) { continue }
+        if best is .Some(b) { if jobs[b].id <= jobs[i].id { continue } }
+        best = .Some(i)
+    }
+    best
+}
+
 /// Positions of the jobs in the order their needs allow, or the reason there is no such order.
 priv fn jobs_ordered(jobs: Vec<WorkJob>) -> Vec<u64> fails { DbError } {
     for job in jobs {
@@ -130,20 +146,7 @@ priv fn jobs_ordered(jobs: Vec<WorkJob>) -> Vec<u64> fails { DbError } {
     let placed = Vec.filled<bool>(jobs.len(),false)
     let order: Vec<u64> = []
     while order.len() < jobs.len() {
-        let best: Option<u64> = .None
-        for i in 0..jobs.len() {
-            if placed[i] { continue }
-            let ready = true
-            for need in jobs[i].needs {
-                if !placed[job_index(jobs,need) ?? i] { ready = false }
-            }
-            if !ready { continue }
-            if best is .Some(b) {
-                if jobs[b].id <= jobs[i].id { continue }
-            }
-            best = .Some(i)
-        }
-        let .Some(next) = best else {
+        let .Some(next) = job_first_placeable(jobs,placed) else {
             let left: Vec<str> = []
             for i in 0..jobs.len() { if !placed[i] { left.push(jobs[i].id.clone()) } }
             left.sort()
@@ -213,25 +216,17 @@ priv fn job_groups(open: Vec<WorkJob>, clashes: Vec<JobClash>) -> Vec<Vec<str>> 
     groups
 }
 
-priv fn jobs_plan(jobs: Vec<WorkJob>) -> JobPlan fails { DbError } {
-    let order = jobs_ordered(jobs)?
-    let tail = jobs_remaining(jobs,order)
-    let open: Vec<WorkJob> = []
-    for i in order { if job_open(jobs[i]) { open.push(jobs[i].clone()) } }
-    let clashes = job_clashes(open)
+priv fn job_longest(open: Vec<WorkJob>, tail: Map<str,JobTail>) -> str {
     let cursor = ""
     for job in open {
         let minutes = job_tail(tail,job.id)
         let best = job_tail(tail,cursor)
         if cursor.is_empty() || minutes > best || (minutes == best && job.id < cursor) { cursor = job.id.clone() }
     }
-    let minutes = job_tail(tail,cursor)
-    let chain: Vec<str> = []
-    while !cursor.is_empty() {
-        chain.push(cursor.clone())
-        let t = tail.get(cursor) ?? { break }
-        cursor = t.next.clone()
-    }
+    cursor
+}
+
+priv fn job_most_connected(open: Vec<WorkJob>, clashes: Vec<JobClash>) -> Option<(str,u64)> {
     let most: Option<(str,u64)> = .None
     for job in open {
         let count: u64 = 0
@@ -242,6 +237,24 @@ priv fn jobs_plan(jobs: Vec<WorkJob>) -> JobPlan fails { DbError } {
         }
         most = .Some((job.id.clone(),count))
     }
+    most
+}
+
+priv fn jobs_plan(jobs: Vec<WorkJob>) -> JobPlan fails { DbError } {
+    let order = jobs_ordered(jobs)?
+    let tail = jobs_remaining(jobs,order)
+    let open: Vec<WorkJob> = []
+    for i in order { if job_open(jobs[i]) { open.push(jobs[i].clone()) } }
+    let clashes = job_clashes(open)
+    let cursor = job_longest(open,tail)
+    let minutes = job_tail(tail,cursor)
+    let chain: Vec<str> = []
+    while !cursor.is_empty() {
+        chain.push(cursor.clone())
+        let t = tail.get(cursor) ?? { break }
+        cursor = t.next.clone()
+    }
+    let most = job_most_connected(open,clashes)
     JobPlan { groups:job_groups(open,clashes),longest_chain:chain,longest_chain_minutes:minutes,clashes:clashes,most_connected:most }
 }
 
@@ -312,6 +325,27 @@ priv fn job_better_first(job: WorkJob, rivals: Vec<WorkJob>, tail: Map<str,JobTa
     std.num.max<u64>(own,job.minutes+rival_tail) < std.num.max<u64>(rival_tail,rival_minutes+own)
 }
 
+priv fn job_rivals(job: WorkJob, free: Vec<WorkJob>) -> Vec<WorkJob> {
+    let rivals: Vec<WorkJob> = []
+    for other in free {
+        if other.id != job.id && !job_shared_files(job,other).is_empty() { rivals.push(other.clone()) }
+    }
+    rivals
+}
+
+priv fn job_rank(job: WorkJob, rivals: Vec<WorkJob>, tail: Map<str,JobTail>, total: u64) -> Vec<u64> {
+    let started: u64 = if job.fix { 2 } else if job.state == JOB_WORKING { 1 } else { 0 }
+    let waited: u64 = if job.passed_over >= JOB_MAX_PASSES { 1 } else { 0 }
+    let first: u64 = if job_better_first(job,rivals,tail) { 1 } else { 0 }
+    [started,waited,first,total-rivals.len(),job_tail(tail,job.id)]
+}
+
+priv fn job_outranks(rank: Vec<u64>, id: str, best: Vec<u64>, pick: str) -> bool {
+    if pick.is_empty() { return true }
+    for i in 0..rank.len() { if rank[i] != best[i] { return rank[i] > best[i] } }
+    id < pick
+}
+
 /// The job a free worker should take: work sent back first, then work another worker left behind,
 /// then the job that keeps the most other workers busy.
 priv fn jobs_next(jobs: Vec<WorkJob>, now: i64, stall_after: i64) -> Option<str> fails { DbError } {
@@ -323,25 +357,8 @@ priv fn jobs_next(jobs: Vec<WorkJob>, now: i64, stall_after: i64) -> Option<str>
     let best: Vec<u64> = []
     let pick = ""
     for job in choices {
-        let rivals: Vec<WorkJob> = []
-        for other in free {
-            if other.id != job.id && !job_shared_files(job,other).is_empty() { rivals.push(other.clone()) }
-        }
-        let started: u64 = if job.fix { 2 } else if job.state == JOB_WORKING { 1 } else { 0 }
-        let waited: u64 = if job.passed_over >= JOB_MAX_PASSES { 1 } else { 0 }
-        let first: u64 = if job_better_first(job,rivals,tail) { 1 } else { 0 }
-        let rank: Vec<u64> = [started,waited,first,jobs.len()-rivals.len(),job_tail(tail,job.id)]
-        let better = pick.is_empty()
-        if !better {
-            let same = for i in 0..rank.len() {
-                if rank[i] != best[i] {
-                    better = rank[i] > best[i]
-                    break false
-                }
-            } else { true }
-            if same { better = job.id < pick }
-        }
-        if better {
+        let rank = job_rank(job,job_rivals(job,free),tail,jobs.len())
+        if job_outranks(rank,job.id,best,pick) {
             best = rank
             pick = job.id.clone()
         }

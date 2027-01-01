@@ -41,7 +41,7 @@ runs:
         fi
         if [ "$RUNNER_OS" = Windows ]; then
           lld-link --version
-          unzip -q "$ARCHIVE"
+          "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$ARCHIVE"
           cygpath -w "$PWD/bin" >> "$GITHUB_PATH"
         else
           tar -xzf "$ARCHIVE"

@@ -34,36 +34,56 @@ priv fn load_before(a: LoadEntry, b: LoadEntry) -> bool {
     a.since < b.since || (a.since == b.since && a.id < b.id)
 }
 
-priv fn load_may_start(me: LoadEntry, entries: Vec<LoadEntry>, machine: u64, busy: f64, now: u64) -> bool {
-    let held: u64 = 0
-    let landing: u64 = 0
-    let landing_waits = false
-    let landing_ahead = false
-    let alone_ahead = false
+@derive(Copy)
+priv struct LoadRunning { all: u64 = 0, landing: u64 = 0, alone: bool = false }
+
+@derive(Copy)
+priv struct LoadQueued { landing: bool = false, landing_ahead: bool = false, alone_ahead: bool = false }
+
+priv fn load_held(entries: Vec<LoadEntry>) -> LoadRunning {
+    let held = LoadRunning {}
     for entry in entries {
-        if entry.running {
-            if entry.kind == LOAD_ALONE { return false }
-            held += entry.cores
-            if entry.kind == LOAD_LANDING { landing += entry.cores }
-        } else {
-            let ahead = load_before(entry,me)
-            if entry.kind == LOAD_LANDING {
-                landing_waits = true
-                landing_ahead = landing_ahead || ahead
-            }
-            if entry.kind == LOAD_ALONE && ahead { alone_ahead = true }
-        }
+        if !entry.running { continue }
+        held.all += entry.cores
+        if entry.kind == LOAD_LANDING { held.landing += entry.cores }
+        if entry.kind == LOAD_ALONE { held.alone = true }
     }
-    if me.kind == LOAD_LANDING { return !landing_ahead && (landing == 0 || landing+me.cores <= machine/2) }
-    if landing_waits || alone_ahead { return false }
-    if me.kind == LOAD_ALONE { return held == 0 }
-    if !load_fits(me.cores,held,machine,busy) { return false }
+    held
+}
+
+priv fn load_waiting(me: LoadEntry, entries: Vec<LoadEntry>) -> LoadQueued {
+    let waiting = LoadQueued {}
+    for entry in entries {
+        if entry.running { continue }
+        let ahead = load_before(entry,me)
+        if entry.kind == LOAD_LANDING {
+            waiting.landing = true
+            waiting.landing_ahead = waiting.landing_ahead || ahead
+        }
+        if entry.kind == LOAD_ALONE && ahead { waiting.alone_ahead = true }
+    }
+    waiting
+}
+
+priv fn load_first_in_line(me: LoadEntry, entries: Vec<LoadEntry>, held: u64, machine: u64, busy: f64, now: u64) -> bool {
     for other in entries {
         if other.running || other.kind != LOAD_NORMAL || !load_before(other,me) { continue }
         let waited = if now > other.since { now-other.since } else { 0 }
         if load_fits(other.cores,held,machine,busy) || waited >= LOAD_PATIENCE_MS { return false }
     }
     true
+}
+
+priv fn load_may_start(me: LoadEntry, entries: Vec<LoadEntry>, machine: u64, busy: f64, now: u64) -> bool {
+    let held = load_held(entries)
+    if held.alone { return false }
+    let waiting = load_waiting(me,entries)
+    if me.kind == LOAD_LANDING {
+        return !waiting.landing_ahead && (held.landing == 0 || held.landing+me.cores <= machine/2)
+    }
+    if waiting.landing || waiting.alone_ahead { return false }
+    if me.kind == LOAD_ALONE { return held.all == 0 }
+    load_fits(me.cores,held.all,machine,busy) && load_first_in_line(me,entries,held.all,machine,busy,now)
 }
 
 priv fn load_test_entry(id: str, kind: str, cores: u64, running: bool, since: u64) -> LoadEntry {

@@ -248,27 +248,35 @@ priv fn investigation_alternative(mut state: Investigation,plan: InvestigationSt
     }
 }
 
+priv fn investigation_related(state: Investigation,plan: InvestigationStrategy) -> bool {
+    if state.attempts.contains(plan.key) { return true }
+    if plan.target.is_empty() { return false }
+    for (_,attempt) in state.attempts.entries() { if attempt.target == plan.target { return true } }
+    false
+}
+
 priv fn investigation_result(mut state: Investigation,secret: str,plan: InvestigationStrategy,event: std.json.Value) -> str {
     if investigation_replay(mut state,secret,event) || plan.key.starts_with("ask:") { return "" }
     let error = investigation_failed(event)
     let output = investigation_output(event)
-    let related = state.attempts.contains(plan.key)
-    if !plan.target.is_empty() { for (_,attempt) in state.attempts.entries() { related = related || attempt.target == plan.target } }
-    if !error && (output.is_empty() || (!plan.browser && !plan.discovery && !related)) { return "" }
+    if !error && (output.is_empty() || (!plan.browser && !plan.discovery && !investigation_related(state,plan))) { return "" }
     let kind = investigation_classify(mut state,secret,plan,error,output)
     if plan.browser {
         state.integration = true
         state.contradiction = state.contradiction || (state.user_visible && !kind.is_empty())
     }
     if kind.is_empty() { investigation_alternative(mut state,plan) }
+    investigation_record(mut state,plan,kind,investigation_print(secret,output))
+}
+
+priv fn investigation_record(mut state: Investigation,plan: InvestigationStrategy,kind: str,seen: str) -> str {
     let attempt = state.attempts.get(plan.key) ?? InvestigationAttempt {}
     attempt.target = plan.target.clone()
-    let seen = investigation_print(secret,output)
     let repeated = kind.is_empty() && plan.discovery && attempt.observation == seen &&
         (attempt.hypothesis.is_empty() || attempt.hypothesis == "unchanged_readback")
     let note = ""
     if repeated || !kind.is_empty() {
-        attempt.hypothesis = if repeated { "unchanged_readback" } else { kind }
+        attempt.hypothesis = if repeated { "unchanged_readback" } else { kind.clone() }
         attempt.stalls += 1
         if attempt.stalls == 2 && !attempt.alternative {
             note = "This approach has now stalled twice. ${investigation_conflict(state)}Try a different authorized interface or tool instead of repeating it."
@@ -279,7 +287,7 @@ priv fn investigation_result(mut state: Investigation,secret: str,plan: Investig
         attempt.hypothesis = ""
         state.revision += 1
     }
-    attempt.observation = seen
+    attempt.observation = seen.clone()
     state.attempts.insert(plan.key.clone(),attempt)
     note
 }

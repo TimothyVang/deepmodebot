@@ -332,6 +332,37 @@ priv fn ci_submit(move work: CiWork, cap: u64, commands: std.sync.Channel<CiWork
     }
 }
 
+priv fn ci_take_queue(wf: CiWorkflow, ids: Vec<str>, hashes: Map<str,str>, cache: Map<str,str>, aliases: Map<str,str>,
+    mut pending: Set<str>, mut done: Map<str,CiResult>) -> Vec<str> {
+    let queue: Vec<str> = []
+    for id in ci_ready(wf,ids,pending,done,aliases) {
+        let job = wf.jobs.get_view(id) ?? { continue }
+        if ci_finished(id,job,hashes,cache,aliases,done) is .Some(result) {
+            pending.remove(id)
+            done.insert(id.clone(),result)
+        } else { queue.push(id.clone()) }
+    }
+    queue
+}
+
+priv fn ci_reserve(id: str, cores: u64, left: u64, mut reserved: u64, mut shares: Map<str,u64>) -> u64 {
+    if cores == std.u64.MAX { return cores }
+    let share = ci_core_share(cores,reserved,left)
+    if share > 0 {
+        reserved += share
+        shares.insert(id.clone(),share)
+    }
+    share
+}
+
+priv fn ci_in_order(ids: Vec<str>, done: Map<str,CiResult>) -> Vec<CiResult> {
+    let ordered: Vec<CiResult> = []
+    for id in ids {
+        ordered.push(done.get(id) ?? CiResult { id:id.clone(),status:"failed",tail:"worker thread panicked" })
+    }
+    ordered
+}
+
 priv fn ci_schedule(root: str, wf: CiWorkflow, hashes: Map<str,str>, cache: Map<str,str>, opts: CiOptions,
     pool: Option<CiPool>, cpus: u64, cap: u64, commands: std.sync.Channel<CiWork>, results: std.sync.Channel<CiResult>) -> Vec<CiResult>
     needs { CiMemory, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
@@ -349,25 +380,13 @@ priv fn ci_schedule(root: str, wf: CiWorkflow, hashes: Map<str,str>, cache: Map<
     let last = std.sys.Clock.now()
     while !pending.is_empty() || active > 0 {
         let limit = std.num.min<u64>(policy.limit,ci_memory_cap(opts.memory_mb,ci_available_mb(),opts.job_memory_mb,active))
-        let queue: Vec<str> = []
-        for id in ci_ready(wf,ids,pending,done,aliases) {
-            let job = wf.jobs.get_view(id) ?? { continue }
-            if ci_finished(id,job,hashes,cache,aliases,done) is .Some(result) {
-                pending.remove(id)
-                done.insert(id.clone(),result)
-            } else { queue.push(id.clone()) }
-        }
+        let queue = ci_take_queue(wf,ids,hashes,cache,aliases,mut pending,mut done)
         let count = std.num.min<u64>(queue.len(),if active < limit { limit-active } else { 0 })
         for index in 0..count {
             let id = queue[index]
             let job = wf.jobs.get_view(id) ?? { continue }
-            let share = std.u64.MAX
-            if cores != std.u64.MAX {
-                share = ci_core_share(cores,reserved,count-index)
-                if share == 0 { limit = active; break }
-                reserved += share
-                shares.insert(id.clone(),share)
-            }
+            let share = ci_reserve(id,cores,count-index,mut reserved,mut shares)
+            if share == 0 { limit = active; break }
             pending.remove(id)
             active += 1
             let hash: Option<str> = if (try hashes.get(id)) is .Ok(h) { .Some(h) } else { .None }
@@ -388,11 +407,7 @@ priv fn ci_schedule(root: str, wf: CiWorkflow, hashes: Map<str,str>, cache: Map<
         reserved -= shares.get(result.id) ?? 0
         done.insert(result.id.clone(),result)
     }
-    let ordered: Vec<CiResult> = []
-    for id in ids {
-        ordered.push(done.get(id) ?? CiResult { id:id.clone(),status:"failed",tail:"worker thread panicked" })
-    }
-    ordered
+    ci_in_order(ids,done)
 }
 
 priv fn ci_dispatch(root: str, wf: CiWorkflow, hashes: Map<str,str>, cache: Map<str,str>, opts: CiOptions, pool: Option<CiPool>) -> Vec<CiResult>

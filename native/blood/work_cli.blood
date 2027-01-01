@@ -159,6 +159,59 @@ priv fn work_next(mut hand: WorkHand, agents: u64, agent: u64, result: std.Resul
     hand.pause = std.num.min<u64>(WORK_LONGEST_PAUSE,hand.pause*2)
 }
 
+priv fn work_resting(mut hand: WorkHand, now: u64) -> Vec<u64> {
+    let rested: Vec<WorkRest> = []
+    let resting: Vec<u64> = []
+    for rest in hand.rested { if now < rest.since+WORK_LONGEST_PAUSE { rested.push(rest); resting.push(rest.agent) } }
+    hand.rested = rested
+    resting
+}
+
+/// Gives a free worker its next job and starts the agent on it.
+priv fn work_give(options: WorkOptions, place: WorkPlace, lock: view std.os.Fd, n: u64, mut hand: WorkHand, mut tries: Vec<WorkTry>, mut kids: Vec<LeasedChild>)
+    needs { LeaseHost,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    if hand.busy || hand.done || hand.wake > now { return }
+    let count = options.agents.len()
+    let resting = work_resting(mut hand,now)
+    let owner = hand.owner.clone()
+    let taken = try work_take(place.board,owner)
+    let .Ok(.Start { job }) = taken else { work_next(mut hand,count,0,taken); return }
+    let agent = worker_choose(count,job.failed,resting)
+    let stem = native_join(place.logs,"${job.id}-${jobs_now()}")
+    let begun: std.Result<LeasedChild,std.sys.IoError> = try {
+        let command = worker_command(options.agents[agent],false,place.logs,"$stem.sessions")?
+        work_start(lock,command,work_brief(job),job.worktree,"$stem.log")?
+    }
+    match move begun {
+        .Ok(child) => {
+            let start = std.sys.Clock.now()
+            kids.push(move child)
+            tries.push(WorkTry { hand:n,agent:agent,job:job.clone(),log:"$stem.log",sessions:"$stem.sessions",started:start,counted:start,beaten:start })
+            hand.busy = true
+        }
+        .Err(err) => {
+            let why = work_failed("cannot run the agent: ${gate_map_error(err.kind)}",false)
+            work_next(mut hand,count,agent,try work_settle(place.board,owner,job,why,options.tries))
+        }
+    }
+}
+
+/// How an agent's run ended; both are empty while it still works.
+priv fn work_poll(options: WorkOptions, place: WorkPlace, owner: str, mut attempt: WorkTry, mut kid: LeasedChild) -> (Option<std.sys.Exit>,Option<WorkFailure>)
+    needs { LeaseHost,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
+    match try std.sys.IoChild.try_wait(mut kid.child) {
+        .Ok(.Some(exit)) => (.Some(exit),.None)
+        .Ok(.None) => (.None,work_over_limit(options,place.board,owner,mut attempt))
+        .Err(err) => (.None,work_failed("cannot watch the agent: ${gate_map_error(err.kind)}",false))
+    }
+}
+
+priv fn work_any_open(hands: Vec<WorkHand>) -> bool {
+    for hand in hands { if !hand.done { return true } }
+    false
+}
+
 /// Works until nothing is left that any worker could take.
 priv fn work_all(options: WorkOptions, place: WorkPlace, lock: view std.os.Fd)
     needs { LeaseHost,Sqlite,std.Unsafe,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } {
@@ -168,48 +221,12 @@ priv fn work_all(options: WorkOptions, place: WorkPlace, lock: view std.os.Fd)
     let kids: Vec<LeasedChild> = []
     let count = options.agents.len()
     loop {
-        for n in 0..hands.len() {
-            let now = std.sys.Clock.now()
-            if hands[n].busy || hands[n].done || hands[n].wake > now { continue }
-            let rested: Vec<WorkRest> = []
-            let resting: Vec<u64> = []
-            for rest in hands[n].rested { if now < rest.since+WORK_LONGEST_PAUSE { rested.push(rest); resting.push(rest.agent) } }
-            hands[n].rested = rested
-            let owner = hands[n].owner.clone()
-            let taken = try work_take(place.board,owner)
-            let .Ok(.Start { job }) = taken else { work_next(mut hands[n],count,0,taken); continue }
-            let agent = worker_choose(count,job.failed,resting)
-            let stem = native_join(place.logs,"${job.id}-${jobs_now()}")
-            let begun: std.Result<LeasedChild,std.sys.IoError> = try {
-                let command = worker_command(options.agents[agent],false,place.logs,"$stem.sessions")?
-                work_start(lock,command,work_brief(job),job.worktree,"$stem.log")?
-            }
-            match move begun {
-                .Ok(child) => {
-                    let start = std.sys.Clock.now()
-                    kids.push(move child)
-                    tries.push(WorkTry { hand:n,agent:agent,job:job.clone(),log:"$stem.log",sessions:"$stem.sessions",started:start,counted:start,beaten:start })
-                    hands[n].busy = true
-                }
-                .Err(err) => {
-                    let why = work_failed("cannot run the agent: ${gate_map_error(err.kind)}",false)
-                    work_next(mut hands[n],count,agent,try work_settle(place.board,owner,job,why,options.tries))
-                }
-            }
-        }
+        for n in 0..hands.len() { work_give(options,place,lock,n,mut hands[n],mut tries,mut kids) }
         let at: u64 = 0
         while at < tries.len() {
             let owner = hands[tries[at].hand].owner.clone()
-            let status: Option<std.sys.Exit> = .None
-            let ended: Option<WorkFailure> = .None
-            match try std.sys.IoChild.try_wait(mut kids[at].child) {
-                .Ok(found) => { status = found }
-                .Err(err) => { ended = work_failed("cannot watch the agent: ${gate_map_error(err.kind)}",false) }
-            }
-            if status is .None && ended is .None {
-                ended = work_over_limit(options,place.board,owner,mut tries[at])
-                if ended is .None { at += 1; continue }
-            }
+            let (status,ended) = work_poll(options,place,owner,mut tries[at],mut kids[at])
+            if status is .None && ended is .None { at += 1; continue }
             // This also ends what the agent left running.
             match move (try kids.remove(at)) {
                 .Ok(child) => leased_abort(move child)
@@ -219,9 +236,7 @@ priv fn work_all(options: WorkOptions, place: WorkPlace, lock: view std.os.Fd)
             if status is .Some(exit) { ended = work_ended(place,options.agents[attempt.agent].name,attempt,exit) }
             work_next(mut hands[attempt.hand],count,attempt.agent,try work_settle(place.board,owner,attempt.job,ended,options.tries))
         }
-        let open = false
-        for hand in hands { if !hand.done { open = true } }
-        if !open { break }
+        if !work_any_open(hands) { break }
         std.sys.Clock.sleep(std.time.millis(250))
     }
     kids.drain_with(leased_abort)

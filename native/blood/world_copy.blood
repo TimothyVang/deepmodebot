@@ -182,7 +182,7 @@ priv fn world_start(copy: WorldCopy, world: str, from: Option<str>) needs { Worl
     let .Some(child) = world_spawn(world_fill(copy,copy.settings.start,world),copy.root,log) else {
         fail UsageError { message:"cannot start the app" }
     }
-    defer { if child.handle != 0 { let _ = WorldHost.close(child.handle) } }
+    defer { world_close(WorldProcess { pid:child.pid,handle:child.handle }) }
     let recorded = try world_record(copy,child.pid,from)
     let end = std.sys.Clock.now() + copy.settings.ready_seconds * 1000000000
     let what = loop {
