@@ -2,10 +2,10 @@
 // node native/blood/whitelabel.test.mjs --reference-only
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {existsSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from "node:fs";
+import {existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 import test from "node:test";
-import {blood,rust,referenceOnly,workspace} from "./live.test.mjs";
+import {blood,rust,referenceOnly,workspace,moveFolder} from "./live.test.mjs";
 
 const source={
   name:"cobaltbot",displayName:"Cobaltbot",slug:"cobaltbot",commandName:"cobalt",
@@ -69,7 +69,7 @@ function compare(label,exercise) {
     const expected=scenario(rust);
     if (referenceOnly) return;
     // Reuse the same absolute paths in CLI output with a fresh source and destination.
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     assert.deepEqual(scenario(blood),expected);
   });
 }
