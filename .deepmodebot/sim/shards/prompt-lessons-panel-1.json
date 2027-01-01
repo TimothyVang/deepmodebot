@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "Turning learning off did not stop a running replay, repository votes could pass the daily limit, and short private quotes or a changed commit could reach the repository",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_cli.blood",
+      "native/blood/learn_model.blood",
+      "native/blood/learn_replay.blood",
+      "native/blood/learn_repo.blood",
+      "native/blood/learn_review.blood",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1740,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "81fda348b433f2b2cb1fedb31a6908ee863432717001b5bb0bbe7fcd2e13fe8d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1740,
+    "what": "Check the switch and the call limit before every model call, remove all provider keys, block lessons that hold a saved quote of two or more words, and merge only the commit that was offered. Tests and a live proof of the first version ran before this entry was saved; the run loop test restored after the anti-slop gate ran after it."
+  },
+  "name": "Turning learning off did not stop a running replay, repository votes could pass the daily limit, and short private quotes or a changed commit could reach the repository",
+  "opened_round": 1,
+  "problem_id": "P-582c14dd",
+  "proposal_id": "prompt-lessons-panel-1",
+  "schema_version": 1
+}
