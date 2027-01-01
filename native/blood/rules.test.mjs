@@ -1,5 +1,6 @@
 // node native/blood/rules.test.mjs .scratch/dmb-blood.exe [dmb]
 import assert from "node:assert/strict";
+import {assertSpawned} from "./fixture.mjs";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from "node:fs";
@@ -47,7 +48,7 @@ function compare(name,exercise) {
       }
       function run(args,{status=0,input="",json=false,program=exe}={}) {
         const result = spawnSync(program,args,{cwd:repo,env,input,encoding:"utf8",timeout:30000,windowsHide:true});
-        if(result.error) throw result.error;
+        assertSpawned(result);
         const {stdout,stderr} = result;
         assert.equal(result.status,status,[program,...args,stdout,stderr].join(" "));
         const output = json ? JSON.parse(stdout) : stdout;

@@ -1,6 +1,6 @@
 // node native/blood/outcome_live.test.mjs .scratch/dmb-blood.exe path/to/reference/dmb.exe
 // node native/blood/outcome_live.test.mjs --reference-only path/to/reference/dmb.exe
-import {installFixture} from "./fixture.mjs";
+import {assertSpawned,installFixture} from "./fixture.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
@@ -66,7 +66,7 @@ function compare(command,exercise) {
         const argv=["verify-control",command,"--root",".",...args];
         const proc=spawnSync(binary,argv,{cwd:repo,env,input:JSON.stringify(packet),encoding:"utf8",
           timeout:30000,windowsHide:true});
-        if (proc.error) throw proc.error;
+        assertSpawned(proc);
         const {stdout,stderr}=proc;
         assert.equal(proc.status,status,[binary,...argv,stdout,stderr].join(" "));
         // Concurrent exits can arrive in either order. Keep all names and exit codes.

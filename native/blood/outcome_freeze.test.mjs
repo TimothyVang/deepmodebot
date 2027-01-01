@@ -1,5 +1,6 @@
 // node native/blood/outcome_freeze.test.mjs .scratch/dmb-blood.exe path/to/reference/dmb.exe
 // node native/blood/outcome_freeze.test.mjs --reference-only path/to/reference/dmb.exe
+import {assertSpawned} from "./fixture.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync} from "node:fs";
@@ -22,7 +23,7 @@ function compare(label,exercise) {
         const argv=["verify-control","outcome-"+command,"--root",".",...args];
         const result=spawnSync(binary,argv,{cwd:repo,env,encoding:"utf8",input:JSON.stringify(packet),
           timeout:30000,windowsHide:true});
-        if (result.error) throw result.error;
+        assertSpawned(result);
         const {stdout,stderr}=result;
         assert.equal(result.status,status,[binary,...argv,stdout,stderr].join(" "));
         const output=status||command==="selftest"||command==="copy-deliverable"?stdout:JSON.parse(stdout);
