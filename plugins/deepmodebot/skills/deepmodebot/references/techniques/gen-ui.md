@@ -4,7 +4,12 @@
 
 Agents default to terminal-era walls of text or unsafe model-authored HTML/JS. **gen-ui** fixes both:
 1. **Speak UI to the human:** compile structured agent findings, decisions, and `/deep` prompts into a schema-validated **A2UI v1.0 payload (`surface.a2ui.json`)** plus a **self-contained interactive HTML cockpit (`index.html`)** inside `<root>/.scratch/gen-ui/<slug>/`.
-2. **Build production agentic UIs with A2UI v1.0 ("data, not code"):** agents emit flat, ID-referenced component blueprints (`updateComponents`) and bound state (`updateDataModel`) validated against a client-owned `catalog.json`, rendered natively across React, Lit, Angular, Flutter, SwiftUI, and Jetpack Compose with zero arbitrary code execution across trust or A2A boundaries.
+2. **Build production agentic UIs with A2UI v1.0 ("data, not code"):** agents emit flat, ID-referenced component blueprints (`updateComponents`) and bound state (`updateDataModel`) validated against a client-owned `catalog.json`, rendered natively across React, Lit, Angular, Flutter, SwiftUI, and Jetpack Compose (A2UI v0.9+ Jetpack Compose renderer) with zero arbitrary code execution across trust or A2A boundaries.
+3. **Evaluate complementary MIT generative-UI stacks when A2UI alone is not the transport:**
+   - **`ag-ui-protocol/ag-ui` (MIT, AG-UI 1.0):** 31 streaming events across 8 families wrapping A2UI, MCP Apps, and Open-JSON-UI over SSE/binary streams.
+   - **`thesysdev/openui` (MIT):** OpenUI Lang reduces token output (`-52.8%` vs JSON-Render, `-51.7%` vs C1 JSON, up to `-67.1%` on forms) and ships `@openuidev/channels` + `@openuidev/a2ui`.
+   - **`liveloveapp/hashbrown` (MIT):** Skillet schemas, browser tools, AG-UI SSE transport (`threadplane.ai`).
+   - **`Michaelliv/pi-generative-ui` (MIT):** `read_me` + `show_widget` + `morphdom` incremental DOM patching inside a sandboxed host surface.
 
 Pair with `skill://frontend-ui/references/playbook/04a-agent-ui.md` for styling/accessibility rules and `skill://agent-harnesses/references/protocols.md` for A2A, AG-UI, and MCP transport wiring.
 
@@ -44,8 +49,8 @@ Pair with `skill://frontend-ui/references/playbook/04a-agent-ui.md` for styling/
 3. **Choose the right transport & MCP Apps hybrid pattern (when building apps).**
    - **A2UI over AG-UI / A2A / WebSockets:** full streaming conversational generative UI across orchestrator and remote subagents.
    - **Pattern 1 — A2UI over MCP (`application/a2ui+json`, `a2ui://` URI):** return A2UI JSON as an MCP Resource (`resources/read` for static zero-LLM forms) or embedded `CallToolResult` resource (`tools/call` for dynamic tool views) so the host renders native widgets with zero iframe clash.
-   - **Pattern 2 — MCP Apps inside A2UI:** wrap bespoke stateful canvases (WebGL/3D, games, seat maps) inside a custom A2UI iframe wrapper component; sync only macro key-states (`action` -> `updateDataModel`), never micro-state polling.
-   - **Pattern 3 — A2UI inside MCP Apps:** bundle `<a2ui-surface>` + `@modelcontextprotocol/ext-apps` `AppBridge` inside an MCP App iframe to bring dynamic generative controls to legacy or non-A2UI hosts.
+   - **Pattern 2 — MCP Apps inside A2UI:** wrap bespoke stateful canvases (WebGL/3D, games, seat maps) inside a custom A2UI iframe wrapper component (`<iframe srcdoc>` MUST set `sandbox` and NEVER combine `allow-scripts` + `allow-same-origin`); sync only macro key-states (`action` -> `updateDataModel`) or silent UI state via `updateModelContext`, split search tools from render tools, and declare interactive UI availability in tool descriptions.
+   - **Pattern 3 — A2UI inside MCP Apps & WebMCP:** bundle `<a2ui-surface>` + `@modelcontextprotocol/ext-apps` `AppBridge` inside an MCP App iframe for legacy hosts, or expose interactive card actions to in-browser agents via WebMCP `document.modelContext.registerTool`.
    Done when transport and sandbox boundaries match the host's capabilities.
 
 4. **Validate wire safety and verify the rendered surface.**
