@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The outcome parser treated every nonzero Node exit as an invalid test report and discarded passing checks when one assertion failed.",
+    "domain": "evaluation",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md",
+      "native/blood/outcome_run_parity_frozen_tests.blood",
+      "native/blood/outcome_tap.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 4,
+    "policy": "outcome-scoring",
+    "predicted": [],
+    "proposal_sha256": "26070fd5a1e1aaf7df51dbf9368135d1290c7f0b13264b6e523c2b4493eead4d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Preserve partial scores on complete TAP assertion failures without approving delivery."
+  },
+  "name": "The outcome parser treated every nonzero Node exit as an invalid test report and discarded passing checks when one assertion failed.",
+  "opened_round": 1,
+  "problem_id": "P-3d25136b",
+  "proposal_id": "r1-s1-26070fd5a1",
+  "schema_version": 1
+}

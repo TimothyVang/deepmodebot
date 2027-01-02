@@ -17,6 +17,7 @@ priv struct TapReport {
     results: Vec<std.json.Value> = [],
     errors: Vec<str> = [],
     passed: u64 = 0,
+    executed_failure: bool = false,
     duplicate: bool = false,
     diagnostic: Option<u64> = .None,
     last_result: Option<u64> = .None,
@@ -166,6 +167,7 @@ priv fn tap_result(mut report: TapReport,depth: u64,line: TapLine) {
     let executed = line.directive.is_none()
     let ok = !line.failed && executed
     if ok { report.passed += 1 }
+    if executed && line.failed { report.executed_failure = true }
     let directive: std.json.Value = if line.directive is .Some(word) { cockpit_str(word) } else { .Null }
     report.results.push(cockpit_object([("name",cockpit_str(name)),("ok",.Bool {value:ok}),("executed",.Bool {value:executed}),
         ("directive",directive),("reason",cockpit_str(line.reason))]))
@@ -227,7 +229,7 @@ priv fn outcome_parse(stdout: str,code: i64) -> std.json.Value {
     if !report.pending.is_empty() { report.errors.push("unfinished TAP subtest") }
     if report.diagnostic.is_some() { report.errors.push("unterminated TAP diagnostic") }
     if report.duplicate { report.errors.push("duplicate TAP identity") }
-    let valid = report.errors.is_empty() && code == 0
+    let valid = report.errors.is_empty() && (code == 0 || (code == 1 && report.executed_failure))
     let passed = if valid { report.passed } else { 0 }
     cockpit_object([("exit",std.json.Value.parse("$code") ?? .Null),("pass",cockpit_num(passed)),
         ("fail",cockpit_num(report.results.len()-passed)),("results",tour_rows(report.results)),("valid",.Bool {value:valid}),
@@ -321,6 +323,21 @@ test "outcome TAP validates nested plans, Unicode digits and diagnostic boundari
     for invalid in ["ok 1 - a\nok 2 - a\n1..2","ok 1 - a\n  ---\n1..1","ok 2 - a\n1..1","# Subtest: s\n    ok 1 - a\nok 1 - s\n1..1"] {
         assert !mcp_bool(outcome_parse(invalid,0),"valid")
     }
+}
+
+test "outcome TAP keeps the count when some checks fail" {
+    let some = outcome_parse("ok 1 - a\nnot ok 2 - b\n1..2",1)
+    assert mcp_bool(some,"valid") && board_render_score(some,"pass") == 1 && board_render_score(some,"fail") == 1
+    assert !mcp_bool(outcome_parse("ok 1 - a\nnot ok 2 - b\n1..2",7),"valid")
+    for text in ["ok 1 - a\nok 2 - b\n1..2","ok 1 - a\nnot ok 2 - b\n1..3","ok 1 - a\nnot ok 2 - b # SKIP no tool\n1..2"] {
+        let report = outcome_parse(text,1)
+        assert !mcp_bool(report,"valid") && board_render_score(report,"pass") == 0
+    }
+    let raw = std.json.Value.parse(r#"{"required":["a","b"],"maintenance":["a"],"fixes":["b"],"baseline_required":["a"]}"#)?
+    let oracle = tour_put(raw,"digest",cockpit_str(outcome_digest(raw)?))
+    let verdict = outcome_verdict(some,outcome_parse("ok 1 - a\n1..1",0),oracle)?
+    assert board_render_score(verdict,"passed") == 1 && mcp_bool(verdict,"maintenance_preserved")
+    assert !mcp_bool(verdict,"fixes_passed") && !mcp_bool(verdict,"approved")
 }
 
 test "outcome verdict binds required identities and frozen oracle digest" {

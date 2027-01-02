@@ -80,7 +80,7 @@ priv fn parity_compare(row:std.json.Value) {
     assert mcp_bool(row.get("hidden") ?? .Null,"approved")
     assert board_render_score(row.get("specs_after") ?? .Null,"pass") == 2
     let old = row.get("specs_on_old_code") ?? .Null
-    assert !mcp_bool(old,"valid")
+    assert mcp_bool(old,"valid") && board_render_score(old,"pass") == 1 && board_render_score(old,"fail") == 1
     let failed:Vec<str> = []
     for result in rules_rows(old,"results") {
         if !mcp_bool(result,"ok") { failed.push(board_display(result,"name")) }

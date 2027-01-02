@@ -12,6 +12,7 @@ A developer requests a feature in a local project and receives working changes i
 - Separate run IDs preserve previous evidence; explicit models prevent silently changing the comparison.
 - Blind packs exclude supplied instructions but retain candidate-authored helpers needed to exercise delivered code.
 - Attempt reuse is refused for model runs and judges; raw failed or interrupted attempts remain evidence.
+- Complete test output retains partial credit when a check fails. Partial credit never approves delivery; incomplete reports or unexplained runner failures earn no credit.
 
 ## How to get to it (user POV)
 
@@ -26,6 +27,8 @@ Run the printed workspaces with `dmb verify-control run --id delivery-agents out
 Inspect every completed tree, final reply, hidden-check result, exit and contamination hit. A successful result passes the requested behavior and leaves it in the starting tree. Compare revisions and plain agent only under the same settings. The judge command requires two explicit `--judge-model` options.
 
 Use `dmb verify-control outcome-run` for direct candidate launch and `dmb verify-control outcome-judge` for live scoring. For captured live scoring, use `dmb verify-control run --id delivery-judges outcome -- judge …`. Run, collect, and judge no longer need Python. Collection needs no model login. Compare measurements, contamination flags, and the blinded pack against the raw evidence. For impact attempts, check that `command.json` names the installed skill paths, the raw streams remain intact, and OAuth refusal or timeout cannot produce a successful attempt. Impact planning and reporting still have a Python entry point.
+
+Run `dmb verify-control outcome-selftest --task kitty` and verify the original scores 3/19 and the reference scores 19/19. Recollect a saved candidate with a failed assertion: its `measurements.json` must keep the passing count and the failing check name while leaving approval false.
 
 Preview a collected run with `dmb verify-control outcome-judge-preview --task kitty --run-id delivery`. Check stdout and the saved `judge-prompt.txt` against the rubric and lettered pack. The preview needs neither Python nor a model login.
 
