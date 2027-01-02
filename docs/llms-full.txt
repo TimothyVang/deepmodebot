@@ -386,12 +386,13 @@ dmb lessons undo                                    # turn the newest lesson off
 dmb lessons off                                     # stop learning
 ```
 
-- Each prompt in omp, Claude Code or Codex leaves a small note and continues at once. A hidden background worker then reads the new part of that chat. The first run reads your whole history.
-- Opus looks for struggles. ChatGPT tries to disprove each lesson. Every quote must appear word for word in your chats, and the failed prompt is answered again with and without the lesson. Both use your subscriptions through omp, Claude Code or Codex, by default at most 60 calls a day (`daily_calls` in `~/.deepmodebot/learn/config.json`).
+- Each prompt in omp, Claude Code or Codex leaves a small note and continues at once. A hidden background worker then reads the new part of that chat. The first run reads your whole history. Antigravity chats are read too, at the next prompt in one of those three apps, but Antigravity itself is not shown lessons.
+- Opus looks for struggles. ChatGPT tries to disprove each lesson. Every quote must appear word for word in your chats, and the failed prompt is answered again with and without the lesson. Both use your subscriptions through omp, Claude Code or Codex, with no daily limit. After two failed calls in a row, such as at a usage limit, they wait an hour. To set a limit, put a number in `daily_calls` in `~/.deepmodebot/learn/config.json`.
 - Lessons that pass go into a marked block in `~/.omp/agent/AGENTS.md`, which every omp chat reads, or are shown only with prompts they fit. Claude Code and Codex always get them with fitting prompts. Lessons that could block work, loosen safety, spend money or delete things wait for `dmb lessons allow <number>`.
 - Say "that lesson is wrong" in a chat to turn off the last lesson shown there. A struggle that comes back is marked as returned.
 - A lesson that does not help turns itself off: after 14 days, if its struggle came back in at least 3 new chats and is as common as before. `dmb lessons allow <number>` brings it back for good.
-- With `--repo`, lessons about Deepmode itself reach the repository through a pull request. Your chats and quotes stay in `~/.deepmodebot/learn/`.
+- With `--repo`, lessons about Deepmode itself reach the repository through a pull request. Deepmode merges it once all checks pass and two of three model reviews agree, and only if nobody else added to it. A lesson that contains one of your saved quotes of two or more words stays on this computer, as do your chats and all quotes in `~/.deepmodebot/learn/`.
+- `dmb lessons off` starts no further model call and no merge, also in the middle of a run.
 
 ### Approve the rules agents write
 

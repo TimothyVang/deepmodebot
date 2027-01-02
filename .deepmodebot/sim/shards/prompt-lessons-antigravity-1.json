@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "The learner skipped Antigravity chats, so the review of history from the beginning missed 133 Deepmode prompts",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_read.blood",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1746,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "a713d57e04b3cc5e436111d6264730b4dabf3e706c99459748e6981f6a2ca21f",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1746,
+    "what": "Read Antigravity chats too: take the typed words and last reply, the folder from its summary database, and skip chats a program started. Tests and a dry run of the first version ran before this entry was saved; the final run on top of the current main branch comes after it."
+  },
+  "name": "The learner skipped Antigravity chats, so the review of history from the beginning missed 133 Deepmode prompts",
+  "opened_round": 1,
+  "problem_id": "P-47a66081",
+  "proposal_id": "prompt-lessons-antigravity-1",
+  "schema_version": 1
+}

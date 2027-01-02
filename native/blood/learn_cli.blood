@@ -10,7 +10,7 @@ priv const LEARN_USAGE: str = "  on [--repo DIR]   Learn from your chats after e
   status            What was read, found and put in use, and whether struggles came back
   cases             Every struggle found, with its state
   case <number>     One struggle with your words and its lessons
-  run               Read and review now, until nothing is left or the daily limit is reached"
+  run               Read and review now, until nothing is left"
 
 priv fn learn_take_notes(db: u64) -> u64 needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env } fails { DbError } {
     let taken: u64 = 0
@@ -59,13 +59,14 @@ priv fn learn_lock() -> Option<std.os.Fd> needs { std.sys.Fs,std.sys.Env } {
 
 priv struct LearnSpent { steps: u64, more: bool }
 
-/// The background worker stops before its next step once learning is off. A run the user typed goes on.
-priv fn learn_may_work(asked: bool) -> bool needs { std.sys.Fs,std.sys.Env } { asked || learn_config().on }
+/// The background worker stops before its next step once learning is off or a daily limit the person set is near. A run the user typed also works while learning is off.
+priv fn learn_may_work(db: u64, config: LearnConfig, asked: bool) -> bool needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Clock } fails { DbError } {
+    (asked || config.on) && !learn_stopped(config) && learn_three_left(db,config)?
+}
 
-/// Works until nothing is left or the daily limit is near. One replay takes three calls, so a step starts only when three are left.
 priv fn learn_spend(db: u64, config: LearnConfig, loud: bool) -> LearnSpent needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { DbError } {
     let steps: u64 = 0
-    while learn_may_work(loud) && config.daily_calls > 2 && learn_calls_left(db,config.daily_calls - 2)? {
+    while learn_may_work(db,config,loud)? {
         if !learn_step(db,config)? { return LearnSpent { steps,more:false } }
         steps += 1
         let _ = learn_apply(db)?
@@ -115,7 +116,8 @@ priv fn learn_line_status(db: u64) -> str needs { Sqlite,std.Unsafe } fails { Db
 
 priv fn learn_status(db: u64, config: LearnConfig) -> str needs { Sqlite,std.Unsafe,std.sys.Clock,std.sys.Fs,std.sys.Env } fails { DbError } {
     let out = "Learning is ${if config.on { "on" } else { "off" }}. ${learn_line_status(db)?}.\n"
-    out.push("Model calls in the last day: ${learn_count(db,"SELECT count(*) FROM runs WHERE at>?1",[.Text(learn_ago(24))])?} of ${config.daily_calls}.\n")
+    let limit = if config.daily_calls is .Some(most) { " of $most" } else { "" }
+    out.push("Model calls in the last day: ${learn_count(db,"SELECT count(*) FROM runs WHERE at>?1",[.Text(learn_ago(24))])?}$limit.\n")
     let fault = learn_text(db,"SELECT model||': '||note FROM runs WHERE ok=0 AND id=(SELECT max(id) FROM runs)",[])?
     if !fault.is_empty() { out.push("Last call failed. $fault\n") }
     let sent = std.json.decode<LearnSent>(std.sys.Fs.read_text(learn_file("sent.json")) ?? "{}") ?? LearnSent {}
@@ -212,12 +214,21 @@ priv fn learn_cli(args: Vec<str>) -> u8 needs { Sqlite,std.Unsafe,std.sys.Fs,std
 }
 
 test "turning learning off stops the background worker but not a typed run" {
-    provide { std.sys.MemFs,std.sys.Env.Test } {
+    provide { Sqlite,std.Unsafe,std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed } {
         std.sys.Env.Test.set("DEEPMODEBOT_HOME","/h")
-        learn_write("config.json",std.json.encode(LearnConfig { on:true }))?
-        assert learn_may_work(false)
-        learn_write("config.json",std.json.encode(LearnConfig { on:false }))?
-        assert !learn_may_work(false) && learn_may_work(true)
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        execute(db,LEARN_SCHEMA)?
+        let on = LearnConfig { on:true,daily_calls:.Some(3) }
+        let off = LearnConfig { daily_calls:.Some(3) }
+        learn_write("config.json",std.json.encode(on))?
+        assert learn_may_work(db,on,false)?
+        learn_write("config.json",std.json.encode(off))?
+        assert !learn_may_work(db,on,false)? && !learn_may_work(db,on,true)?
+        assert !learn_may_work(db,off,false)? && learn_may_work(db,off,true)?
+        let now = learn_now()
+        execute(db,"INSERT INTO runs(kind,model,at,ok,input,output,note) VALUES('find','m','$now',1,1,1,'')")?
+        assert !learn_may_work(db,off,true)?
     }
 }
 
