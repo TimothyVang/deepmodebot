@@ -4,5 +4,5 @@ priv const GATE_COMMANDS: str = "Usage:\ndmb-gate slop [--root DIR] [--base REF]
 
 /// Every gate with its flags.
 priv fn gate_help() -> str {
-    "dmb-gate $DMB_VERSION — parallel Blood gate engine\n$GATE_COMMANDS"
+    "dmb-gate $DMB_VERSION — parallel Blood gate engine\n${GATE_COMMANDS}dmb-gate harvest $RESILIENCE_HARVEST_USAGE\ndmb-gate steward $STEWARD_USAGE\ndmb-gate pr-state $PR_STATE_USAGE\n"
 }

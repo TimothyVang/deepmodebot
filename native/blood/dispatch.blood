@@ -135,6 +135,7 @@ priv fn dispatch_cli(command:str, args:Vec<str>, studio:bool) -> u8 needs { Leas
         "note" => board_note_cli(rest)?
         "quality" | "code-quality" | "codequality" => cq_cli(rest)?
         "memory" | "project-memory" => memory_cli(args)
+        "persistent" => persistent_cli(rest)?
         "run" => run_cli(rest, studio)?
         "attach" => attach_cli(rest, studio)?
         "cancel" => cancel_cli(rest)?

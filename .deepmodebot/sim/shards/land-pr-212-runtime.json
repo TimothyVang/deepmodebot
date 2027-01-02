@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "CLI lacks opt-in published local memory and bounded replay without implicit model calls",
+    "domain": "cli",
+    "files": [
+      "native/blood/dispatch.blood",
+      "native/blood/front.blood",
+      "native/blood/persistent_cli.blood",
+      "native/blood/persistent_context.blood",
+      "native/blood/persistent_observer.blood",
+      "native/blood/persistent_space.blood"
+    ],
+    "fixed": [
+      "Opt-in storage exposes only current approved publications",
+      "Replay cuts preserve source bytes and observed usage",
+      "Sealed observer refuses ungrounded input",
+      "retries and respects approval"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Opt-in storage exposes only current approved publications",
+      "Replay cuts preserve source bytes and observed usage",
+      "Sealed observer refuses ungrounded input",
+      "retries and respects approval"
+    ],
+    "proposal_sha256": "dbc3bf7463db88c282985c274eadb105a9f70940528827816a353aabba47d444",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Wire explicit persistent commands to local storage, cut replay and a single sealed observer attempt"
+  },
+  "name": "CLI lacks opt-in published local memory and bounded replay without implicit model calls",
+  "opened_round": 1,
+  "problem_id": "P-910545eb",
+  "proposal_id": "land-pr-212-runtime",
+  "schema_version": 1
+}

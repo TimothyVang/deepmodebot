@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Default cached CI presently collapses infrastructure and test failures and its bounded public excerpts are not complete test evidence.",
+    "domain": "landing",
+    "files": [
+      "native/blood/ci.blood",
+      "native/blood/ci_cli.blood",
+      "native/blood/ci_scheduler.blood",
+      "native/blood/outcome_tap.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "attributable-evidence",
+    "predicted": [],
+    "proposal_sha256": "6f61e1bd01d6c3265abf0befee7efb69cbe9a9331fab863b9e63a963bdb55d8e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Carry fresh failed check verdict and scoped complete TAP identities from native CI to land"
+  },
+  "name": "Default cached CI presently collapses infrastructure and test failures and its bounded public excerpts are not complete test evidence.",
+  "opened_round": 1,
+  "problem_id": "P-2be88a7f",
+  "proposal_id": "land-pr-137-ci-evidence",
+  "schema_version": 1
+}

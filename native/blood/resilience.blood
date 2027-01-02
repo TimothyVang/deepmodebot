@@ -1,0 +1,112 @@
+namespace dmb
+
+priv fn resilience_signature(stage: str, exit: Option<i32>, output: str) -> str {
+    let .Some(code) = exit else { return "" }
+    if code <= 0 || code >= 124 || loop_stop_reason(stage).is_some() || !loop_environment_note("$code",output).is_empty() { return "" }
+    let text = loop_normalize_stall_output(learn_redact(learn_rules(),output))
+    if text.is_empty() { return "" }
+    std.enc.hex_32(std.crypto.sha256("$stage\n$code\n$text"))
+}
+
+priv fn resilience_repeat(mut state: GoalProgress, signature: str) {
+    if signature.is_empty() { state.consecutive_failures = 0 }
+    else if state.failure_signature == signature { state.consecutive_failures += 1 }
+    else { state.consecutive_failures = 1 }
+    state.failure_signature = signature.clone()
+}
+
+@derive(std.Json)
+priv struct ResilienceCluster {
+    signature: str,
+    runs: Vec<str> = [],
+    longest_streak: u64 = 0,
+    enforcement_rung: str = "3_prose_or_spec",
+    next_step: str = "reproduce independently before proposing a SIM repair",
+}
+
+priv fn resilience_valid_signature(key: str) -> bool {
+    find_rule(compile_rule(r"^[0-9a-f]{64}$"),key,0).is_some()
+}
+
+priv fn resilience_collect(mut groups: Map<str,ResilienceCluster>, move key: str, move id: str, count: u64, gate: str) {
+    if count == 0 || !resilience_valid_signature(key) { return }
+    let group = groups.remove(key) ?? ResilienceCluster { signature:key.clone() }
+    if !group.runs.contains(id) { group.runs.push(move id) }
+    group.longest_streak = std.num.max<u64>(count,group.longest_streak)
+    if ci_in(["fence","scope","integrity"],gate) {
+        group.enforcement_rung = "1_codebase"
+        group.next_step = "reproduce independently and encode the boundary in the implementation"
+    } else if group.enforcement_rung == "3_prose_or_spec" && ci_in(["check","slop","lint","tests","ci","red-main"],gate) {
+        group.enforcement_rung = "2_static_gate"
+        group.next_step = "reproduce independently and propose a deterministic regression check"
+    }
+    groups.insert(move key,group)
+}
+
+priv fn resilience_harvest(root: str, bot: Option<str>, studio: Option<str>) -> Vec<ResilienceCluster>
+    needs { std.sys.Fs,Sqlite,std.Unsafe } fails { DbError } {
+    let log = board_contained(root,".scratch/loop")?
+    let groups = Map.new<str,ResilienceCluster>()
+    for goal in std.sys.Fs.list(log) ?? [] {
+        if goal.kind != .Dir || !board_safe_id(goal.name) { continue }
+        let dir = board_contained(root,native_join(log,goal.name))?
+        for file in std.sys.Fs.list(dir) ?? [] {
+            if file.kind != .File || file.name == "latest-summary.json" || !file.name.ends_with("-summary.json") { continue }
+            let path = board_contained(root,native_join(dir,file.name))?
+            let raw = std.sys.Fs.read_regular_bounded_nofollow(path,65536) ?? { continue }
+            let row = std.json.Value.parse(raw.to_str() ?? "") ?? { continue }
+            let run = board_display(row,"run_id")
+            if !board_safe_id(run) || file.name != "$run-summary.json" || visual_count(row,"exit_code") == 0 { continue }
+            resilience_collect(mut groups,board_display(row,"failure_signature"),"${goal.name}/$run",visual_count(row,"failure_streak"),board_display(row,"stage"))
+        }
+    }
+    if bot is .Some(path) { resilience_harvest_bot(mut groups,board_contained(root,path)?)? }
+    if studio is .Some(path) { resilience_harvest_studio(mut groups,board_contained(root,path)?)? }
+    let keys = groups.keys()
+    keys.sort()
+    let result: Vec<ResilienceCluster> = []
+    for key in keys {
+        let group = groups.remove(key) ?? { continue }
+        if group.runs.len() < 2 && group.longest_streak < 2 { continue }
+        group.runs.sort()
+        result.push(group)
+    }
+    result
+}
+
+priv const RESILIENCE_HARVEST_USAGE: str = "[--root DIR] [--bot-state FILE] [--studio-db FILE] [--json]"
+
+priv fn resilience_harvest_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,std.sys.Process,std.sys.Env,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    if gate_usage("harvest",args,RESILIENCE_HARVEST_USAGE,["--json"],["--root","--bot-state","--studio-db"])? is .Some(code) { return code }
+    let root = quota_root(board_option(args,"--root") ?? ".") catch {
+        UsageError { message } => { std.sys.Stdio.eprintln(message); return 2 }
+    }
+    let result = resilience_harvest(root,board_option(args,"--bot-state"),board_option(args,"--studio-db")) catch {
+        DbError { message } => { std.sys.Stdio.eprintln(message); return 1 }
+    }
+    if args.contains("--json") { std.sys.Stdio.write_out("${std.json.encode(result)}\n")? }
+    else {
+        for row in result { std.sys.Stdio.write_out("${row.signature}  ${row.runs.len()} records  streak ${row.longest_streak}  ${row.enforcement_rung}: ${row.next_step}\n")? }
+        std.sys.Stdio.write_out("${result.len()} repeated failure clusters\n")?
+    }
+    0
+}
+
+@tag("resilience")
+test "resilience fingerprints action failures without treating unavailable checks as code failures" {
+    let a = resilience_signature("check",.Some(1),"suite failed at 12:45:57 after 19ms")
+    let b = resilience_signature("check",.Some(1),"suite failed at 12:46:04 after 7ms")
+    let c = resilience_signature("check",.Some(1),"different suite failed")
+    assert a == b && a != c && a.len() == 64
+    assert resilience_signature("check",.Some(78),"environment problem").is_empty()
+    assert resilience_signature("check",.Some(1),"Error: listen EPERM: 127.0.0.1").is_empty()
+    assert resilience_signature("check",.None,"partial output").is_empty()
+    let state = GoalProgress {}
+    resilience_repeat(mut state,a)
+    resilience_repeat(mut state,b)
+    assert state.consecutive_failures == 2
+    resilience_repeat(mut state,c)
+    assert state.consecutive_failures == 1
+    resilience_repeat(mut state,"")
+    assert state.consecutive_failures == 0
+}

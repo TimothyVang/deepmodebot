@@ -15,10 +15,14 @@ priv fn prompt_clarify_text(result: std.json.Value) -> str {
 }
 
 priv fn prompt_run(args: Vec<str>) -> str needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio,std.tasks.Tasks,std.sys.Clock } fails { DbError } {
-    let help = "prompt <clarify|upgrade|mask-seeds|suggest>"
+    let help = "prompt <clarify|upgrade|mask-seeds|suggest|translate|rot|checkpoint>"
     let cmd = args.get(0) ?? { fail DbError { message:"usage: $help ..." } }
-    if ci_in(["-h","--help","help"],cmd) { return help }
+    if ci_in(["-h","--help","help"],cmd) {
+        return "$help\n  translate (--prompt TEXT|--stdin) [--format json|xml|chat|harness]\n  rot (--prompt TEXT|--stdin) --against FILE\n  checkpoint [--root DIR]"
+    }
     if cmd == "suggest" { return suggest_run(args)? }
+    if cmd == "translate" || cmd == "rot" { return signature_run(cmd,args)? }
+    if cmd == "checkpoint" { return signature_checkpoint_cli(args)? }
     if !ci_in(["clarify","upgrade","mask-seeds"],cmd) {
         fail DbError { message:"prompt: unknown subcommand ${sim_debug(cmd)}" }
     }

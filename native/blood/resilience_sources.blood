@@ -1,0 +1,111 @@
+namespace dmb
+
+priv fn resilience_bot_signature(row: std.json.Value, stage: str, detail: str) -> str {
+    let signature = board_display(row,"failureSignature")
+    if resilience_valid_signature(signature) { return signature }
+    resilience_signature(stage,.Some(1),detail)
+}
+
+priv fn resilience_harvest_bot(mut groups: Map<str,ResilienceCluster>, path: str) needs { std.sys.Fs } fails { DbError } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path,1048576) catch {
+        _ => { fail DbError { message:"cannot read bot-state snapshot (limit: 1 MiB)" } }
+    }
+    let row = std.json.Value.parse(raw.to_str() ?? "") catch {
+        _ => { fail DbError { message:"invalid bot-state snapshot" } }
+    }
+    let .Object { keys,values } = row.get("items") ?? .Null else { fail DbError { message:"bot-state snapshot requires items" } }
+    let pr = compile_rule(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}#(?:pr|issue):[1-9][0-9]{0,15}$")
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if find_rule(pr,key,0).is_none() { continue }
+        let item = values[i]
+        let status = board_display(item,"status")
+        if !ci_in(["blocked","merged-red","merged-reverting","awaiting-base-ci"],status) { continue }
+        let error = board_display(item,"lastError")
+        let detail = if error.is_empty() { status.clone() } else { error }
+        let stage = if status == "blocked" { "pr-conversation" } else { "ci" }
+        resilience_collect(mut groups,resilience_bot_signature(item,stage,detail),"bot/$key",1,stage)
+    }
+    let .Object { keys: branches,values: entries } = row.get("redMain") ?? .Null else { return }
+    let branch = compile_rule(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}(?::[A-Za-z0-9_./-]{1,100})?$")
+    for i in 0..branches.len() {
+        let key = branches[i]
+        if find_rule(branch,key,0).is_none() { continue }
+        let item = entries[i]
+        let .List { items: failing } = item.get("failing") ?? .Null else { continue }
+        let checks: Vec<str> = []
+        for n in 0..failing.len() {
+            let name = failing[n].as_str() ?? ""
+            if !name.is_empty() { checks.push(name) }
+        }
+        if checks.is_empty() { continue }
+        checks.sort()
+        let detail = std.text.join(checks,"\n")
+        resilience_collect(mut groups,resilience_bot_signature(item,"red-main",detail),"bot/red-main/$key",1,"red-main")
+    }
+}
+
+priv fn resilience_snapshot_header(path: str) needs { std.sys.Fs } fails { DbError } {
+    let invalid = DbError { message:"invalid Studio SQLite snapshot" }
+    let meta = std.sys.Fs.lstat(path) ?? { fail invalid }
+    if meta.kind != .File { fail invalid }
+    let fd = std.sys.Fs.open(path,.Read) ?? { fail invalid }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let header = std.bytes.Bytes.new()
+    while header.len() < 20 {
+        if (std.sys.Fs.read_some_max(fd,mut header,20-header.len()) ?? { fail invalid }) == 0 { fail invalid }
+    }
+    let bytes = header.view_of()
+    if std.text.from_utf8_lossy(bytes[0..15]) != "SQLite format 3" || bytes[15] != 0 { fail invalid }
+    if bytes[18] != 1 || bytes[19] != 1 {
+        fail DbError { message:"Studio snapshot must be a standalone SQLite backup in rollback-journal mode (use VACUUM INTO)" }
+    }
+}
+
+priv fn resilience_open_snapshot(path: str) -> u64 needs { std.sys.Fs,Sqlite } fails { DbError } {
+    resilience_snapshot_header(path)?
+    let handle = Vec.filled<u64>(1,0)
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? { fail DbError { message:"invalid Studio snapshot path" } }
+        let sqlite_open_readonly: i32 = 1
+        let sqlite_open_nofollow: i32 = 16777216
+        if Sqlite.open(name,mut handle,sqlite_open_readonly+sqlite_open_nofollow,0) != 0 {
+            let _ = Sqlite.close(handle[0])
+            fail DbError { message:"cannot open Studio snapshot read-only" }
+        }
+    }
+    handle[0]
+}
+
+priv fn resilience_harvest_studio(mut groups: Map<str,ResilienceCluster>, path: str)
+    needs { std.sys.Fs,Sqlite,std.Unsafe } fails { DbError } {
+    let db = resilience_open_snapshot(path)?
+    defer { let _ = Sqlite.close(db) }
+    let sql = "WITH latest AS (
+        SELECT run_id,thread_id,MAX(attempt) AS attempt FROM gate_verdicts GROUP BY run_id,thread_id
+    ), ranked AS (
+        SELECT v.id, row_number() OVER (
+            PARTITION BY v.run_id,v.thread_id,v.gate_name ORDER BY v.created_at DESC,v.id DESC
+        ) AS rank
+        FROM latest JOIN gate_verdicts v USING(run_id,thread_id,attempt)
+    )
+    SELECT run_id,thread_id,gate_name,exit_code,substr(fingerprint,1,65),substr(output,-16384)
+    FROM ranked JOIN gate_verdicts USING(id)
+    WHERE rank=1 AND ok=0 AND exit_code BETWEEN 1 AND 123 AND exit_code<>78
+        AND length(run_id) BETWEEN 1 AND 96 AND length(thread_id) BETWEEN 1 AND 96 AND length(gate_name) BETWEEN 1 AND 96
+    ORDER BY created_at DESC,id DESC LIMIT 500"
+    let stmt = prepare(db,sql) catch { _ => { fail DbError { message:"invalid Studio gate verdict schema" } } }
+    defer { let _ = Sqlite.finalize(stmt) }
+    while next_row(db,stmt)? {
+        let run = column_text(stmt,0)
+        let thread = column_text(stmt,1)
+        if !board_safe_id(run) || !board_safe_id(thread) { continue }
+        let stage = column_text(stmt,2)
+        let output = column_text(stmt,5)
+        let code = Sqlite.number(stmt,3).to_i32()
+        if !loop_environment_note("$code",output).is_empty() { continue }
+        let fingerprint = column_text(stmt,4)
+        let signature = if resilience_valid_signature(fingerprint) { fingerprint } else { resilience_signature(stage,.Some(code),output) }
+        resilience_collect(mut groups,signature,"arena/$thread/$run",1,stage)
+    }
+}

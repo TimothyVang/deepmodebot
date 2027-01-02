@@ -53,6 +53,25 @@ test "Studio Arena protects acceptance from public store edits" {
     }
 }
 
+@tag("arena-attempt")
+test "Studio Arena counts only the latest attempt of the exact candidate" {
+    provide { Sqlite,std.Unsafe } {
+        let db = open_db(":memory:",false)?
+        defer { let _ = Sqlite.close(db) }
+        migrate_studio_db(db)?
+        execute(db,"INSERT INTO gate_verdicts(id,run_id,thread_id,attempt,gate_name,ok,created_at) VALUES
+            ('old','r','t',1,'stale failure',0,'9999'),
+            ('new-pass','r','t',2,'current pass',1,'0001'),
+            ('new-fail','r','t',2,'current failure',0,'0002'),
+            ('other-thread','r','sibling',9,'foreign thread',1,'9999'),
+            ('other-run','sibling','t',9,'foreign run',1,'9999')")?
+        let rows = http_arena_verdicts(db,"r","t")?
+        assert rows.len() == 2
+        assert (rows[0].get("gate_name") ?? .Null).as_str() == .Some("current failure")
+        assert (rows[1].get("gate_name") ?? .Null).as_str() == .Some("current pass")
+    }
+}
+
 test "Studio Arena requires absolute external verifier files and detects changes" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/repo")?

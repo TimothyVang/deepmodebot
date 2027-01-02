@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Native harvest CLI with explicit local snapshots and repeat/timeout fixtures",
+    "cause_key": "Loop-only aggregation misses repeats from local bot and Arena state",
+    "domain": "native-cli",
+    "files": [
+      "native/blood/resilience.blood",
+      "native/blood/resilience_sources.blood",
+      "native/blood/gate_cli.blood",
+      "native/blood/gate_help.blood",
+      "test/persistent-loop.test.mjs",
+      "test/resilience-harvest.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "Correctly join stable signatures across sources",
+      "ignore stale Arena verdicts and copied receipts",
+      "and redact output while recommending deterministic enforcement"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "evidence-only",
+    "predicted": [
+      "Correctly join stable signatures across sources",
+      "ignore stale Arena verdicts and copied receipts",
+      "and redact output while recommending deterministic enforcement"
+    ],
+    "proposal_sha256": "18c082f0905904a47024bb3ec8ada95322f67130496226ea4e005d10316e40bc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Harvest bounded explicit bot and Arena snapshots alongside loop receipts"
+  },
+  "name": "Loop-only aggregation misses repeats from local bot and Arena state",
+  "opened_round": 1,
+  "problem_id": "P-d6abf9bf",
+  "proposal_id": "land-pr-137-harvest",
+  "schema_version": 1
+}

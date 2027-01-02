@@ -38,12 +38,19 @@ priv struct CiOptions {
     load: Vec<str> = [],
 }
 
+@derive(std.Json)
+priv struct CiFailure {
+    check: str,
+    cases: Vec<str>,
+}
+
 priv struct CiResult {
     id: str,
     status: str,
     seconds: f64 = 0.0,
     hash: Option<str> = .None,
     tail: str = "",
+    failure: Option<CiFailure> = .None,
 }
 
 priv fn ci_load_cache(path: str) -> Map<str,str> needs { std.sys.Fs } {

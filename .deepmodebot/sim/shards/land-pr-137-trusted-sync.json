@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "Repeated PR runs can lose processed IDs and spend counters unless synchronized state is bound to the expected actor and exact work",
+    "domain": "cli",
+    "files": [
+      "native/blood/gate_cli.blood",
+      "native/blood/gate_help.blood",
+      "native/blood/pr_state_sync.blood",
+      "native/blood/pr_state_packet.blood"
+    ],
+    "fixed": [
+      "Wrong actor and ownership never publish",
+      "Wrong binding or digest never publishes",
+      "Retry preserves maximum counters and all handled IDs",
+      "Bounds and redaction prevent unsafe publication"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Wrong actor and ownership never publish",
+      "Wrong binding or digest never publishes",
+      "Retry preserves maximum counters and all handled IDs",
+      "Bounds and redaction prevent unsafe publication"
+    ],
+    "proposal_sha256": "e557ed4a6610f045de5c55b750b40dbdfa83fe55143e28cf8f6b30ffe8a81efc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Reconcile explicitly configured PR snapshots with conservative counter and ID union; refuse uncapped state and verify actor, comment ownership, and PR identity before publication"
+  },
+  "name": "Repeated PR runs can lose processed IDs and spend counters unless synchronized state is bound to the expected actor and exact work",
+  "opened_round": 1,
+  "problem_id": "P-14dba223",
+  "proposal_id": "land-pr-137-trusted-sync",
+  "schema_version": 1
+}

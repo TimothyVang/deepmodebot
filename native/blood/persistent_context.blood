@@ -1,0 +1,188 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct PersistentUsage { input:u64, cache_read:u64, cache_write:u64 }
+
+@derive(std.Json)
+priv struct PersistentMessage { role:str, content:str, usage:Option<PersistentUsage> = .None }
+
+priv struct PersistentTranscript { raw:str, rows:Vec<PersistentMessage>, ends:Vec<u64>, open_turn:u64 }
+
+@derive(std.Json)
+priv struct PersistentCut { through:u64, at_sequence:u64, at_ms:i64, open_turn:u64, reason:str, handoff:str, digest:str }
+
+priv fn persistent_context_schema(db:u64) needs {Sqlite,std.Unsafe} fails {DbError} {
+    execute(db,"CREATE TABLE IF NOT EXISTS persistent_cuts(session TEXT NOT NULL, through INTEGER NOT NULL, at_sequence INTEGER NOT NULL, at_ms INTEGER NOT NULL, open_turn INTEGER NOT NULL, reason TEXT NOT NULL, handoff TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(session,through)); CREATE TABLE IF NOT EXISTS persistent_observers(space TEXT NOT NULL, actor TEXT NOT NULL, session TEXT NOT NULL, through INTEGER NOT NULL DEFAULT 0, digest TEXT NOT NULL DEFAULT '', attempted_ms INTEGER NOT NULL, PRIMARY KEY(space,actor,session));")?
+}
+
+priv fn persistent_transcript(path:str) -> PersistentTranscript needs {std.sys.Fs} fails {DbError} {
+    let raw = persistent_file(path,33554432)?
+    let rows:Vec<PersistentMessage> = []
+    let ends:Vec<u64> = []
+    let offset:u64 = 0
+    let open_turn:u64 = 0
+    for line in raw.split("\n") {
+        let length = line.len()
+        if length==0 && offset==raw.len() { break }
+        let row = std.json.decode<PersistentMessage>(line) ?? { fail DbError {message:"invalid transcript JSONL at line ${rows.len()+1}"} }
+        if !ci_in(["system","user","assistant","toolResult","custom"],row.role) { fail DbError {message:"invalid transcript role at line ${rows.len()+1}"} }
+        if row.role=="user" { open_turn=rows.len()+1 }
+        if row.usage is .Some(usage) {
+            if row.role!="assistant" || usage.input>1000000000 || usage.cache_write>1000000000 || usage.cache_read>1000000000 {
+                fail DbError {message:"invalid transcript usage at line ${rows.len()+1}"}
+            }
+        }
+        rows.push(move row)
+        offset += length
+        ends.push(offset)
+        offset += 1
+    }
+    if rows.is_empty() { fail DbError {message:"transcript is empty"} }
+    PersistentTranscript {raw,rows,ends,open_turn}
+}
+
+priv fn persistent_prefix(source:PersistentTranscript,count:u64) -> str {
+    let end = if count==0 { 0 } else { source.ends[count-1] }
+    std.enc.hex_32(std.crypto.sha256(source.raw[0..end]))
+}
+
+priv fn persistent_cuts(db:u64,session:str) -> Vec<PersistentCut> needs {Sqlite,std.Unsafe} fails {DbError} {
+    let stmt = prepare_bound(db,"SELECT through,at_sequence,open_turn,reason,handoff,digest,at_ms FROM persistent_cuts WHERE session=?1 ORDER BY through",[.Text(session.clone())])?
+    defer { let _ = Sqlite.finalize(stmt) }
+    let cuts:Vec<PersistentCut> = []
+    while next_row(db,stmt)? {
+        cuts.push(PersistentCut {through:Sqlite.number(stmt,0).to_u64(),at_sequence:Sqlite.number(stmt,1).to_u64(),open_turn:Sqlite.number(stmt,2).to_u64(),reason:column_text(stmt,3),handoff:column_text(stmt,4),digest:column_text(stmt,5),at_ms:Sqlite.number(stmt,6)})
+    }
+    cuts
+}
+
+priv fn persistent_validate_prefix(source:PersistentTranscript,count:u64,digest:str) fails {DbError} {
+    if count>source.rows.len() || persistent_prefix(source,count)!=digest { fail DbError {message:"transcript prefix changed; use the original append-only source"} }
+}
+
+priv fn persistent_cut(db:u64,session:str,source:PersistentTranscript,flags:Map<str,str>) -> str needs {Sqlite,std.Unsafe,std.sys.Fs,std.sys.Clock} fails {DbError} {
+    let reason = option_value(flags,"--reason")
+    if !ci_in(["batch","cold","manual"],reason) { fail DbError {message:"expected batch, cold, or manual cut reason"} }
+    let through = persistent_number(flags,"--through",0,1,source.rows.len().to_i64())?.to_u64()
+    if through==0 || through>=source.open_turn { fail DbError {message:"cut must leave the current user turn intact"} }
+    let handoff = if (try flags.get("--handoff")) is .Ok(path) {
+        let text = persistent_file(path,4096)?
+        persistent_screen(text)?
+        text
+    } else { "" }
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    let history = persistent_cuts(db,session)?
+    if !history.is_empty() {
+        let previous = history[history.len()-1]
+        persistent_validate_prefix(source,previous.at_sequence,previous.digest)?
+        if through<=previous.through { fail DbError {message:"a context cut must advance the boundary"} }
+    }
+    let cut = PersistentCut {through,at_sequence:source.rows.len(),open_turn:source.open_turn,reason,handoff,digest:persistent_prefix(source,source.rows.len()),at_ms:std.sys.Clock.wall().ns/1000000}
+    execute_bound(db,"INSERT INTO persistent_cuts VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",[.Text(session.clone()),.Integer(cut.through.to_i64()),.Integer(cut.at_sequence.to_i64()),.Integer(cut.at_ms),.Integer(cut.open_turn.to_i64()),.Text(cut.reason.clone()),.Text(cut.handoff.clone()),.Text(cut.digest.clone())])?
+    execute(db,"COMMIT")?
+    std.json.encode(cut)
+}
+
+priv fn persistent_pointer(session:str,sequence:u64,row:PersistentMessage) -> str {
+    if row.role=="system" || row.role=="user" { return "" }
+    let pointer = "[Earlier ${row.role} body retained in transcript $session at line $sequence.]"
+    if pointer.len()<row.content.len() { pointer } else { "" }
+}
+
+@derive(std.Json)
+priv struct PersistentProjection { messages:Vec<PersistentMessage>, saved_bytes:u64, through:u64, handoff:str }
+
+priv fn persistent_project(session:str,source:PersistentTranscript,cut:Option<PersistentCut>) -> PersistentProjection {
+    let result = PersistentProjection {messages:[],saved_bytes:0,through:0,handoff:""}
+    if cut is .Some(value) { result.through=value.through; result.handoff=value.handoff.clone() }
+    for i in 0..source.rows.len() {
+        let row = source.rows[i].clone()
+        if i<result.through {
+            let pointer = persistent_pointer(session,i+1,row)
+            if !pointer.is_empty() {
+                result.saved_bytes += row.content.len()-pointer.len()
+                row.content = move pointer
+            }
+        }
+        result.messages.push(move row)
+    }
+    result
+}
+
+@derive(std.Json)
+priv struct PersistentTotals { reads:u64=0, writes:u64=0, peak_context:u64=0 }
+
+@derive(std.Json)
+priv struct PersistentObserved { reads:u64=0, writes:u64=0, uncached_input:u64=0, peak_context:u64=0 }
+
+@derive(std.Json)
+priv struct PersistentReplay { model:str, requests:u64=0, recorded_cuts:u64, observed_requests:u64=0, observed:PersistentObserved, baseline:PersistentTotals, projected:PersistentTotals }
+
+priv fn persistent_tokens(bytes:u64) -> u64 { (bytes+3)/4+4 }
+
+priv fn persistent_replay(session:str,source:PersistentTranscript,cuts:Vec<PersistentCut>) -> PersistentReplay {
+    let result = PersistentReplay {model:"four UTF-8 bytes per token plus four per message; each changed cut invalidates the modeled cache",recorded_cuts:cuts.len(),observed:PersistentObserved {},baseline:PersistentTotals {},projected:PersistentTotals {}}
+    let prior_raw:u64 = 0
+    let prior_projected:u64 = 0
+    let raw_total:u64 = 0
+    let savings:u64 = 0
+    let folded:u64 = 0
+    let cut_index:u64 = 0
+    let cache_broken = false
+    let handoff_tokens:u64 = 0
+    for i in 0..source.rows.len() {
+        while cut_index<cuts.len() && cuts[cut_index].at_sequence<=i {
+            let cut = cuts[cut_index]
+            while folded<cut.through {
+                let row = source.rows[folded]
+                let pointer = persistent_pointer(session,folded+1,row)
+                if !pointer.is_empty() { savings += persistent_tokens(row.content.len())-persistent_tokens(pointer.len()) }
+                folded += 1
+            }
+            handoff_tokens = if cut.handoff.is_empty() { 0 } else { persistent_tokens(cut.handoff.len()) }
+            cut_index += 1
+            cache_broken = true
+        }
+        let row = source.rows[i]
+        if row.role=="assistant" {
+            result.requests += 1
+            let projected = raw_total-savings+handoff_tokens
+            result.baseline.reads += prior_raw
+            result.baseline.writes += raw_total-prior_raw
+            if raw_total>result.baseline.peak_context { result.baseline.peak_context=raw_total }
+            if cache_broken { prior_projected=0 }
+            result.projected.reads += prior_projected
+            result.projected.writes += projected-prior_projected
+            if projected>result.projected.peak_context { result.projected.peak_context=projected }
+            prior_raw=raw_total
+            prior_projected=projected
+            cache_broken=false
+            if row.usage is .Some(usage) {
+                result.observed_requests += 1
+                result.observed.reads += usage.cache_read
+                result.observed.writes += usage.cache_write
+                result.observed.uncached_input += usage.input
+                let used = usage.cache_read+usage.cache_write+usage.input
+                if used>result.observed.peak_context { result.observed.peak_context=used }
+            }
+        }
+        raw_total += persistent_tokens(row.content.len())
+    }
+    result
+}
+
+priv fn persistent_context_run(db:u64,action:str,flags:Map<str,str>) -> str needs {Sqlite,std.Unsafe,std.sys.Fs,std.sys.Clock} fails {DbError} {
+    let session = persistent_id(option_value(flags,"--session"),"session")?
+    let source = persistent_transcript(persistent_required(flags,"--file")?)?
+    if action=="cut" { return persistent_cut(db,session,source,flags)? }
+    let cuts = persistent_cuts(db,session)?
+    let latest:Option<PersistentCut> = .None
+    if !cuts.is_empty() {
+        let cut = cuts[cuts.len()-1]
+        persistent_validate_prefix(source,cut.at_sequence,cut.digest)?
+        if action=="project" { latest = .Some(cut.clone()) }
+    }
+    if action=="project" { return std.json.encode(persistent_project(session,source,latest)) }
+    std.json.encode(persistent_replay(session,source,cuts))
+}

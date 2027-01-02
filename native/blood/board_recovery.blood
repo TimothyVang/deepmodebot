@@ -10,7 +10,7 @@ priv struct GoalProgress {
     identity: GoalIdentity = GoalIdentity {}, run_id: str = "", args: Vec<str> = [], pid: u32 = 0,
     phase: str = "", updated_at: str = "", iteration: u64 = 0, limit: u64 = 0, spent_usd: f64 = 0.0,
     guard_digest: str = "", escalated: bool = false, on_fallback: bool = false,
-    consecutive_failures: u64 = 0, harness_failures: u64 = 0, unchanged: u64 = 0,
+    consecutive_failures: u64 = 0, failure_signature: str = "", harness_failures: u64 = 0, unchanged: u64 = 0,
     quota_waited_minutes: f64 = 0.0,
     unpriced_worker: bool = false,
     deadline_ms: Option<i64> = .None,

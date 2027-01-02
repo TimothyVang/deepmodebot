@@ -90,6 +90,15 @@ priv fn gate_cli(argv: Vec<str>, standalone: bool) -> u8 needs { std.sys.Stdio, 
         "arena" => arena_cli(args)?
         "f2p" => f2p_cli(args)
         "ci" => ci_cli(args)
+        "harvest" => resilience_harvest_cli(args)?
+        "pr-state" => {
+            if gate_usage(command,args,PR_STATE_USAGE,["--publish"],PR_STATE_FLAGS)? is .Some(code) { return code }
+            pr_state_cli(args)?
+        }
+        "steward" => {
+            if gate_usage(command,args,STEWARD_USAGE,["--preview"],["--snapshot","--model","--agent-dir","--executable","--expected-sha256","--timeout","--max-cost"])? is .Some(code) { return code }
+            resilience_steward_cli(args)?
+        }
         "sim" => sim_cli(args)
         "quality" | "codequality" | "code-quality" => cq_cli(args)?
         "docs" => docs_cli(args)?

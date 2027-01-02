@@ -46,7 +46,8 @@ priv fn ci_results(name: str, results: Vec<CiResult>, elapsed: f64, ok: bool, js
     if json {
         let rows: Vec<str> = []
         for r in results {
-            rows.push("{\"id\":${std.json.encode(r.id)},\"status\":${std.json.encode(r.status)},\"seconds\":${ci_duration(r.seconds,true)},\"tail\":${std.json.encode(r.tail)}}")
+            let failure = if r.status == "failed" { ",\"failure\":${std.json.encode(r.failure)}" } else { "" }
+            rows.push("{\"id\":${std.json.encode(r.id)},\"status\":${std.json.encode(r.status)},\"seconds\":${ci_duration(r.seconds,true)},\"tail\":${std.json.encode(r.tail)}$failure}")
         }
         rules_print("{\"ok\":$ok,\"engine\":\"rust-adaptive\",\"workflow\":${std.json.encode(name)},\"seconds\":${ci_duration(elapsed,true)},\"jobs\":[${std.text.join(rows,",")}]}")
         return

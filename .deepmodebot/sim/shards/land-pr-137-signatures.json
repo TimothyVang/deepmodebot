@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Scoped native resilience tests and running release CLI",
+    "cause_key": "Escalation counts unrelated failures and has no inspectable recurring evidence",
+    "domain": "native-loop",
+    "files": [
+      "native/blood/board_recovery.blood",
+      "native/blood/loop_execute.blood",
+      "native/blood/loop_summary.blood",
+      "native/blood/gate_cli.blood",
+      "native/blood/resilience.blood",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "Distinct and unavailable checks do not accumulate a signature streak; repeated receipts cluster deterministically"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "bounded-read-only",
+    "predicted": [
+      "Distinct and unavailable checks do not accumulate a signature streak; repeated receipts cluster deterministically"
+    ],
+    "proposal_sha256": "694aa3d25c44e192cc710ad3c8c92c57ff43c9ce23fb57ce52f2daa04cce54a0",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Identify repeated actionable failure output and harvest local receipts without a model"
+  },
+  "name": "Escalation counts unrelated failures and has no inspectable recurring evidence",
+  "opened_round": 1,
+  "problem_id": "P-1db7ef59",
+  "proposal_id": "land-pr-137-signatures",
+  "schema_version": 1
+}

@@ -1,0 +1,165 @@
+namespace dmb
+
+priv const PR_STATE_USAGE:str = "--packet FILE --login LOGIN --actor-id ID [--anchor COMMENT_ID] [--publish]"
+priv const PR_STATE_FLAGS:Vec<str> = ["--packet","--login","--actor-id","--anchor"]
+priv const PR_STATE_PAGES:u64 = 4
+priv const PR_STATE_PAGE_SIZE:u64 = 100
+
+priv struct PrStateOptions { file:str, login:str, actor:u64, anchor:Option<u64>, publish:bool }
+priv struct PrStateTarget { options:PrStateOptions, repo:str, number:u64, head:str, marker:str, deadline:u64 }
+priv struct PrStateScan { state:PrStatePacket, known:Set<str>, fingerprint:str }
+
+@derive(std.Json)
+priv struct PrStateReceipt { status:str, comment_id:Option<u64>, state:PrStatePacket }
+
+priv fn pr_state_positive(value:str) -> u64 fails {UsageError} {
+    let bad = UsageError {message:"expected a positive numeric GitHub ID"}
+    let number = std.num.parse_u64(value) ?? { fail bad }
+    if number == 0 { fail bad }
+    number
+}
+
+priv fn pr_state_options(args:Vec<str>) -> PrStateOptions fails {UsageError} {
+    let flags = Map.new<str,str>()
+    let i:u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        if flags.contains(flag) { fail UsageError {message:"duplicate PR state option"} }
+        i += 1
+        if flag == "--publish" { flags.insert("--publish","true"); continue }
+        flags.insert(flag.clone(),args[i].clone())
+        i += 1
+    }
+    let file = flags.get("--packet") ?? { fail UsageError {message:"--packet FILE is required"} }
+    let login = flags.get("--login") ?? { fail UsageError {message:"--login LOGIN is required"} }
+    if find_rule(compile_rule(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$"),login,0).is_none() { fail UsageError {message:"invalid GitHub actor login"} }
+    let actor = pr_state_positive(flags.get("--actor-id") ?? "")?
+    let anchor:Option<u64> = if (try flags.get("--anchor")) is .Ok(value) { .Some(pr_state_positive(value)?) } else { .None }
+    PrStateOptions {file,login,actor,anchor,publish:flags.contains("--publish")}
+}
+
+priv fn pr_state_api(method:str,route:str,deadline:u64,input:Option<str> = .None) -> std.json.Value
+    needs {std.sys.Process,std.sys.Clock} fails {UsageError} {
+    if std.sys.Clock.now() >= deadline { fail UsageError {message:"GitHub state sync deadline exceeded"} }
+    let cmd = std.sys.command("gh")
+    cmd.args = ["api","--hostname","github.com","--method",method.clone(),route.clone()]
+    if input is .Some(path) { cmd.args.push("--input"); cmd.args.push(path.clone()) }
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions {stdin:.Null,stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true}) ?? {
+        fail UsageError {message:"cannot launch GitHub CLI"}
+    }
+    let out = bounded_stdout(mut child,8388608,deadline,"GitHub state sync") catch {
+        UsageError {message} => { std.sys.IoChild.abort(move child); fail UsageError {message} }
+    }
+    let status = std.sys.IoChild.close_exit(move child) ?? { fail UsageError {message:"cannot observe GitHub CLI"} }
+    if status != (.Code {code:0}) { fail UsageError {message:"GitHub state sync request failed; inspect authentication and PR access"} }
+    let text = out.to_str() ?? { fail UsageError {message:"invalid GitHub state response encoding"} }
+    std.json.Value.parse(text) ?? { fail UsageError {message:"invalid GitHub state response"} }
+}
+
+priv fn pr_state_actor(actor:std.json.Value,options:PrStateOptions) -> bool {
+    land_text(actor,"login") == options.login && land_number(actor,"id") == .Some(options.actor)
+}
+
+priv fn pr_state_pull(target:PrStateTarget) -> u64 needs {std.sys.Process,std.sys.Clock} fails {UsageError} {
+    let pr = pr_state_api("GET","repos/${target.repo}/pulls/${target.number}",target.deadline)?
+    if land_number(pr,"number") != .Some(target.number) || land_text(pr,"base/repo/full_name") != target.repo ||
+        land_text(pr,"head/sha") != target.head || land_text(pr,"state") != "open" {
+        fail UsageError {message:"open PR does not match state packet repository, number and head"}
+    }
+    land_number(pr,"comments") ?? { fail UsageError {message:"GitHub did not report the PR comment count"} }
+}
+
+priv fn pr_state_owner(row:std.json.Value,target:PrStateTarget) -> u64 fails {UsageError} {
+    let issue = "https://api.github.com/repos/${target.repo}/issues/${target.number}"
+    if land_text(row,"issue_url") != issue || !pr_state_actor(land_at(row,"user"),target.options) {
+        fail UsageError {message:"PR state comment does not belong to the expected actor and PR"}
+    }
+    let id = land_number(row,"id") ?? { fail UsageError {message:"invalid PR state comment ID"} }
+    if id == 0 { fail UsageError {message:"invalid PR state comment ID"} }
+    id
+}
+
+priv fn pr_state_collect(target:PrStateTarget,packet:PrStatePacket,rules:LearnRules,count:u64)
+    -> PrStateScan needs {std.sys.Process,std.sys.Clock} fails {UsageError} {
+    if count > PR_STATE_PAGES*PR_STATE_PAGE_SIZE { fail UsageError {message:"PR comment count exceeds state reconciliation limit"} }
+    let result = packet.clone()
+    let known = Set.new<str>()
+    let ids = Set.new<u64>()
+    let listing = ""
+    let saw_anchor = target.options.anchor.is_none()
+    for page in 1..PR_STATE_PAGES+1 {
+        let route = "repos/${target.repo}/issues/${target.number}/comments?per_page=$PR_STATE_PAGE_SIZE&page=$page"
+        let response = pr_state_api("GET",route,target.deadline)?
+        let .List {items} = response else { fail UsageError {message:"invalid PR comment page"} }
+        if items.len() > PR_STATE_PAGE_SIZE { fail UsageError {message:"PR comment page exceeds reconciliation limit"} }
+        for i in 0..items.len() {
+            let row = items[i]
+            let id = land_number(row,"id") ?? { fail UsageError {message:"invalid PR comment ID"} }
+            if id == 0 || ids.contains(id) { fail UsageError {message:"PR comment listing changed during reconciliation"} }
+            ids.insert(id)
+            listing.push("$id:")
+            let body = land_text(row,"body")
+            let anchor = target.options.anchor == .Some(id)
+            if anchor { saw_anchor = true }
+            if body.starts_with(target.marker) || anchor {
+                let _ = pr_state_owner(row,target)?
+                let snapshot = pr_state_unwrap(body,target.marker,rules)?
+                let digest = std.enc.hex_32(std.crypto.sha256(body))
+                listing.push(digest.clone())
+                known.insert(digest)
+                result = pr_state_merge(move result,snapshot,rules)?
+            }
+            listing.push("\n")
+        }
+        if items.len() < PR_STATE_PAGE_SIZE || ids.len() >= count { break }
+    }
+    if !saw_anchor { fail UsageError {message:"PR state anchor is not listed on this PR"} }
+    if ids.len() != count || pr_state_pull(target)? != count { fail UsageError {message:"PR comment listing changed during reconciliation"} }
+    PrStateScan {state:result,known,fingerprint:std.enc.hex_32(std.crypto.sha256(listing))}
+}
+
+priv fn pr_state_publish(target:PrStateTarget,body:str) -> u64
+    needs {std.sys.Process,std.sys.Fs,std.sys.Clock} fails {UsageError} {
+    let root = std.sys.Fs.resolve(".") ?? { fail UsageError {message:"cannot resolve repository working directory"} }
+    let folder = ghb_review_workspace(root)?
+    defer { f2p_cleanup(folder) }
+    let path = native_join(folder,"comment.json")
+    std.sys.write_text(path,"{\"body\":${std.json.encode(body)}}") ?? { fail UsageError {message:"cannot write sanitized PR state request"} }
+    let row = pr_state_api("POST","repos/${target.repo}/issues/${target.number}/comments",target.deadline,.Some(path))?
+    let id = pr_state_owner(row,target)?
+    if land_text(row,"body") != body { fail UsageError {message:"published PR state response does not match request"} }
+    id
+}
+
+priv fn pr_state_sync(options:PrStateOptions) -> PrStateReceipt
+    needs {std.sys.Process,std.sys.Fs,std.sys.Clock} fails {UsageError} {
+    let raw = std.sys.Fs.read_regular_bounded(options.file,PR_STATE_DATA_LIMIT) ?? { fail UsageError {message:"PR state packet must be a bounded regular file"} }
+    let text = raw.to_str() ?? { fail UsageError {message:"PR state packet must be UTF-8"} }
+    let rules = steward_rules()
+    let decoded = pr_state_decode(text)?
+    let local = pr_state_normalize(move decoded,rules)?
+    let bind = local.binding
+    let target = PrStateTarget {options:options.clone(),repo:bind.repo.clone(),number:bind.pr_number,head:bind.head_sha.clone(),
+        marker:pr_state_marker(bind),deadline:std.sys.Clock.now()+45000000000}
+    let actor = pr_state_api("GET","user",target.deadline)?
+    if !pr_state_actor(actor,options) { fail UsageError {message:"authenticated GitHub actor does not match configured login and ID"} }
+    let count = pr_state_pull(target)?
+    let scan = pr_state_collect(target,local,rules,count)?
+    let body = pr_state_body(scan.state,target.marker)?
+    let unchanged = scan.known.contains(std.enc.hex_32(std.crypto.sha256(body)))
+    let comment_id:Option<u64> = .None
+    if options.publish && !unchanged {
+        let fresh = pr_state_collect(target,local,rules,count)?
+        if fresh.fingerprint != scan.fingerprint { fail UsageError {message:"PR comment listing changed during reconciliation"} }
+        comment_id = .Some(pr_state_publish(target,body)?)
+    }
+    let status = if comment_id.is_some() { "published" } else if options.publish { "unchanged" } else { "reconciled" }
+    PrStateReceipt {status,comment_id,state:scan.state}
+}
+
+priv fn pr_state_cli(args:Vec<str>) -> u8 needs {std.sys.Stdio,std.sys.Process,std.sys.Fs,std.sys.Clock} fails {std.sys.IoError} {
+    let options = pr_state_options(args) catch { UsageError {message} => { std.sys.Stdio.eprintln("dmb-gate pr-state: $message"); return 2 } }
+    let result = pr_state_sync(options) catch { UsageError {message} => { std.sys.Stdio.eprintln("dmb-gate pr-state: $message"); return 1 } }
+    std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+    0
+}

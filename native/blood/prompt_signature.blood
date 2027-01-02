@@ -1,0 +1,133 @@
+namespace dmb
+
+@derive(std.Json)
+priv enum SignatureType { Text, Requirements, Verification }
+
+@derive(std.Json)
+priv struct SignatureInput { name:str, field_type:SignatureType, value:str }
+
+@derive(std.Json)
+priv struct SignatureOutput { field_type:SignatureType, requirement:str }
+
+@derive(std.Json)
+priv struct SignatureGrounding { domain:str, signal:str, check:str }
+
+@derive(std.Json)
+priv struct SpecSignature {
+    version:u64, input:SignatureInput, intent:str, outputs:Vec<SignatureOutput>, grounding:Vec<SignatureGrounding>,
+}
+
+priv fn signature_grounding(raw:str) -> Vec<SignatureGrounding> {
+    let result:Vec<SignatureGrounding> = []
+    let cases = [
+        ("data",r"(?i)\b(?:sqlite|postgres|sql|migration|index|database|transaction)\b","Check rollback, concurrent writers, and the query plan on representative data."),
+        ("web",r"(?i)\b(?:browser|ui|frontend|react|form|dashboard|accessibility)\b","Exercise the actual interaction with keyboard and at narrow and wide viewports."),
+        ("api",r"(?i)\b(?:endpoint|api|http|webhook|pagination|cursor)\b","Verify request validation, continuation, and failure responses on the real endpoint."),
+        ("runtime",r"(?i)\b(?:subprocess|concurrency|timeout|retry|latency|backpressure)\b","Exercise cancellation and deadlines; measure against the existing path."),
+    ]
+    for (domain,pattern,check) in cases {
+        if find_rule(compile_rule(pattern),raw,0) is .Some(hit) {
+            result.push(SignatureGrounding {domain:domain.clone(),signal:raw[hit.start..hit.end].clone(),check:check.clone()})
+        }
+    }
+    result
+}
+
+priv fn spec_signature(raw:str) -> SpecSignature {
+    let outputs:Vec<SignatureOutput> = []
+    let proof = compile_rule(r"(?i)^(?:assert|benchmark|prove|reproduce|test|verify)\b")
+    for requirement in extract_deliverables(raw,false) {
+        let field_type:SignatureType = if find_rule(proof,requirement,0).is_some() { .Verification } else { .Requirements }
+        outputs.push(SignatureOutput {field_type,requirement:requirement.clone()})
+    }
+    let route = classify_prompt(raw,false,false)
+    SpecSignature {version:1,input:SignatureInput {name:"original_prompt",field_type:.Text,value:raw.clone()},intent:route.mode,outputs,grounding:signature_grounding(raw)}
+}
+
+priv fn signature_xml_text(value:str) -> str fails {DbError} {
+    for ch in value.chars() {
+        if (ch < 32 && ch != 9 && ch != 10 && ch != 13) || ch == 65534 || ch == 65535 {
+            fail DbError {message:"prompt contains a character unavailable in XML 1.0"}
+        }
+    }
+    xml_escape(value).replace("\r","&#13;")
+}
+
+priv fn signature_xml(sig:SpecSignature) -> str fails {DbError} {
+    let out = "<spec-signature version=\"1\" intent=\"${signature_xml_text(sig.intent)?}\">\n"
+    out.push("<input name=\"original_prompt\" type=\"Text\">${signature_xml_text(sig.input.value)?}</input>\n")
+    for field in sig.outputs {
+        let kind = if field.field_type is .Verification { "Verification" } else { "Requirements" }
+        out.push("<output type=\"$kind\">${signature_xml_text(field.requirement)?}</output>\n")
+    }
+    for item in sig.grounding {
+        out.push("<grounding domain=\"${item.domain}\" signal=\"${signature_xml_text(item.signal)?}\">${signature_xml_text(item.check)?}</grounding>\n")
+    }
+    out.push("</spec-signature>")
+    out
+}
+
+@derive(std.Json)
+priv struct SignatureMessage { role:str, content:str }
+
+priv fn signature_adapter(sig:SpecSignature,format:str) -> str fails {DbError} {
+    match format {
+        "json" => std.json.encode(sig)
+        "xml" => signature_xml(sig)?
+        "chat" => {
+            let guidance = "Preserve every requirement and verification item. Grounding is advisory, not additional scope."
+            let system = "$guidance\nOutput fields: ${std.json.encode(sig.outputs)}\nGrounding: ${std.json.encode(sig.grounding)}"
+            let messages:Vec<SignatureMessage> = [SignatureMessage {role:"system",content:system},SignatureMessage {role:"user",content:sig.input.value.clone()}]
+            std.json.encode(messages)
+        }
+        "harness" => "{\"prompt\":${std.json.encode(sig.input.value)},\"signature\":${std.json.encode(sig)}}"
+        _ => { fail DbError {message:"prompt translate: --format must be json, xml, chat or harness"} }
+    }
+}
+
+@derive(std.Json)
+priv struct SignatureRot { method:str, missing:Vec<SignatureOutput>, retained:u64, total:u64 }
+
+priv fn signature_text(value:str) -> str { std.text.ascii_lower_str(std.text.join(std.text.split_whitespace(value)," ")) }
+
+priv fn signature_rot(sig:SpecSignature,draft:str) -> str {
+    let normalized = signature_text(draft)
+    let missing:Vec<SignatureOutput> = []
+    for item in sig.outputs {
+        if !normalized.contains(signature_text(item.requirement)) { missing.push(item.clone()) }
+    }
+    let total = sig.outputs.len()
+    std.json.encode(SignatureRot {method:"verbatim_normalized",retained:total-missing.len(),total,missing})
+}
+
+priv fn signature_file(path:str) -> str needs {std.sys.Fs} fails {DbError} {
+    let bytes = std.sys.Fs.read_regular_bounded(path,131072) ?? { fail DbError {message:"prompt input must be a regular file at most 128 KiB"} }
+    bytes.to_str() ?? { fail DbError {message:"prompt input must be UTF-8"} }
+}
+
+priv fn signature_run(action:str,args:Vec<str>) -> str needs {std.sys.Fs,std.sys.Stdio} fails {DbError} {
+    let flags = Map.new<str,str>()
+    let i:u64 = 1
+    while i < args.len() {
+        let name = args[i]
+        i += 1
+        if flags.contains(name) { fail DbError {message:"prompt $action: duplicate option $name"} }
+        if name == "--stdin" { flags.insert(name.clone(),""); continue }
+        if name != "--prompt" && name != (if action == "rot" { "--against" } else { "--format" }) {
+            fail DbError {message:"prompt $action: unknown option $name"}
+        }
+        if i>=args.len() { fail DbError {message:"prompt $action: missing value for $name"} }
+        flags.insert(name.clone(),args[i].clone())
+        i += 1
+    }
+    if flags.contains("--prompt") == flags.contains("--stdin") { fail DbError {message:"use exactly one of --prompt or --stdin"} }
+    let raw = if flags.contains("--stdin") {
+        let bytes = std.sys.Stdio.read_all_bytes(131073) ?? { fail DbError {message:"cannot read prompt from stdin"} }
+        bytes.to_str() ?? { fail DbError {message:"prompt must be UTF-8"} }
+    } else { flags.get("--prompt") ?? "" }
+    if raw.len() > 131072 || raw.trim().is_empty() { fail DbError {message:"prompt must be nonempty and at most 128 KiB"} }
+    let sig = spec_signature(raw)
+    if action == "translate" { return signature_adapter(sig,flags.get("--format") ?? "json")? }
+    let path = flags.get("--against") ?? { fail DbError {message:"prompt rot: --against FILE is required"} }
+    signature_rot(sig,signature_file(path)?)
+}

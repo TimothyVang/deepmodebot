@@ -139,5 +139,5 @@ compare("errors",({run,repo})=>{
     ["upgrade","--prompt","fix it","--root",join(repo,"README.md")],
     ["mask-seeds","--stdin"],["upgrade","--stdin"],
     ["mask-seeds","--root",repo],["clarify","--unknown"],["upgrade","--quote","abc"],
-  ]) run(args," \r\n",2);
+  ]) run(args,args.includes("--stdin") ? " \r\n" : undefined,2);
 });

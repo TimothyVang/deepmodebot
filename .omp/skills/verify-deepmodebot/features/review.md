@@ -40,6 +40,10 @@ Run `dmb verify-control review-rereview --previous OLD.json --binding NEW.json -
 
 Run `dmb verify-control review-reliability RUN ADJUDICATION --reproduction RECEIPT` to score saved reproduction evidence. Verify that editing the run bytes invalidates its adjudication and that static observations do not count as reproduced findings.
 
+## Prompt signature and checkpoint
+
+After the doctor, run `node --test test/prompt-signature.test.mjs` with `DMB_BIN` set to the candidate. Compare original bytes across JSON, XML, chat and harness; grounding must remain advisory. `dmb prompt rot` must identify a missing requirement without claiming semantic compliance. Use disposable full-index and split-index repositories to verify staged and unstaged bytes, untracked input, scratch exclusion, and unchanged branch, HEAD and index.
+
 ## Gotchas
 
 Import resolution is bounded and incomplete; secret-looking paths are excluded, but path filters cannot prove ordinary source contains no secret. Existing diff handling has its own exposure boundary. Historical labeled fixes may be in model training. No vendor superiority claim follows without actual matched vendor runs and adjudication.

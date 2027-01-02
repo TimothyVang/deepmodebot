@@ -86,3 +86,7 @@ Run `dmb github-app update --dry-run` against the installed configuration only a
 After publication, activate through the canonical installation path and record per-target outcomes; never force dirty copies to match.
 Report whether the existing watcher actually restarted, or merely has new files to load at its next between-cycle handover.
 A disposable fixture proves updater behavior, not that every arbitrary directory on the machine was discovered or every platform's autostart works.
+
+## Opt-in persistent memory
+
+After the doctor, run `node --test test/persistent-memory.test.mjs` with `DMB_BIN` set to the candidate. Verify opt-in, role changes, exact publication approval, retained revisions and current-only search in disposable projects. Drive `cut`, `project` and `replay` over append-only JSONL; the latest user turn and source bytes survive unchanged, and provider counters remain separate from modeled cache and peak context. Actor labels are policy selectors under an OS account, not credentials. An observer invocation needs explicit provider and data authorization; the offline store and replay tests do not exercise a live model.

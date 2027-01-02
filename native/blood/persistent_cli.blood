@@ -1,0 +1,152 @@
+namespace dmb
+
+priv const PERSISTENT_HELP:str = "Usage: dmb persistent <init|status|space|grant|put|approve|search|history|cut|project|replay|observe> [--root DIR]\n  init --actor OWNER\n  space --actor OWNER --space NAME --mode curated|automatic|approval\n  grant --actor OWNER --space NAME --member NAME --access read|contribute|none\n  put --actor NAME --space NAME --key KEY --file FILE\n  approve --actor OWNER --space NAME --key KEY --revision ID\n  search --actor NAME --space NAME --query TEXT [--limit N]\n  history --actor OWNER --space NAME --key KEY [--after ID]\n  cut --actor OWNER --session NAME --file JSONL --through SEQUENCE --reason batch|cold|manual [--handoff FILE]\n  project --actor OWNER --session NAME --file JSONL\n  replay --actor OWNER --session NAME --file JSONL\n  observe --actor NAME --space NAME --session NAME --file JSONL --model PROVIDER/MODEL [--agent-dir DIR] [--executable PATH --expected-sha256 HASH]\nThe local OS account owns the store. Actor labels select policy; they are not authentication."
+
+priv fn persistent_options(action:str,args:Vec<str>) -> Map<str,str> fails {DbError} {
+    let allowed:Vec<str> = match action {
+        "init" => ["--actor"]
+        "status" => []
+        "space" => ["--actor","--space","--mode"]
+        "grant" => ["--actor","--space","--member","--access"]
+        "put" => ["--actor","--space","--key","--file"]
+        "approve" => ["--actor","--space","--key","--revision"]
+        "search" => ["--actor","--space","--query","--limit"]
+        "history" => ["--actor","--space","--key","--after"]
+        "cut" => ["--actor","--session","--file","--through","--reason","--handoff"]
+        "project" | "replay" => ["--actor","--session","--file"]
+        "observe" => ["--actor","--space","--session","--file","--model","--agent-dir","--executable","--expected-sha256"]
+        _ => { fail DbError {message:"unknown persistent operation"} }
+    }
+    let flags = Map.new<str,str>()
+    let i:u64 = 1
+    while i<args.len() {
+        let flag = args[i]
+        if (flag!="--root" && !allowed.contains(flag)) || flags.contains(flag) { fail DbError {message:"invalid or duplicate persistent option $flag"} }
+        if i+1>=args.len() { fail DbError {message:"missing value for $flag"} }
+        flags.insert(flag.clone(),args[i+1].clone())
+        i += 2
+    }
+    flags
+}
+
+priv fn persistent_required(flags:Map<str,str>,key:str) -> str fails {DbError} {
+    let raw = flags.get(key) ?? ""
+    if raw.trim().is_empty() { fail DbError {message:"$key is required"} }
+    raw.clone()
+}
+
+priv fn persistent_number(flags:Map<str,str>,key:str,default_value:i64,min:i64,max:i64) -> i64 fails {DbError} {
+    let raw = flags.get(key) ?? { return default_value }
+    let value = std.num.parse_i64(raw) ?? -1
+    if value<min || value>max { fail DbError {message:"$key requires an integer from $min to $max"} }
+    value
+}
+
+priv fn persistent_file(path:str,cap:u64) -> str needs {std.sys.Fs} fails {DbError} {
+    let bytes = std.sys.Fs.read_regular_bounded(path,cap) ?? { fail DbError {message:"input must be a regular file of at most $cap bytes"} }
+    bytes.to_str() ?? { fail DbError {message:"input must be UTF-8"} }
+}
+
+priv fn persistent_init(db:u64,actor:str) -> str needs {Sqlite,std.Unsafe} fails {DbError} {
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    persistent_schema(db)?
+    persistent_context_schema(db)?
+    execute_bound(db,"INSERT OR IGNORE INTO persistent_owner VALUES(1,?1)",[.Text(actor.clone())])?
+    let owner = persistent_value(db,"SELECT actor FROM persistent_owner WHERE id=1",[])?
+    persistent_owner_only(owner,actor)?
+    execute(db,"COMMIT")?
+    "{\"enabled\":true}"
+}
+
+priv fn persistent_space_run(db:u64,owner:str,actor:str,action:str,flags:Map<str,str>) -> str needs {Sqlite,std.Unsafe,std.sys.Fs} fails {DbError} {
+    let space = persistent_id(option_value(flags,"--space"),"space")?
+    if action=="space" {
+        persistent_owner_only(owner,actor)?
+        let mode = option_value(flags,"--mode")
+        if !ci_in(["curated","automatic","approval"],mode) { fail DbError {message:"expected curated, automatic, or approval publication"} }
+        execute_bound(db,"INSERT INTO persistent_spaces VALUES(?1,?2)",[.Text(space),.Text(mode)])?
+        return "{\"created\":true}"
+    }
+    let _ = persistent_space_mode(db,space)?
+    if action=="grant" {
+        persistent_owner_only(owner,actor)?
+        let member = persistent_id(option_value(flags,"--member"),"member")?
+        if member==owner { fail DbError {message:"the owner does not need a grant"} }
+        let access = option_value(flags,"--access")
+        if access=="none" {
+            execute_bound(db,"DELETE FROM persistent_members WHERE space=?1 AND actor=?2",[.Text(space),.Text(member)])?
+        } else {
+            if !ci_in(["read","contribute"],access) { fail DbError {message:"expected read, contribute, or none access"} }
+            execute_bound(db,"INSERT INTO persistent_members VALUES(?1,?2,?3) ON CONFLICT(space,actor) DO UPDATE SET access=excluded.access",[.Text(space),.Text(member),.Text(access)])?
+        }
+        return "{\"updated\":true}"
+    }
+    if action=="search" {
+        execute(db,"BEGIN")?
+        errdefer { execute(db,"ROLLBACK") ?? () }
+        persistent_access(db,space,owner,actor,false)?
+        let result = persistent_search(db,space,persistent_required(flags,"--query")?,persistent_number(flags,"--limit",20,1,100)?)?
+        execute(db,"COMMIT")?
+        return result
+    }
+    let key = persistent_id(option_value(flags,"--key"),"key")?
+    if action=="put" {
+        persistent_access(db,space,owner,actor,true)?
+        let content = persistent_file(persistent_required(flags,"--file")?,65536)?
+        return std.json.encode(persistent_put(db,owner,space,actor,key,content)?)
+    }
+    persistent_owner_only(owner,actor)?
+    if action=="history" { return persistent_history(db,space,key,persistent_number(flags,"--after",0,0,9223372036854775807)?)? }
+    let revision = persistent_number(flags,"--revision",0,1,9223372036854775807)?
+    if revision==0 { fail DbError {message:"--revision is required"} }
+    std.json.encode(persistent_approve(db,space,key,revision)?)
+}
+
+priv fn persistent_run(action:str,flags:Map<str,str>) -> str
+    needs {Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock} fails {DbError,std.sys.IoError} {
+    let root = project_root(flags.get("--root") ?? ".")?
+    let scratch = native_join(root,".scratch")
+    let path = native_join(scratch,"persistent.db")
+    for location in [scratch,path.clone(),"$path-journal","$path-wal","$path-shm"] {
+        let st = std.sys.Fs.lstat(location) catch {
+            std.sys.IoError {kind:.NotFound,..} => { continue }
+            error => { fail error }
+        }
+        if st.kind==.Symlink { fail DbError {message:"refusing symlinked persistent store path"} }
+    }
+    let exists = std.sys.Fs.exists(path)?
+    if action=="status" && !exists { return "{\"enabled\":false}" }
+    if !exists && action!="init" { fail DbError {message:"persistent memory disabled; run persistent init explicitly"} }
+    let actor = if action=="status" { "" } else { persistent_id(option_value(flags,"--actor"),"actor")? }
+    if action=="init" { let _ = scratch_dir(root)? }
+    let readonly = ci_in(["status","search","history","project","replay"],action)
+    let db = open_db(path,readonly)?
+    defer { let _ = Sqlite.close(db) }
+    execute(db,"PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")?
+    if action=="init" { return persistent_init(db,actor)? }
+    let owner = persistent_value(db,"SELECT actor FROM persistent_owner WHERE id=1",[])?
+    if owner.is_empty() { fail DbError {message:"persistent store is not initialized"} }
+    match action {
+        "status" => "{\"enabled\":true}"
+        "cut" | "project" | "replay" => {
+            persistent_owner_only(owner,actor)?
+            persistent_context_run(db,action,flags)?
+        }
+        "observe" => persistent_observe(db,owner,actor,flags)?
+        _ => persistent_space_run(db,owner,actor,action,flags)?
+    }
+}
+
+priv fn persistent_cli(args:Vec<str>) -> u8
+    needs {Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError} {
+    let action = args.get(0) ?? "help"
+    if ci_in(["help","--help","-h"],action) { std.sys.Stdio.write_out("$PERSISTENT_HELP\n")?; return 0 }
+    let opts = persistent_options(action,args) catch { DbError {message} => { std.sys.Stdio.eprintln(message); return 2 } }
+    let result = persistent_run(action,opts) catch {
+        DbError {message} => { std.sys.Stdio.eprintln("persistent: $message"); return 1 }
+        std.sys.IoError {path,..} => { std.sys.Stdio.eprintln("persistent: cannot access $path"); return 1 }
+    }
+    std.sys.Stdio.write_out("$result\n")?
+    0
+}

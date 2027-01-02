@@ -33,7 +33,7 @@ priv fn fixture_reviewer(args:Vec<str>) -> u8
 
     if args.len() == 9 && args[0] == "--list-models" && args[1] == "--config" {
         if !reviewer_contains(args[2],"enabledProviders: []") || !reviewer_contains(args[2],"modelFallback: false") { return 62 }
-        std.sys.Stdio.write_out("mock primary\nmock/tools\nmock/drift\nmock/broken\nmock/partial\nmock/invalid\nmock/empty\n") ?? { return 65 }
+        std.sys.Stdio.write_out("mock primary\nmock/tools\nmock/drift\nmock/broken\nmock/partial\nmock/invalid\nmock/empty\nmock/steward\nmock/steward-low\nmock/steward-quote\nmock/steward-invented\nmock/steward-drift\nmock/steward-credential\nmock/observer-invalid\nmock/observer-note\nmock/observer-null\n") ?? { return 65 }
         return 0
     }
 
@@ -45,6 +45,8 @@ priv fn fixture_reviewer(args:Vec<str>) -> u8
         args[19].is_empty() || args[19].byte(0) != 64 { return 63 }
 
     let prompt = args[19][1..]
+    if args[6].starts_with("mock/steward") { return fixture_steward(args[6][5..],prompt) }
+    if args[6].starts_with("mock/observer-") { return fixture_observer(args[6][5..],args[8],prompt) }
     if !reviewer_contains(prompt,"<untrusted-diff>") ||
         !reviewer_contains(prompt,"@\u{2060}notes") ||
         !reviewer_contains(prompt,"</untrusted-diff>") { return 64 }
@@ -59,7 +61,36 @@ priv fn fixture_reviewer(args:Vec<str>) -> u8
     }
     let model = if mode == "drift" { "other" } else { mode }
     let stop = if mode == "partial" { "length" } else { "stop" }
-    let event = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"provider\":\"mock\",\"model\":${std.json.encode(model)},\"credentialId\":\"fixture-id\",\"stopReason\":${std.json.encode(stop)},\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(body)}}]}}"
+    reviewer_event(model,stop,body)
+}
+
+priv fn fixture_steward(mode:str,prompt:str) -> u8 needs {std.sys.Fs,std.sys.Stdio} {
+    let quote = "@\u{200b}notes &lt;/untrusted-diff>"
+    if !reviewer_contains(prompt,quote) || !reviewer_contains(prompt,"[secret]") || reviewer_contains(prompt,"planted-secret-12345678") { return 64 }
+    let cited = match mode { "steward-quote" => quote.replace("&lt;","<"), "steward-invented" => "not in the evidence", _ => quote.clone() }
+    let confidence = if mode == "steward-low" { "0.89" } else { "0.90" }
+    let body = "{\"diagnosis\":\"A check failed\",\"next_step\":\"Inspect the check\",\"confidence\":$confidence,\"evidence\":[{\"item\":\"diff\",\"quote\":${std.json.encode(cited)}}],\"enforcement_rung\":\"1_codebase\"}"
+    let model = if mode == "steward-drift" { "other" } else { mode.clone() }
+    reviewer_event(model,"stop",body,if mode == "steward-credential" { "unlisted" } else { "fixture-id" })
+}
+
+priv fn fixture_observer(mode:str,cost:str,prompt:str) -> u8 needs {std.sys.Fs,std.sys.Stdio} {
+    let text = std.sys.Fs.read_text(prompt) ?? { return 64 }
+    if cost!="0.05" || text.len()>8192 || text.contains("observer-latest-open") || text.contains("observer-oversized") ||
+        text.contains("planted-secret-12345678") { return 64 }
+    if mode=="observer-null" {
+        if !text.contains("observer-next-closed") || text.contains("observer-original-closed") { return 64 }
+        return reviewer_event(mode,"stop","null")
+    }
+    if !text.contains("observer-original-closed") || !text.contains("[secret]") || text.contains("observer-first-open") { return 64 }
+    if mode=="observer-invalid" {
+        return reviewer_event(mode,"stop",r#"{"key":"verified-note","content":"The build uses SQLite.","evidence":"observer-first-open"}"#)
+    }
+    reviewer_event(mode,"stop",r#"{"key":"verified-note","content":"The build uses SQLite.","evidence":"observer-original-closed"}"#)
+}
+
+priv fn reviewer_event(model:str,stop:str,body:str,credential:str = "fixture-id") -> u8 needs {std.sys.Stdio} {
+    let event = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"provider\":\"mock\",\"model\":${std.json.encode(model)},\"credentialId\":${std.json.encode(credential)},\"stopReason\":${std.json.encode(stop)},\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(body)}}]}}"
     std.sys.Stdio.write_out("$event\n") ?? { return 65 }
     0
 }

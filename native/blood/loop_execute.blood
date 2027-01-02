@@ -66,7 +66,6 @@ priv fn loop_stall_default(run:LoopRun) -> u64 {
 priv fn loop_after_check(mut state: GoalProgress,fields: Map<str,str>,default_stall:u64 = 3) fails { LoopStop } {
     let stall = std.num.parse_u64(fields.get("stall_after") ?? "") ?? default_stall
     let checkpoint = std.num.parse_u64(fields.get("checkpoint_every") ?? "") ?? 0
-    state.consecutive_failures += 1
     if checkpoint != 0 && state.iteration%checkpoint == 0 {
         if state.unchanged >= stall { fail LoopStop { code:3,reason:"stalled" } }
         fail LoopStop { code:6,reason:"checkpoint" }
@@ -75,7 +74,11 @@ priv fn loop_after_check(mut state: GoalProgress,fields: Map<str,str>,default_st
     if !state.escalated && !state.on_fallback && loop_has_next(state) && escalate is .Some(n) && state.consecutive_failures >= n {
         state.escalated = true
         state.unchanged = 0
-    } else if state.unchanged >= stall { fail LoopStop { code:3,reason:"stalled" } }
+        return
+    }
+    let repeat: Option<u64> = try std.num.parse_u64(fields.get("repeat_failure_limit") ?? "")
+    if repeat is .Some(n) && state.consecutive_failures >= n { fail LoopStop { code:3,reason:"repeated_failure" } }
+    if state.unchanged >= stall { fail LoopStop { code:3,reason:"stalled" } }
 }
 
 priv fn loop_initial_result(run:LoopRun,improve:bool) -> Option<u8> needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
@@ -106,7 +109,7 @@ priv fn loop_check_round(mut run:LoopRun,iter:u64,improve:bool) -> Option<u8> ne
         match loop_advance_improve_stage(cycle,mut run.imp) {
             .NextStage => {
                 run.state.unchanged = 0
-                run.state.consecutive_failures = 0
+                resilience_repeat(mut run.state,"")
                 return .None
             }
             .Completed => {
@@ -150,6 +153,8 @@ priv fn loop_dispatch_round(mut run:LoopRun,lock:view std.os.Fd,mut workspace:st
 
 priv fn loop_plan_retry(mut run:LoopRun,exit:Option<i32>,progressed:bool,mut previous:str) -> f64
     needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { LoopStop } {
+    let signature = if exit == .Some(0) { resilience_signature(run.gate.stage,run.gate.exit_code,run.gate.output) } else { "" }
+    resilience_repeat(mut run.state,signature)
     let fields = run.ctx.goal.fields
     let delay = match try loop_after_harness(mut run.state,exit,fields) {
         .Ok(seconds) => seconds
@@ -227,7 +232,7 @@ priv fn loop_execute(mut run: LoopRun,lock:view std.os.Fd) -> u8
 test "persistent goals can escalate after a long run but explicit caps stop escalation" {
     let fields = Map.new<str,str>()
     fields.insert("escalate_after","1")
-    let state = GoalProgress { iteration:125,limit:125 }
+    let state = GoalProgress { iteration:125,limit:125,consecutive_failures:1 }
     loop_after_check(mut state,fields)?
     assert !state.escalated && !loop_has_next(state)
     state.limit = 0
@@ -239,7 +244,7 @@ test "loop checkpoints and escalation respect the stall threshold" {
     let fields = Map.new<str,str>()
     fields.insert("escalate_after","1")
     fields.insert("checkpoint_every","2")
-    let state = GoalProgress { iteration:1,limit:3,unchanged:3 }
+    let state = GoalProgress { iteration:1,limit:3,unchanged:3,consecutive_failures:1 }
     loop_after_check(mut state,fields)?
     assert state.escalated && state.unchanged == 0
     state.iteration = 2

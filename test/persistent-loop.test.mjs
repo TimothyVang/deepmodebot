@@ -403,8 +403,73 @@ test("a check that hangs mid-run is feedback, and at the start is an error", () 
   assert.equal(q.summary().exit_reason, "check_timeout");
 });
 
+test("live repeat breaker and harvest distinguish stable failures from alternating and unavailable checks", () => {
+  const check = "node check.cjs";
+  function fixture(name, outputs, options = {}) {
+    const p = project(name, outputs.map(() => ({ write: "step.txt", cost: 1 })), {
+      check, max_iterations: outputs.length, ...options,
+    });
+    writeFileSync(join(p.root, "check.cjs"), `
+const fs = require("node:fs");
+const i = fs.existsSync("step.txt") ? Number(fs.readFileSync("step.txt", "utf8")) : 0;
+const [message, code, delay] = ${JSON.stringify([["start", 1], ...outputs])}[i];
+console.log(message);
+if (delay) setTimeout(() => {}, delay);
+process.exitCode = code;
+`);
+    return p;
+  }
+  function run(p) {
+    const r = p.loop("run", "goal.md", "--harness", "claude", "--fresh");
+    assert.ok([2, 3].includes(r.status), r.stdout + r.stderr);
+    return p.summary();
+  }
+  function harvest(p) {
+    const r = spawnSync(dmbBin(), ["gate", "harvest", "--root", p.root, "--json"], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /invariant|sk-test0123456789abcdef/);
+    return JSON.parse(r.stdout);
+  }
+  const stable = [1, 2, 3, 4].map(i => [`invariant failed after ${10 + i}ms sk-test0123456789abcdef`, 1]);
+  const escalates = fixture("repeat-breaker", stable, {
+    escalate_after: 2, escalate_harness_args: "--model alternate-model", repeat_failure_limit: 3,
+  });
+  const first = run(escalates);
+  assert.equal(first.exit_reason, "repeated_failure");
+  assert.equal(first.failure_streak, 3);
+  assert.deepEqual(escalates.launches().map(argv => argv.includes("alternate-model")), [false, false, true]);
+  rmSync(join(escalates.root, "step.txt"));
+  rmSync(join(escalates.root, ".scratch", "launches"));
+  const second = run(escalates);
+  assert.notEqual(second.run_id, first.run_id);
+  assert.equal(second.failure_signature, first.failure_signature);
+  const [cluster, ...other] = harvest(escalates);
+  assert.deepEqual(other, []);
+  assert.equal(cluster.signature, first.failure_signature);
+  assert.equal(cluster.longest_streak, 3);
+  assert.deepEqual(cluster.runs, [first, second].map(run => `goal/${run.run_id}`).sort());
+
+  const plain = fixture("repeat-off", stable);
+  assert.equal(run(plain).exit_reason, "iteration_cap");
+  assert.equal(plain.launches().length, 4);
+  assert.ok(plain.launches().every(argv => !argv.includes("alternate-model")));
+
+  for (const [name, outputs] of [
+    ["alternate", [["red", 1], ["blue", 1], ["red", 1]]],
+    ["unavailable", [["red", 1], ["unavailable", 78], ["listen EPERM: 127.0.0.1", 1]]],
+    ["timeout", [["red", 1], ["red", 1, 60_000], ["red", 1]]],
+  ]) {
+    const p = fixture(name, outputs, { repeat_failure_limit: 2, check_minutes: 0.05 });
+    const result = run(p);
+    assert.equal(result.exit_reason, "iteration_cap");
+    assert.equal(p.launches().length, outputs.length);
+    assert.equal(result.failure_streak, name === "unavailable" ? undefined : 1);
+    assert.deepEqual(harvest(p), []);
+  }
+});
+
 test("invalid retry and wait settings are rejected", () => {
-  for (const bad of [{ harness_retries: -1 }, { quota_wait_minutes: "soon" }, { harness_retry_backoff_seconds: 1e9 }]) {
+  for (const bad of [{ harness_retries: -1 }, { quota_wait_minutes: "soon" }, { harness_retry_backoff_seconds: 1e9 }, { repeat_failure_limit: 0 }]) {
     const p = project(`bad-${Object.keys(bad)[0]}`, [], bad);
     const r = p.loop("run", "goal.md", "--harness", "claude");
     assert.equal(r.status, 1);

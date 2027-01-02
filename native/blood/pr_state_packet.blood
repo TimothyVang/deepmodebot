@@ -1,0 +1,165 @@
+namespace dmb
+
+priv const PR_STATE_BODY_LIMIT:u64 = 60000
+priv const PR_STATE_DATA_LIMIT:u64 = 44000
+priv const PR_STATE_ID_LIMIT:u64 = 200
+priv const PR_STATE_ROUND_LIMIT:u64 = 50
+
+@derive(std.Json)
+priv struct PrStateBinding { repo:str, pr_number:u64, work_key:str, head_sha:str, attempt:str, spec_sha256:str }
+
+@derive(std.Json)
+priv struct PrStateRound { kind:str, id:str, head_sha:str, at_ms:u64, outcome:str }
+
+@derive(std.Json)
+priv struct PrStatePacket {
+    version:u64, binding:PrStateBinding, status:str, updated_ms:u64,
+    rounds_used:u64, panel_attempts:u64, sync_rounds:u64,
+    handled_comment_ids:Vec<str>, handled_review_ids:Vec<str>, rounds:Vec<PrStateRound>,
+}
+
+priv fn pr_state_hex(value:str,size:u64) -> bool {
+    if value.len() != size { return false }
+    for i in 0..size {
+        let c = value.byte(i)
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn pr_state_id(value:str,cap:u64,rules:LearnRules) -> bool {
+    if value.is_empty() || value.len() > cap { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !(c >= 48 && c <= 57) && !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && c != 45 && c != 46 && c != 58 && c != 95 { return false }
+    }
+    steward_redact(rules,value) == value
+}
+
+priv fn pr_state_fields(doc:std.json.Value,fields:Vec<str>) -> bool {
+    let .Object {keys,..} = doc else { return false }
+    if keys.len() != fields.len() { return false }
+    let seen = Set.new<str>()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if !fields.contains(key) || seen.contains(key) { return false }
+        seen.insert(key.clone())
+    }
+    true
+}
+
+priv fn pr_state_decode(raw:str) -> PrStatePacket fails {UsageError} {
+    let bad = UsageError {message:"invalid PR state packet schema"}
+    let doc = std.json.Value.parse(raw) ?? { fail bad }
+    if !pr_state_fields(doc,["version","binding","status","updated_ms","rounds_used","panel_attempts","sync_rounds","handled_comment_ids","handled_review_ids","rounds"]) { fail bad }
+    if !pr_state_fields(doc.get("binding") ?? .Null,["repo","pr_number","work_key","head_sha","attempt","spec_sha256"]) { fail bad }
+    let .List {items} = doc.get("rounds") ?? .Null else { fail bad }
+    if items.len() > PR_STATE_ROUND_LIMIT { fail UsageError {message:"PR state exceeds round history limit"} }
+    for i in 0..items.len() {
+        if !pr_state_fields(items[i],["kind","id","head_sha","at_ms","outcome"]) { fail bad }
+    }
+    std.json.decode<PrStatePacket>(raw) ?? { fail bad }
+}
+
+priv fn pr_state_ids(left:Vec<str>,right:Vec<str>,rules:LearnRules) -> Vec<str> fails {UsageError} {
+    if left.len() > PR_STATE_ID_LIMIT || right.len() > PR_STATE_ID_LIMIT { fail UsageError {message:"PR state exceeds handled ID limit"} }
+    let ids:Vec<str> = []
+    let seen = Set.new<str>()
+    for i in 0..(left.len()+right.len()) {
+        let id = if i<left.len() { left[i] } else { right[i-left.len()] }
+        if !pr_state_id(id,80,rules) { fail UsageError {message:"unsafe handled identifier in PR state"} }
+        if seen.contains(id) { continue }
+        if ids.len() == PR_STATE_ID_LIMIT { fail UsageError {message:"PR state union exceeds handled ID limit"} }
+        seen.insert(id.clone())
+        ids.push(id.clone())
+    }
+    ids.sort()
+    ids
+}
+
+priv fn pr_state_rounds(left:Vec<PrStateRound>,right:Vec<PrStateRound>,rules:LearnRules) -> Vec<PrStateRound> fails {UsageError} {
+    if left.len() > PR_STATE_ROUND_LIMIT || right.len() > PR_STATE_ROUND_LIMIT { fail UsageError {message:"PR state exceeds round history limit"} }
+    let rounds:Vec<PrStateRound> = []
+    let seen = Map.new<str,u64>()
+    for i in 0..(left.len()+right.len()) {
+        let source = if i<left.len() { left[i] } else { right[i-left.len()] }
+        if !pr_state_id(source.kind,40,rules) || !pr_state_id(source.id,80,rules) || !pr_state_hex(source.head_sha,40) || source.outcome.len() > 160 {
+            fail UsageError {message:"invalid PR state round"}
+        }
+        let round = source.clone()
+        round.outcome = steward_redact(rules,round.outcome)
+        let key = pr_state_round_key(round)
+        if (try seen.get(key)) is .Ok(index) {
+            if rounds[index].at_ms != round.at_ms || rounds[index].outcome != round.outcome { fail UsageError {message:"conflicting immutable PR state round"} }
+            continue
+        }
+        if rounds.len() == PR_STATE_ROUND_LIMIT { fail UsageError {message:"PR state union exceeds round history limit"} }
+        seen.insert(key,rounds.len())
+        rounds.push(move round)
+    }
+    rounds.sort_by(|a,b| { if a.at_ms < b.at_ms { .Less } else if a.at_ms > b.at_ms { .Greater } else { pr_state_round_key(a).cmp(pr_state_round_key(b)) } })
+    rounds
+}
+
+priv fn pr_state_round_key(round:PrStateRound) -> str { "[${std.json.encode(round.kind)},${std.json.encode(round.id)},${std.json.encode(round.head_sha)}]" }
+
+priv fn pr_state_normalize(move packet:PrStatePacket,rules:LearnRules) -> PrStatePacket fails {UsageError} {
+    let bind = packet.binding
+    if packet.version != 2 || bind.repo.len() > 128 || !ghb_valid_repo(bind.repo) || bind.pr_number == 0 ||
+        !pr_state_id(bind.work_key,80,rules) || !pr_state_id(bind.attempt,80,rules) ||
+        !pr_state_hex(bind.head_sha,40) || !pr_state_hex(bind.spec_sha256,64) || packet.status.len() > 160 {
+        fail UsageError {message:"invalid PR state binding or status"}
+    }
+    packet.status = steward_redact(rules,packet.status)
+    packet.handled_comment_ids = pr_state_ids(packet.handled_comment_ids,[],rules)?
+    packet.handled_review_ids = pr_state_ids(packet.handled_review_ids,[],rules)?
+    packet.rounds = pr_state_rounds(packet.rounds,[],rules)?
+    packet
+}
+
+priv fn pr_state_merge(move left:PrStatePacket,right:PrStatePacket,rules:LearnRules) -> PrStatePacket fails {UsageError} {
+    if std.json.encode(left.binding) != std.json.encode(right.binding) { fail UsageError {message:"PR state binding mismatch"} }
+    if right.updated_ms > left.updated_ms || (right.updated_ms == left.updated_ms && right.status.cmp(left.status) == .Greater) {
+        left.updated_ms = right.updated_ms
+        left.status = right.status.clone()
+    }
+    left.rounds_used = std.num.max(left.rounds_used,right.rounds_used)
+    left.panel_attempts = std.num.max(left.panel_attempts,right.panel_attempts)
+    left.sync_rounds = std.num.max(left.sync_rounds,right.sync_rounds)
+    left.handled_comment_ids = pr_state_ids(left.handled_comment_ids,right.handled_comment_ids,rules)?
+    left.handled_review_ids = pr_state_ids(left.handled_review_ids,right.handled_review_ids,rules)?
+    left.rounds = pr_state_rounds(left.rounds,right.rounds,rules)?
+    left
+}
+
+priv fn pr_state_marker(binding:PrStateBinding) -> str {
+    let key = std.enc.hex_32(std.crypto.sha256(std.json.encode(binding)))
+    "<!-- deepmodebot:run-state v2 key:$key -->"
+}
+
+priv fn pr_state_body(packet:PrStatePacket,marker:str) -> str fails {UsageError} {
+    let raw = std.json.encode(packet)
+    if raw.len() > PR_STATE_DATA_LIMIT { fail UsageError {message:"PR state exceeds encoded history limit"} }
+    let b64 = std.enc.base64_str(raw,.Standard)
+    let sha = std.enc.hex_32(std.crypto.sha256(raw))
+    let body = "$marker\n<!-- deepmodebot:run-state-data $b64 sha256:$sha -->"
+    if body.len() > PR_STATE_BODY_LIMIT { fail UsageError {message:"PR state exceeds comment length limit"} }
+    body
+}
+
+priv fn pr_state_unwrap(body:str,marker:str,rules:LearnRules) -> PrStatePacket fails {UsageError} {
+    let bad = UsageError {message:"malformed PR state comment"}
+    let prefix = "$marker\n<!-- deepmodebot:run-state-data "
+    if body.len() > PR_STATE_BODY_LIMIT || !body.starts_with(prefix) || !body.ends_with(" -->") { fail bad }
+    let payload = body[prefix.len()..body.len()-4]
+    let split = payload.find(" sha256:") ?? { fail bad }
+    let data = std.enc.base64_decode_vec(payload[..split],.Standard) ?? { fail bad }
+    let expect = payload[split+8..]
+    if data.len() > PR_STATE_DATA_LIMIT || std.enc.hex_32(std.crypto.sha256(data.view_of())) != expect { fail UsageError {message:"PR state digest mismatch or oversized data"} }
+    let raw = std.text.from_utf8_slice(data.view_of()) ?? { fail bad }
+    let decoded = pr_state_decode(raw)?
+    let packet = pr_state_normalize(move decoded,rules)?
+    if pr_state_marker(packet.binding) != marker { fail UsageError {message:"PR state binding mismatch"} }
+    if std.json.encode(packet) != raw { fail UsageError {message:"PR state comment is not canonical or contains unredacted data"} }
+    packet
+}
