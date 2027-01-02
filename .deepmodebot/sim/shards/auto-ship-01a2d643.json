@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Local proof was treated as delivered even without pushing the verified work",
+    "domain": "delivery",
+    "files": [
+      "native/blood/auto_ship.blood",
+      "native/blood/start.blood",
+      "native/blood/prove.blood",
+      "native/blood/hook_target.blood",
+      "native/blood/hook_session.blood",
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+      "plugins/deepmodebot/skills/deep/SKILL.md",
+      "plugins/deepmodebot/commands/deep.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/opening-a-pr.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/principles/never-block-on-the-human.md",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "auto-ship"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "deepmodebot",
+    "predicted": [
+      "auto-ship"
+    ],
+    "proposal_sha256": "2b188cbb9a7b8d0297ebea4ade41f82ba7f069003a69e1c46949d9a5b72fb09e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Default to isolated delivery with pinned branch, staged secret checks and required remote verification"
+  },
+  "name": "Local proof was treated as delivered even without pushing the verified work",
+  "opened_round": 1,
+  "problem_id": "P-68d35b5e",
+  "proposal_id": "auto-ship-01a2d643",
+  "schema_version": 1
+}

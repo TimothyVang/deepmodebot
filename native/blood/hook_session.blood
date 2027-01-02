@@ -68,7 +68,7 @@ priv fn hook_spec_rubric_directive(sid: str,harness: HookHarnessKind) -> str {
     let flag = if sid.is_empty() { "" } else { " --session $sid" }
     let slug = if sid.is_empty() { "task" } else { "s-${first_chars(sid,12)}" }
     let host = match harness { .Agy => "Antigravity", .Claude => "Claude", .Codex => "Codex", .Omp => "omp" }
-    "deepmodebot Spec-to-100 Rubric Gate ($host). Before edits: dmb spec init --root . --slug $slug$flag --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\". WIP up to 80 requires --gap and --next. Prove each spec with dmb prove or dmb spec verify. Reverify stale proofs after edits. Shipping requires 100. WIP commits and dmb checkpoint --pause remain available."
+    "deepmodebot Spec-to-100 Rubric Gate ($host). Before edits: dmb start --root . --slug $slug$flag --title \"<goal>\" --spec \"S1|<spec>|cmd:<proof>\" --owned-file <path> (repeat per file). Auto-Ship defaults on for published branches. Use --local-only for holds or restricted hosts. Edit and run dmb prove only in the returned root. Final proof commits and pushes a new feature branch; require verified remote SHA. WIP up to 80 requires --gap and --next. Reverify stale proofs after edits. Shipping requires 100. WIP commits and dmb checkpoint --pause remain available."
 }
 
 priv fn hook_code_quality_directive() -> str {

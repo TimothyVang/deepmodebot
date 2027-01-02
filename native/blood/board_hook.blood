@@ -77,7 +77,7 @@ priv fn board_hook_write(root: str, slug: Option<str>, session: str, target: str
         let hint = if session.is_empty() { "task" } else { "s-${first_chars(session,12)}" }
         return BoardHookResult {
             block: true,
-            reason: "deepmodebot spec-rubric gate: initialize Spec-to-100 specs BEFORE editing repository files. Run: dmb spec init --root . --slug $hint$flag --title \"<goal>\" --spec \"S1|<deliverable>|cmd:<verification command>\"",
+            reason: "deepmodebot spec-rubric gate: initialize Spec-to-100 specs BEFORE editing repository files. Run: dmb start --root . --slug $hint$flag --title \"<goal>\" --spec \"S1|<deliverable>|cmd:<verification command>\" --owned-file <path>. Repeat --owned-file for each task path. Edit and run dmb prove in the returned worktree.",
         }
     }
     BoardHookResult {}

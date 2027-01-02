@@ -1,6 +1,6 @@
 {
   "name": "deepmodebot",
-  "version": "0.11.14",
+  "version": "0.12.0",
   "description": "Install and auto-update the Blood-powered deepmodebot plugin in Claude Code, omp, Codex, and Google Antigravity from one npm package.",
   "license": "MIT",
   "type": "module",

@@ -2,7 +2,7 @@
 
 Use when: ending any playbook that lands code. Opening the PR is part of the work, not a step to ask about (SKILL.md Autonomy).
 
-First apply SKILL.md's delivery-target rule. A local S/M edit ends with verified changes in the starting working tree, a diff review and a proof report, not this publishing procedure. Leave it uncommitted. A request to open a PR or land code always takes the applicable lane below.
+Auto-Ship ends at a verified remote feature branch. Reuse that branch for a requested PR or landing; do not commit again. Explicit local-only work stays uncommitted in the starting tree with a diff review and proof report.
 
 ## Size S lane
 

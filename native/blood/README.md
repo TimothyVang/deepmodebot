@@ -255,14 +255,14 @@ its thread stack.
 
 From the repository root, after the launcher build above, run these examples
 in Bash. Append `.exe` to both executable paths on Windows. Adjust the paths
-if you changed either target directory.
+if you changed either target directory. The comparison build uses the pinned
+Rust source with only its Cargo workspace version and matching lock entries
+set to the current release. CI separately tests the untouched historical build.
 
 ```sh
-mkdir -p .scratch/rust-reference
-git archive 4e49037ba49a3ebbce0ee60b91e8623e303bba34 native plugins | tar -x -C .scratch/rust-reference
-cargo build --release --locked --manifest-path .scratch/rust-reference/native/Cargo.toml --bin dmb --bin dmb-gate
+parity_dir=$(bash test/cli/build-reference.sh) || exit 1
 candidate="$PWD/native/target/blood/release/dmb"
-reference="$PWD/.scratch/rust-reference/native/target/release/dmb"
+reference="$PWD/$parity_dir/dmb"
 
 blood run parity.main -- "$candidate" "$reference"
 node native/blood/studio_extra.test.mjs "$candidate" "$reference"
