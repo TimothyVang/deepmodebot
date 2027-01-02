@@ -248,8 +248,7 @@ async function killDuringLaunch(p, n, action, ...flags) {
   const child = p.start(action, "goal.md", "--harness", "claude", ...flags);
   const exited = new Promise((resolve) => child.once("exit", resolve));
   const launches = join(p.root, ".scratch", "launches");
-  for (let i = 0; i < 300 && !(existsSync(launches) && p.launches().length === n); i++) await sleep(100);
-  assert.equal(p.launches().length, n, "agent never reached the launch to interrupt");
+  await waitForLoop(() => existsSync(launches) && p.launches().length === n, "agent never reached the launch to interrupt");
   return { kill: async () => { child.kill("SIGKILL"); await exited; } };
 }
 
@@ -362,7 +361,7 @@ test("a time window rejects invalid input and non-running actions", () => {
 
 test("a loop that keeps being killed cannot exceed max_iterations", async () => {
   const p = project("capped", [{ hangMs: 60_000 }, { hangMs: 60_000 }], { max_iterations: 2 });
-  for (const n of [1, 2]) await (await killDuringLaunch(p, n)).kill();
+  for (const n of [1, 2]) await (await killDuringLaunch(p, n, "run")).kill();
   assert.equal(p.loop("resume").status, 2);
   assert.equal(p.launches().length, 2);
   assert.equal(p.summary().exit_reason, "iteration_cap");
@@ -370,7 +369,7 @@ test("a loop that keeps being killed cannot exceed max_iterations", async () => 
 
 test("resuming refuses protected files that changed during the interruption until --fresh", async () => {
   const p = project("tampered", [{ hangMs: 60_000 }, { write: "done.txt" }]);
-  await (await killDuringLaunch(p, 1)).kill();
+  await (await killDuringLaunch(p, 1, "run")).kill();
   writeFileSync(join(p.root, "guard.txt"), "loosened\n");
   const refused = p.loop("resume");
   assert.equal(refused.status, 4, refused.stderr);

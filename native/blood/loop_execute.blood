@@ -190,10 +190,36 @@ priv fn loop_admit_round(run:LoopRun,iter:u64,cooldown:f64)
     loop_check_time(run.state)?
 }
 
+priv fn loop_round(mut run: LoopRun,lock:view std.os.Fd,cooldown:f64,mut workspace:str,mut previous:str,mut delay:f64) -> Option<u8>
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    loop_sleep(run.state,delay)
+    delay = 0.0
+    let iter = run.state.iteration+1
+    if (try loop_admit_round(run,iter,cooldown)) is .Err(stop) {
+        return .Some(loop_end(run,stop.code,stop.reason,iter-1))
+    }
+    run.state.iteration = iter
+    let attempts = run.invocation_cost.priced+run.invocation_cost.unpriced
+    let (exit,progressed) = match try loop_dispatch_round(mut run,lock,mut workspace) {
+        .Ok(value) => value
+        .Err(stop) => {
+            let admitted = attempts != run.invocation_cost.priced+run.invocation_cost.unpriced
+            let completed = if stop.reason == "time_window" && !admitted { iter-1 } else { iter }
+            return .Some(loop_end(run,stop.code,stop.reason,completed))
+        }
+    }
+    if loop_check_round(mut run,iter,run.state.identity.is_improve)? is .Some(code) { return .Some(code) }
+    if run.gate.exit_code == .Some(0) { return .None }
+    delay = match try loop_plan_retry(mut run,exit,progressed,mut previous) {
+        .Ok(seconds) => seconds
+        .Err(stop) => return .Some(loop_end(run,stop.code,stop.reason,iter))
+    }
+    .None
+}
+
 priv fn loop_execute(mut run: LoopRun,lock:view std.os.Fd) -> u8
     needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe } fails { std.sys.IoError } {
     let ctx = run.ctx
-    let improve = run.state.identity.is_improve
     let cooldown = std.num.parse_f64(ctx.goal.fields.get("cooldown_seconds") ?? "") ?? 0.0
     if loop_begin_execution(mut run)? is .Some(code) { return code }
     let previous = loop_normalize_stall_output(run.gate.output)
@@ -201,25 +227,7 @@ priv fn loop_execute(mut run: LoopRun,lock:view std.os.Fd) -> u8
     run.own.insert(".scratch/loop")
     let delay: f64 = 0.0
     while loop_has_next(run.state) {
-        loop_sleep(run.state,delay)
-        delay = 0.0
-        let iter = run.state.iteration+1
-        if (try loop_admit_round(run,iter,cooldown)) is .Err(stop) { return loop_end(run,stop.code,stop.reason,iter-1) }
-        run.state.iteration = iter
-        let attempts = run.invocation_cost.priced+run.invocation_cost.unpriced
-        let (exit,progressed) = match try loop_dispatch_round(mut run,lock,mut workspace) {
-            .Ok(value) => value
-            .Err(stop) => {
-                let admitted = attempts != run.invocation_cost.priced+run.invocation_cost.unpriced
-                return loop_end(run,stop.code,stop.reason,if stop.reason == "time_window" && !admitted { iter-1 } else { iter })
-            }
-        }
-        if loop_check_round(mut run,iter,improve)? is .Some(code) { return code }
-        if run.gate.exit_code == .Some(0) { continue }
-        delay = match try loop_plan_retry(mut run,exit,progressed,mut previous) {
-            .Ok(seconds) => seconds
-            .Err(stop) => return loop_end(run,stop.code,stop.reason,iter)
-        }
+        if loop_round(mut run,lock,cooldown,mut workspace,mut previous,mut delay)? is .Some(code) { return code }
     }
     loop_end(run,2,"iteration_cap",run.state.limit)
 }
