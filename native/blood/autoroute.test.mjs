@@ -202,6 +202,7 @@ compare("api-engineering",({repo,run,verify,write})=>{
     "implement Standard Webhooks verification",
     "verify Stripe webhook signatures using the raw body",
     "ensure idempotency for payments",
+    "ensure idempotency for payments stored in a database",
     "implement idempotency keys",
     "prevent SSRF in webhook delivery",
     "build a GraphQL endpoint",
@@ -212,8 +213,13 @@ compare("api-engineering",({repo,run,verify,write})=>{
     const packet=run(["menu","--root",repo,"--prompt",prompt,"--json"]);
     assert.ok(packet.advisory_prior.reference_skill_hints.includes("skill://api-engineering"),prompt);
   }
-  const dbMigration=run(["menu","--root",repo,"--prompt","ensure idempotency for database migrations","--json"]);
-  assert.ok(!dbMigration.advisory_prior.reference_skill_hints.includes("skill://api-engineering"));
+  for (const negativePrompt of [
+    "ensure idempotency for database migrations",
+    "create a VPC endpoint",
+  ]) {
+    const packet=run(["menu","--root",repo,"--prompt",negativePrompt,"--json"]);
+    assert.ok(!packet.advisory_prior.reference_skill_hints.includes("skill://api-engineering"),negativePrompt);
+  }
   const checked=verify({},"design a webhook",["--strict"]);
   assert.equal(checked.status,"APPROVED");
   assert.deepEqual(checked.auto_repairs.add_reference_skills,["skill://api-engineering"]);

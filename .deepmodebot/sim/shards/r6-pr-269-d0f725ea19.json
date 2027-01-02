@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "autoroute-test-mjs",
+    "cause_key": "P-b275ef91",
+    "domain": "deepmodebot-autoroute",
+    "files": [
+      "native/blood/autoroute.blood"
+    ],
+    "fixed": [
+      "api-engineering-vpc-exclusion",
+      "api-engineering-db-payment-idempotency"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "deterministic-autoroute-v1",
+    "predicted": [
+      "api-engineering-vpc-exclusion",
+      "api-engineering-db-payment-idempotency"
+    ],
+    "proposal_sha256": "d0f725ea194bf75c00348448bc743b72d0693d9a7027cbdd28f1eb332177fbaa",
+    "round": 6,
+    "sample": "pr-269",
+    "split": "evolve",
+    "total": 8,
+    "what": "Exclude cloud/infra endpoints (VPC/PrivateLink/S3) from endpoint matching and preserve database-backed API/payment idempotency matching"
+  },
+  "name": "idempotency-key missed bare idempotency and plural idempotency keys; API verb regex allowed only 1 keyword adjective",
+  "opened_round": 6,
+  "problem_id": "P-b275ef91",
+  "proposal_id": "r6-pr-269-d0f725ea19",
+  "schema_version": 1
+}
