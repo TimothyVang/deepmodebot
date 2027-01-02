@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Timed and untimed persistent goal fixtures and tracked complexity metrics",
+    "cause_key": "A deadline-aware round added control-flow nesting while a launch helper changed its implicit action",
+    "domain": "native-cli",
+    "files": [
+      "native/blood/loop_execute.blood",
+      "test/persistent-loop.test.mjs"
+    ],
+    "fixed": [
+      "deadline-proofs",
+      "legacy-crash-proofs",
+      "complexity-gate"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "no-fallback",
+    "predicted": [
+      "deadline-proofs",
+      "legacy-crash-proofs",
+      "complexity-gate"
+    ],
+    "proposal_sha256": "4957549864071d7f23df0884e193f40fed3c81741ea998cc118b41c57034fd53",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Separate per-round decisions from loop scheduling and preserve explicit actions at every interrupted-run fixture"
+  },
+  "name": "A deadline-aware round added control-flow nesting while a launch helper changed its implicit action",
+  "opened_round": 1,
+  "problem_id": "P-32642018",
+  "proposal_id": "land-source-goal-ci",
+  "schema_version": 1
+}

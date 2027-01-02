@@ -32,6 +32,22 @@ test "watch metadata supports both meta orders, duplicate markers and explicit b
     }
 }
 
+test "watch descriptions prefer the matched player and reject another video's player" {
+    provide { std.sys.Clock.Fixed } {
+        let shown = r#"<script>var ytInitialData = {"contents":{"twoColumnWatchNextResults":{"results":{"results":{"contents":[{"videoSecondaryInfoRenderer":{"attributedDescription":{"content":"github.com/a/lo..."}}}]}}}}};"#
+        let full_player = r#" window["ytInitialPlayerResponse"] = {"videoDetails":{"videoId":"abcdefghijk","shortDescription":"https://github.com/a/long"}};</script>"#
+        let full = yt_watch_html("abcdefghijk","$shown$full_player")?
+        assert board_display(full,"description") == "https://github.com/a/long" && mcp_bool(full,"description_complete")
+        let empty_player = r#" window["ytInitialPlayerResponse"] = {"videoDetails":{"videoId":"abcdefghijk","shortDescription":""}};</script>"#
+        let empty = yt_watch_html("abcdefghijk","$shown$empty_player")?
+        assert empty.get("description")? == cockpit_str("") && mcp_bool(empty,"description_complete")
+        let partial = yt_watch_html("abcdefghijk","$shown</script>")?
+        assert !mcp_bool(partial,"description_complete") && board_display(partial,"description_source") == "displayed-partial"
+        let other_player = r#" window["ytInitialPlayerResponse"] = {"videoDetails":{"videoId":"zzzzzzzzzzz","shortDescription":"x"}};</script>"#
+        assert (try yt_watch_html("abcdefghijk","$shown$other_player")).is_err()
+    }
+}
+
 test "channel parser deduplicates lockup and video renderers and withholds wrong tab items" {
     provide { std.sys.Clock.Fixed } {
         let html = r#"var ytInitialData={"metadata":{"channelMetadataRenderer":{"externalId":"UCfixture","title":"Demo"}},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"title":"Videos","content":[

@@ -13,6 +13,7 @@ priv struct GoalProgress {
     consecutive_failures: u64 = 0, harness_failures: u64 = 0, unchanged: u64 = 0,
     quota_waited_minutes: f64 = 0.0,
     unpriced_worker: bool = false,
+    deadline_ms: Option<i64> = .None,
 }
 
 priv fn goal_active(dir: str) -> bool needs { std.sys.Fs } {
@@ -69,7 +70,9 @@ priv fn recover_board(command: str, args: Vec<str>) -> str needs { std.sys.Fs, s
     let result = board_json(board_resume(root,slug,.Some(session))?)?
     let banner = board_banner(result)
     if !json { return banner }
-    pretty_json("{\"banner\":${std.json.encode(banner)},\"board\":${ordered_json(result)},\"interrupted_loops\":${std.json.encode(loops)},\"ok\":true}")
+    let states:Vec<str> = []
+    for progress in loops { states.push(loop_state_json(progress).encode()) }
+    pretty_json("{\"banner\":${std.json.encode(banner)},\"board\":${ordered_json(result)},\"interrupted_loops\":[${std.text.join(states,",")}],\"ok\":true}")
 }
 
 priv fn recover_cli(command: str, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, Sqlite, std.Unsafe } fails { std.sys.IoError } {

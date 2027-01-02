@@ -1,0 +1,101 @@
+namespace dmb
+
+priv fn candidate_text(entry:std.json.Value,key:str,fallback:str) -> str {
+    if hook_string(entry,key) is .Some(s) {
+        if !s.is_empty() { return s.clone() }
+    }
+    fallback.clone()
+}
+
+priv fn candidate_flag(entry:std.json.Value,key:str) -> str {
+    let value = entry.get(key) ?? .Null
+    if value is .Null { return "$key: unknown" }
+    if mcp_bool(entry,key) { "$key: true" } else { "$key: false" }
+}
+
+priv fn candidate_hits(entry:std.json.Value,terms:Vec<str>) -> u64 {
+    let name = candidate_text(entry,"name","")
+    let about = candidate_text(entry,"description_excerpt","")
+    let language = candidate_text(entry,"language","")
+    let text = std.text.ascii_lower_str("$name $about $language")
+    let hits:u64 = 0
+    for term in terms {
+        if text.contains(std.text.ascii_lower_str(term)) { hits += 1 }
+    }
+    hits
+}
+
+priv fn candidate_line(entry:std.json.Value) -> str {
+    let name = candidate_text(entry,"name","")
+    let url = candidate_text(entry,"url","")
+    let review = candidate_text(entry,"review","unknown")
+    let revision = candidate_text(entry,"revision","unknown")
+    let license = candidate_text(entry,"license_id_observed","unknown")
+    let archived = candidate_flag(entry,"archived")
+    let fork = candidate_flag(entry,"fork")
+    let parts:Vec<str> = ["[$name]($url)","review: $review","revision: $revision",
+        "license metadata: $license (verify component terms)","$archived; $fork"]
+    for key in ["description_excerpt","adoption_limit"] {
+        let text = candidate_text(entry,key,"")
+        if !text.is_empty() { parts.push(text) }
+    }
+    "- ${std.text.join(parts," · ")}"
+}
+
+priv fn candidate_search(rows:Vec<std.json.Value>,terms:Vec<str>) -> Vec<std.json.Value> {
+    let keyed = Map.new<str,std.json.Value>()
+    let order:Vec<str> = []
+    for row in rows {
+        let hits = candidate_hits(row,terms)
+        if hits == 0 { continue }
+        let rank = 1000000 - hits
+        let name = std.text.ascii_lower_str(candidate_text(row,"name",""))
+        let key = "$rank $name"
+        keyed.insert(key.clone(),row.clone())
+        order.push(key)
+    }
+    order.sort()
+    let found:Vec<std.json.Value> = []
+    for key in order { found.push((keyed.get(key) ?? .Null).clone()) }
+    found
+}
+
+priv fn trending_candidates(terms:Vec<str>,limit:u64,json:bool) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } {
+    let raw = package_asset("native/data/repo-candidates.json") catch {
+        DbError { message } => { std.sys.Stdio.eprintln("trending candidates: $message"); return 1 }
+    }
+    let doc = std.json.Value.parse(raw) catch {
+        bad => { std.sys.Stdio.eprintln("trending candidates: invalid repo-candidates.json: ${guard_json_error(raw,bad)}"); return 1 }
+    }
+    let found = candidate_search(rules_rows(doc,"repositories"),terms)
+    let count = found.len()
+    let shown = if count > limit { found.slice(0,limit) } else { found }
+    let observed = candidate_text(doc,"observed_at","unknown")
+    if json {
+        let out = cockpit_object([("observed_at",cockpit_str(observed)),("count",cockpit_num(count)),("results",tour_rows(shown))])
+        rules_print(pretty_json(ordered_json(out)))
+        return 0
+    }
+    rules_print("candidate snapshot $observed; $count metadata matches; capture is not suitability or licensing approval")
+    for row in shown { rules_print(candidate_line(row)) }
+    0
+}
+
+test "candidate search ranks by matched terms and then by name" {
+    let rows:Vec<std.json.Value> = [
+        std.json.Value.parse(r#"{"name":"z/container","description_excerpt":"Runtime"}"#)?,
+        std.json.Value.parse(r#"{"name":"b/container"}"#)?,
+        std.json.Value.parse(r#"{"name":"A/container"}"#)?,
+        std.json.Value.parse(r#"{"name":"c/other","language":null}"#)?,
+    ]
+    let found = candidate_search(rows,["CONTAINER","runtime"])
+    let names:Vec<str> = []
+    for row in found { names.push(candidate_text(row,"name","")) }
+    assert names == ["z/container","A/container","b/container"]
+}
+
+test "candidate lines keep unknown metadata distinct from false" {
+    let row = std.json.Value.parse(r#"{"name":"a/b","url":"https://github.com/a/b","review":"unread","revision":null,"license_id_observed":null,"archived":null,"fork":false}"#)?
+    assert candidate_line(row) == "- [a/b](https://github.com/a/b) · review: unread · revision: unknown · license metadata: unknown (verify component terms) · archived: unknown; fork: false"
+}

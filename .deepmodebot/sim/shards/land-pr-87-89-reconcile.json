@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "native-discovery-watch-har",
+    "cause_key": "The original implementations run on retired Python or Rust entry points; the native ports also need a shared integration receipt and explicit parsing boundaries.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/repositories.md",
+      ".omp/skills/verify-deepmodebot/features/sources.md",
+      "native/blood/dispatch.blood",
+      "native/blood/front.blood",
+      "native/blood/har.blood",
+      "native/blood/trending.blood",
+      "native/blood/trending_candidates.blood",
+      "native/blood/yt_meta.blood",
+      "native/blood/yt_parse_watch.blood",
+      "native/data/repo-candidates.json",
+      "plugins/deepmodebot/skills/agent-harnesses/references/build-evidence.md",
+      "plugins/deepmodebot/skills/agent-harnesses/references/protocols.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/README.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/benchmark-checklist.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/coworkers.md",
+      "plugins/deepmodebot/skills/reverse-api-engineer/SKILL.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 4,
+    "policy": "native-reconciliation",
+    "predicted": [],
+    "proposal_sha256": "263278797974bfa22ca6f43485e18b03b8011fa8b766b1bef670a267f8674005",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Keep candidate discovery, watch metadata continuation and HAR sanitization on the shipped runtime; separate blocked proofs from live evidence and keep watch parsing priorities explicit."
+  },
+  "name": "The original implementations run on retired Python or Rust entry points; the native ports also need a shared integration receipt and explicit parsing boundaries.",
+  "opened_round": 1,
+  "problem_id": "P-2b12b8dd",
+  "proposal_id": "land-pr-87-89-reconcile",
+  "schema_version": 1
+}

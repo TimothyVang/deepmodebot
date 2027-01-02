@@ -214,5 +214,9 @@ test "loop status prefers interrupted run state to an older successful summary" 
         let payload = std.json.Value.parse(loop_status(ctx))?
         assert board_display(payload,"resume_command") == "dmb loop resume"
         assert board_display(payload.get("guidance")?,"state") == "interrupted"
+        assert payload.get("run_state")?.get_view("deadline_ms").is_none()
+        std.sys.write_text("/log/run-state.json",std.json.encode(GoalProgress { iteration:1,limit:3,deadline_ms:.Some(1750000000000) }))?
+        let timed = std.json.Value.parse(loop_status(ctx))?
+        assert timed.get("run_state")?.get("deadline_ms")?.as_i64() == .Some(1750000000000)
     }
 }

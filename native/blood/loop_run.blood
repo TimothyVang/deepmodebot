@@ -82,7 +82,7 @@ priv fn loop_prepare_run(ctx: LoopContext,action: str,args: Vec<str>) -> LoopRun
     let fields = ctx.goal.fields
     let opts = ctx.opts
     let improve = action == "improve" || std.text.ascii_lower_str((fields.get("mode") ?? "").trim()) == "improve"
-    let cycles = opts.cycles_opt ?? (std.num.parse_u64(fields.get("cycles") ?? "") ?? 1)
+    let cycles = loop_cycle_limit(ctx,opts.window_ms.is_some())
     let raw = opts.harness_opt ?? (fields.get("harness") ?? "claude")
     let harness = loop_resolve_harness(raw,opts.dry_run)?
     let cap: Option<f64> = try loop_parse_positive_cost_usd(fields.get("max_cost_usd") ?? "","max_cost_usd")
@@ -99,6 +99,12 @@ priv fn loop_prepare_run(ctx: LoopContext,action: str,args: Vec<str>) -> LoopRun
     own.insert(ctx.goal_rel.clone())
     own.insert(".scratch")
     LoopRun { ctx:ctx.clone(),state,cycles,cap,own,skip:loop_skip(ctx) }
+}
+
+priv fn loop_cycle_limit(ctx:LoopContext,timed:bool) -> u64 {
+    if ctx.opts.cycles_opt is .Some(n) { return n }
+    let n = std.num.parse_u64(ctx.goal.fields.get("cycles") ?? "") ?? { return if timed { 0 } else { 1 } }
+    std.num.max<u64>(n,1)
 }
 
 priv fn loop_ensure_scratch_gitignore(root: str) needs { std.sys.Fs,std.sys.Clock } fails { DbError } {
@@ -126,8 +132,10 @@ priv fn loop_initialize(mut run: LoopRun) -> std.os.Fd
     run.guard = loop_protect_digest(ctx.root,ctx.protect)
     if ctx.protect_configs { run.config_guard = loop_guardrail_state(ctx.root,run.own) }
     let fresh = loop_new_state(run.state.identity,run.state.args,run.state.limit,run.guard,run.config_guard)
+    if ctx.opts.window_ms is .Some(ms) { fresh.deadline_ms = .Some(loop_wall_ms()+ms) }
     let (fd,state) = loop_begin(dir,fresh,ctx.opts.fresh)?
     run.recovered = state.run_id != fresh.run_id
+    run.cycles = loop_cycle_limit(ctx,state.deadline_ms.is_some())
     run.state = state
     fd
 }

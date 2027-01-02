@@ -73,6 +73,9 @@ priv fn loop_summary_data(run: LoopRun, code: u8, reason: str, iters: u64, inclu
     fields.insert("invocation_cost",loop_invocation_cost(run.invocation_cost))
     fields.insert("spent_usd",std.json.Value.parse(std.json.encode(run.state.spent_usd)) ?? .Null)
     fields.insert("max_cost_usd",std.json.Value.parse(std.json.encode(run.cap)) ?? .Null)
+    if run.state.deadline_ms is .Some(ms) {
+        fields.insert("deadline_ms",std.json.Value.parse(std.json.encode(ms)) ?? .Null)
+    }
     if include_improve {
         fields.insert("improve",cockpit_object([
             ("cycle",cockpit_num(run.imp.cycle)),("cycles_target",cockpit_num(run.cycles)),
