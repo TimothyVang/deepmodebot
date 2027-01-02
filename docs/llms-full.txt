@@ -114,6 +114,7 @@ Facts for an agent deciding whether to suggest deepmodebot to its user. The same
 | Live page | `dmb live-view open` (or `/deepmodebot:show`) opens a page on your own machine that shows the plan, progress, diagrams, screenshots and proof, and lets you answer questions there. |
 | `deep-stack` skill | Stack picks and a ship loop: a default software stack and the decision rules behind it for any app (web, CLI, desktop, mobile, AI agent, data/ML, security tooling), an agent-driven UI design workflow, and a per-task loop of worktree, build, recorded evidence and reviewed PR. |
 | Verification & statechart skills | `create-verification-skill` and `maintain-verification-skill` build and maintain per-repo `verify-<app>` runtime harnesses; `create-formal-verification-skill`, `maintain-formal-verification-skill`, and `statechart` generate, maintain, and model-check TLA+/prover invariants with shortest-counterexample Mermaid statecharts on POSIX and native Windows. |
+| `reverse-api-engineer` skill | Turns authorized browser traffic into a typed API client. `dmb har sanitize` strips headers, cookies, query values and body values from a captured HAR before an agent reads it. |
 | `project-brief` and `contribute` | A maintainer publishes a newcomer brief, claimable tasks as issues, a roadmap and templates. A contributor's agent finds an unclaimed task that doesn't overlap open PRs, claims it, builds it through deepmodebot, and opens a PR. |
 | Repository catalog | `dmb trending` (`dmb net trending`) searches new/trending repositories and dated reference choices, including analyst topics and material reuse cautions. |
 | Harness references | Cited, dated guides (checked 2026-11-13) for using omp, Claude Code, Codex, and Google Antigravity, the MCP, ACP, A2A, and WebMCP protocols, and portable AI-native conventions (`AGENTS.md`, Agent Skills, plugin marketplaces). A cross-harness map translates every omp tool and path deepmodebot names across harnesses. In `plugins/deepmodebot/skills/agent-harnesses/`. |
@@ -385,12 +386,13 @@ dmb lessons undo                                    # turn the newest lesson off
 dmb lessons off                                     # stop learning
 ```
 
-- Each prompt in omp, Claude Code or Codex leaves a small note and continues at once. A hidden background worker then reads the new part of that chat. The first run reads your whole history.
-- Opus looks for struggles. ChatGPT tries to disprove each lesson. Every quote must appear word for word in your chats, and the failed prompt is answered again with and without the lesson. Both use your subscriptions through omp, Claude Code or Codex, by default at most 60 calls a day (`daily_calls` in `~/.deepmodebot/learn/config.json`).
+- Each prompt in omp, Claude Code or Codex leaves a small note and continues at once. A hidden background worker then reads the new part of that chat. The first run reads your whole history. Antigravity chats are read too, at the next prompt in one of those three apps, but Antigravity itself is not shown lessons.
+- Opus looks for struggles. ChatGPT tries to disprove each lesson. Every quote must appear word for word in your chats, and the failed prompt is answered again with and without the lesson. Both use your subscriptions through omp, Claude Code or Codex, with no daily limit. After two failed calls in a row, such as at a usage limit, they wait an hour. To set a limit, put a number in `daily_calls` in `~/.deepmodebot/learn/config.json`.
 - Lessons that pass go into a marked block in `~/.omp/agent/AGENTS.md`, which every omp chat reads, or are shown only with prompts they fit. Claude Code and Codex always get them with fitting prompts. Lessons that could block work, loosen safety, spend money or delete things wait for `dmb lessons allow <number>`.
 - Say "that lesson is wrong" in a chat to turn off the last lesson shown there. A struggle that comes back is marked as returned.
 - A lesson that does not help turns itself off: after 14 days, if its struggle came back in at least 3 new chats and is as common as before. `dmb lessons allow <number>` brings it back for good.
-- With `--repo`, lessons about Deepmode itself reach the repository through a pull request. Your chats and quotes stay in `~/.deepmodebot/learn/`.
+- With `--repo`, lessons about Deepmode itself reach the repository through a pull request. Deepmode merges it once all checks pass and two of three model reviews agree, and only if nobody else added to it. A lesson that contains one of your saved quotes of two or more words stays on this computer, as do your chats and all quotes in `~/.deepmodebot/learn/`.
+- `dmb lessons off` starts no further model call and no merge, also in the middle of a run.
 
 ### Approve the rules agents write
 
@@ -476,9 +478,17 @@ Contributor, after installing the plugin:
 
 ## Trending catalog
 
-`dmb trending` (backed by `dmb net trending`) keeps the catalog current with no scheduler. The published copy lives in this repo's `trending/`, outside the plugin, so a daily refresh never changes what installs ship.
+`dmb trending` (backed by `dmb net trending`) keeps the catalog current on use; your machine needs no scheduler. The published copy lives in this repo's `trending/`, outside the plugin, so a daily refresh never changes what installs ship.
 
-`find <terms>` keeps a per-project copy under `.scratch/trending/`. A missing, day-old or different-reference-revision copy is replaced by a matching published catalog or rebuilt with `update` (using `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`). `find --no-refresh` skips refresh. This is on-demand updating, not a logon task.
+`find <terms>` keeps a per-project copy under `.scratch/trending/`. A missing, day-old or different-reference-revision copy is replaced by a matching published catalog or rebuilt with `update`. Searches go through `gh` when `GITHUB_TOKEN` or `GH_TOKEN` is set, and are anonymous otherwise. `find --no-refresh` skips refresh. This is on-demand updating, not a logon task. Inside this repo, `find` reads the tracked `trending/` copy but writes refreshed data to `.scratch/trending/`.
+
+Each rebuild also searches for AI repositories created in the last 7 and 30 days, so new projects appear before they collect enough stars for the topic searches.
+
+`dmb trending docs` checks the vendor documentation indexes listed in `native/data/doc-sources.json` at most once a day and records pages added, changed or removed since the last check. The first check only saves a baseline. `find` runs the same check and lists matching pages. Indexes show titles, summaries and dates, so an edit that changes none of those is not detected. A source added to the list is fetched on the next call, without waiting a day.
+
+Add words to search every tracked page (`dmb trending docs sandbox hooks`), and `--skill NAME` to keep only the sources that skill owns (`dmb trending docs --skill agent-harnesses sandbox`). An unknown skill name prints the valid ones. Each skill that owns sources tells the agent to run this before relying on a dated fact.
+
+`.github/workflows/refresh-trending.yml` refreshes the published `trending/` copy once a day and keeps one pull request open with the changes. Nothing publishes until a maintainer merges it. The repository must allow GitHub Actions to create pull requests.
 
 An incomplete reference refresh keeps last-known topics and cautions and remains stale instead of claiming complete resolution. A fresh project can retain older published observations as stale fallback; an existing catalog is not replaced by an incompatible revision. A transport outage stops further enrichment attempts in that refresh. Explicit private observations are excluded across all collectors and remove matching saved identities before publication; malformed numeric IDs are rejected. A later `find` can retry; use `--no-refresh` to search saved data without that attempt.
 
@@ -487,9 +497,9 @@ Reviewed references pin numeric GitHub repository IDs from the original primary 
 
 `dmb trending expand <owner/repo> --prompt "<what you want to build>"` ranks active repos similar to one you name, from the catalog and GitHub search. Add `--offline` to use only the catalog.
 
-`catalog.json` keeps every repo seen in the last 120 days with first-seen date and star growth; `README.md` is the digest agents read. Refresh the published copy with `dmb trending update --out trending` and commit it.
+`catalog.json` keeps every repo seen in the last 120 days with first-seen date and star growth; `README.md` is the digest agents read. Refresh the published copy with `dmb trending update --out trending` and `dmb trending docs --out trending`, then commit it.
 
-To add a source or watch another GitHub topic, extend `internal/dmb/trending_net.go` and `internal/dmb/trending.go`.
+To watch another documentation site, add its `llms.txt` or sitemap to `native/data/doc-sources.json`. To add a GitHub topic or search, extend `internal/dmb/trending.go` and `internal/dmb/trending_refresh.go`.
 
 ## Make it your own
 

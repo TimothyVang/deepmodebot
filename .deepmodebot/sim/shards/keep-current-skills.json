@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Skills state dated vendor facts and give agents no way to see what changed since the check date",
+    "domain": "keep-current",
+    "files": [
+      "plugins/deepmodebot/skills/app-automation-relay/SKILL.md",
+      "plugins/deepmodebot/skills/cloud-devsecops/SKILL.md",
+      "plugins/deepmodebot/skills/deep-learning/SKILL.md",
+      "plugins/deepmodebot/skills/deep-stack/SKILL.md",
+      "plugins/deepmodebot/skills/domain-rules/SKILL.md",
+      "plugins/deepmodebot/skills/secrets-and-auth/SKILL.md",
+      "plugins/deepmodebot/skills/software-architecture/SKILL.md",
+      "plugins/deepmodebot/skills/agent-harnesses/SKILL.md",
+      "plugins/deepmodebot/skills/agent-harnesses/references/claude-code.md",
+      "plugins/deepmodebot/skills/agent-harnesses/references/codex.md"
+    ],
+    "fixed": [
+      "skills-name-live-lookup",
+      "references-match-changelog"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "skill-routing",
+    "predicted": [
+      "skills-name-live-lookup",
+      "references-match-changelog"
+    ],
+    "proposal_sha256": "a7859cfafd97183af175591a55bfa33f02532b79111b759809e8b9d08d9aa4a4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Point each skill that owns tracked vendor docs at the live daily docs lookup, and bring the Claude Code and Codex references up to the current changelogs"
+  },
+  "name": "Skills state dated vendor facts and give agents no way to see what changed since the check date",
+  "opened_round": 1,
+  "problem_id": "P-296d0d18",
+  "proposal_id": "keep-current-skills",
+  "schema_version": 1
+}

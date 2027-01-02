@@ -7,6 +7,8 @@ metadata:
 
 # Deep Learning, RL, Neural Networks & Weight-Space Programming
 
+Vendor docs change daily. Before relying on a dated fact here, run `dmb trending docs --skill deep-learning [words]`. It lists new and changed pages for the docs this skill tracks, or the pages matching your words. Read the page, then act.
+
 Non-LLM deep learning reference: neural architectures, reinforcement learning, world models, geometric/scientific ML, optimization dynamics, and direct weight-space programming. Every paper ID (`arXiv`) and GitHub repository in `references/` was verified against primary sources (`export.arxiv.org` and GitHub API) as of 2026-11-24.
 
 ## Route (read only the branch the task touches)

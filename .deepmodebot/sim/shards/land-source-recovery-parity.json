@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "Interrupted goal recovery serialized the private typed progress rather than the stable public loop-state schema",
+    "domain": "cli",
+    "files": [
+      "native/blood/board_recovery.blood"
+    ],
+    "fixed": [
+      "Untimed recovery omits the deadline key",
+      "Timed recovery exposes the exact saved deadline without rewriting the file"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Untimed recovery omits the deadline key",
+      "Timed recovery exposes the exact saved deadline without rewriting the file"
+    ],
+    "proposal_sha256": "8a363912eb181b48e13dc4ad157d8c8d187b330e0be9a17005e63393daea3e5e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Project persisted interrupted work through the same deadline-aware public JSON as status"
+  },
+  "name": "Interrupted goal recovery serialized the private typed progress rather than the stable public loop-state schema",
+  "opened_round": 1,
+  "problem_id": "P-02433f7b",
+  "proposal_id": "land-source-recovery-parity",
+  "schema_version": 1
+}

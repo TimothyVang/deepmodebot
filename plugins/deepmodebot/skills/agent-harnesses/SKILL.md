@@ -7,6 +7,8 @@ metadata:
 
 # Harnesses, protocols, and AI-native tooling
 
+Vendor docs change daily. Before relying on a dated fact here, run `dmb trending docs --skill agent-harnesses [words]`. It lists new and changed pages for the docs this skill tracks, or the pages matching your words. Read the page, then act.
+
 Read when configuring or scripting omp, Claude Code, Codex, or Antigravity (`agy`), translating omp tool names, or touching MCP/ACP/A2A/WebMCP, SDKs, hooks, sandboxes, or delegation tiers. Checked 2026-11-11 (omp 18.18.9, Claude Code 2.1.322, codex-cli 0.163.0) and 2026-11-13 (Antigravity docs). Recheck flags/paths before building; `[inference]` and `[unverified]` mean what they say.
 
 | File | Read when |

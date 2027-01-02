@@ -17,7 +17,7 @@ test("the package ships Go sources and runtime data", () => {
   assert.deepEqual(files.filter(path => /^native(?:\/|$)/.test(path)), ["native/data"]);
   for (const path of ["go.mod", "go.sum", "cmd", "internal", "!**/*_test.go"]) assert.ok(files.includes(path), path);
   for (const name of [
-    "arena.html", "brand.json", "catalog.json", "font8x8_basic.hex",
+    "arena.html", "brand.json", "catalog.json", "doc-sources.json", "font8x8_basic.hex",
     "gen_ui_template.html", "guardrails-catalog.json", "index.html",
     "repo-references.json", "rule-paths.json",
   ]) {

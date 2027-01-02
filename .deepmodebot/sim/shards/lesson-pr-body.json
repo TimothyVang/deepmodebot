@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The guarded process runner rejects multiline arguments, including --body",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_repo.blood",
+      ".agents/skills/verify-deepmodebot/features/README.md",
+      ".omp/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 3,
+    "policy": "scoped-live-proof",
+    "predicted": [],
+    "proposal_sha256": "346b4033177c3f1acda706321832096613c5c71f60250600ef84aa721ac4167d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Use a Markdown body file for lesson pull requests and document real publication verification"
+  },
+  "name": "The guarded process runner rejects multiline arguments, including --body",
+  "opened_round": 1,
+  "problem_id": "P-dd8fa120",
+  "proposal_id": "lesson-pr-body",
+  "schema_version": 1
+}

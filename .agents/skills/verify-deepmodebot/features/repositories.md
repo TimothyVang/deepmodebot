@@ -12,6 +12,10 @@ dmb trending find doctor admin --out .scratch/evidence/repositories/catalog --no
 dmb trending find translation --out .scratch/evidence/repositories/catalog --no-refresh
 ```
 
+To prove the daily refresh, run `dmb trending find mcp` in a disposable Git repository with no `.scratch/trending/`. Expect `catalog.json` and `docs.json` dated today, `github-search:new-this-week` among the catalog's `seen_in` labels after a rebuild, and no change to a tracked `trending/`. Run it again and expect no rebuild message.
+
+For documentation changes, remove one page from `docs.json`, set its `updated` to yesterday, run `dmb trending docs`, and expect that page listed as new. Delete one source from `docs.json` while `updated` is today, run `dmb trending docs`, and expect the source to return. Run `dmb trending docs --skill cloud-devsecops cache` and expect only Docker, Cloudflare, E2B and GitHub pages; `--skill nope` must exit 2 and list the valid names.
+
 Capture stdout/stderr, the generated catalog and its reference revision. Inspect actual matching identities, dated analyst topics and complete cautions. Confirm OpenMausBot is a nonclinical synthetic-data prototype lead, not a clinically validated product; its enterprise terms are separate from the core license. A root license badge is not permission for all bundled components or a hosting/resale agreement.
 
 Run `npm run test:go` and verify same-day published data, alias/history preservation, and collector/enrichment failures retaining searchable cautions without false freshness.
@@ -51,3 +55,18 @@ Use a fresh, explicitly approved model-backed planning run with tools restricted
 - Near miss: a small correction in an existing file. Expect no broad channel/repository sweep or unrelated medical/product plan.
 
 Record prompts, model identity and observed answers. Do not count a planned check as execution. These probes establish guidance selection only, not medical, legal, revenue or production validity.
+
+## Captured candidates
+
+Run the real offline metadata surface:
+
+```bash
+dmb trending candidates container runtime --limit 3
+dmb trending candidates anomalyco/opencode-anthropic-auth
+dmb trending candidates BetterStackHQ/as-json
+```
+
+Require dated snapshot output, canonical source links, explicit partial/unread review states, unknown license/revision/liveness where absent, and archived/fork flags where observed.
+Kiri's captured metadata is a discovery lead, not reproduced speed, Docker policy parity or production isolation.
+An unavailable route must not be relabeled private, deleted, licensed or actively maintained.
+This command must not enrich over the network, execute candidates or invent stars for missing metadata.

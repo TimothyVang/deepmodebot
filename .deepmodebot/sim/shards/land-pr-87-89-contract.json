@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The integration proposal omitted the parser regression and skill index",
+    "domain": "verification",
+    "files": [
+      "native/blood/yt_parse_tests.blood",
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 2,
+    "policy": "behavior-evidence",
+    "predicted": [],
+    "proposal_sha256": "c067934427e9949878a28f66ea0d292a74b0ca4a313762db80ce6b28663663a4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Record the retained metadata identity regression and user-facing route to the HAR review skill"
+  },
+  "name": "The integration proposal omitted the parser regression and skill index",
+  "opened_round": 1,
+  "problem_id": "P-6a8ff8ca",
+  "proposal_id": "land-pr-87-89-contract",
+  "schema_version": 1
+}

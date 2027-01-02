@@ -7,6 +7,8 @@ metadata:
 
 # Credentials, secrets, logins, and agent authentication
 
+Vendor docs change daily. Before relying on a dated fact here, run `dmb trending docs --skill secrets-and-auth [words]`. It lists new and changed pages for the docs this skill tracks, or the pages matching your words. Read the page, then act.
+
 Read before any task that touches API keys, tokens, `.env` files, passwords, usernames, logins, MFA, OAuth, MCP auth, CI credentials, or a suspected leak. Researched 2026-11-11 against primary sources (vendor docs and pricing pages, GitHub repos and releases, RFCs and IETF drafts, the MCP spec, OWASP). Every claim in the files below carries its link; `[inference]` and `[unverified]` mean what they say. Free tiers and licenses change: recheck the one you pick.
 
 | File | Read when |
