@@ -218,6 +218,7 @@ compare("api-engineering",({repo,run,verify,write})=>{
   for (const negativePrompt of [
     "ensure idempotency for database migrations",
     "ensure idempotency for database migrations on retry",
+    "ensure idempotency for database mutations",
     "create a VPC endpoint",
     "create a VPC interface endpoint",
     "create a public VPC endpoint",
