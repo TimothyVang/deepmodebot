@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "autoroute-test-mjs",
+    "cause_key": "P-b275ef91",
+    "domain": "deepmodebot-autoroute",
+    "files": [
+      "native/blood/autoroute.blood"
+    ],
+    "fixed": [
+      "api-engineering-migration-retry-exclusion",
+      "api-engineering-vpc-modifier-exclusion",
+      "api-engineering-mixed-http-vpc-endpoint"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "deterministic-autoroute-v1",
+    "predicted": [
+      "api-engineering-migration-retry-exclusion",
+      "api-engineering-vpc-modifier-exclusion",
+      "api-engineering-mixed-http-vpc-endpoint"
+    ],
+    "proposal_sha256": "c8f7b13ccec578ee4a1a3534757cbe1e5b38dfef28794bcd3a0fc613c0b0948b",
+    "round": 7,
+    "sample": "pr-269",
+    "split": "evolve",
+    "total": 8,
+    "what": "Drop retry/client/mutation from db-backed idempotency context, allow 0..2 modifier words in infra endpoint exclusions, and keep explicit API/HTTP endpoints independent of co-occurring VPC endpoints"
+  },
+  "name": "idempotency-key missed bare idempotency and plural idempotency keys; API verb regex allowed only 1 keyword adjective",
+  "opened_round": 7,
+  "problem_id": "P-b275ef91",
+  "proposal_id": "r7-pr-269-c8f7b13cce",
+  "schema_version": 1
+}

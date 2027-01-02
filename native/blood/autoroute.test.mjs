@@ -198,6 +198,7 @@ compare("api-engineering",({repo,run,verify,write})=>{
     "design a login API",
     "design a highly available payments API",
     "document an HTTP endpoint",
+    "document an HTTP endpoint reachable through a VPC endpoint",
     "implement a RESTful service",
     "implement Standard Webhooks verification",
     "verify Stripe webhook signatures using the raw body",
@@ -215,7 +216,9 @@ compare("api-engineering",({repo,run,verify,write})=>{
   }
   for (const negativePrompt of [
     "ensure idempotency for database migrations",
+    "ensure idempotency for database migrations on retry",
     "create a VPC endpoint",
+    "create a VPC interface endpoint",
   ]) {
     const packet=run(["menu","--root",repo,"--prompt",negativePrompt,"--json"]);
     assert.ok(!packet.advisory_prior.reference_skill_hints.includes("skill://api-engineering"),negativePrompt);
