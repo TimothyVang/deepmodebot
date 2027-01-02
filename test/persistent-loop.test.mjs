@@ -217,7 +217,7 @@ test("interrupted supervision never reuses an unknown dollar balance", async () 
 
 test("supervised strategy promotion requires independent validation, then rolls back", () => {
   const say = '{"usage":{"input_tokens":10,"output_tokens":5},"peak_rss_bytes":1234}';
-  const pair = [{ cost: 1, hangMs: 750, say }, { write: "done.txt", cost: 1, say }];
+  const pair = [{ cost: 1, hangMs: 4000, say }, { write: "done.txt", cost: 1, say }];
   const p = supervised("evolve", [
     pair[0], { cost: 1, write: "heldout.txt", say }, ...pair, ...pair, { cost: 1 },
   ], { strategy_validation: "validation.md" });

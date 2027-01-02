@@ -14,7 +14,7 @@ export function verifyPrebuilt(root, target = `${process.platform}-${process.arc
   const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
   const manifest = JSON.parse(readFileSync(join(root, "prebuilt", "manifest.json"), "utf8"));
   if (manifest.version !== version) throw new Error("prebuilt manifest version mismatch");
-  if (manifest.runtime !== "blood") throw new Error("prebuilt runtime mismatch");
+  if (manifest.runtime !== "go") throw new Error("prebuilt runtime mismatch");
   const path = join(root, "prebuilt", target, targets[target]);
   const hash = manifest.sha256?.[target];
   if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash) || !statSync(path).isFile() || digest(path) !== hash) {
@@ -23,7 +23,7 @@ export function verifyPrebuilt(root, target = `${process.platform}-${process.arc
   return path;
 }
 
-const marker = "deepmodebot-runtime:blood";
+const marker = "deepmodebot-runtime:go";
 
 export function probePrebuilt(binary, version) {
   for (const [flag, expected] of [["runtime", marker], ["version", version]]) {

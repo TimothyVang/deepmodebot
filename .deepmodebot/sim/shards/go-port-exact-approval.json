@@ -1,0 +1,44 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "windows-go-port",
+    "cause_key": "P-6cfe4b74",
+    "domain": "runtime",
+    "files": [
+      "internal/dmb/slop.go",
+      "internal/dmb/slop_config_approval.go",
+      "internal/dmb/ci_cli.go",
+      "internal/dmb/ci_cache.go",
+      "internal/dmb/ci_scheduler.go",
+      "test/parity.mjs",
+      "test/parity-stdout.mjs",
+      "test/parity-stdout.test.mjs",
+      "test/reviewed-config.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "reviewed-config-boundary"
+    ],
+    "missed": [
+      "approved-parity-only"
+    ],
+    "passed": 1,
+    "policy": "go",
+    "predicted": [
+      "approved-parity-only",
+      "reviewed-config-boundary"
+    ],
+    "proposal_sha256": "29893c6fea0fe9607d5b12bf0293956ebd39eb50bbd8cf6612de159920f68db0",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Keep three exact command-specific Windows parity changes and require caller-reviewed patch and file hashes for the CI and policy transition without weakening unapproved scans or publishing scoped CI evidence"
+  },
+  "name": "Runtime rules, CI and docs name Blood while dmb is now built from Go sources",
+  "opened_round": 2,
+  "problem_id": "P-6cfe4b74",
+  "proposal_id": "go-port-exact-approval",
+  "schema_version": 1
+}

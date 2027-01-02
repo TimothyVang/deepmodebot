@@ -1,4 +1,4 @@
-// Thin omp extension adapter: delegates 100% of git & reward-hack checks to native Blood `dmb hook git`.
+// Thin omp extension adapter: delegates 100% of git & reward-hack checks to native Go `dmb hook git`.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";

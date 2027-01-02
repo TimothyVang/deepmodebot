@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The reviewed config recipe was added to the omp feature map without synchronizing its agents mirror",
+    "domain": "verification",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "feature-map-mirror"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "Maintain byte-identical managed verification skills across harnesses",
+    "predicted": [
+      "feature-map-mirror"
+    ],
+    "proposal_sha256": "3de408eacfac6b31d8aca6abd44ed48d29fc62e1389b2eb310866101f9ef5f9b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Mirror the wrapped reviewed config verification recipe from the managed omp feature map"
+  },
+  "name": "The reviewed config recipe was added to the omp feature map without synchronizing its agents mirror",
+  "opened_round": 1,
+  "problem_id": "P-36cd165d",
+  "proposal_id": "go-port-config-doc-mirror",
+  "schema_version": 1
+}

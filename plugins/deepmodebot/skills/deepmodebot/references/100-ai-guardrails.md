@@ -328,7 +328,7 @@ Add repo-specific prompt linters in `.deepmodebot/guardrails/<slug>.md` with `gl
   - *Never do:* Paste giant tutorials, raw logs, or duplicate checklists into always-loaded entry files.
   - *Verify:* Run `dmb gate skill-check` to verify line and byte budgets.
 - **AI076 `prompt-missing-frontmatter-contract`** (P1): Creates or edits `SKILL.md`, `agents/*.md`, `.deepmodebot/guardrails/*.md`, or goal `.md` files with missing or malformed frontmatter.
-  - *Must do:* Include valid `---` frontmatter with required keys (`name` matching folder + `description` for skills; `goal`/`check`/`protect` for Blood goals).
+  - *Must do:* Include valid `---` frontmatter with required keys (`name` matching folder + `description` for skills; `goal`/`check`/`protect` for goals).
   - *Never do:* Omit frontmatter delimiters or mutate locked goal frontmatter during an active loop.
   - *Verify:* Validate with `dmb gate skill-check`, `dmb loop check`, or `dmb gate guardrails scan`.
 - **AI077 `prompt-unapproved-rule-mutation`** (P0): Edits protected agent rules (`AGENTS.md`, `CLAUDE.md`, skills, hooks) without `dmb rules propose` or `dmb sim propose`/`record`.
@@ -336,7 +336,7 @@ Add repo-specific prompt linters in `.deepmodebot/guardrails/<slug>.md` with `gl
   - *Never do:* Rewrite owner-locked rule files directly or tamper with committed `.deepmodebot/sim.json` history.
   - *Verify:* Run `deepmodebot gate rules` and `deepmodebot gate sim` and confirm exit 0.
 - **AI078 `prompt-unbounded-loop-or-cost`** (P1): An unattended loop can spend indefinitely without making progress or can ignore an explicit budget.
-  - *Must do:* Keep an independent check, stall detection and per-attempt timeouts. Preserve `max_iterations` and `max_cost_usd` when specified; Blood goals otherwise persist while progressing.
+  - *Must do:* Keep an independent check, stall detection and per-attempt timeouts. Preserve `max_iterations` and `max_cost_usd` when specified; goals otherwise persist while progressing.
   - *Never do:* Restart a stalled goal blindly or discard a budget on resume.
   - *Verify:* Run `dmb loop run <goal.md> --dry-run` to inspect the goal and any configured limits.
 - **AI079 `prompt-untrusted-output-as-directive`** (P0): Interpolates untrusted web pages, GitHub issues, or raw command output directly into system/instruction prompts without data fencing.

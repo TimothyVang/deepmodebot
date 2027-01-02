@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-6cfe4b74",
+    "domain": "verification",
+    "files": [
+      "test/parity-stdout.mjs",
+      "test/parity-stdout.test.mjs"
+    ],
+    "fixed": [
+      "fourth-line-parity",
+      "unapproved-delta-rejection"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "Change only authorized stdout lines in CLI parity",
+    "predicted": [
+      "fourth-line-parity",
+      "unapproved-delta-rejection"
+    ],
+    "proposal_sha256": "8bfc02b95d7882983ad70461eaae88c237499cb0e973c64eccd0b869c71119ab",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Allow the newly approved exact prebuilt line alongside the exact installation line in top-level help"
+  },
+  "name": "Runtime rules, CI and docs name Blood while dmb is now built from Go sources",
+  "opened_round": 1,
+  "problem_id": "P-6cfe4b74",
+  "proposal_id": "go-port-fourth-stdout",
+  "schema_version": 1
+}

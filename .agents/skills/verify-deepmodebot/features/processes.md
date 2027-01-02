@@ -2,7 +2,7 @@
 
 Run `dmb verify-control doctor` first. Use Windows, repo-local `TMP`/`TEMP`/`TMPDIR`, and an exclusive build lease. Never terminate another session's processes.
 
-Run `npm run test:blood` from the repository root. For live Windows process ownership checks, create finite benign child process trees, named events and held process handles. Verify stdin closure, supervisor termination, an exited intermediate retaining stdout, direct/shell deadlines and nested descendants. Every observed descendant must exit and pipes must drain; exit code alone is insufficient.
+Run `npm run test:go` from the repository root. For live Windows process ownership checks, create finite benign child process trees, named events and held process handles. Verify stdin closure, supervisor termination, an exited intermediate retaining stdout, direct/shell deadlines and nested descendants. Every observed descendant must exit and pipes must drain; exit code alone is insufficient.
 
 Deadline fixtures first reach actual tree readiness before the bounded deadline begins. Bootstrap remains bounded by the fixture lifetime and is reported separately from the deadline phase. No fake processes/PIDs, mocked timeout/kill/clock, sleep-based synchronization, removed assertions or retry-until-green.
 

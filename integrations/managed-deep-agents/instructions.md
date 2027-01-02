@@ -25,7 +25,7 @@ End with exactly one fenced `json` Worker Receipt:
 ```json
 {
   "status": "DONE",
-  "files_touched": ["repo/relative/path.blood"],
+  "files_touched": ["repo/relative/path.go"],
   "checks_ran": [{"cmd": "pytest -q", "exit_code": 0}],
   "contract_changes": [],
   "open_risks": []

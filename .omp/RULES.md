@@ -2,11 +2,11 @@
 - Execute inline: 0 child spawns unless kickoff authorizes a model tier and cap. Read the installed `worker.md` for role rules.
 - Edit only assigned `owned_files`; escalate shared contract changes to the coordinator. Keep narration, banner, and workaround comments out of code.
 - Zero reward hacking: keep assertions, types, coverage, and thresholds strict; verify the real system and preserve provenance.
-- Native Blood runtime (`no-python="true"`): write all runtime code in `native/blood/`; never add `.py` runtime scripts.
+- Native Go runtime (`no-python="true"`): write all runtime code in `cmd/` and `internal/`; never add `.py` runtime scripts.
 - Deepwork 5-verb loop: `dmb start` before edits, `dmb note` for hypotheses/pivots (stop after 3 identical failures or 5 unverified edits), `dmb prove` to verify specs + quality, `dmb checkpoint --pause` for clean stops, `dmb resume` after compaction.
 - Keep all writes inside the project. Set `TMPDIR`, `TMP`, and `TEMP` to `<root>/.scratch/tmp/`; keep worktrees in `<main>/.worktrees/`.
-- Repo fast checks: `dmb check` and `npm run test:blood`.
-- Repo tests: `npm test`.
+- Repo fast checks: `dmb check` and `go vet ./...`.
+- Repo tests: `go test ./...` and `npm test`.
 - Live proof: `dmb verify-control doctor` and `.omp/skills/verify-deepmodebot` / `.agents/skills/verify-deepmodebot`.
 - Run scoped checks on your slice; leave whole-repo checks to the build owner in parallel work.
 - Before harness edits, read `dmb sim read` output and stage `dmb sim propose` or use the coordinator's staged attempt. Record the outcome with `dmb sim record` when you own the attempt.

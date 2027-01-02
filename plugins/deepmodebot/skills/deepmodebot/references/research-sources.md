@@ -2,14 +2,14 @@
 
 Use when executing `/research` (`references/techniques/research.md`), prior-art sweeps (`references/techniques/prior-art.md`), or any literature, university, clinical, regulatory, security, or cross-domain evidence hunt.
 
-Machine-readable catalog (**162 verified primary sources across 12 domains, 35 live zero-key Blood adapters, 12 presets**): `assets/research-sources.json` (queried via `dmb research sources` / `dmb net sources`).
+Machine-readable catalog (**162 verified primary sources across 12 domains, 35 live zero-key Go adapters, 12 presets**): `assets/research-sources.json` (queried via `dmb research sources` / `dmb net sources`).
 
-## 1. Live concurrent Blood engine (`dmb research search` & `dmb research sources`)
+## 1. Live concurrent Go engine (`dmb research search` & `dmb research sources`)
 
 Always start by selecting sources from the catalog and running a concurrent multi-source sweep (zero API keys, HTTPS-allowlisted, DOI-deduplicated, per-source error isolation):
 
 ```bash
-# Discover curated sources by domain, university support, or live Blood adapters
+# Discover curated sources by domain, university support, or live Go adapters
 dmb research sources --domain university-repo --json
 dmb research sources --query "clinical trial" --json
 dmb research sources --live-only --json
@@ -31,7 +31,7 @@ dmb research search --sources openalex,pubmed,clinicaltrials,openreview,nvd,hn -
 
 `dmb net fetch-papers` also accepts `--sources`, `--preset`, `--university`, `--peer-reviewed`, and `--since` while preserving exact `--ids` arXiv behavior.
 
-Blood searches request 125 records per source by default. Use `--limit N` for a different depth. For deep research, screen more than 100 distinct relevant results when available; deduplicate across sources, broaden queries if coverage is thin, and report any shortfall. Record the actual count screened, not the requested count. Keep raw results in the project and pass only the evidence needed for each claim to the model.
+Go searches request 125 records per source by default. Use `--limit N` for a different depth. For deep research, screen more than 100 distinct relevant results when available; deduplicate across sources, broaden queries if coverage is thin, and report any shortfall. Record the actual count screened, not the requested count. Keep raw results in the project and pass only the evidence needed for each claim to the model.
 
 `dmb research search` ranks eligible results across providers. In JSON, compare `matched_terms` with `query_terms` (up to 32 distinct non-stopwords). At equal coverage, exact titles come first, then providers take turns so repositories matching in their descriptions can compete with papers. Within each round, title matches and high ranks on multiple lists break ties. `provider_count` counts indexes carrying one work, **not** independent confirmations. Retracted records sort last. Use `dmb net research` for provider order.
 
@@ -48,7 +48,7 @@ Never rely solely on arXiv preprints or vendor blogs when university or peer-rev
 
 ## 3. 12-Domain Source Routing Table (161 Curated Sources)
 
-| Domain (`--domain`) | Count | Live Blood Adapters (`--sources`) | Key Additional Sources (`assets/research-sources.json`) |
+| Domain (`--domain`) | Count | Live Go Adapters (`--sources`) | Key Additional Sources (`assets/research-sources.json`) |
 |---|---|---|---|
 | `academic-graph` | 15 | `openalex`, `ror`, `crossref`, `semanticscholar`, `datacite` | CORE, OpenAIRE, Unpaywall, BASE (400M OAI-PMH), DOAJ, Lens.org, ORCID, SciELO, OATD theses, Retraction Watch |
 | `university-repo` | 28 | Use `openalex --university "..."` + `ror` + `hal` | MIT DSpace/CSAIL, Stanford SDR/HAI, Harvard DASH/Dataverse, Berkeley eScholarship/BAIR, CMU KiltHub/SEI, Oxford ORA, Cambridge Apollo, ETH, Caltech, Princeton, Cornell, Columbia, UChicago, Yale, Toronto, Imperial, UCL, EPFL, TUM, NUS, UMich, UT Austin, UW |

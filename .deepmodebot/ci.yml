@@ -2,45 +2,21 @@ name: deepmodebot-local-ci
 on: [local-edit, pre-pr, pre-merge]
 
 jobs:
-  blood-runtime:
-    proof-command: blood test
+  go-runtime:
+    proof-command: go test ./...
     inputs:
-      - "workspace.blood"
-      - "blood.cmd"
-      - "native/blood/blood.cmd"
-      - "native/blood/*.blood"
+      - "go.mod"
+      - "go.sum"
+      - "cmd/**"
+      - "internal/**"
+      - "test/cli/*.go"
+      - "test/fixtures/*.go"
       - "native/data/**"
       - "evals/**"
       - "package.json"
     steps:
-      - name: Check, lint and test the Blood runtime
-        run: cd native/blood && blood check && blood lint && blood test
-
-  blood-cli:
-    proof-command: blood test
-    inputs:
-      - "workspace.blood"
-      - "blood.cmd"
-      - "test/cli/blood.cmd"
-      - "test/cli/*.blood"
-      - "test/fixtures/*.blood"
-      - "native/blood/*.blood"
-      - "native/data/**"
-      - "evals/**"
-    steps:
-      - name: Check, lint and test the CLI comparisons
-        run: cd test/cli && blood check && blood lint && blood test .
-
-  blood-fixtures:
-    proof-command: blood test
-    inputs:
-      - "workspace.blood"
-      - "blood.cmd"
-      - "test/fixtures/blood.cmd"
-      - "test/fixtures/*.blood"
-    steps:
-      - name: Check, lint and test the offline Blood tools
-        run: cd test/fixtures && blood check && blood lint && blood test main.blood gh.blood
+      - name: Vet and test the Go runtime, CLI comparisons and offline tools
+        run: go vet ./... && go test ./...
 
   skill-integrity:
     inputs:
@@ -51,9 +27,12 @@ jobs:
       - ".omp-plugin/marketplace.json"
       - ".agents/plugins/marketplace.json"
       - "plugins/deepmodebot/.*-plugin/plugin.json"
-      - "native/blood/*.blood"
+      - "go.mod"
+      - "go.sum"
+      - "cmd/**"
+      - "internal/**"
       - "native/data/**"
-      - "native/blood/*.mjs"
+      - "test/compare/*.mjs"
       - "plugins/deepmodebot/skills/**/*.md"
       - "plugins/deepmodebot/agents/**"
       - "plugins/deepmodebot/commands/*.md"
@@ -72,10 +51,11 @@ jobs:
     inputs:
       - "bin/**"
       - "test/*.mjs"
-      - "workspace.blood"
-      - "blood.cmd"
       - "plugins/**"
-      - "native/blood/*.blood"
+      - "go.mod"
+      - "go.sum"
+      - "cmd/**"
+      - "internal/**"
       - "native/data/**"
       - "package.json"
       - ".claude-plugin/*.json"
@@ -99,7 +79,10 @@ jobs:
       - "CLAUDE.md"
       - ".omp/**"
       - ".agents/**"
-      - "native/blood/*.blood"
+      - "go.mod"
+      - "go.sum"
+      - "cmd/**"
+      - "internal/**"
       - "native/data/**"
       - "plugins/**"
     steps:
@@ -117,7 +100,7 @@ jobs:
         run: dmb gate ui plugins/deepmodebot/skills/frontend-ui/assets/themes --json
 
   gate-summary:
-    needs: [blood-runtime, blood-cli, blood-fixtures, skill-integrity, cli-smoke, sim-gate, anti-slop, ui-gate]
+    needs: [go-runtime, skill-integrity, cli-smoke, sim-gate, anti-slop, ui-gate]
     steps:
       - name: Confirm zero Python runtime scripts remain in plugins/ or scripts/
         run: dmb gate slop --root . --no-linters

@@ -1,6 +1,6 @@
 # Relay wire protocol
 
-The Blood adapter in `native/blood/relay_adapter.blood` supplies typed targets, observations, controls and actions. Both transports use the same mapping in `native/blood/relay_demo.blood`. The wire format is specific to this relay.
+The adapter in `internal/dmb/relay_adapter.go` supplies typed targets, observations, controls and actions. Both transports use the same mapping in `internal/dmb/relay_demo.go`. The wire format is specific to this relay.
 
 | Local RPC `op` | `args` | Result |
 |---|---|---|
@@ -16,31 +16,30 @@ The Blood adapter in `native/blood/relay_adapter.blood` supplies typed targets, 
 - For shared access, start `--mcp` with the selected `DMB_RELAY_PORT` and the same secret. Alternatively, POST `{"op":"targets","args":{}}` to `/rpc` with JSON content type and bearer authorization. Success returns `{ok:true,result}`; rejected operations return `{ok:false,error}`. `/healthz` also requires authentication. Stop the daemon you started after clients disconnect.
 - `dmb relay --self-test` uses a private ephemeral port and secret, writes no discovery file, and checks the state from a separate MCP process. It requires curl on PATH and leaves host app configuration unchanged.
 
-## Editing the Blood adapter
+## Editing the adapter
 
 To try the adapter outside a checkout, run these commands in an empty directory
-with Blood 0.0.24 and an installed Deepmode package. Use a shell that writes
+with Go 1.26 or newer and an installed Deepmode package. Use a shell that writes
 UTF-8 files when redirecting output.
 
 ```sh
-printf '%s\n' 'Package { name: "dmb" }' > package.blood
-dmb relay --adapter-source > relay_adapter.blood
-blood check
-blood lint
-blood test
+go mod init relay-adapter
+dmb relay --adapter-source > relay_adapter.go
+go vet ./...
+go build ./...
 ```
 
-The standalone test exercises the in-memory form. Edit `relay_demo_targets`
-and `relay_demo_observe` to describe the selected app, `relay_demo_apply` to
-validate and dispatch actions, and `relay_demo_sample` to sample state once.
+The file holds an in-memory form. Edit `relayDemoTargets`
+and `relayDemoObserve` to describe the selected app, `relayDemoApply` to
+validate and dispatch actions, and `relayDemoSample` to sample state once.
 The transport repeats samples until the requested state appears or the
 deadline expires. Blocking the adapter would prevent other clients from acting.
 
-To integrate changes, replace `native/blood/relay_adapter.blood` in a development
-checkout with the tested file. Keep its namespace and function signatures.
-Run `blood run dmb.main -- relay --self-test` from the checkout root while
+To integrate changes, replace `internal/dmb/relay_adapter.go` in a development
+checkout with the tested file. Keep its package name and function signatures.
+Run `go run ./cmd/dmb relay --self-test` from the checkout root while
 the demo contract is intact. For a different app, adapt the demo assertions
-in `relay_proof.blood` and test against an authorized instance. The installed
+in `relay_proof.go` and test against an authorized instance. The installed
 binary never loads edited source at runtime.
 
 ## Porting to a shared native app

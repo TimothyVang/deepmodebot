@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { binaryOverride, sourceBinary } from "../bin/blood-source.mjs";
+import { binaryOverride, sourceBinary } from "../bin/go-source.mjs";
 
 const repoRoot = resolve(fileURLToPath(import.meta.url), "../..");
 let builtBinary;

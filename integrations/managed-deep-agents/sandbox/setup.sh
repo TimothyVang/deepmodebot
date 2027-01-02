@@ -10,7 +10,7 @@ apt-get install -y --no-install-recommends git nodejs npm ca-certificates libsql
 npm install -g "deepmodebot@${DEEPMODEBOT_VERSION}"
 ln -sfn "$(npm root -g)/deepmodebot" /opt/deepmodebot
 
-test "$(dmb --runtime)" = deepmodebot-runtime:blood
+test "$(dmb --runtime)" = deepmodebot-runtime:go
 available=$(dmb gate --help)
 for gate in worker f2p mutate slop guardrails; do
   grep -Eq "(<|[|])$gate([|]|>)" <<<"$available"

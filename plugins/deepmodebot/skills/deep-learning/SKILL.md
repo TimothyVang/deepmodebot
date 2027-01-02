@@ -19,9 +19,9 @@ Non-LLM deep learning reference: neural architectures, reinforcement learning, w
 | Optimizers, scaling & GPU/Rust ML systems (AdamW, Muon, SAM, muP, NTK, Double Descent, Grokking, BF16/FP8 mixed precision, FlashAttention, ZeRO/FSDP, Triton, JAX/Optax, Burn/Candle/tinygrad) | `references/training-optimization.md` |
 | Full scraped paper catalog (58 verified arXiv papers) and curated non-LLM DL/RL/ML GitHub repo index (37 verified repos with licenses & star counts) | `references/papers-and-repos.md` |
 
-## Bundled Blood CLI Tools (MIT, from `ulkuderner/weight-space-programming`)
+## Bundled Go CLI Tools (MIT, from `ulkuderner/weight-space-programming`)
 
-- `dmb dl wsp` — Blood safetensors/JSON weight-space CLI (`dmb dl wsp inspect <checkpoint> [--no-ranks] [--json]`, `dmb dl wsp stats --orig ... --edited ... [--json]`, `dmb dl wsp budget <workdir> <init|spend|refund|status> [--total N] [--kind K] [--note N]`).
+- `dmb dl wsp` — Go safetensors/JSON weight-space CLI (`dmb dl wsp inspect <checkpoint> [--no-ranks] [--json]`, `dmb dl wsp stats --orig ... --edited ... [--json]`, `dmb dl wsp budget <workdir> <init|spend|refund|status> [--total N] [--kind K] [--note N]`).
 - `dmb dl hf-passes` — budgeted, logged HuggingFace checkpoint & config pass auditor (`dmb dl hf-passes <model-dir> [--json]`, enforcing the no-training protocol).
 
 ## Hard Engineering Rules

@@ -18,16 +18,16 @@
 
 ## Checks
 
-- Native Blood runtime (`no-python="true"` in `.deepmodebot/policy.xml`): implement all runtime tools, gates, hooks, MCP servers, and studio services in Blood (`native/blood/`), never Python/Go/Node.
+- Native Go runtime (`no-python="true"` in `.deepmodebot/policy.xml`): implement all runtime tools, gates, hooks, MCP servers, and studio services in Go (`cmd/` and `internal/`), never Python/Node.
 - Local CI gate (mandatory before reporting done or opening a PR): run `.deepmodebot/ci.yml` via `dmb gate ci run --cached`.
-- Fast checks, after every edit: `dmb check` and `npm run test:blood`.
-- Tests, before calling a part done: `npm test`.
+- Fast checks, after every edit: `dmb check` and `go vet ./...`.
+- Tests, before calling a part done: `go test ./...` and `npm test`.
 - Live proof: `dmb verify-control doctor` and `.omp/skills/verify-deepmodebot` / `.agents/skills/verify-deepmodebot`. Tests alone are not proof.
 
 ## Work area & memory
 
 - Scratch, temp files, logs, and evidence go in `.scratch/` (git-ignored), never system temp.
-- Governance policy: `.deepmodebot/policy.xml` (Blood runtime enforcement, containment, CI gate, UI gate, hard stops).
+- Governance policy: `.deepmodebot/policy.xml` (Go runtime enforcement, containment, CI gate, UI gate, hard stops).
 - Project memory DB: `.scratch/deepmode-memory.db` (SQLite WAL+FTS5); recall compact XML via `dmb memory recall --format xml --budget-tokens 800`.
 - Self-Improvement Memory (arXiv:2611.18856): before editing harness files (agent instructions, skills, hooks, gates, policy), run `dmb sim read`, cite or open a problem with `dmb sim propose` (edit, rationale, predicted fixes) before evaluating, then `dmb sim record` the evolve-set outcome, misses included. `.deepmodebot/sim.json` is append-only; `dmb gate slop` blocks harness edits without a new attempt.
 
@@ -47,7 +47,9 @@
 | `docs/` | the public site, the project brief, research notes and published evidence |
 | `evals/` | evaluation cases and their recorded results |
 | `integrations/` | ready-made setups for other agent platforms |
-| `native/` | the Blood CLI in `native/blood/` and its assets in `native/data/` |
+| `cmd/` | the entry point of the `dmb` CLI |
+| `internal/` | the Go code of the `dmb` CLI |
+| `native/` | the assets of the CLI in `native/data/` |
 | `plugins/` | what users install: skills, commands, agents and plugin manifests |
 | `test/` | Node tests of the packaged command line |
 | `trending/` | the generated catalog of trending repositories |

@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import fs from "node:fs";
-import { checkModel, restoreGraph, type WireResult } from "./blood.ts";
+import { checkModel, restoreGraph, type WireResult } from "./native.ts";
 import { splitLines } from "./frontends/dot.ts";
 import { readMessages } from "./frontends/messages.ts";
 import { PART, ruleKey, type CheckResult } from "./ir.ts";

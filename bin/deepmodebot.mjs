@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { binaryOverride, sourceBinary } from "./blood-source.mjs";
+import { binaryOverride, sourceBinary } from "./go-source.mjs";
 import { targets, probePrebuilt, verifyPrebuilt } from "./prebuilt.mjs";
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");

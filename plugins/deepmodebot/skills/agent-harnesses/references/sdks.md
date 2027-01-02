@@ -52,7 +52,7 @@ agy --help
 
 Add that directory to the user PATH for future terminals. Do not replace the entire PATH or reinstall the SDK to fix CLI command resolution. Interactive `agy` performs its own sign-in and workspace-trust flow. Headless usage is `agy -p "<approved task>" --output-format json`; see the [CLI reference](https://antigravity.google/docs/cli/reference/) and [headless guide](https://antigravity.google/docs/cli/headless/).
 
-The [Antigravity SDK documentation](https://antigravity.google/docs/sdk/overview/) covers externally managed SDK environments. Deepmode ships the Blood CLI integration and does not install the SDK.
+The [Antigravity SDK documentation](https://antigravity.google/docs/sdk/overview/) covers externally managed SDK environments. Deepmode ships the Go CLI integration and does not install the SDK.
 
 ## Claude Agent SDK
 

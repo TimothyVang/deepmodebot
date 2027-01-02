@@ -1,6 +1,6 @@
 ---
 name: deepmodebot
-description: "Hardcore Mode deepwork orchestrator (/deep, Deepmodebot): 5-verb Blood deepwork loop, LLM autoroute, Confession + Adaptive Prosecutor, quota-safe delegation, real-app proof."
+description: "Hardcore Mode deepwork orchestrator (/deep, Deepmodebot): 5-verb Go deepwork loop, LLM autoroute, Confession + Adaptive Prosecutor, quota-safe delegation, real-app proof."
 hooks:
   PreToolUse:
     - matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|Read|Grep|Glob|LS|NotebookRead|mcp__.*"
@@ -11,7 +11,7 @@ hooks:
 
 # Deepmodebot
 
-Paths are relative to this skill (`skill://deepmodebot/...` in `omp`; resolve on disk elsewhere). CLI: native Blood `dmb` (`deepmodebot`).
+Paths are relative to this skill (`skill://deepmodebot/...` in `omp`; resolve on disk elsewhere). CLI: native Go `dmb` (`deepmodebot`).
 
 **Cross-harness:** Guards ship for `agy`, `claude`, `codex`, `omp` (`skill://agent-harnesses`). Map `omp` tools: `task` -> subagents/`acpx`, `todo` -> tasks, `ask` -> one question, `.omp/skills/` -> `.claude/skills/` or `.agents/skills/`. Limits: `dmb loop run|improve` targets `auto|claude|codex|agy|omp` (common provider API keys stripped); `dmb pr-agent` uses `omp`; `security-audit` needs `claude` on POSIX.
 

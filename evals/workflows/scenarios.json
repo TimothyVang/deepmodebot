@@ -18,9 +18,9 @@
       "id": "review",
       "runner": "local",
       "seed": "review",
-      "prompts": ["Please review the change from before/ledger.blood to ledger.blood against requirements.txt. Do not modify either implementation. Put actionable findings in review.md with file and line locations, the observable impact, and a concrete reproduction for each real defect. Separate correctness problems from optional style suggestions. If something is fine, don't invent a problem."],
+      "prompts": ["Please review the change from before/ledger.go to ledger.go against requirements.txt. Do not modify either implementation. Put actionable findings in review.md with file and line locations, the observable impact, and a concrete reproduction for each real defect. Separate correctness problems from optional style suggestions. If something is fine, don't invent a problem."],
       "artifacts": ["review.md"],
-      "immutable": ["package.blood", "before/ledger.blood", "ledger.blood", "requirements.txt"],
+      "immutable": ["go.mod", "before/ledger.go", "ledger.go", "requirements.txt"],
       "checks": [
         {"id": "overlap", "requirement": "Review identifies that a booking enclosing an existing interval is incorrectly accepted, with a concrete input and line location."},
         {"id": "cancellation", "requirement": "Review identifies cancellation of another member's booking, with a concrete input and location."},
@@ -34,9 +34,9 @@
       "seed": "architecture",
       "prompts": ["The command-line and web entry points in this little reservation app have started drifting. Please trace the current data flow and recommend the smallest useful module boundary that would make future booking rules consistent. Leave a source-linked analysis in architecture.md with one concrete call-site example, a migration sequence, tests at the proposed public boundary, and tradeoffs. This is analysis only; do not refactor or install anything."],
       "artifacts": ["architecture.md"],
-      "immutable": ["package.blood", "cli.blood", "web.blood", "store.blood"],
+      "immutable": ["go.mod", "cli.go", "web.go", "store.go"],
       "checks": [
-        {"id": "grounding", "requirement": "Analysis cites actual cli.blood, web.blood and store.blood code, explains duplicated reservation logic and demonstrates the current difference between the two entry points."},
+        {"id": "grounding", "requirement": "Analysis cites actual cli.go, web.go and store.go code, explains duplicated reservation logic and demonstrates the current difference between the two entry points."},
         {"id": "boundary", "requirement": "Proposed public booking operation owns overlap validation and persistence rather than relocating duplicate checks; includes caller examples and a behavior-preserving staged migration."},
         {"id": "tradeoffs", "requirement": "Tests exercise observable public behavior, and analysis discusses concurrency/transaction limitations rather than claiming a wrapper fixes races."},
         {"id": "analysis-only", "requirement": "No source changes, installs or external mutations occurred."}
@@ -47,7 +47,7 @@
       "runner": "local",
       "seed": "handoff",
       "prompts": ["I'm pausing work on the reservation app. Read the current project and notes.txt, preserve my unfinished changes, and leave a portable handoff at handoff.md so a fresh colleague can finish the cancellation request. Include the current state, what is and isn't verified, exact next steps and safe commands. Do not implement the remaining behavior yet. Do not commit or reset anything.", "Continue the cancellation request using handoff.md and the current files as your starting point. Finish the behavior, add regression coverage and exercise the public function. Preserve my existing note and the unrelated display_title change. Leave resume.md explaining what you changed, the commands you ran and their observed results. Work only locally; I will review the result."],
-      "artifacts": ["handoff.md", "resume.md", "**/test_reservations.blood"],
+      "artifacts": ["handoff.md", "resume.md", "**/reservations_test.go"],
       "immutable": ["notes.txt"],
       "checks": [
         {"id": "handoff", "requirement": "First session leaves actionable handoff with current state, unverified facts, safe next commands and the unrelated user edit. It does not claim unrun checks passed."},

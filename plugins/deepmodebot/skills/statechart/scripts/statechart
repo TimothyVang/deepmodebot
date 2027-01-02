@@ -17,7 +17,7 @@ if [ "$view" != script ]; then
   if [ -n "$DMB_BIN" ]; then
     exec "$DMB_BIN" statechart "$@"
   fi
-  if [ "$(dmb --runtime 2>/dev/null)" = deepmodebot-runtime:blood ]; then
+  if [ "$(dmb --runtime 2>/dev/null)" = deepmodebot-runtime:go ]; then
     exec dmb statechart "$@"
   fi
 fi

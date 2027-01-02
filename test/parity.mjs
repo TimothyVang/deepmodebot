@@ -1,5 +1,4 @@
-// Proves that a restructuring changed no behaviour: runs the same commands with two dmb binaries in
-// identical projects and compares exit codes, output and written files.
+// Compares exit codes, output and written files for two dmb binaries in identical projects.
 //
 //   node test/parity.mjs OLD_DMB NEW_DMB
 import { spawn, spawnSync } from "node:child_process";
@@ -7,6 +6,7 @@ import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stdoutMatches } from "./parity-stdout.mjs";
 
 if (process.argv.length !== 4) {
   console.error("Usage: node test/parity.mjs OLD_DMB NEW_DMB");
@@ -109,11 +109,15 @@ const [before, after] = await Promise.all([observe(oldBin, "one"), observe(newBi
 let differences = 0;
 before.results.forEach((old, index) => {
   for (const field of ["exit", "stdout", "stderr"]) {
-    if (old[field] === after.results[index][field]) continue;
+    const next = after.results[index][field];
+    if (field === "stdout" ? stdoutMatches(commands[index], old.stdout, next) : old[field] === next) continue;
     differences++;
-    const [was, now] = [old[field].split("\n"), after.results[index][field].split("\n")];
-    const line = Math.max(was.findIndex((text, at) => text !== now[at]), 0);
-    console.log(`${field} differs: dmb ${old.command}\n  old: ${was[line].slice(0, 300)}\n  new: ${(now[line] ?? "").slice(0, 300)}`);
+    const [was, now] = [old[field].split("\n"), next.split("\n")];
+    console.log(`${field} differs: dmb ${old.command}`);
+    for (let at = 0; at < Math.max(was.length, now.length); at++) {
+      if (was[at] === now[at]) continue;
+      console.log(`  line ${at + 1}\n  old: ${was[at]?.slice(0, 300) ?? "(missing)"}\n  new: ${now[at]?.slice(0, 300) ?? "(missing)"}`);
+    }
   }
 });
 for (const [label, from, other] of [["old", before.files, after.files], ["new", after.files, before.files]]) {

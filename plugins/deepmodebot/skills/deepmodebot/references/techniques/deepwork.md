@@ -2,9 +2,9 @@
 
 **Use when:** executing any write, build, fix, refactor, or multi-hour engineering effort across Antigravity (`agy`), Claude Code (`claude`), Codex (`codex`), and `omp`.
 
-High-leverage engineering fails for four predictable reasons: scope drift, silent thrashing on a broken premise, context loss across compactions or restarts, and unverified "it should work" claims. Deepwork replaces ceremony with a 5-verb Blood workflow backed by durable repo-local state under `.scratch/`.
+High-leverage engineering fails for four predictable reasons: scope drift, silent thrashing on a broken premise, context loss across compactions or restarts, and unverified "it should work" claims. Deepwork replaces ceremony with a 5-verb Go workflow backed by durable repo-local state under `.scratch/`.
 
-## The 5-verb zero-friction Blood interface
+## The 5-verb zero-friction Go interface
 
 | Verb | Command | Purpose |
 |---|---|---|

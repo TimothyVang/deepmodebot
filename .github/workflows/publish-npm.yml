@@ -23,14 +23,15 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: ./.github/actions/setup-blood
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          target: linux-x64
+          go-version-file: go.mod
       - id: version
         shell: bash
         run: |
+          mkdir -p .scratch
           npm view deepmodebot versions --json > .scratch/npm-versions.json
-          blood run dmb.main -- prebuilt release-plan .scratch/npm-versions.json >> "$GITHUB_OUTPUT"
+          go run ./cmd/dmb prebuilt release-plan .scratch/npm-versions.json >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -69,13 +70,13 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: blood-${{ matrix.target }}
+          name: dmb-${{ matrix.target }}
           path: artifacts/${{ matrix.target }}
-      - name: Verify tested Blood executable
+      - name: Verify the tested executable
         run: |
           binary="artifacts/${{ matrix.target }}/${{ matrix.binary }}"
           chmod +x "$binary"
-          test "$("$binary" --runtime | tr -d '\r')" = deepmodebot-runtime:blood
+          test "$("$binary" --runtime | tr -d '\r')" = deepmodebot-runtime:go
           test "$("$binary" --version | tr -d '\r')" = "$("$binary" prebuilt version | tr -d '\r')"
           "$binary" check --root .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -110,7 +111,7 @@ jobs:
           if ($sig.Status -ne 'Valid') { throw "dmb.exe signature status: $($sig.Status)" }
           $expected = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ((& $exe --version).Trim() -ne $expected) { throw 'signed dmb.exe version mismatch' }
-          if ((& $exe --runtime).Trim() -ne 'deepmodebot-runtime:blood') { throw 'signed dmb.exe runtime mismatch' }
+          if ((& $exe --runtime).Trim() -ne 'deepmodebot-runtime:go') { throw 'signed dmb.exe runtime mismatch' }
           Copy-Item $exe 'artifacts/win32-x64/dmb.exe' -Force
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.sign.outcome == 'success'

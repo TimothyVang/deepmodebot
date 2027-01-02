@@ -4,7 +4,7 @@ Use this to compare two pinned Deepmodebot skill snapshots with the same explici
 
 ## Check the apparatus without model calls
 
-Use the Blood CLI, Docker with a local Linux `node:24-slim` image and Git. The image tag is resolved to a local immutable ID at planning time; the verifier never pulls a replacement. From the repo root:
+Use the `dmb` CLI, Docker with a local Linux `node:24-slim` image and Git. The image tag is resolved to a local immutable ID at planning time; the verifier never pulls a replacement. From the repo root:
 
 ```sh
 dmb verify-control run --id dry-one-plan impact -- plan --id dry-one --controls
@@ -17,7 +17,7 @@ dmb verify-control run --id dry-one-report impact -- report --id dry-one
 
 The original should fail and the reference should pass. Reporting a partial plan deliberately exits 1. `run` without a limit takes the remaining assignments; started attempts are never overwritten. A blocked verifier or model mismatch stops dispatch with exit 2. Interrupted attempts remain abandoned. Keep the `.scratch/impact/<id>/` directory. To capture a command separately use `dmb verify-control run --id <fresh-evidence-id> impact -- report --id dry-one`.
 
-Run `blood test` in `native/blood` for the evaluation suite. For the live Docker checks, have a local `node:24-slim` image ready, set `DMB_IMPACT_DOCKER=1` and `DMB_SCHEDULER_BIN` to the absolute path of the Blood CLI, and run `blood test --timeout 150`. The scheduler test launches two real control jobs.
+Run `go test ./internal/dmb -run Impact` for the evaluation suite. For the live Docker checks, have a local `node:24-slim` image ready, set `DMB_IMPACT_DOCKER=1` and `DMB_SCHEDULER_BIN` to the absolute path of a built `dmb`, and run `go test ./internal/dmb -run Impact -timeout 10m`. The scheduler test launches two real control jobs.
 
 ## Freeze and run a live comparison
 
@@ -88,8 +88,8 @@ Model requests use keys `model` (array of exact provider/model names), `baseline
 ## Reproduce and contain regressions
 
 - `failures --store <shared.db> ingest --authorize --project <dir> --event <file>` accepts a data-only event such as `{"source":"failed_build","source_id":"build-70","component":"cli","error_code":"E_CHECK","artifact":{"accepted":false}}`. Save the task ID. Use the same store across approved projects. `confirm` takes an independent JSON oracle such as `[{"pointer":"/accepted","op":"equals","expected":true}]`. Use `register-runner` with a separate trusted argv file and pinned harness, then `confirm --live` and `replay --live` to check real output.
-  `export` writes a standalone Blood package. In its directory, run `blood run -- baseline.json` or supply a fresh artifact path. `link-escape` binds a confirmed task to a commit on a local merged ref. Add `--store` to the dashboard for summary counts. Keep the database private.
-- `fuzz --target browser --seed 17 --steps 100 --allow-disposable-targets --output .scratch/browser.json` runs real Playwright actions. Set `DMB_PLAYWRIGHT_DRIVER` to a local Playwright driver directory with a Node binary and `package/cli.js`. See the [Blood runtime guide](../../native/blood/README.md) for desktop entrypoints and driver setup. Use `desktop` for Tk, `--subject-format` for custom disposable apps and `--replay` for a saved sequence. Use a trusted local target, never a borrowed session.
+  `export` writes a standalone Go program. In its directory, run `go run main.go baseline.json` or supply a fresh artifact path. `link-escape` binds a confirmed task to a commit on a local merged ref. Add `--store` to the dashboard for summary counts. Keep the database private.
+- `fuzz --target browser --seed 17 --steps 100 --allow-disposable-targets --output .scratch/browser.json` runs real Playwright actions. Set `DMB_PLAYWRIGHT_DRIVER` to a local Playwright driver directory with a Node binary and `package/cli.js`. See the [CLI guide](../../cmd/dmb/README.md) for desktop entrypoints and driver setup. Use `desktop` for Tk, `--subject-format` for custom disposable apps and `--replay` for a saved sequence. Use a trusted local target, never a borrowed session.
 - `recovery approve --help` describes the local file deployment adapter. The approval binds target, replacement, known-good rollback bytes, trusted compiled health probe, expiry and monitoring window. Higher measurements are worse. Run once via `recovery run --approval <file> --digest <approved-hash>`. Inspect the receipt before any recovery action after interruption. No remote deployment credentials or services are implied.
 
 Inspect an existing failure store without Python using `dmb verify-control impact-failures --store FILE summary` or `dmb verify-control impact-failures --store FILE task --task ID`. These commands return counts and identities, not feedback text or producer data. They do not create a missing database or migrate its schema. A live SQLite database in WAL mode still uses SQLite's normal sidecar coordination. To retain a command receipt, use `dmb verify-control run --id ID impact -- failures --store FILE summary`.

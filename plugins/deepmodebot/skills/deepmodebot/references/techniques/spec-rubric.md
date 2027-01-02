@@ -4,7 +4,7 @@
 
 Decomposing work into explicit specs, scoring each 0-100 with an actionable delta (*what is left to reach 100*), and requiring external proof for `100` combines **Rubric-Guided Iterative Self-Refinement** (Self-Refine, Reflexion, CRITIC, RefineBench, RubricRefine) with fail-closed hook enforcement.
 
-Tools: native Blood `dmb start` / `dmb prove` / `dmb checkpoint` / `dmb resume` (zero-friction deepwork facade) and `dmb spec` / `dmb gate spec` (low-level rubric commands).
+Tools: native Go `dmb start` / `dmb prove` / `dmb checkpoint` / `dmb resume` (zero-friction deepwork facade) and `dmb spec` / `dmb gate spec` (low-level rubric commands).
 
 ## Anchored scale (no uncalibrated vibes)
 

@@ -22,7 +22,7 @@ Native omp `write` arguments, after substituting the actual recipient ID and evi
 ```json
 {
   "path": "agent://<returned-id>",
-  "content": "Question: does the manifest hash include failed steps? Evidence: native/blood/e2e_record.blood:<line>. Need the exact rule before wiring the consumer; no edit requested."
+  "content": "Question: does the manifest hash include failed steps? Evidence: internal/dmb/e2e_record.go:<line>. Need the exact rule before wiring the consumer; no edit requested."
 }
 ```
 

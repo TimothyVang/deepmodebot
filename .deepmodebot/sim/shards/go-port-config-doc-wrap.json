@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "A single bullet combined the raw Git patch command and the complete approval regression procedure, exceeding the 760-byte per-line limit",
+    "domain": "verification",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "feature-map-line-limit"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "Keep approval documentation within managed skill formatting limits",
+    "predicted": [
+      "feature-map-line-limit"
+    ],
+    "proposal_sha256": "e141955f2c3a7d89b6333abad8994fed475011b5a88709af146905923e447670",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Wrap the exact reviewed config verification recipe within the enforced feature-map byte limit without changing its steps"
+  },
+  "name": "A single bullet combined the raw Git patch command and the complete approval regression procedure, exceeding the 760-byte per-line limit",
+  "opened_round": 1,
+  "problem_id": "P-44f6adc6",
+  "proposal_id": "go-port-config-doc-wrap",
+  "schema_version": 1
+}

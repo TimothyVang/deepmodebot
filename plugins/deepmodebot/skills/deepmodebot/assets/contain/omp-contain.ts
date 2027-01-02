@@ -1,4 +1,4 @@
-// Thin omp extension adapter: delegates 100% of hook logic directly to native Blood `dmb hook omp` (zero Python).
+// Thin omp extension adapter: delegates 100% of hook logic directly to native Go `dmb hook omp` (zero Python).
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";

@@ -2,7 +2,7 @@
 
 **Use when:** researching an external system, repo, org, paper, API, or technical domain, hunting SOTA gaps against the active codebase ("/research", "research X", "find gaps in our repo vs Y", "gather docs on Z"), or resolving a Wayfinder `research` ticket. Read-only one-shot code walkthroughs use `references/playbooks/investigation.md`; package reuse selection pairs with `references/techniques/prior-art.md`.
 
-Never act as a single-pass citation clerk that stops at vendor docs. Every technical research run executes the same **machine-checked stages** across Antigravity (`agy`), `omp`, Claude Code (`claude`), and Codex (`codex`) via native Blood `dmb research` and `dmb gate gap`. `dmb research --help` lists every subcommand. Every ledger subcommand takes `--dir <ledger-dir>` or `--root . --slug <slug>`, and every mutation appends to `<ledger-dir>/audit.jsonl`.
+Never act as a single-pass citation clerk that stops at vendor docs. Every technical research run executes the same **machine-checked stages** across Antigravity (`agy`), `omp`, Claude Code (`claude`), and Codex (`codex`) via native Go `dmb research` and `dmb gate gap`. `dmb research --help` lists every subcommand. Every ledger subcommand takes `--dir <ledger-dir>` or `--root . --slug <slug>`, and every mutation appends to `<ledger-dir>/audit.jsonl`.
 
 ## Cross-harness researcher dispatch (identical behavior everywhere)
 
@@ -24,7 +24,7 @@ Run deterministic repo scanning and ledger verification in the parent session vi
 
 2. **Select domain sources and harvest primary evidence (never stop at arXiv or READMEs).**
    - **Pick from the 162-source directory:** run `dmb research route --query "<terms>" --json` for a domain/adapter plan, then read `references/research-sources.md` or run `dmb research sources --query "<terms>" --json` (`--domain`, `--university-only`, `--live-only`) to cover every relevant channel across 12 domains.
-   - **University & multi-source sweep (35 live zero-key Blood adapters):** run `dmb research search --query "<terms>" --preset <academic|university|biomed|cs-ai|econ-edu|security|standards|packages|practitioner|gov-policy|datasets|all-academic> [--university "MIT,Stanford"] [--peer-reviewed] [--since 2024] --json` (auto-resolves OpenAlex/ROR university lineage IDs, deduplicates DOIs, flags retractions, and isolates source errors).
+   - **University & multi-source sweep (35 live zero-key Go adapters):** run `dmb research search --query "<terms>" --preset <academic|university|biomed|cs-ai|econ-edu|security|standards|packages|practitioner|gov-policy|datasets|all-academic> [--university "MIT,Stanford"] [--peer-reviewed] [--since 2024] --json` (auto-resolves OpenAlex/ROR university lineage IDs, deduplicates DOIs, flags retractions, and isolates source errors).
    - **X posts:** `dmb research search --query "https://x.com/<user>/status/<id>" --sources x --json` confirms a post exists and returns its real text, author, and date. It checks links; it does not search by keyword. Quote the returned text, never a search snippet, and treat a hit marked `unverified` (the author differs from the link) as a lead.
    - **Community sources** (X, Reddit, Hacker News, forums) are evidence of experience, never of a vendor's feature or status. Label each finding `firsthand`, `secondhand`, or `vendor-claim`.
    - **Blocked is not absent.** Record a 403, bot wall, or login wall with the source and status, then move on. Never re-fetch the blocked page through a proxy or someone else's cookies.

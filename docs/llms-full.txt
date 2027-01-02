@@ -26,18 +26,18 @@ A real run, not a mock-up: the bots took [PR #19](https://github.com/TimothyVang
 
 ![How the bots work: a private GitHub App on GitHub, and on your machine a poller that runs ACP agents through acpx and posts each turn as the app](docs/images/how-it-works.svg)
 
-## Run the Blood CLI from this checkout
+## Run the CLI from this checkout
 
-Install [Blood 0.0.24 and the native build prerequisites](native/blood/README.md#build-from-a-checkout).
+Install [Go](cmd/dmb/README.md#build-from-a-checkout).
 Run these commands at the repository root with no npm install.
 
 ```sh
-blood run dmb.main -- --runtime
-blood run dmb.main -- --version
-blood run dmb.main -- check --root .
+go run ./cmd/dmb --runtime
+go run ./cmd/dmb --version
+go run ./cmd/dmb check --root .
 ```
 
-The first command should print `deepmodebot-runtime:blood`. Pass CLI arguments after `--`.
+The first command should print `deepmodebot-runtime:go`. Put CLI arguments after `./cmd/dmb`.
 
 ## Try safely in 10 seconds
 
@@ -245,7 +245,7 @@ With Node.js 20+, run:
 npx deepmodebot@latest setup
 ```
 
-The npm release workflow packages native Windows x64, Linux x64 and Apple Silicon binaries with a SHA-256 manifest. A supported installation refuses a missing, changed or wrong-version executable. This checkout builds the CLI with [Blood 0.0.24](native/blood/README.md), Clang and SQLite. Run `blood run dmb.main -- --runtime` to build it and verify the runtime. The Blood build has only been tested on Windows x64 so far. Use `DMB_BIN` only to select an explicitly trusted executable.
+The npm release workflow packages native Windows x64, Linux x64 and Apple Silicon binaries with a SHA-256 manifest. A supported installation refuses a missing, changed or wrong-version executable. This checkout builds the CLI with [Go](cmd/dmb/README.md) alone. Run `go run ./cmd/dmb --runtime` to build it and verify the runtime. The Go build has only been run on Windows x64 so far. Use `DMB_BIN` only to select an explicitly trusted executable.
 
 Setup installs the package globally, then installs the deepmodebot plugin into every tool it finds on `PATH` (Claude Code, omp, Codex, Google Antigravity) through that tool's own plugin commands. Each tool's marketplace points at the npm package folder, so all of them run one version. It also adds an hourly `deepmodebot update --quiet` (a hidden Windows scheduled task, or a cron line on macOS and Linux) that upgrades the package and re-syncs only the tools setup configured. An update counts as done only when the tool reports the new version (Antigravity: when its installed files match the package), so a copy blocked by a running app retries next hour instead of passing silently.
 
@@ -368,7 +368,7 @@ The examples use the bare `/deep`. With a plugin install, type `/deepmodebot:dee
 
 ### Verify efficiently
 
-- Run `dmb map intel "change native/blood/trending.blood" . --max-bytes 6000 --depth 2 --json` to inspect callers, tests, ownership, constraints and risk. `dmb run --route --dry-run --json "change native/blood/trending.blood"` previews the bounded context and effort before dispatch. Explicit effort settings take precedence.
+- Run `dmb map intel "change internal/dmb/trending.go" . --max-bytes 6000 --depth 2 --json` to inspect callers, tests, ownership, constraints and risk. `dmb run --route --dry-run --json "change internal/dmb/trending.go"` previews the bounded context and effort before dispatch. Explicit effort settings take precedence.
 - `dmb spec reverify-all --root . --slug <board> --jobs 4 --execution-plan <plan.json> --json` shares repeated commands within one verification. The plan is an array of objects with the exact `command`, `effect` (`read-only` or `exclusive`), `depends_on` command strings and `resources` names. Declare only genuinely independent, read-only checks. Other commands are serialized. Active verification fences repository writes; a changed tree invalidates the run.
 - `dmb gate ci run --cached` reuses dependency identities where reliable filesystem change metadata is available. `--full` still checks content and runs all jobs. For trusted linked worktrees, set `DMB_CI_BUILD_WORKER` to an absolute sccache executable and run `dmb gate ci run --root <first> --build-worktree <second> --full`. The worker shuts down after the run; artifacts remain scoped to that repository and toolchain.
 - Use the checkout for [impact experiments](evals/impact/README.md) and [review evaluation](evals/review/README.md). These require an explicit operator decision before running models or trusted consumer programs.
@@ -489,7 +489,7 @@ Reviewed references pin numeric GitHub repository IDs from the original primary 
 
 `catalog.json` keeps every repo seen in the last 120 days with first-seen date and star growth; `README.md` is the digest agents read. Refresh the published copy with `dmb trending update --out trending` and commit it.
 
-To add a source or watch another GitHub topic, extend `native/blood/trending_net.blood` and `native/blood/trending.blood`.
+To add a source or watch another GitHub topic, extend `internal/dmb/trending_net.go` and `internal/dmb/trending.go`.
 
 ## Make it your own
 
@@ -511,7 +511,7 @@ Want to help build deepmodebot itself? Install the plugin, clone this repo, and 
 
 Your agent reads the [project brief](docs/PROJECT_BRIEF.md), picks an unclaimed task from the [roadmap](ROADMAP.md) (issues labeled [`help wanted`](https://github.com/TimothyVang/deepmodebot/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)) that doesn't overlap open PRs or other claims, claims it after you say yes, and opens a PR with proof.
 
-Full rules, including how to do it by hand: [CONTRIBUTING.md](CONTRIBUTING.md). Short version: claim the issue, branch, edit, run `dmb gate ci run --cached` and `dmb check` (plus `npm run test:blood` and `npm test`), open a PR.
+Full rules, including how to do it by hand: [CONTRIBUTING.md](CONTRIBUTING.md). Short version: claim the issue, branch, edit, run `dmb gate ci run --cached` and `dmb check` (plus `npm run test:go` and `npm test`), open a PR.
 
 ## FAQ
 

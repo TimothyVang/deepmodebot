@@ -2,7 +2,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspect } from "node:util";
 import { checkView } from "./frontends/view.ts";
-import { checkModel, messageOf, nativeReport, publish, type WireResult } from "./blood.ts";
+import { checkModel, messageOf, nativeReport, publish, type WireResult } from "./native.ts";
 
 const [stage, specFile, configFile, viewFile] = process.argv.slice(2);
 

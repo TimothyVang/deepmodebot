@@ -1,1 +1,0 @@
-Workspace { members: ["native/blood", "test/cli", "test/fixtures"] }

@@ -1,6 +1,6 @@
 # Visual E2E recording and replay
 
-Use this procedure when a browser workflow needs video, evidence for every meaningful step, deterministic replay, and independent visual review. The native Blood CLI is `dmb e2e` (`native/blood/e2e_cli.blood`). Research and provenance decisions are in [visual E2E prior art](../../../../docs/research/visual-e2e-prior-art.md).
+Use this procedure when a browser workflow needs video, evidence for every meaningful step, deterministic replay, and independent visual review. The native CLI is `dmb e2e` (`internal/dmb/e2e_cli.go`). Research and provenance decisions are in [visual E2E prior art](../../../../docs/research/visual-e2e-prior-art.md).
 
 ## Prerequisites
 
@@ -71,10 +71,10 @@ Each SVG step group has editable text/rectangles and an embedded PNG thumbnail, 
 
 ## Regression and live proof
 
-The integration owner runs the Blood regression suite from the repository root after all implementations land.
+The integration owner runs the Go test suite from the repository root after all implementations land.
 
 ```bash
-npm run test:blood
+npm run test:go
 ```
 
 Synthetic fixtures cover changed hashes, path escapes, duplicate JSON, forged success, missing frames, failed assertions, replay identity, new sessions, and missing prerequisites. They do not prove browser fidelity or visual-review accuracy. Live proof requires a real application journey, per-step images, a finalized playable video, decoded timeline samples, a separate replay, and the actual three-context visual panel. Record unavailable prerequisites and failed attempts honestly.

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { killGroup } from "./kill.ts";
-import { blood, messageOf } from "./blood.ts";
+import { native, messageOf } from "./native.ts";
 
 let stop: NodeJS.Signals | undefined;
 const stopped = new Promise<void>((resolve) => {
@@ -19,7 +19,7 @@ const codeOf = (error: unknown) =>
   error instanceof Error && "code" in error ? error.code : undefined;
 
 try {
-  const { file: specFile, config: configFile, out, dest, view } = blood<{
+  const { file: specFile, config: configFile, out, dest, view } = native<{
     file: string;
     config: string;
     out: string;

@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Runtime rules, CI and docs name Blood while dmb is now built from Go sources",
+    "domain": "runtime",
+    "files": [
+      ".deepmodebot/ci.yml",
+      ".deepmodebot/policy.xml",
+      ".github/workflows/test.yml",
+      ".github/workflows/publish-npm.yml",
+      "AGENTS.md",
+      "CLAUDE.md",
+      ".omp/RULES.md"
+    ],
+    "fixed": [
+      "go-runtime",
+      "cli-smoke"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "go",
+    "predicted": [
+      "go-runtime",
+      "cli-smoke"
+    ],
+    "proposal_sha256": "37bdf44edc33e35b646e1dc0822a7f1374ded686a61772be721444b832cab03e",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Move the runtime rules, CI jobs and release setup from Blood to the Go port of dmb"
+  },
+  "name": "Runtime rules, CI and docs name Blood while dmb is now built from Go sources",
+  "opened_round": 1,
+  "problem_id": "P-6cfe4b74",
+  "proposal_id": "go-runtime-port",
+  "schema_version": 1
+}

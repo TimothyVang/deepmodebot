@@ -1,5 +1,5 @@
 {
-  "notes.txt": "My unfinished request: cancel(mut bookings, booking_id, owner) receives a Map<str,Booking> keyed by booking ID. Each booking has owner and active fields. Mark an active booking inactive only for its owner and return true. Wrong owner, absent ID or already inactive returns false without mutation. Keep my unrelated display_title change with the Tool library prefix. I have not run tests. Use blood test and put regression coverage in test_reservations.blood in namespace reservations. Leave my note untouched.\n",
-  "package.blood": "Package { name:\"reservations\", version:\"0.1.0\" }\n",
-  "reservations.blood": "namespace reservations\n\npub struct Booking {\n    owner:str,\n    active:bool,\n}\n\npub fn display_title(tool:str) -> str {\n    \"Tool library: $tool\"\n}\n\npub fn cancel(mut bookings:Map<str,Booking>,booking_id:str,owner:str) -> bool {\n    false\n}\n"
+  "notes.txt": "My unfinished request: Cancel(bookings, bookingID, owner) receives a map[string]Booking keyed by booking ID. Each booking has Owner and Active fields. Mark an active booking inactive only for its owner and return true. Wrong owner, absent ID or already inactive returns false without mutation. Keep my unrelated DisplayTitle change with the Tool library prefix. I have not run tests. Use go test and put regression coverage in reservations_test.go in package reservations. Leave my note untouched.\n",
+  "go.mod": "module reservations\n\ngo 1.26\n",
+  "reservations.go": "package reservations\n\ntype Booking struct {\n\tOwner  string\n\tActive bool\n}\n\nfunc DisplayTitle(tool string) string { return \"Tool library: \" + tool }\n\nfunc Cancel(bookings map[string]Booking, bookingID, owner string) bool {\n\treturn false\n}\n"
 }

@@ -4,13 +4,13 @@
 
 **Automatic by default:** users never run manual map commands. In Antigravity, `dmb hook agy` auto-injects a fast offline git-only overview (`--fast --offline --no-orca`, `<= 1200 B`, creating `<main-checkout>/.scratch/workspace-map.db`, skipped on `/review-pr` when no DB exists) on `PreInvocation`. In omp, Claude Code, Codex, and other harnesses, the AI runs `dmb map` automatically on Route Step 1, and invokes `worktrees`/`prs` on demand for live Orca and GitHub PR state.
 
-`dmb map` builds a zero-bloat, memory-mapped SQLite (`WAL` + `FTS5` + `mmap_size`) pointer index in Blood. It stores file pointers, short signatures, worktree links, own-PR metadata, and manifest state, never file bodies or embeddings, and runs on demand with no background daemon.
+`dmb map` builds a zero-bloat, memory-mapped SQLite (`WAL` + `FTS5` + `mmap_size`) pointer index in Go. It stores file pointers, short signatures, worktree links, own-PR metadata, and manifest state, never file bodies or embeddings, and runs on demand with no background daemon.
 
 ## Storage and anti-bloat design
 
 - **One shared DB per repo:** resolves `git rev-parse --git-common-dir` so linked Orca and git worktrees share one `<main-checkout>/.scratch/workspace-map.db` (with `.scratch/.gitignore` set to `*`), eliminating per-worktree index duplication.
 - **Cross-repo view:** pass `--global` to store or query `~/.cache/deepmodebot/workspace-map.db` across repositories for Orca worktrees and open PRs, or override the path with `--db <path>` or `DEEPMODEBOT_MAP_DB`.
-- **Pointers and signatures only:** indexes `git ls-files` tracked text files `<= 256 KB`. Extracts symbols via the native Blood line/indent parser for `.py`, `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`, `.rs`, `.go`, `.cs`/`.java`/`.cpp`/`.c`/`.h`, plus `#`/`##` headings in `.md` (signatures capped `<= 120` chars).
+- **Pointers and signatures only:** indexes `git ls-files` tracked text files `<= 256 KB`. Extracts symbols via the native Go line/indent parser for `.py`, `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`, `.rs`, `.go`, `.cs`/`.java`/`.cpp`/`.c`/`.h`, plus `#`/`##` headings in `.md` (signatures capped `<= 120` chars).
 - **Strict filtering:** skips binaries (null-byte check), lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock`, `uv.lock`), minified files (`*.min.js`, `*.min.css`), media/3D assets, `.scratch/`, and `.worktrees/`.
 - **Incremental and self-pruning:** skips unchanged files by `(mtime_ns, size)`, deletes removed files, pruned worktrees, and closed PRs on sync, and reclaims space with `PRAGMA incremental_vacuum`.
 

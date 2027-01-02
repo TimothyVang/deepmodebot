@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The complexity scorer charges Go for every plain err != nil return while Blood try and Rust ? cost nothing, so routine error propagation reads as tangled code",
+    "domain": "quality-gate",
+    "files": [
+      "internal/dmb/quality_body.go",
+      "internal/dmb/quality_body_test.go",
+      "internal/dmb/reward.go"
+    ],
+    "fixed": [],
+    "missed": [
+      "anti-slop"
+    ],
+    "passed": 0,
+    "policy": "go",
+    "predicted": [
+      "anti-slop"
+    ],
+    "proposal_sha256": "dffbb8f60f77c380c7f7821db7c4aced6b1d302554424b71103e406999c32a30",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Stop charging cognitive points for a Go if that only tests err != nil and leaves at once; list the scanner's own Go rule files beside its Python and Rust versions in rewardExcluded"
+  },
+  "name": "The complexity scorer charges Go for every plain err != nil return while Blood try and Rust ? cost nothing, so routine error propagation reads as tangled code",
+  "opened_round": 1,
+  "problem_id": "P-a37a94e6",
+  "proposal_id": "go-error-check-scoring",
+  "schema_version": 1
+}

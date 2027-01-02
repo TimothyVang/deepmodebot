@@ -1,7 +1,7 @@
 {
   "name": "deepmodebot",
   "version": "0.11.14",
-  "description": "Install and auto-update the Blood-powered deepmodebot plugin in Claude Code, omp, Codex, and Google Antigravity from one npm package.",
+  "description": "Install and auto-update the Go-powered deepmodebot plugin in Claude Code, omp, Codex, and Google Antigravity from one npm package.",
   "license": "MIT",
   "type": "module",
   "repository": {
@@ -19,7 +19,7 @@
     "antigravity",
     "omp",
     "plugin",
-    "blood"
+    "go"
   ],
   "bin": {
     "deepmode": "bin/deepmode.mjs",
@@ -36,10 +36,14 @@
     ".omp-plugin",
     ".agents/plugins",
     "plugins/deepmodebot",
-    "native/blood/*.blood",
+    "go.mod",
+    "go.sum",
+    "cmd",
+    "internal",
     "native/data",
     "evals/impact/dashboard",
     "evals/impact/corpus.json",
+    "!**/*_test.go",
     "!**/target",
     "!**/__pycache__",
     "!**/*.pyc",
@@ -51,8 +55,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "test:package": "node test/pack-blood.mjs",
-    "test:blood": "cd native/blood && blood check && blood lint && blood test",
+    "test:package": "node test/pack.mjs",
+    "test:go": "go vet ./... && go test ./...",
     "pretest": "node -e \"import('./test/dmb-bin.mjs').then(m => m.dmbBin())\"",
     "test": "node --test --test-concurrency=4 \"test/*.test.mjs\""
   },

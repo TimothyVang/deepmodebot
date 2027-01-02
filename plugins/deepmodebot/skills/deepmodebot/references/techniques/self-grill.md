@@ -11,7 +11,7 @@ Unlike **grill** (stress-testing a draft design tree) and **panel** (external me
 
 ## Procedure
 
-1. **Inspect the real diff and seed questions.** Run the deterministic Blood checker on the project root:
+1. **Inspect the real diff and seed questions.** Run the deterministic Go checker on the project root:
    ```bash
    dmb self-grill check-diff --root . --json
    ```

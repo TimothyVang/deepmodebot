@@ -39,75 +39,55 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-blood
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          target: ${{ matrix.target }}
-      - name: Run the workspace CLI directly with Blood
+          go-version-file: go.mod
+      - name: Run the CLI directly with Go
         run: |
-          blood --version | grep -E '^blood 0[.]0[.]24([[:space:]]|$)'
-          test "$(blood run dmb.main -- --runtime | tr -d '\r')" = deepmodebot-runtime:blood
-          blood run dmb.main -- check --root .
-          blood run dmb.main -- prebuilt cache .scratch/source-cache
+          test "$(go run ./cmd/dmb --runtime | tr -d '\r')" = deepmodebot-runtime:go
+          go run ./cmd/dmb check --root .
+          go run ./cmd/dmb prebuilt cache .scratch/source-cache
           cached=".scratch/source-cache/release/${{ matrix.binary }}"
-          test "$("$cached" --runtime | tr -d '\r')" = deepmodebot-runtime:blood
+          test "$("$cached" --runtime | tr -d '\r')" = deepmodebot-runtime:go
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: Verify Windows native test caching
-        if: runner.os == 'Windows'
-        shell: cmd
+      - name: Check, test and build
         run: |
-          call blood.cmd setup-test-sdk || exit /b 1
-          node --test test/blood-link-cache.test.mjs
-      - name: Check, test and build Blood
-        run: |
-          mkdir -p .scratch/blood-release
-          binary="$PWD/.scratch/blood-release/${{ matrix.binary }}"
-          (
-            cd native/blood
-            blood check
-            blood lint
-            if [ "$RUNNER_OS" = Windows ]; then cmd.exe //d //c "blood.cmd test"; else blood test; fi
-            blood build -o "$binary"
-          )
-          test "$("$binary" --runtime | tr -d '\r')" = deepmodebot-runtime:blood
+          test -z "$(gofmt -l cmd internal test evals/fixtures native/data)"
+          go vet ./...
+          go test ./...
+          binary="$PWD/.scratch/release/${{ matrix.binary }}"
+          CGO_ENABLED=0 go build -trimpath -o "$binary" ./cmd/dmb
+          test "$("$binary" --runtime | tr -d '\r')" = deepmodebot-runtime:go
           test "$("$binary" --version | tr -d '\r')" = "$("$binary" prebuilt version | tr -d '\r')"
           "$binary" check --root .
       - name: Check managed agent instructions and npm scripts
-        run: .scratch/blood-release/${{ matrix.binary }} gate agents check --root . --json
-      - name: Check native cache publication and launcher reuse
-        run: |
-          export DMB_BIN="$PWD/.scratch/blood-release/${{ matrix.binary }}"
-          node --test-name-pattern='Blood publishes|alternate Blood build|resolves its own binary' test/rust-cli.test.mjs
-      - name: Exercise native evaluation fixtures
-        run: |
-          (cd evals/fixtures/invoice-export && blood check && blood lint && blood test)
-          (cd native/data/regression && blood check && blood lint)
-      - name: Run Docker-backed Blood evaluation tests
+        run: .scratch/release/${{ matrix.binary }} gate agents check --root . --json
+      - name: Check source builds and launcher reuse
+        run: node --test test/cli.test.mjs
+      - name: Run Docker-backed evaluation tests
         if: matrix.os == 'ubuntu-latest'
         run: |
           docker pull node:24-slim
-          export DMB_SCHEDULER_BIN="$PWD/.scratch/blood-release/dmb"
+          export DMB_SCHEDULER_BIN="$PWD/.scratch/release/dmb"
           export DMB_REPLAY_DOCKER=1 DMB_IMPACT_DOCKER=1
-          cd native/blood
-          blood test outcome_replay_parity_docker_tests.blood --timeout 150
-          blood test impact_eval_sandbox_tests.blood --timeout 150
-          blood test impact_scheduler_parity_tests.blood --timeout 150
-      - name: Verify offline installation of the Blood package
-        run: npm run test:package -- "$PWD/.scratch/blood-release/${{ matrix.binary }}"
-      - name: Check Blood statecharts with TLC 1.7.4
+          go test ./internal/dmb -count=1 -timeout 30m
+      - name: Verify offline installation of the package
+        run: npm run test:package -- "$PWD/.scratch/release/${{ matrix.binary }}"
+      - name: Check statecharts with TLC 1.7.4
         if: matrix.os == 'ubuntu-latest'
         run: |
           export TLA2TOOLS="$PWD/.scratch/tla2tools.jar"
           curl --fail --location --retry 3 --output "$TLA2TOOLS" \
             https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $TLA2TOOLS" | sha256sum --check -
-          node native/blood/statechart.native.mjs "$PWD/.scratch/blood-release/dmb"
-          node native/blood/statechart.live.mjs "$PWD/.scratch/blood-release/dmb"
-      - name: Verify Blood statechart argument handling and cancellation
+          node test/compare/statechart.native.mjs "$PWD/.scratch/release/dmb"
+          node test/compare/statechart.live.mjs "$PWD/.scratch/release/dmb"
+      - name: Verify statechart argument handling and cancellation
         if: matrix.os == 'ubuntu-latest'
         run: |
-          export DMB_BIN="$PWD/.scratch/blood-release/dmb"
+          export DMB_BIN="$PWD/.scratch/release/dmb"
           node --test-name-pattern='unknown option|second spec|config that does not exist|folder of the user|broken link|out that is a file|SIGINT|SIGTERM|appears in|empty --out' \
             plugins/deepmodebot/skills/statechart/scripts/test/cli.test.ts
       - name: Check out the historical CLI for regression tests only
@@ -125,7 +105,7 @@ jobs:
         run: |
           cargo build --release --manifest-path native/Cargo.toml --locked --bin dmb --bin dmb-gate
           binary="native/target/release/${{ matrix.binary }}"
-          test "$("$binary" --version | tr -d '\r')" = "$("../blood-release/${{ matrix.binary }}" prebuilt version | tr -d '\r')"
+          test "$("$binary" --version | tr -d '\r')" = "$("../release/${{ matrix.binary }}" prebuilt version | tr -d '\r')"
           "$binary" check --root .
       - name: Static Linux reference checks
         if: inputs.stage && matrix.target == 'linux-x64'
@@ -136,27 +116,16 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           cargo build --release --manifest-path native/Cargo.toml --locked --bin dmb --target x86_64-unknown-linux-musl
           binary=native/target/x86_64-unknown-linux-musl/release/dmb
-          test "$("$binary" --version)" = "$(../blood-release/dmb prebuilt version)"
+          test "$("$binary" --version)" = "$(../release/dmb prebuilt version)"
           "$binary" check --root .
-      - name: Check the Blood CLI comparison suite
-        working-directory: test/cli
+      - name: Compare with the reference implementation
         run: |
-          blood check && blood lint || exit 1
-          if [ "$RUNNER_OS" = Windows ]; then cmd.exe //d //c "blood.cmd test ."; else blood test .; fi
-      - name: Build and test the offline Blood tools
-        working-directory: test/fixtures
-        run: |
-          blood check
-          blood lint
-          blood test main.blood gh.blood
-          blood build -o "../../.scratch/offline-${{ matrix.binary }}"
-      - name: Compare Blood with the reference implementations
-        run: |
-          candidate="$PWD/.scratch/blood-release/${{ matrix.binary }}"
+          candidate="$PWD/.scratch/release/${{ matrix.binary }}"
           reference="$PWD/.scratch/rust-reference/native/target/release/${{ matrix.binary }}"
-          blood run parity.main -- "$candidate" "$reference"
           export DMB_TEST_FIXTURE_BIN="$PWD/.scratch/offline-${{ matrix.binary }}"
-          for suite in native/blood/*.test.mjs; do
+          go build -o "$DMB_TEST_FIXTURE_BIN" ./test/fixtures
+          go run ./test/cli "$candidate" "$reference"
+          for suite in test/compare/*.test.mjs; do
             node "$suite" "$candidate" "$reference" || failed="${failed:-} $suite"
           done
           if [ -n "${failed:-}" ]; then echo "Failed suites:$failed"; exit 1; fi
@@ -164,14 +133,14 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         working-directory: .scratch/rust-reference
         run: DMB_BIN="$PWD/native/target/release/dmb" npm test
-      - name: Node tests against Blood
+      - name: Node tests against Go
         if: matrix.os == 'ubuntu-latest'
-        run: DMB_BIN="$PWD/.scratch/blood-release/dmb" npm test
-      - name: Stage the tested Blood executable for signing and packaging
+        run: DMB_BIN="$PWD/.scratch/release/dmb" npm test
+      - name: Stage the tested executable for signing and packaging
         if: inputs.stage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: blood-${{ matrix.target }}
-          path: .scratch/blood-release/${{ matrix.binary }}
+          name: dmb-${{ matrix.target }}
+          path: .scratch/release/${{ matrix.binary }}
           include-hidden-files: true
           if-no-files-found: error

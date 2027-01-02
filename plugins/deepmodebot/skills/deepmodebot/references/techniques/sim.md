@@ -27,7 +27,7 @@ Tool: `dmb sim <sub>` (check: `dmb gate sim check` or `dmb sim check`).
 
 ## Enforcement
 
-`dmb gate sim check` runs inside `dmb gate slop`, local CI, and the pre-commit hook, so `dmb gate slop` and `dmb gate sim check` enforce it natively in Blood. It is active when `.deepmodebot/sim.json` exists, existed at the base ref, or `policy.xml` has `<sim required="true"/>` (`dmb init` sets both). Coverage and immutability apply once the store exists at the base ref; the diff that introduces it is bootstrap. Repo-specific harness code is declared in `<sim paths="..."/>`. It blocks:
+`dmb gate sim check` runs inside `dmb gate slop`, local CI, and the pre-commit hook, so `dmb gate slop` and `dmb gate sim check` enforce it natively in Go. It is active when `.deepmodebot/sim.json` exists, existed at the base ref, or `policy.xml` has `<sim required="true"/>` (`dmb init` sets both). Coverage and immutability apply once the store exists at the base ref; the diff that introduces it is bootstrap. Repo-specific harness code is declared in `<sim paths="..."/>`. It blocks:
 
 - `sim-missing-update`: a changed harness file not covered by a new attempt's `files`.
 - `sim-history-tamper`: a committed problem or attempt deleted or rewritten, or `next_id` moved backwards.
