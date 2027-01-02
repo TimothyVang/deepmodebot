@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The reviewed-workflow entry is 983 bytes in each feature map; dmb check imposes a 760-byte limit per line",
+    "domain": "ci",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/README.md",
+      ".omp/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "feature-map-line-limit"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "guardrail",
+    "predicted": [
+      "feature-map-line-limit"
+    ],
+    "proposal_sha256": "a81bcf1e302459a477c94616940d0e0fe463ff7cada836152c0cd1865770ae48",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Wrap the mirrored reviewed-workflow feature notes without changing the canonical patch recipe or approval requirements"
+  },
+  "name": "The reviewed-workflow entry is 983 bytes in each feature map; dmb check imposes a 760-byte limit per line",
+  "opened_round": 1,
+  "problem_id": "P-248b90a7",
+  "proposal_id": "ci-reviewed-workflow-map-width",
+  "schema_version": 1
+}
