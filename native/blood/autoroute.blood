@@ -71,7 +71,7 @@ priv fn matches_api_engineering(prompt: str) -> bool {
     if has_api_endpoint || (has_verb_endpoint && !is_infra_endpoint) { return true }
     let has_idempotency = find_rule(compile_rule(r"(?i)\bidempotency\b"),prompt,0).is_some()
     let is_db_only = find_rule(compile_rule(r"(?i)\b(?:database|db|sql|schema|migrations?)\b"),prompt,0).is_some()
-    let has_api_ctx = find_rule(compile_rule(r"(?i)\b(?:api|apis|http|rest|restful|webhook|webhooks|payment|payments|checkout|billing|endpoint|endpoints|graphql|grpc|client\s+(?:requests?|calls?|retries))\b"),prompt,0).is_some()
+    let has_api_ctx = find_rule(compile_rule(r"(?i)\b(?:api|apis|http|https|rest|restful|webhook|webhooks|payment|payments|checkout|billing|endpoint|endpoints|graphql|grpc|client\s+(?:requests?|calls?|retries)|(?:post|put|patch|delete)\s+(?:requests?|calls?|endpoints?|webhooks?|mutations?|handlers?|routes?))\b"),prompt,0).is_some()
     has_idempotency && (!is_db_only || has_api_ctx)
 }
 
