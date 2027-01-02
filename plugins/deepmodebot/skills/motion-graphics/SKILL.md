@@ -1,6 +1,6 @@
 ---
 name: motion-graphics
-description: "Code-rendered motion graphics, launch/promo videos, 3D/physics animation, pixel art VFX, hand-painted cartoons, Blender MCP scenes, and librosa beat-synced edits: 11 verified open-source repo stacks, deterministic pure-f(t) render contracts, STORYBOARD.md reads-sheet gating, 3-zoom visual QA, and fail-closed Blood enforcement via dmb gate motion."
+description: "Motion graphics, VFX/FX research and production: discover GitHub tools, study TikToks, Instagram Reels and long-form YouTube, and design original shots. Direct 2D and 2.5D stickman cartoons, fix poses and timing by frame, or build code-rendered promos, 3D/physics, pixel art and hand-painted animation. Blender MCP, librosa beat sync, deterministic rendering, STORYBOARD.md and dmb gate motion."
 metadata:
   as-of: "2026-12-07"
 ---
@@ -9,6 +9,7 @@ metadata:
 
 Build studio-grade code-rendered videos, promos, explainers, 3D hero shots, pixel VFX, and hand-painted cartoons. Every frame must render deterministically as a pure function of time, backed by a written storyboard, beat grid (when music-driven), and 3-zoom visual proof.
 
+- For character shorts, read [character direction and frame repair](references/character-shorts.md). After storyboard lock, prove the opening, decisive action and ending as three stills. Check the action silently with a fixed camera before adding depth, effects or sound. For a repair, isolate the first wrong frame and preserve the approved action outside the edit.
 ## Non-Negotiable Production Laws (Enforced by Blood)
 
 1. **Lock `STORYBOARD.md` (or `MOTION_SPEC.md`) BEFORE coding scenes:**
@@ -40,6 +41,7 @@ Build studio-grade code-rendered videos, promos, explainers, 3D hero shots, pixe
 | Task | Read |
 | --- | --- |
 | Pick engines, inspect all 11 verified repos & license boundaries | `references/repo-stack-matrix.md` |
+| Direct a stickman or 2.5D short from one brief or in stages; fix contact, parallax, camera illusions or caption drift; compare @Nik7517's animation tools | `references/character-shorts.md` |
 | Static motion craft findings, priorities and upstream sources | `references/motion-craft-gates.md`; for interactive UI findings see `skill://frontend-ui/references/playbook/ui-craft-gates.md` |
 | Music beat-grid fitting (`librosa`), drum-band hits, SFX & `-14 LUFS` mix | `references/beat-sync-and-sound.md` |
 | 3D (`three.js`), baked Rapier physics, postprocessing, `pixelfx`, `p5.brush`, Blender MCP | `references/visual-craft-and-physics.md` |
