@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "skill-routing",
+    "cause_key": "P-bf99770c",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/autoroute.blood",
+      "native/blood/autoroute.test.mjs"
+    ],
+    "fixed": [
+      "webhook-design-routed",
+      "autoroute-test-covers-api-engineering"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "omp",
+    "predicted": [
+      "webhook-design-routed",
+      "autoroute-test-covers-api-engineering"
+    ],
+    "proposal_sha256": "4b5f8d9efb0bbc6c7213008b10656584cb3b7895f3ba3b03e67c38a178337723",
+    "round": 3,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 8,
+    "what": "Add design verb to webhook alternation in autoroute.blood and add api-engineering autoroute.test.mjs coverage"
+  },
+  "name": "deepmodebot lacked a dedicated API engineering skill covering OpenAPI 3.1, RFC 9457, Standard Webhooks, idempotency, SSRF protection, and multi-surface SDK/CLI/MCP design",
+  "opened_round": 3,
+  "problem_id": "P-bf99770c",
+  "proposal_id": "r3-s1-4b5f8d9efb",
+  "schema_version": 1
+}

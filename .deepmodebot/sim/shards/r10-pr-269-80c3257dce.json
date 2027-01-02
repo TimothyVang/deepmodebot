@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "autoroute-test-mjs",
+    "cause_key": "P-b275ef91",
+    "domain": "deepmodebot-autoroute",
+    "files": [
+      "native/blood/autoroute.blood"
+    ],
+    "fixed": [
+      "api-engineering-post-mutations-idempotency"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "deterministic-autoroute-v1",
+    "predicted": [
+      "api-engineering-post-mutations-idempotency"
+    ],
+    "proposal_sha256": "80c3257dcee7cd5ee520ee846f6aa0c4c01988a9bd9d275808aab5394c4be1f6",
+    "round": 10,
+    "sample": "pr-269",
+    "split": "evolve",
+    "total": 8,
+    "what": "Add HTTP method plus operation phrase and https to has_api_ctx so POST mutations backed by a database route while database deletes stay excluded"
+  },
+  "name": "idempotency-key missed bare idempotency and plural idempotency keys; API verb regex allowed only 1 keyword adjective",
+  "opened_round": 10,
+  "problem_id": "P-b275ef91",
+  "proposal_id": "r10-pr-269-80c3257dce",
+  "schema_version": 1
+}

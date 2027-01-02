@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "autoroute-test-mjs",
+    "cause_key": "P-b275ef91",
+    "domain": "deepmodebot-autoroute",
+    "files": [
+      "native/blood/autoroute.blood"
+    ],
+    "fixed": [
+      "api-engineering-db-mutations-exclusion"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "deterministic-autoroute-v1",
+    "predicted": [
+      "api-engineering-db-mutations-exclusion"
+    ],
+    "proposal_sha256": "7243bb06e5b3292a1180e4c5be0eac0c8084689bec010e4338e5401dc24592ab",
+    "round": 9,
+    "sample": "pr-269",
+    "split": "evolve",
+    "total": 8,
+    "what": "Drop bare mutations? from has_api_ctx so database-only mutations stay excluded while client requests and explicit API context still route"
+  },
+  "name": "idempotency-key missed bare idempotency and plural idempotency keys; API verb regex allowed only 1 keyword adjective",
+  "opened_round": 9,
+  "problem_id": "P-b275ef91",
+  "proposal_id": "r9-pr-269-7243bb06e5",
+  "schema_version": 1
+}

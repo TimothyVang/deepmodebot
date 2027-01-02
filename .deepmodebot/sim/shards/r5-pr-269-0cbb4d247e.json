@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "autoroute-test-mjs",
+    "cause_key": "P-b275ef91",
+    "domain": "deepmodebot-autoroute",
+    "files": [
+      "native/blood/autoroute.blood",
+      "plugins/deepmodebot/skills/api-engineering/references/async-gateways-and-webhooks.md"
+    ],
+    "fixed": [
+      "api-engineering-webhook-signatures",
+      "api-engineering-endpoints-restful",
+      "api-engineering-migration-exclusion",
+      "api-engineering-fail-closed"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "deterministic-autoroute-v1",
+    "predicted": [
+      "api-engineering-webhook-signatures",
+      "api-engineering-endpoints-restful",
+      "api-engineering-migration-exclusion",
+      "api-engineering-fail-closed"
+    ],
+    "proposal_sha256": "0cbb4d247e7c82f0f750bfe999a5a6cdfb964137b90e23dffa8eb9c8258dadb2",
+    "round": 5,
+    "sample": "pr-269",
+    "split": "evolve",
+    "total": 8,
+    "what": "Fix plural webhook signatures, endpoint/RESTful routing, 4-descriptor API verbs, migration idempotency exclusion, and strict fail-closed webhook key rule"
+  },
+  "name": "idempotency-key missed bare idempotency and plural idempotency keys; API verb regex allowed only 1 keyword adjective",
+  "opened_round": 5,
+  "problem_id": "P-b275ef91",
+  "proposal_id": "r5-pr-269-0cbb4d247e",
+  "schema_version": 1
+}

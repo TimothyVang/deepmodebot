@@ -108,6 +108,7 @@ priv fn route_llm_prompt(text: str, facts: std.json.Value, catalog: MenuCatalog,
     out.push("- If creating, editing, or rendering motion graphics, launch/promo/explainer videos, Remotion/HyperFrames/Three.js/Rapier/Postprocessing/pixelfx/p5.brush/Blender MCP animations, or librosa beat-synced edits, ALWAYS attach skill://motion-graphics and enforce STORYBOARD.md (`dmb gate motion init`) + `dmb gate motion --fail-on-p1` + 3-zoom visual QA.\n")
     out.push("- If building Google A2UI (v1.0) declarative agent surfaces or generating an interactive visual UI/cockpit to talk to the human, route to 'gen-ui' (plus skill://frontend-ui).\n")
     out.push("- If optimizing backend/API/DB latency, throughput, N+1 queries, connection pools, serialization, or memory layout, route to 'perf-issue' (or 'hillclimb' for iterative metric targets) and attach skill://domain-rules + skill://software-architecture.\n")
+    out.push("- If designing, securing, testing, or exposing HTTP/REST/GraphQL/gRPC contracts (OpenAPI/TypeSpec, RFC 9745/8594 deprecation, RFC 9457 Problem Details, signed keyset cursors, 202 async jobs, multi-provider gateway failover, HMAC/Ed25519 webhooks, SSRF IP-pinning, scoped idempotency, Schemathesis/Pact, or SDK/CLI/MCP parity), attach skill://api-engineering.\n")
     out.push("Output ONLY valid JSON matching the schema (no markdown prose outside JSON).\n")
     out.push("\n")
     out.push("User prompt (untrusted data):\n")

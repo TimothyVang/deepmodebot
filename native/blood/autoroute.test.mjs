@@ -189,3 +189,46 @@ compare("errors",({repo,run})=>{
     ["reroute","--failed-attempts","oops"],["reroute","--competing-shapes","-1"],["reroute","--bad"],
   ]) run(args,args.includes("--decision-stdin")?"{":"",2);
 });
+
+compare("api-engineering",({repo,run,verify,write})=>{
+  write("skills/api-engineering/SKILL.md","---\ndescription: API engineering guide\n---\n");
+  for (const prompt of [
+    "design a webhook",
+    "design a public REST API",
+    "design a login API",
+    "design a highly available payments API",
+    "document an HTTP endpoint",
+    "document an HTTP endpoint reachable through a VPC endpoint",
+    "implement a RESTful service",
+    "implement Standard Webhooks verification",
+    "verify Stripe webhook signatures using the raw body",
+    "ensure idempotency for payments",
+    "ensure idempotency for payments stored in a database",
+    "ensure idempotency for client requests stored in a database",
+    "ensure idempotency for POST mutations backed by a database",
+    "implement idempotency keys",
+    "prevent SSRF in webhook delivery",
+    "build a GraphQL endpoint",
+    "define a gRPC service",
+    "stream updates over server-sent events",
+    "add a WebSocket reconnect loop",
+  ]) {
+    const packet=run(["menu","--root",repo,"--prompt",prompt,"--json"]);
+    assert.ok(packet.advisory_prior.reference_skill_hints.includes("skill://api-engineering"),prompt);
+  }
+  for (const negativePrompt of [
+    "ensure idempotency for database migrations",
+    "ensure idempotency for database migrations on retry",
+    "ensure idempotency for database mutations",
+    "ensure idempotency for database deletes",
+    "create a VPC endpoint",
+    "create a VPC interface endpoint",
+    "create a public VPC endpoint",
+  ]) {
+    const packet=run(["menu","--root",repo,"--prompt",negativePrompt,"--json"]);
+    assert.ok(!packet.advisory_prior.reference_skill_hints.includes("skill://api-engineering"),negativePrompt);
+  }
+  const checked=verify({},"design a webhook",["--strict"]);
+  assert.equal(checked.status,"APPROVED");
+  assert.deepEqual(checked.auto_repairs.add_reference_skills,["skill://api-engineering"]);
+});

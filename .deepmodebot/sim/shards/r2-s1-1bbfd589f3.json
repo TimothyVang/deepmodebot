@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "skill-routing",
+    "cause_key": "P-bf99770c",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "plugins/deepmodebot/skills/api-engineering/references/async-gateways-and-webhooks.md",
+      "plugins/deepmodebot/skills/api-engineering/references/security-idempotency-and-testing.md",
+      "plugins/deepmodebot/skills/api-engineering/references/multi-surface-sdk-cli-mcp.md",
+      "native/blood/autoroute.blood"
+    ],
+    "fixed": [
+      "standard-webhooks-format-fixed",
+      "durable-idempotency-enforced",
+      "retry-contract-documented",
+      "autoroute-coverage-broadened"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "omp",
+    "predicted": [
+      "standard-webhooks-format-fixed",
+      "durable-idempotency-enforced",
+      "retry-contract-documented",
+      "autoroute-coverage-broadened"
+    ],
+    "proposal_sha256": "1bbfd589f36545387da835b1b08cb3748d9e9e0393a8bab8b59896190feb62ca",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Fix Standard Webhooks signing format, durable idempotency coordination, documented idempotent retry bounds, and autoroute coverage for ordinary API/webhook/GraphQL/WebSocket prompts"
+  },
+  "name": "deepmodebot lacked a dedicated API engineering skill covering OpenAPI 3.1, RFC 9457, Standard Webhooks, idempotency, SSRF protection, and multi-surface SDK/CLI/MCP design",
+  "opened_round": 2,
+  "problem_id": "P-bf99770c",
+  "proposal_id": "r2-s1-1bbfd589f3",
+  "schema_version": 1
+}
