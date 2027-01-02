@@ -180,7 +180,7 @@ priv fn hook_target_stop_with_deadline(mut gates: HookTargetGates,fallback: str,
         let deferred = gates.deferred_recovery.get(root) ?? .None
         let goal = hook_open_goal(root,sid,deadline,mut deferred)
         if deferred.is_some() { retained.insert(root.clone(),deferred) }
-        let reason = goal ?? { continue }
+        let reason = goal ?? ship_pending(root) ?? { continue }
         if hook_target_busy(root) {
             return .Some("Verification is still running in $root. Check the board again before finishing. Do not start a second verifier.")
         }

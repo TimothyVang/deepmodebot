@@ -6,7 +6,7 @@ A developer requests a feature in a local project and receives working changes i
 
 - In `.deepmodebot/ci.yml`, put `proof-command: blood test` on each independent job supplying workspace test inputs. Verify a plain `cmd:blood test` spec, edit a file owned only by another job and confirm `spec reverify-all --stale-only` executes zero commands. Changing any declared input, workflow or unowned file must stale it. Undeclared commands, subchecks and artifact approvals remain whole-tree.
 
-- Local medium edits avoid remote publishing while retaining behavior verification and diff review.
+- Run `node --test test/auto-ship.test.mjs` against disposable bare origins. New published-branch tasks use isolated worktrees. Check that only approved paths reach a new `deepmode/*` ref, remote SHA matches, and parent index and main stay unchanged. Reject credentials, unrelated changes, destination drift, failed proof and hook rejection. Stop must block until delivery is verified. Retry the same commit. `--local-only` stays uncommitted.
 - Independent ready branches publish without waiting for sibling PRs. Each merge still requires green checks and two evidence-backed votes out of three at its own head.
 - Active goals handle reversible decisions without human prompts after kickoff; blocked slices do not stop independent work.
 - Separate run IDs preserve previous evidence; explicit models prevent silently changing the comparison.
