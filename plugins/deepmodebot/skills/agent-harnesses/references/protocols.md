@@ -11,7 +11,9 @@ Checked 2026-11-11 against: MCP spec `2026-07-28` (latest), ACP v1 stable + v2 D
 | MCP (Model Context Protocol) | agent (client) to tools/data (server) | JSON-RPC 2.0 over stdio or Streamable HTTP | `2026-07-28` ([spec](https://modelcontextprotocol.io/specification/2026-07-28)) | Agentic AI Foundation (AAIF), Linux Foundation ([announcement](https://blog.modelcontextprotocol.io/posts/2025-12-09-mcp-joins-agentic-ai-foundation)) |
 | ACP (Agent Client Protocol) | editor/client to coding agent | JSON-RPC 2.0, agent as stdio subprocess | v1 stable; v2 Draft since 2026-07-20 ([announcement](https://agentclientprotocol.com/announcements/acp-v2-draft.md)) | Zed + JetBrains, interim ([governance](https://agentclientprotocol.com/community/governance.md)) |
 | A2A (Agent2Agent) | agent to independent remote agent | JSON-RPC, gRPC, or HTTP+JSON/REST; SSE streaming | `1.0.0` ([spec](https://a2a-protocol.org/latest/specification)) | Linux Foundation; joined AAIF 2026-08-27 ([site banner](https://a2a-protocol.org/latest/)) |
-| AG-UI (Agent-User Interaction) | agent backend to user-facing frontend app | HTTP SSE / binary event stream | `1.0` ([spec](https://docs.ag-ui.com/spec/1.0), [repo](https://github.com/ag-ui-protocol/ag-ui), MIT) | AG-UI Protocol |
+| AG-UI (Agent-User Interaction) | agent backend to user-facing frontend app | HTTP SSE / binary event stream; 31 events / 8 families wrapping A2UI, MCP Apps, Open-JSON-UI | `1.0` ([spec](https://docs.ag-ui.com/spec/1.0), [repo](https://github.com/ag-ui-protocol/ag-ui), MIT) | AG-UI Protocol |
+| A2UI (Agent to UI) | agent to the host's own UI renderer, UI described as data | carried by another protocol such as AG-UI | `1.0` ([docs](https://a2ui.org/introduction/agent-ui-ecosystem)) | A2UI project |
+| MCP Apps | MCP server to an HTML view drawn inside the host app | MCP `ui://` resource in a sandboxed iframe | Stable `2026-01-26`, SEP-1865 ([spec](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)) | MCP (AAIF) |
 | WebMCP | web page to browser/in-page agent | in-browser JS API `document.modelContext` | Draft CG Report, not standards track ([spec](https://webmachinelearning.github.io/webmcp)) | W3C Web Machine Learning CG |
 | Agent Communication Protocol (IBM/BeeAI, also "ACP") | agent to agent messaging | REST | archived Aug 2025, merged into A2A ([ACP docs](https://agentclientprotocol.com/get-started/related-protocols.md)) | none; do not adopt |
 
@@ -154,9 +156,13 @@ Source: [v1 schema](https://agentclientprotocol.com/protocol/v1/schema.md). `fs/
 ## WebMCP
 - API: `document.modelContext` (SecureContext) with `registerTool(tool, {signal, exposedTo})`, `getTools({fromOrigins})`, `executeTool(tool, input, {signal})`, events `toolchange`, `toolactivated`, `toolcancel` ([spec](https://webmachinelearning.github.io/webmcp)).
 - Tool: `name` (1-128 chars `[A-Za-z0-9_.-]`), `description`, `inputSchema`, optional `outputSchema`, `annotations` (`readOnlyHint`, `untrustedContentHint`, `consequentialHint`, `debugging`), `execute(input, {signal})`. Unregister by aborting the signal ([spec](https://webmachinelearning.github.io/webmcp), [Chrome](https://developer.chrome.com/docs/ai/webmcp/imperative-api)).
-- Same-origin by default; cross-origin needs `<iframe allow="tools">` plus `exposedTo` plus `fromOrigins` ([spec](https://webmachinelearning.github.io/webmcp)).
+- Same-origin by default; cross-origin needs `<iframe allow="tools">` plus `exposedTo` plus `fromOrigins` ([spec](https://webmachinelearning.github.io/webmcp)). Interactive agentic UI card kits such as `foldspace-ai/agentic-ui` (`v0.5.0`, MIT) pair `registerTool` with structured input cards so browser agents invoke typed UI actions directly.
 - `navigator.modelContext` is the old location; spec moved to `document.modelContext` [unverified: third-party migration page only].
 - Chrome: origin trial ([Chrome docs](https://developer.chrome.com/docs/ai/webmcp/imperative-api)). Not a backend protocol; no HTTP.
+
+## AG-UI & MCP Apps UI patterns
+- **AG-UI 1.0 event stream:** 31 events across 8 families stream run lifecycle, text chunks, tool calls, state deltas, and generative-UI payloads (`A2UI`, `MCP Apps`, `Open-JSON-UI`) over SSE or binary streams; adapters include `thesysdev/openui` (`@openuidev/channels`, `@openuidev/a2ui`) and `liveloveapp/hashbrown` (AG-UI SSE + Skillet schemas).
+- **MCP Apps sandbox & tool design:** host `<iframe srcdoc>` views with `sandbox="allow-scripts"` (never combine `allow-scripts` + `allow-same-origin`, which voids origin isolation), sync silent UI state back to the model via `updateModelContext`, state interactive UI availability in the tool `description`, and split search tools from render tools so retrieval stays reusable without forcing UI rendering.
 
 ## Choosing
 | Need | Use |
@@ -165,6 +171,9 @@ Source: [v1 schema](https://agentclientprotocol.com/protocol/v1/schema.md). `fs/
 | Run a coding agent inside an editor or orchestrator | ACP (agent side: implement or adapt; client side: spawn over stdio) |
 | Hand a task to another party's agent, async, opaque | A2A |
 | Let an in-browser agent act on your web app | WebMCP |
+| Show UI inside a chat host | MCP Apps where the host renders it, with a text result as fallback; Claude Code and Codex CLI show text only |
+| Describe UI once and let each host draw it | A2UI |
+| Look up any other agent standard or draft | `agent-standards.md` |
 | Scripted one-shot model call on a subscription | none of these; use the harness headless mode [inference] |
 
 ## Containing writes to the project root

@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Frontend UI registries, agent-UI/GenUI/protocol references, motion-clips catalog, and Blood ui_craft gates needed updates for newly emerged 2026 Base UI registries, AG-UI/OpenUI/WebMCP/MCP Apps contracts, and streaming aria-live / srcDoc iframe sandbox safety rules.",
+    "domain": "frontend-ui",
+    "files": [
+      "plugins/deepmodebot/skills/frontend-ui/references/playbook/04-components.md",
+      "plugins/deepmodebot/skills/frontend-ui/references/playbook/04a-agent-ui.md",
+      "plugins/deepmodebot/skills/frontend-ui/references/playbook/ui-craft-gates.md",
+      "plugins/deepmodebot/skills/frontend-ui/references/patterns/motion-clips.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/gen-ui.md",
+      "plugins/deepmodebot/skills/agent-harnesses/references/protocols.md",
+      "native/blood/ui_craft.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1755,
+    "policy": "skills-and-ui-craft-gates",
+    "predicted": [],
+    "proposal_sha256": "e287cd61b6f5ee34e182c6d6f66fcda1f6d2bc987ad8defb5bf4ab4b9c458560",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1758,
+    "what": "Update frontend-ui, gen-ui, protocols, motion-clips, and Blood ui_craft rules from verified 2026 component registries, agentic UI patterns, and videos"
+  },
+  "name": "Frontend UI registries, agent-UI/GenUI/protocol references, motion-clips catalog, and Blood ui_craft gates needed updates for newly emerged 2026 Base UI registries, AG-UI/OpenUI/WebMCP/MCP Apps contracts, and streaming aria-live / srcDoc iframe sandbox safety rules.",
+  "opened_round": 1,
+  "problem_id": "P-cbca533e",
+  "proposal_id": "r1-s1-e287cd61b6",
+  "schema_version": 1
+}
