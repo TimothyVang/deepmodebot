@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "A blocked write could direct the agent to a local-only board",
+    "domain": "delivery",
+    "files": [
+      "native/blood/board_hook.blood",
+      "plugins/deepmodebot/skills/deepmodebot/references/full-scope.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/spec-rubric.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/deepwork.md"
+    ],
+    "fixed": [
+      "kickoff"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "deepmodebot",
+    "predicted": [
+      "kickoff"
+    ],
+    "proposal_sha256": "0ccc3cc51ceafa3818f30f199e1f8dfc9e78ff63052654ef97f9810faffd5796",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Route first-edit recovery and spec guidance through the same Auto-Ship start and prove sequence"
+  },
+  "name": "A blocked write could direct the agent to a local-only board",
+  "opened_round": 1,
+  "problem_id": "P-274d04a3",
+  "proposal_id": "auto-kickoff-01a2d643",
+  "schema_version": 1
+}

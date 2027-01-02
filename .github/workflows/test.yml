@@ -153,7 +153,8 @@ jobs:
       - name: Compare Blood with the reference implementations
         run: |
           candidate="$PWD/.scratch/blood-release/${{ matrix.binary }}"
-          reference="$PWD/.scratch/rust-reference/native/target/release/${{ matrix.binary }}"
+          parity_dir=$(bash test/cli/build-reference.sh .scratch/rust-reference)
+          reference="$PWD/$parity_dir/${{ matrix.binary }}"
           blood run parity.main -- "$candidate" "$reference"
           export DMB_TEST_FIXTURE_BIN="$PWD/.scratch/offline-${{ matrix.binary }}"
           for suite in native/blood/*.test.mjs; do

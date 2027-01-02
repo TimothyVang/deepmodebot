@@ -24,7 +24,14 @@ function fixture(label) {
   function check(event,args=[],block=false) {
     const command = ["spec","hook-check","--root",repo,...(event?["--event",event]:[]),...args];
     const expected = run(rust,command,event?0:2);
-    if(!referenceOnly) assert.deepEqual(run(blood,command,event?0:2),expected);
+    if(!referenceOnly) {
+      const hint="Run: dmb spec init --root . --slug ";
+      if(event==="pre-write" && expected.stdout.reason?.includes(hint)) {
+        expected.stdout.reason=expected.stdout.reason.replace(hint,"Run: dmb start --root . --slug ")+
+          " --owned-file <path>. Repeat --owned-file for each task path. Edit and run dmb prove in the returned worktree.";
+      }
+      assert.deepEqual(run(blood,command,event?0:2),expected);
+    }
     if(!event) return expected.stderr;
     assert.equal(expected.stdout.block,block,JSON.stringify(expected.stdout));
     assert.equal(Boolean(expected.stdout.reason),block);
@@ -283,7 +290,10 @@ lifecycle("stop",({repo,id,data,run,env,state})=>{
   writeFileSync(join(repo,"README.md"),"Changed locally\n");
   env.DEEPMODEBOT_SPEC_RUBRIC="always";
   const start=run(["codex","activate",data],{...session,prompt:"$deepmodebot update notes"});
-  assert.ok(start.hookSpecificOutput.additionalContext);
+  const directive=start.hookSpecificOutput.additionalContext;
+  assert.match(directive,/dmb start .*--owned-file <path>/);
+  assert.match(directive,/Use --local-only for holds or restricted hosts\./);
+  assert.match(directive,/Final proof commits and pushes a new feature branch; require verified remote SHA\./);
   assert.equal(state().spec_enforced,true);
   const stops=()=>[
     run(["codex","stop",data],session),

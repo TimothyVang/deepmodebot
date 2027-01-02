@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Merge conflicts between branch Auto-Ship directions and the newer trunk verifier could drop checks",
+    "domain": "delivery",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/delivery.md",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/spec-rubric.md"
+    ],
+    "fixed": [
+      "release-delivery"
+    ],
+    "missed": [],
+    "passed": 7,
+    "policy": "deepmodebot",
+    "predicted": [
+      "release-delivery"
+    ],
+    "proposal_sha256": "a64a3255a73a794e4183b72c8db781d625c4624b98b8ac2163c9f0bf160f5895",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Retain trunk proof and delivery restrictions while specifying release Auto-Ship ownership and remote proof"
+  },
+  "name": "Merge conflicts between branch Auto-Ship directions and the newer trunk verifier could drop checks",
+  "opened_round": 1,
+  "problem_id": "P-a474eace",
+  "proposal_id": "ship-rel-01a2d643",
+  "schema_version": 1
+}

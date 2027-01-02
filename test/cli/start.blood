@@ -31,7 +31,13 @@ priv fn start_json(mut h:History,args:Vec<str> = [],env:Vec<str> = []) -> std.js
 }
 
 priv fn start_idle(mut h:History) needs {FixtureDb,std.Unsafe,std.sys.Fs,std.sys.Process} fails {Failure} {
-    require(start_text(mut h,["-h"])?.contains("Usage: dmb start"),"start help")?
+    let help = board_run(h.local,h.exe,["start","-h"])?
+    let prefix = "Usage: dmb start [--root DIR] [--slug S] [--title T] [--session ID] [--spec ID|TEXT|cmd:PROOF ...] [--specs-json FILE]"
+    let suffix = " [--size S|M|L] [--map] [--json]\n"
+    let usage = if h.exe == h.reference { "$prefix$suffix" } else {
+        "$prefix [--owned-file REL ... | --local-only]${suffix}New boards on published branches use Auto-Ship. Edit and prove only in the returned root; final proof commits and pushes to origin/deepmode/*.\n"
+    }
+    require(help.out == usage && help.err.is_empty(),"unexpected start help: ${help.out} ${help.err}")?
     require(start_text(mut h,[])?.contains("no active spec board"),"idle output")?
     let idle = start_json(mut h)?
     require(field(idle,"mode")?.as_str() == .Some("idle"),"wrong idle mode")?

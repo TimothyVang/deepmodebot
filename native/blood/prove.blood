@@ -1,5 +1,25 @@
 namespace dmb
 
+priv struct ProofDelivery {
+    exit: u8, delivered: Option<str> = .None, error: Option<str> = .None,
+}
+
+priv fn prove_delivery(root: str,args: Vec<str>,code: u8) -> ProofDelivery
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,Sqlite,std.Unsafe } {
+    if code != 0 { return ProofDelivery { exit:code } }
+    let delivered = ship_prove(root,args) catch {
+        DbError { message } => { return ProofDelivery { exit:1,error:.Some(message) } }
+    }
+    ProofDelivery { exit:0,delivered }
+}
+
+priv fn prove_json(code: u8,text: str,snapshot: QualitySnapshot,result: ProofDelivery) -> str {
+    let spec = if (try std.json.Value.parse(text)).is_ok() { text.clone() } else { "null" }
+    let error = if code != 0 && !text.trim().is_empty() { std.json.encode(text.trim()) } else { "null" }
+    let raw = "{\"ok\":${result.exit == 0},\"spec_exit\":$code,\"spec\":$spec,\"spec_error\":$error,\"code_quality\":${std.json.encode(snapshot)},\"delivery\":${std.json.encode(result.delivered)},\"delivery_error\":${std.json.encode(result.error)}}"
+    pretty_json(raw)
+}
+
 @derive(std.Json)
 priv struct QualitySnapshot {
     files_compared: u64, has_function_delta: bool, blocking_worse: u64, blocking_outliers: u64,
@@ -103,14 +123,14 @@ priv fn prove_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std
         if code == 2 { std.sys.Stdio.eprintln(text) } else { std.sys.Stdio.write_out("$text\n")? }
     }
     let snapshot = quality_snapshot(root,args,true)
+    let result = prove_delivery(root,args,code)
     if json {
-        let spec = if (try std.json.Value.parse(text)).is_ok() { text.clone() } else { "null" }
-        let error = if code != 0 && !text.trim().is_empty() { std.json.encode(text.trim()) } else { "null" }
-        let raw = "{\"ok\":${code == 0},\"spec_exit\":$code,\"spec\":$spec,\"spec_error\":$error,\"code_quality\":${std.json.encode(snapshot)}}"
-        std.sys.Stdio.write_out("${pretty_json(raw)}\n")?
-        return code
+        std.sys.Stdio.write_out("${prove_json(code,text,snapshot,result)}\n")?
+        return result.exit
     }
+    if result.delivered is .Some(message) { std.sys.Stdio.write_out("$message\n")? }
+    if result.error is .Some(message) { std.sys.Stdio.eprintln("ERROR: $message") }
     let status = if snapshot.receipt_recorded { "receipt refreshed" } else { "no code diff" }
     std.sys.Stdio.write_out("Code quality ($status): ${snapshot.summary}\n")?
-    if code == 0 { 0 } else { 1 }
+    if result.exit == 0 { 0 } else { 1 }
 }

@@ -1,0 +1,173 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct AutoShip {
+    root: str, branch: str, base: str, origin: str, slug: str, files: Vec<str>,
+    commit: str = "", verified: bool = false,
+}
+
+priv fn ship_disabled() -> bool needs { std.sys.Env } {
+    ci_in(["off","0","false"],std.text.ascii_lower_str((std.sys.Env.var("DEEPMODEBOT_AUTO_SHIP") ?? "").trim()))
+}
+
+priv fn ship_origin(root: str) -> str needs { std.sys.Env,std.sys.Process } fails { DbError } {
+    let invalid = DbError { message:"Auto-Ship needs a single matching fetch and push URL for origin and single-ref Git configuration" }
+    let id = hook_push_origin(root) ?? { fail invalid }
+    let fetch = board_git(root,["remote","get-url","--all","origin"]) ?? { fail invalid }
+    if hook_push_origin_id(fetch) != .Some(id.clone()) || !hook_push_config(root) { fail invalid }
+    id
+}
+
+priv fn ship_remote(root: str,branch: str) -> str needs { std.sys.Process } fails { DbError } {
+    let line = git_text(root,["ls-remote","--refs","origin","refs/heads/$branch"]) ?? { fail DbError { message:"Auto-Ship could not query origin; check access and retry" } }
+    if line.is_empty() { return "" }
+    let id = line.strip_suffix("\trefs/heads/$branch") ?? ""
+    if !rv_hex_id(cockpit_str(id),[40,64]) { fail DbError { message:"Auto-Ship received an invalid remote ref" } }
+    id.clone()
+}
+
+priv fn ship_path(root: str) -> str { native_join(root,".scratch/spec-rubric/auto-ship.json") }
+
+priv fn ship_save(job: AutoShip) needs { std.sys.Fs,std.sys.Clock } fails { DbError } {
+    board_atomic(job.root,ship_path(job.root),std.json.encode(job))?
+}
+
+priv fn ship_start(root: str,args: Vec<str>) -> Option<AutoShip> needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock } fails { DbError } {
+    if args.contains("--local-only") || ship_disabled() || (board_multi(args,"--spec").is_empty() && board_option(args,"--specs-json").is_none()) { return .None }
+    if !(std.sys.Fs.exists(native_join(root,".git")) ?? false) { return .None }
+    let branch = git_text(root,["symbolic-ref","--short","HEAD"]) ?? { return .None }
+    let remotes = git_text(root,["remote"]) ?? { fail DbError { message:"cannot inspect Git remotes" } }
+    if !remotes.lines().contains("origin") { return .None }
+    let files = board_multi(args,"--owned-file")
+    if files.is_empty() { fail DbError { message:"Auto-Ship: declare each task path with --owned-file REL before editing, or use --local-only for a local task" } }
+    for file in files {
+        if (rv_portable(file) ?? "").is_empty() || board_tree_ignored(file) || file.starts_with(".worktrees/") {
+            fail DbError { message:"Auto-Ship needs literal repository-relative file paths" }
+        }
+    }
+    let origin = ship_origin(root)?
+    let base = ship_remote(root,branch)?
+    if base.is_empty() { fail DbError { message:"Auto-Ship: current branch has no origin tip; start from a published branch or use --local-only" } }
+    let slug = board_slug(board_option(args,"--slug") ?? start_slug(board_option(args,"--title") ?? "deepwork"))?
+    let suffix = first_chars(std.enc.hex_32(std.crypto.sha256("$root:$slug:${std.sys.Clock.wall().ns}")),12)
+    let name = "${start_slug(slug)}-$suffix"
+    let target = "deepmode/$name"
+    let dir = native_join(root,".worktrees")
+    board_check_link(dir,"worktrees")?
+    let dest = native_join(dir,"dmb-$name")
+    if git_text(root,["cat-file","-e","$base^{commit}"]).is_none() && git_text(root,["fetch","--no-tags","origin","refs/heads/$branch"]).is_none() {
+        fail DbError { message:"Auto-Ship could not fetch the remote base" }
+    }
+    let _ = git_text(root,["worktree","add","-b",target.clone(),dest.clone(),base.clone()]) ?? { fail DbError { message:"Auto-Ship could not create the isolated worktree at $dest" } }
+    .Some(AutoShip { root:board_real(dest)?,branch:target,base,origin,slug,files })
+}
+
+priv fn ship_load(root: str) -> Option<AutoShip> needs { std.sys.Fs,std.sys.Process,std.sys.Env } fails { DbError } {
+    let path = ship_path(root)
+    let managed = root.replace("\\","/").contains("/.worktrees/dmb-")
+    if !file_exists(path) && !managed { return .None }
+    let invalid = DbError { message:"Auto-Ship plan or worktree identity missing or changed; delivery blocked" }
+    let branch = git_text(root,["symbolic-ref","--short","HEAD"]) ?? ""
+    if !file_exists(path) && !branch.starts_with("deepmode/") { return .None }
+    let raw = std.sys.Fs.read_text(board_contained(root,path)?) ?? { fail invalid }
+    let job = std.json.decode<AutoShip>(raw) ?? { fail invalid }
+    let name = branch.strip_prefix("deepmode/") ?? { fail invalid }
+    if root != job.root || branch != job.branch || !root.replace("\\","/").ends_with("/.worktrees/dmb-$name") ||
+       !rv_hex_id(cockpit_str(job.base),[40,64]) || ship_origin(root)? != job.origin { fail invalid }
+    .Some(job)
+}
+
+priv fn ship_stage(job: AutoShip) -> str needs { std.sys.Env,std.sys.Process } fails { DbError } {
+    let status = board_git(job.root,["status","--porcelain=v1","-z","--no-renames","-uall","--",".",":(exclude).scratch"]) ?? { fail DbError { message:"Auto-Ship could not inspect changes" } }
+    let args: Vec<str> = ["--literal-pathspecs","add","-A","--"]
+    for row in status.split("\u{0}") {
+        if row.is_empty() { continue }
+        if row.len() < 4 || !job.files.contains(row[3..]) { fail DbError { message:"Auto-Ship found unrelated changes in its worktree. Isolate them before retrying." } }
+        args.push(row[3..].clone())
+    }
+    if args.len() == 4 { fail DbError { message:"Auto-Ship found no task changes" } }
+    let _ = git_text(job.root,args) ?? { fail DbError { message:"Auto-Ship could not stage task paths" } }
+    git_text(job.root,["write-tree"]) ?? { fail DbError { message:"Auto-Ship could not pin the staged tree" } }
+}
+
+priv fn ship_scan(job: AutoShip,tree: str) needs { std.sys.Process,std.sys.Clock,std.sys.Env } fails { DbError } {
+    let bad = DbError { message:"Auto-Ship refuses unscannable, binary, oversized or non-regular files" }
+    let names = board_git(job.root,["diff","--name-only","-z","--no-renames",job.base.clone(),tree.clone(),"--"]) ?? { fail bad }
+    if names.is_empty() { fail DbError { message:"Auto-Ship has no staged diff" } }
+    let sensitive = compile_rule(r"(?i)(?:^|/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)|credentials?(?:\..*)?|secrets?(?:\..*)?|[^/]+\.(?:pem|key|p12|pfx|jks|keystore))$")
+    let literal = screen_rules().get("embedded-secret") ?? { fail bad }
+    let assignment = compile_rule(r#"(?i)\b(?:[a-z0-9_]*_)?(?:api[_-]?key|password|passwd|secret|token)["']?\s*[:=]\s*(?:["'][^"'\r\n]{6,}["']|[a-z0-9_+/.-]{12,})|github_pat_[a-z0-9_]{20,}"#)
+    for name in names.split("\u{0}") {
+        if name.is_empty() { continue }
+        if !job.files.contains(name) { fail DbError { message:"Auto-Ship refuses unrelated staged files" } }
+        let blocked = DbError { message:"Auto-Ship secret scan blocked a sensitive path or credential; remove it and retry" }
+        if find_rule(sensitive,name,0).is_some() { fail blocked }
+        let listing = rv_git_bounded(job.root,["ls-tree","-z",tree.clone(),"--",":(literal)$name"],4096) ?? { fail bad }
+        if listing.len() == 0 { continue }
+        let oid = rv_context_blob_id(listing.to_str() ?? "",name) ?? { fail bad }
+        let bytes = rv_git_bounded(job.root,["cat-file","blob",oid],2097152) ?? { fail bad }
+        let text = bytes.to_str() ?? { fail bad }
+        if text.contains("\u{0}") { fail bad }
+        if find_rule(literal,text,0).is_some() || find_rule(assignment,text,0).is_some() { fail blocked }
+    }
+}
+
+priv fn ship_commit(job: AutoShip,state: BoardState) -> str needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,Sqlite,std.Unsafe } fails { DbError } {
+    let root = job.root.clone()
+    let invalid = DbError { message:"Auto-Ship: HEAD, staged tree or verified files changed; refusing delivery" }
+    if git_text(root,["rev-parse","HEAD"]) != .Some(job.base.clone()) { fail invalid }
+    let tree = ship_stage(job)?
+    ship_scan(job,tree)?
+    if board_tree(root) != state.current_tree_sha || git_text(root,["write-tree"]) != .Some(tree.clone()) { fail invalid }
+    if hook_check_pre_ship_verdict(root,state.session_id,hook_spec_rubric_mode(root),true,true) is .Some(reason) { fail DbError { message:reason } }
+    let _ = git_text(root,["commit","-m","Deepmode: ${job.slug}"]) ?? { fail DbError { message:"Auto-Ship commit rejected; check Git identity and repository hooks" } }
+    let head = git_text(root,["rev-parse","HEAD"]) ?? { fail invalid }
+    if git_text(root,["rev-parse","HEAD^{tree}"]) != .Some(tree) || git_text(root,["rev-list","--parents","-n","1","HEAD"]) != .Some("$head ${job.base}") { fail invalid }
+    head
+}
+
+priv fn ship_prove(root: str,args: Vec<str>) -> Option<str> needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,Sqlite,std.Unsafe } fails { DbError } {
+    let path = board_real(root)?
+    if ship_load(path)?.is_none() { return .None }
+    let lock = board_lock(path,0)?
+    defer { std.sys.Fs.close(lock) ?? () }
+    let job = ship_load(path)? ?? { fail DbError { message:"Auto-Ship plan lost" } }
+    if ship_disabled() || board_target(path,prove_args(path,args))? != job.slug { fail DbError { message:"Auto-Ship disabled or board mismatch; not delivered" } }
+    let state = board_evaluate(path,job.slug,false)?
+    if !state.passed || state.paused {
+        if args.contains("--id") && !state.paused { return .Some("Auto-Ship pending: finish all specs") }
+        fail DbError { message:"Auto-Ship requires all proofs fresh and the board active" }
+    }
+    if job.commit.is_empty() {
+        job.commit = ship_commit(job,state)?
+        ship_save(job)?
+    } else {
+        if !rv_hex_id(cockpit_str(job.commit),[40,64]) || git_text(path,["rev-list","--parents","-n","1","HEAD"]) != .Some("${job.commit} ${job.base}") {
+            fail DbError { message:"Auto-Ship retry needs the original verified commit and parent" }
+        }
+        ship_scan(job,job.commit)?
+    }
+    let head = job.commit.clone()
+    if git_text(path,["rev-parse","HEAD"]) != .Some(head.clone()) || hook_shipped_tree_mismatch(path).is_some() ||
+       !board_evaluate(path,job.slug,false)?.passed || ship_origin(path)? != job.origin { fail DbError { message:"Auto-Ship: verified checkout changed; delivery blocked" } }
+    let remote = ship_remote(path,job.branch)?
+    let dest = "refs/heads/${job.branch}"
+    if remote.is_empty() {
+        let _ = git_text(path,["push","origin","$head:$dest"]) ?? { fail DbError { message:"Auto-Ship push rejected for $dest; retry dmb prove after resolving access or hook failures" } }
+    } else if remote != head { fail DbError { message:"Auto-Ship: $dest already points elsewhere; refusing to overwrite it" } }
+    if ship_remote(path,job.branch)? != head { fail DbError { message:"Auto-Ship: remote SHA verification failed for $dest" } }
+    job.verified = true
+    ship_save(job)?
+    .Some("Auto-Ship verified origin $dest $head")
+}
+
+priv fn ship_pending(root: str) -> Option<str> needs { std.sys.Fs,std.sys.Process,std.sys.Env,Sqlite,std.Unsafe } {
+    let loaded = ship_load(root) catch { DbError { message } => { return .Some(message) } }
+    let job = loaded ?? { return .None }
+    if board_slug_paused(root,job.slug) { return .None }
+    if !job.verified || job.commit.is_empty() || git_text(root,["rev-parse","HEAD"]) != .Some(job.commit.clone()) ||
+       hook_shipped_tree_mismatch(root).is_some() || (ship_remote(root,job.branch) ?? "") != job.commit {
+        return .Some("Auto-Ship has not verified the current remote commit. Run dmb prove --root \"$root\" --slug ${job.slug}.")
+    }
+    .None
+}

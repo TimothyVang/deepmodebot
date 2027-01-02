@@ -17,7 +17,7 @@ Paths are relative to this skill (`skill://deepmodebot/...` in `omp`; resolve on
 
 ## Deepwork 5-verb loop (`references/techniques/deepwork.md`)
 
-- `dmb start --root . --slug <slug> --title "<goal>" --spec "S1|<spec>|cmd:<proof>"` — orient (`dmb map`) + memory recall + Spec-to-100 init before edits.
+- `dmb start --root . --slug <slug> --title "<goal>" --spec "S1|<spec>|cmd:<proof>" --owned-file <path>` — repeat `--owned-file` per task path. Edit and prove only in the returned root.
 - `dmb note --root . --slug <slug> --hypothesis|--probe|--refuted|--pivot "<entry>"` — compaction-proof Hypothesis Journal in `.scratch/`.
 - `dmb prove --root . --slug <slug> [--id S1]` — runs proof cmd, updates Spec-to-100 (`100` only on exit 0), refreshes `dmb gate quality` receipt.
 - `dmb checkpoint --root . --slug <slug> [--pause --reason "..."]` — pause-safe WIP checkpoint; `--pause` unblocks `wip:`/`test(repro):` commits on non-default branches and clean stops.
@@ -33,7 +33,7 @@ Paths are relative to this skill (`skill://deepmodebot/...` in `omp`; resolve on
 
 `/deep <anything>` is the zero-human-thought autopilot across `agy`, `claude`, `codex`, `omp` (never require `/research`, `/suggest`, or `/tournament` picks).
 
-**0. Confirm intent first.** Read the request, prior decisions and relevant facts. At `/goal` or Deepmode kickoff, agree on outcome, scope, proof and delivery authorization. Ask once only if ambiguity changes the outcome; otherwise state assumptions and proceed. Headless runs choose a reversible default.
+**0. Confirm intent first.** Read the request and prior decisions. State outcome, scope and proof. Ask once only if ambiguity changes the outcome.
 
 Resolve routine blockers without handing them back. Check the failing caller, local precedent and prior attempts. If the answer depends on an external contract, read version-matched primary sources and test a counterexample locally. Keep private details out of queries. Choose the smallest reversible fix, log the evidence and rejected alternative with `dmb note`, implement it and rerun the original check. A failed approach calls for a different probe, not another identical attempt. Checkpoint only genuine access, approval or irreversible decisions. Finish independent work and report the remaining decisions together.
 
@@ -45,11 +45,11 @@ Resolve routine blockers without handing them back. Check the failing caller, lo
 
 | Size | Scope | Execution |
 |---|---|---|
-| **S** | `<= 30` lines, `<= 2` files; no auth, secrets, permissions, trust-boundary parsing, migrations, CI, or agent config | One-line restate, single-spec `dmb start`, fix, regression if behavioral, `dmb prove` + real check. Publish through the S lane only when authorized. |
-| **M** | Few files, one feature or bug with a cause to find | Matched playbook; inline if one owner suffices. Local: uncommitted; publish: Opening a PR. |
+| **S** | `<= 30` lines, `<= 2` files; no auth, secrets, permissions, trust-boundary parsing, migrations, CI, or agent config | One-line restate, single-spec `dmb start`, fix, regression if behavioral, real check + `dmb prove`. |
+| **M** | Few files, one feature or bug with a cause to find | Matched playbook; inline if one owner suffices. |
 | **L** | Cross-cutting, new module, many files, risky, or long-running | Full playbook within the delegation budget, **architect** if shapes differ, **show-me-your-work** trail. |
 
-Keep local work uncommitted unless asked to publish. For authorized delivery, open one PR per independent slice, each from its own worktree, and push each as soon as its proof passes. Never wait on one PR's checks, review or merge before pushing the next. Follow Opening a PR. Respect PR-only and hold instructions. Use a separate worktree when concurrent writers or unrelated edits could interfere.
+Auto-Ship is the default on published branches. No extra prompt. `dmb start` isolates the origin tip. After real checks, final `dmb prove` scans and commits owned files, pushes `origin/deepmode/*` and verifies the remote SHA. Report branch and SHA; failures block completion. Retry in the same root. Use `--local-only` for holds or host restrictions. Detached or no origin: local, uncommitted. Never force or merge by default. For requested PRs follow Opening a PR.
 
 **4. Tier, Prosecutor & SME.** Pick smallest proven tier (`references/delegation.md`). Run `dmb self-grill init --phase plan --prompt "<ask>"` before risky edits and `--phase both --refresh` + `dmb self-grill bundle` (**Confession + Prosecutor + Sieve**, `references/techniques/self-grill.md`) on M/L or sensitive diffs. Complex domains -> **sme-review** (+ **questionnaire**) before specs, loops, or Sprint 2+.
 

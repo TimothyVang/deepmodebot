@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Delivery hooks tangled the CLI with board setup and proof serialization",
+    "domain": "delivery",
+    "files": [
+      "native/blood/start.blood",
+      "native/blood/prove.blood"
+    ],
+    "fixed": [
+      "quality"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "deepmodebot",
+    "predicted": [
+      "quality"
+    ],
+    "proposal_sha256": "64fefa685fc95432c79bc30d7d5e0da172d0b9d5b9801c91326635f1a6d8635b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Separate starting a shipping session and JSON proof output from CLI orchestration"
+  },
+  "name": "Delivery hooks tangled the CLI with board setup and proof serialization",
+  "opened_round": 1,
+  "problem_id": "P-0666bb6f",
+  "proposal_id": "auto-quality-01a2d643",
+  "schema_version": 1
+}

@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Historical CLI snapshots predate explicit Auto-Ship help, hook instructions and the two proof delivery fields.",
+    "domain": "release",
+    "files": [
+      "test/cli/start.blood",
+      "native/blood/prove.test.mjs",
+      "native/blood/hook.test.mjs"
+    ],
+    "fixed": [
+      "startup",
+      "proof",
+      "hooks"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "parity",
+    "predicted": [
+      "startup",
+      "proof",
+      "hooks"
+    ],
+    "proposal_sha256": "15b99619140e30e89142403165566c8c4edf54e5838d1644d9925daae6de102c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Check exact new help and session instructions and require null delivery fields on every unshipped proof, comparing all shared output unchanged."
+  },
+  "name": "Historical CLI snapshots predate explicit Auto-Ship help, hook instructions and the two proof delivery fields.",
+  "opened_round": 1,
+  "problem_id": "P-7cc69ac8",
+  "proposal_id": "contracts-01a2d643",
+  "schema_version": 1
+}

@@ -1,6 +1,6 @@
 namespace dmb
 
-priv const DMB_VERSION: str = "0.11.14"
+priv const DMB_VERSION: str = "0.12.0"
 
 priv fn version_cli() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$DMB_VERSION\n")?

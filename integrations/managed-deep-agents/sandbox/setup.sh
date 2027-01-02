@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Release that ships the worker, f2p and mutation gates. Bump together with the Deepmode release.
-DEEPMODEBOT_VERSION="${DEEPMODEBOT_VERSION:-0.11.14}"
+DEEPMODEBOT_VERSION="${DEEPMODEBOT_VERSION:-0.12.0}"
 
 apt-get update
 apt-get install -y --no-install-recommends git nodejs npm ca-certificates libsqlite3-0

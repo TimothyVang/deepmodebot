@@ -8,9 +8,9 @@ High-leverage engineering fails for four predictable reasons: scope drift, silen
 
 | Verb | Command | Purpose |
 |---|---|---|
-| **Start** | `dmb start --root . --slug <slug> --title "<goal>" --spec "S1\|<spec>\|cmd:<proof>"` | One-shot orient (`dmb map`) + project memory recall (`dmb memory`) + Spec-to-100 board init (`dmb spec init`). |
+| **Start** | `dmb start --root . --slug <slug> --title "<goal>" --spec "S1\|<spec>\|cmd:<proof>" --owned-file <path>` | Repeat per task path. On a published branch work only in the returned isolated root. For a hold or restricted host use `--local-only` or `DEEPMODEBOT_AUTO_SHIP=off` before starting. |
 | **Note** | `dmb note --root . --slug <slug> --hypothesis\|--probe\|--refuted\|--pivot "<entry>"` | Appends a timestamped entry to the compaction-proof Hypothesis Journal stored in the board and project memory. |
-| **Prove** | `dmb prove --root . --slug <slug> [--id S1]` | Atomic verification: runs the locked proof command, updates Spec-to-100 (`100` only on exit 0), and refreshes the `dmb gate quality` receipt. |
+| **Prove** | `dmb prove --root . --slug <slug> [--id S1]` | Runs locked proofs and refreshes quality. Auto-Ship commits and pushes when all specs pass. Require verified branch and remote SHA. Retry rejected pushes with the same command in the same root. |
 | **Checkpoint** | `dmb checkpoint --root . --slug <slug> [--pause --reason "..."]` | Saves a pause-safe WIP checkpoint; `--pause` explicitly authorizes `wip:` / `test(repro):` commits on non-default branches and clean stops without fake `100`s. |
 | **Resume** | `dmb resume --root . [--slug <slug>]` | Prints a 10-line compaction/restart recovery digest: verified `X/Y`, next gap to `100`, active hypotheses, and last failing proof. |
 

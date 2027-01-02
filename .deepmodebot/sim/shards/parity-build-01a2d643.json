@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Rust reference at pinned SHA reports 0.11.14 in all CLI output while current version is 0.12.0. Reproduce version transition using a test-only Cargo workspace copy without changing reference code or comparisons.",
+    "domain": "release",
+    "files": [
+      ".github/workflows/test.yml",
+      "test/cli/build-reference.sh",
+      "native/blood/README.md"
+    ],
+    "fixed": [
+      "release-parity"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "parity",
+    "predicted": [
+      "release-parity"
+    ],
+    "proposal_sha256": "28fe8dcb0af5f235e27bd03fc63a87345d36ee6e62d267851add11a3fbb8d5d7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Build a parity-only Rust binary from a disposable copy with aligned Cargo workspace versions while preserving original historical regression checks."
+  },
+  "name": "Rust reference at pinned SHA reports 0.11.14 in all CLI output while current version is 0.12.0. Reproduce version transition using a test-only Cargo workspace copy without changing reference code or comparisons.",
+  "opened_round": 1,
+  "problem_id": "P-ae69483b",
+  "proposal_id": "parity-build-01a2d643",
+  "schema_version": 1
+}

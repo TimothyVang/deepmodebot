@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Historical start help lacks the new --owned-file and --local-only flags and explicit remote push disclosure.",
+    "domain": "release",
+    "files": [
+      "test/cli/start.blood"
+    ],
+    "fixed": [
+      "start-help"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "parity",
+    "predicted": [
+      "start-help"
+    ],
+    "proposal_sha256": "11139f748270228d2c19a5e51a0fd21b06ee58d7bc0c0f0faf3973d7f14d088b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Validate exact historical and current start usage independently including the required new Auto-Ship disclosure."
+  },
+  "name": "Historical start help lacks the new --owned-file and --local-only flags and explicit remote push disclosure.",
+  "opened_round": 1,
+  "problem_id": "P-4d8837c2",
+  "proposal_id": "help-parity-01a2d643",
+  "schema_version": 1
+}

@@ -1,5 +1,24 @@
 namespace dmb
 
+priv struct StartSession {
+    root: str, path: str, mode: str, board: str, banner: str,
+}
+
+priv fn start_session(path: str,args: Vec<str>) -> StartSession
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env,Sqlite,std.Unsafe,std.sys.Stdio } fails { DbError } {
+    let root = quota_root(path) catch {
+        UsageError { message } => { fail DbError { message } }
+    }
+    if ship_start(root,args)? is .Some(job) {
+        let (mode,board,banner) = start_board(job.root,args)?
+        ship_save(job)?
+        let hint = "Auto-Ship: edit and prove only in ${job.root}. Final proof pushes origin/${job.branch} from ${job.base}."
+        return StartSession { root:job.root.clone(),path:job.root.clone(),mode,board,banner:"$hint\n$banner" }
+    }
+    let (mode,board,banner) = start_board(root,args)?
+    StartSession { root,path:path.clone(),mode,board,banner }
+}
+
 priv fn start_slug(title: str) -> str {
     let slug = ""
     for c in std.bytes.of_str(std.text.ascii_lower_str(title)) {
@@ -66,16 +85,18 @@ priv fn start_read(root: str, prompt: str, detailed: bool) -> (str,Vec<MemoryEnt
 
 priv fn start_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, Sqlite, std.Unsafe, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError } {
     if args.contains("--help") || (args.get(0) ?? "") == "-h" {
-        std.sys.Stdio.write_out("Usage: dmb start [--root DIR] [--slug S] [--title T] [--session ID] [--spec ID|TEXT|cmd:PROOF ...] [--specs-json FILE] [--size S|M|L] [--map] [--json]\n")?
+        std.sys.Stdio.write_out("Usage: dmb start [--root DIR] [--slug S] [--title T] [--session ID] [--spec ID|TEXT|cmd:PROOF ...] [--specs-json FILE] [--owned-file REL ... | --local-only] [--size S|M|L] [--map] [--json]\nNew boards on published branches use Auto-Ship. Edit and prove only in the returned root; final proof commits and pushes to origin/deepmode/*.\n")?
         return 0
     }
-    let path = board_option(args,"--root") ?? real_path(".")?
-    let root = quota_root(path) catch {
-        UsageError { message } => { std.sys.Stdio.eprintln("ERROR: $message"); return 2 }
-    }
-    let (mode,board,banner) = start_board(root,args) catch {
+    let requested = board_option(args,"--root") ?? real_path(".")?
+    let session = start_session(requested,args) catch {
         DbError { message } => { std.sys.Stdio.eprintln("ERROR: $message"); return 2 }
     }
+    let root = session.root
+    let path = session.path
+    let mode = session.mode
+    let board = session.board
+    let banner = session.banner
     let prompt = board_option(args,"--title") ?? board_option(args,"--slug") ?? ""
     let budget = auto_plan(root,prompt)
     let force = args.contains("--map")

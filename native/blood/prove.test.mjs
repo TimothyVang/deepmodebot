@@ -71,6 +71,14 @@ function compare(label,exercise) {
         } else assert.equal(cq.receipt,null);
         if(sub==="prove") {
           assert.equal(data.spec_exit,status);
+          if(exe===rust) {
+            assert.ok(!Object.hasOwn(data,"delivery") && !Object.hasOwn(data,"delivery_error"));
+            data.delivery=null;
+            data.delivery_error=null;
+          } else {
+            assert.equal(data.delivery,null);
+            assert.equal(data.delivery_error,null);
+          }
           if(data.spec_error?.startsWith("{")) {
             assert.deepEqual(parseShared(data.spec_error),data.spec);
             data.spec_error = parseShared(data.spec_error);
