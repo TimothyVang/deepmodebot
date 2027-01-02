@@ -23,10 +23,12 @@ priv fn loop_state_json(state: GoalProgress) -> std.json.Value {
     let value = std.json.Value.parse(std.json.encode(state)) ?? .Null
     let untimed = state.deadline_ms.is_none()
     let no_failure = state.failure_signature.is_empty()
-    if !untimed && !no_failure { return value }
+    let no_streak = state.failure_streak == 0
+    if !untimed && !no_failure && !no_streak { return value }
     let fields = decision_fields(value)
     if untimed { let _ = fields.remove("deadline_ms") }
     if no_failure { let _ = fields.remove("failure_signature") }
+    if no_streak { let _ = fields.remove("failure_streak") }
     rules_obj(fields)
 }
 

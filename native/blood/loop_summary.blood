@@ -61,7 +61,7 @@ priv fn loop_summary_data(run: LoopRun, code: u8, reason: str, iters: u64, inclu
     fields.insert("stage",cockpit_str(run.gate.stage))
     if code != 0 && !run.state.failure_signature.is_empty() && loop_stop_reason(run.gate.stage).is_none() {
         fields.insert("failure_signature",cockpit_str(run.state.failure_signature))
-        fields.insert("failure_streak",cockpit_num(run.state.consecutive_failures))
+        fields.insert("failure_streak",cockpit_num(run.state.failure_streak))
     }
     fields.insert("active_sprint",std.json.Value.parse(std.json.encode(ctx.active_sprint)) ?? .Null)
     fields.insert("scope",run.gate.manifest_summary.clone() ?? .Null)

@@ -9,9 +9,9 @@ priv fn resilience_signature(stage: str, exit: Option<i32>, output: str) -> str 
 }
 
 priv fn resilience_repeat(mut state: GoalProgress, signature: str) {
-    if signature.is_empty() { state.consecutive_failures = 0 }
-    else if state.failure_signature == signature { state.consecutive_failures += 1 }
-    else { state.consecutive_failures = 1 }
+    if signature.is_empty() { state.failure_streak = 0 }
+    else if state.failure_signature == signature { state.failure_streak += 1 }
+    else { state.failure_streak = 1 }
     state.failure_signature = signature.clone()
 }
 
@@ -101,12 +101,12 @@ test "resilience fingerprints action failures without treating unavailable check
     assert resilience_signature("check",.Some(78),"environment problem").is_empty()
     assert resilience_signature("check",.Some(1),"Error: listen EPERM: 127.0.0.1").is_empty()
     assert resilience_signature("check",.None,"partial output").is_empty()
-    let state = GoalProgress {}
+    let state = GoalProgress { consecutive_failures:4 }
     resilience_repeat(mut state,a)
     resilience_repeat(mut state,b)
-    assert state.consecutive_failures == 2
+    assert state.failure_streak == 2
     resilience_repeat(mut state,c)
-    assert state.consecutive_failures == 1
+    assert state.failure_streak == 1
     resilience_repeat(mut state,"")
-    assert state.consecutive_failures == 0
+    assert state.failure_streak == 0 && state.consecutive_failures == 4
 }

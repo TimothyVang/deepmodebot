@@ -476,11 +476,13 @@ process.exitCode = code;
     ["unavailable", [["red", 1], ["unavailable", 78], ["listen EPERM: 127.0.0.1", 1]]],
     ["timeout", [["red", 1], ["red", 1, 60_000], ["red", 1]]],
   ]) {
-    const p = fixture(name, outputs, { repeat_failure_limit: 2, check_minutes: 0.05 });
+    const options = name === "alternate" ? { escalate_after: 2, escalate_harness_args: "--model alternate-model" } : {};
+    const p = fixture(name, outputs, { repeat_failure_limit: 2, check_minutes: 0.05, ...options });
     const result = run(p);
     assert.equal(result.exit_reason, "iteration_cap");
     assert.equal(p.launches().length, outputs.length);
     assert.equal(result.failure_streak, name === "unavailable" ? undefined : 1);
+    if (name === "alternate") assert.deepEqual(p.launches().map(argv => argv.includes("alternate-model")), [false, false, true]);
     assert.deepEqual(harvest(p), []);
   }
 });

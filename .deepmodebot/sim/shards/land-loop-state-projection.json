@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "Legacy run status projects new optional fields with synthetic defaults from GoalProgress",
+    "domain": "cli",
+    "files": [
+      "native/blood/loop_state.blood",
+      "native/blood/loop_status.blood"
+    ],
+    "fixed": [
+      "Legacy untimed status and recovery match the pinned CLI",
+      "Timed status retains its deadline without an empty signature",
+      "Untimed status retains a recorded signature without a null deadline"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Legacy untimed status and recovery match the pinned CLI",
+      "Timed status retains its deadline without an empty signature",
+      "Untimed status retains a recorded signature without a null deadline"
+    ],
+    "proposal_sha256": "4976267adfb030e9f2658fab7223239d556afb755c8a74254a63e9d7dd77dfc4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Omit the empty failure signature and absent deadline independently from status and recovery while preserving populated values and the saved state"
+  },
+  "name": "Legacy run status projects new optional fields with synthetic defaults from GoalProgress",
+  "opened_round": 1,
+  "problem_id": "P-9f9f1b11",
+  "proposal_id": "land-loop-state-projection",
+  "schema_version": 1
+}

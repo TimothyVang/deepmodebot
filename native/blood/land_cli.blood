@@ -177,7 +177,7 @@ test "CI evidence scopes identical cases to jobs and refuses opaque comparisons"
     let a = LandCiJob { id:"a",status:"failed",failure:.Some(evidence.clone()) }
     let b = LandCiJob { id:"b",status:"failed",failure:.Some(evidence.clone()) }
     let base = LandCiSummary { ok:false,jobs:[a.clone()] }
-    let candidate = LandCiSummary { ok:false,jobs:[a.clone(),b.clone()] }
+    let candidate = LandCiSummary { ok:false,jobs:[a.clone(),b] }
     let .Failed { ids:base_ids,.. } = land_ci_check(1,std.json.encode(base)) else { assert false; return }
     let .Failed { ids,.. } = land_ci_check(1,std.json.encode(candidate)) else { assert false; return }
     assert land_new_failures(ids,base_ids) == [land_ci_case("b",evidence.check,case)]

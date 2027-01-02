@@ -10,7 +10,7 @@ import {blood,rust,referenceOnly,workspace} from "./live.test.mjs";
 function compare(label,exercise) {
   test("prompt "+label,()=>{
     const {repo,env,git}=workspace("prompt-"+label);
-    function run(args,input="",status=0) {
+    function run(args,input="",status=0,expectedChange) {
       const argv=["prompt",...args];
       function invoke(exe) {
         const proc=spawnSync(exe,argv,{cwd:repo,env,input,encoding:"utf8",timeout:30000,windowsHide:true});
@@ -21,7 +21,9 @@ function compare(label,exercise) {
         return {output,stderr};
       }
       const expected=invoke(rust);
-      if (!referenceOnly) assert.deepEqual(invoke(blood),expected,JSON.stringify({argv,input}));
+      const label=JSON.stringify({argv,input});
+      if (expectedChange) assert.deepEqual(expected,expectedChange.reference,label);
+      if (!referenceOnly) assert.deepEqual(invoke(blood),expectedChange?.candidate ?? expected,label);
       if (status) assert.ok(expected.stderr.trim());
       return expected.output;
     }
@@ -131,10 +133,25 @@ compare("roots",({repo,env,run,git})=>{
   assert.match(dirty.upgraded_prompt,/Reuse existing verify skill/);
 });
 
+compare("help and usage",({run})=>{
+  const legacy="prompt <clarify|upgrade|mask-seeds|suggest>";
+  const expanded="prompt <clarify|upgrade|mask-seeds|suggest|translate|rot|checkpoint>";
+  const help=`${expanded}\n  translate (--prompt TEXT|--stdin) [--format json|xml|chat|harness]\n  rot (--prompt TEXT|--stdin) --against FILE\n  checkpoint [--root DIR]\n`;
+  for (const flag of ["help","--help","-h"]) {
+    run([flag],"",0,{
+      reference:{output:`${legacy}\n`,stderr:""},
+      candidate:{output:help,stderr:""},
+    });
+  }
+  run([],"",2,{
+    reference:{output:"",stderr:`usage: ${legacy} ...\n`},
+    candidate:{output:"",stderr:`usage: ${expanded} ...\n`},
+  });
+});
+
 compare("errors",({run,repo})=>{
-  for (const flag of ["help","--help","-h"]) assert.match(run([flag]),/clarify/);
   for (const args of [
-    [],["unknown"],["mask-seeds","--quote"],["clarify","--root"],["upgrade","--prompt"],
+    ["unknown"],["mask-seeds","--quote"],["clarify","--root"],["upgrade","--prompt"],
     ["upgrade","--prompt","fix it","--root",join(repo,"absent")],
     ["upgrade","--prompt","fix it","--root",join(repo,"README.md")],
     ["mask-seeds","--stdin"],["upgrade","--stdin"],

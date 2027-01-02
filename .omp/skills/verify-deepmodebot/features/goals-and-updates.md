@@ -25,7 +25,11 @@ Retain rejected attempts, missing votes and minority findings. Planning consensu
 
 Run `node --test --test-name-pattern="time window" test/persistent-loop.test.mjs` against a built CLI. Interrupt both a timed run and a timed supervisor in disposable projects, wait for the saved deadline, and invoke `dmb loop resume`. Expect `time_window` with exit 2, the original deadline in the summary, and no second worker. An untimed improvement still defaults to one cycle; a timed improvement with no cycle count can start the next cycle.
 
-For interrupted goals, compare `dmb loop status <goal.md> --json` against the pinned CLI. Untimed `run_state` omits `deadline_ms`; timed `run_state` reports the saved timestamp as a number.
+For interrupted goals, compare `dmb loop status <goal.md> --json` against the pinned CLI. Untimed `run_state` omits `deadline_ms`; timed `run_state` reports the saved timestamp as a number. No actionable streak means no `failure_signature` or `failure_streak`.
+
+## Escalation and repeated failures
+
+Run `node --test --test-name-pattern="live repeat breaker" test/persistent-loop.test.mjs` against the candidate. Stable actionable failures trip `repeat_failure_limit` and produce a harvestable streak; alternating or unavailable checks do not. On alternating check output, `escalate_after` still switches the next worker without tripping the repeat breaker. The offline CLI comparison's `loop run repair` case also requires escalation after a silent failed check.
 
 ## Supervised goals
 

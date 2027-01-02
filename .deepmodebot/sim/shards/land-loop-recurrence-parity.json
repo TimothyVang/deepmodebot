@@ -1,0 +1,46 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "The qualifying repeated-failure streak replaced the historical consecutive failure counter, suppressing explicitly configured escalation on silent or alternating checks",
+    "domain": "cli",
+    "files": [
+      "native/blood/board_recovery.blood",
+      "native/blood/loop_execute.blood",
+      "native/blood/loop_state.blood",
+      "native/blood/loop_status.blood",
+      "native/blood/loop_summary.blood",
+      "native/blood/resilience.blood",
+      "test/persistent-loop.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [
+      "Silent legacy check escalates and repairs with the pinned output",
+      "Alternating failures escalate under the legacy option without a false recurrence stop",
+      "Stable failures still produce and harvest the qualifying streak",
+      "Legacy status and recovery preserve absent additive fields"
+    ],
+    "missed": [],
+    "passed": 4,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Silent legacy check escalates and repairs with the pinned output",
+      "Alternating failures escalate under the legacy option without a false recurrence stop",
+      "Stable failures still produce and harvest the qualifying streak",
+      "Legacy status and recovery preserve absent additive fields"
+    ],
+    "proposal_sha256": "0f36fe1986389262a53f9cd604eede2029ceee0f1b68855f735f60db14a0ecbf",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Keep historical escalation separate from the persisted actionable failure streak used by recurrence and harvest, and omit the inactive additive state from legacy JSON"
+  },
+  "name": "The qualifying repeated-failure streak replaced the historical consecutive failure counter, suppressing explicitly configured escalation on silent or alternating checks",
+  "opened_round": 1,
+  "problem_id": "P-d5edcc0f",
+  "proposal_id": "land-loop-recurrence-parity",
+  "schema_version": 1
+}
