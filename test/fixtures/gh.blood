@@ -1,5 +1,29 @@
 namespace fixture
 
+priv fn lesson_pr_gh(args:Vec<str>) -> u8 needs {std.sys.Env,std.sys.Fs,std.sys.Stdio} {
+    let path = std.sys.Env.var("DMB_LESSON_PR_FIXTURE") ?? { return 64 }
+    let mode = std.sys.Env.var("DMB_LESSON_PR_MODE") ?? ""
+    let url = "https://example.invalid/owner/repo/pull/1"
+    if (args.get(0) ?? "") != "pr" { return 65 }
+    let action = args.get(1) ?? ""
+    if action == "list" {
+        if mode != "create" { out("$url\n") }
+        return 0
+    }
+    if action == "view" {
+        out("{\"state\":\"OPEN\",\"statusCheckRollup\":[]}\n")
+        return 0
+    }
+    let expected = if mode == "create" { "create" } else { "edit" }
+    if action != expected || args.len() < 4 || args[args.len()-2] != "--body-file" { return 66 }
+    if action == "edit" && args[2] != url { return 67 }
+    let body = std.sys.Fs.read_text(args[args.len()-1]) ?? { return 68 }
+    std.sys.Fs.write_atomic(path,body) ?? { return 69 }
+    if mode == "failure" { err("the pull request could not be edited\n"); return 1 }
+    if action == "create" { out("$url\n") }
+    0
+}
+
 priv fn workflows_gh(args:Vec<str>) -> u8
     needs {std.sys.Env,std.sys.Fs,std.sys.Stdio} {
     if (std.sys.Env.var("DMB_WORKFLOWS_FIXTURE") ?? "") != "1" { return 64 }

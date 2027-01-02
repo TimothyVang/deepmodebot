@@ -7,6 +7,8 @@ metadata:
 
 # Engineering domain rules
 
+Vendor docs change daily. Before relying on a dated fact here, run `dmb trending docs --skill domain-rules [words]`. It lists new and changed pages for the docs this skill tracks, or the pages matching your words. Read the page, then act.
+
 Distilled from 102 public 2026 engineering talks (full source key table: `references/sources.md`) and 450+ benchmarked server implementations (`high-scale-server-optimization.md`, `data-structures-and-cache-optimization.md`), current as of 2026-11-20. Read only the file your task touches.
 
 | File | Read when |

@@ -1,0 +1,38 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Cited vendor URLs move and nothing rechecks them, and a verify-skill paragraph passed the 760 byte line limit",
+    "domain": "keep-current-links",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/video-forensics.md",
+      "plugins/deepmodebot/skills/software-architecture/references/databases.md",
+      "plugins/deepmodebot/skills/software-architecture/references/monorepos.md",
+      ".omp/skills/verify-deepmodebot/features/repositories.md",
+      ".agents/skills/verify-deepmodebot/features/repositories.md"
+    ],
+    "fixed": [
+      "dead-links-resolve",
+      "verify-skill-line-limit"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "reference-links",
+    "predicted": [
+      "dead-links-resolve",
+      "verify-skill-line-limit"
+    ],
+    "proposal_sha256": "093f95d781968db3aff04bafc6a51310d799a8ff022a55ae1f79c614bc67e0a7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Replace five dead reference links and split an overlong verify-skill paragraph (proposal opened after the edit was drafted, before evaluation)"
+  },
+  "name": "Cited vendor URLs move and nothing rechecks them, and a verify-skill paragraph passed the 760 byte line limit",
+  "opened_round": 1,
+  "problem_id": "P-348fe417",
+  "proposal_id": "keep-current-links",
+  "schema_version": 1
+}

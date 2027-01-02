@@ -102,6 +102,11 @@ priv fn world_kill_tree(pid: u32) needs { WorldHost,std.Unsafe,std.sys.Process }
     let _ = WorldHost.killpg(pid.to_i32(),9)
 }
 
+/// Whether any process of a copy's group is still listed after its leader ended.
+priv fn world_group_left(pid: u32) -> bool needs { WorldHost,std.Unsafe } {
+    std.os.target() != .Windows && WorldHost.killpg(pid.to_i32(),0) == 0
+}
+
 // The app outlives this command, so it must not keep our own output pipes open.
 priv fn world_spawn_windows(line: str, root: str, log: str) -> Option<WorldChild> needs { WorldHost,std.Unsafe,std.sys.Env } {
     let attrs: Vec<u64> = [24,0,1]

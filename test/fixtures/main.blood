@@ -40,7 +40,10 @@ pub fn main() -> u8 needs {std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Stdio,
     let name = tool_name(std.text.from_utf8_lossy(bytes.view_of()))
     let args = std.os.args()
     match name {
-        "gh" => workflows_gh(args)
+        "gh" => {
+            if std.sys.Env.var("DMB_LESSON_PR_FIXTURE").is_some() { return lesson_pr_gh(args) }
+            workflows_gh(args)
+        }
         "curl" => transport(args)
         "docker" => docker(args)
         "agent-browser" => browser(args)

@@ -7,6 +7,8 @@ metadata:
 
 # App automation relay
 
+Vendor docs change daily. Before relying on a dated fact here, run `dmb trending docs --skill app-automation-relay [words]`. It lists new and changed pages for the docs this skill tracks, or the pages matching your words. Read the page, then act.
+
 Use the omp browser relay's **observe → act by ID → wait for state** pattern when an agent needs to drive an app. The control interface is portable; the target integration and measured speed are not.
 
 1. Identify the exact app, allowed actions, and whether the session is owned or borrowed. Prefer a supported plugin/IPC or structured CLI; otherwise try an opted-in WebView, OS accessibility, or a PTY. Use visual input only when no structured interface exists. Pick the matching recipe in `references/adapter-cookbook.md`.

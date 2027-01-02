@@ -70,13 +70,17 @@ priv fn learn_record(dmb: str, dir: str, lines: Vec<str>, config: LearnConfig) n
 }
 
 priv fn learn_pull_request(dir: str, lines: Vec<str>) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+    let repo = learn_slug(dir)?
+    let open = learn_step_of("look for the pull request","gh",["pr","list","--repo",repo.clone(),"--head",LEARN_BRANCH,"--state","open","--json","url","--jq",".[0].url // \"\""])?
     let body = "These lessons come from earlier chats. Each one was backed by exact quotes, challenged by a second model, and compared with and without it.\n\n${std.text.join(lines,"\n")}\n\nChecks run: dmb gate agents check, dmb gate slop."
-    let open = learn_step_of("look for the pull request","gh",["pr","list","--repo",learn_slug(dir)?,"--head",LEARN_BRANCH,"--state","open","--json","url","--jq",".[0].url // \"\""])?
+    let path = native_join(dir,".deepmodebot/lesson-pr-body.${std.os.current_pid()}.md")
+    std.sys.Fs.write_atomic(path,body) ?? { fail DbError { message:"cannot write the pull request body" } }
+    defer { std.sys.Fs.remove(path) ?? () }
     if !open.trim().is_empty() {
-        let _ = learn_step_of("update the pull request","gh",["pr","edit",open.trim(),"--body",body])?
+        let _ = learn_step_of("update the pull request","gh",["pr","edit",open.trim(),"--body-file",path.clone()])?
         return open.trim()
     }
-    learn_step_of("open the pull request","gh",["pr","create","--repo",learn_slug(dir)?,"--base","main","--head",LEARN_BRANCH,"--title","Add lessons learned from earlier chats","--body",body])?.trim()
+    learn_step_of("open the pull request","gh",["pr","create","--repo",repo,"--base","main","--head",LEARN_BRANCH,"--title","Add lessons learned from earlier chats","--body-file",path.clone()])?.trim()
 }
 
 priv fn learn_slug(dir: str) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {

@@ -150,6 +150,8 @@ priv fn world_stop(copy: WorldCopy) -> bool needs { WorldHost,std.Unsafe,std.sys
             if std.sys.Clock.now() > end { fail UsageError { message:"process ${started.pid} does not end" } }
             std.sys.Clock.sleep(std.time.millis(50))
         }
+        let gone = std.sys.Clock.now() + 2000000000
+        while world_group_left(started.pid) && std.sys.Clock.now() < gone { std.sys.Clock.sleep(std.time.millis(10)) }
     }
     std.sys.Fs.remove(world_file(copy,"json")) catch {
         std.sys.IoError { kind,.. } => { fail UsageError { message:gate_map_error(kind) } }

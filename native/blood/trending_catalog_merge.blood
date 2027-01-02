@@ -68,7 +68,8 @@ priv fn trending_observation(item: std.json.Value,today: str) -> CatalogEntry {
     let language = board_display(item,"language")
     let topic = board_display(item,"topic")
     let stars = (item.get("stargazers_count") ?? .Null).as_i64() ?? 0
-    let label = if topic.is_empty() { "github-search" } else { "github-search:$topic" }
+    let found_by = board_display(item,"found_by",topic)
+    let label = if found_by.is_empty() { "github-search" } else { "github-search:$found_by" }
     let entry = CatalogEntry {
         name:name.clone(),url:if url.is_empty() { "https://github.com/$name" } else { url },
         github_id:(item.get("id") ?? .Null).as_u64(),
@@ -78,6 +79,7 @@ priv fn trending_observation(item: std.json.Value,today: str) -> CatalogEntry {
     }
     if !language.is_empty() { entry.language = .Some(language) }
     if !topic.is_empty() { entry.topics.push(topic) }
+    trending_union(mut entry.topics,visual_strings(item,"topics"))
     entry
 }
 

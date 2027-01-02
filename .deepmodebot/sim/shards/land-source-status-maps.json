@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "Timed admission and untimed status compatibility need mirrored executable verification instructions",
+    "domain": "cli",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [
+      "Both installed maps give identical status verification"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Both installed maps give identical status verification"
+    ],
+    "proposal_sha256": "302f8b99cd54cd7912ff0317b2e3b33376bca16339916f0690ebf87fc7ab4998",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document exact timed and untimed public status cases in both installed goal verification maps"
+  },
+  "name": "Timed admission and untimed status compatibility need mirrored executable verification instructions",
+  "opened_round": 1,
+  "problem_id": "P-08f97420",
+  "proposal_id": "land-source-status-maps",
+  "schema_version": 1
+}

@@ -1,0 +1,96 @@
+namespace dmb
+
+priv const TRENDING_AI:str = "claude OR mcp OR agent OR llm OR skills"
+
+// A star-sorted topic search only surfaces established projects, so new
+// repositories need their own creation-date queries.
+priv fn trending_discovery(req:TrendingRequest,today:str) -> TrendingRequest {
+    let out = req.clone()
+    out.queries = [
+        TrendingQuery { label:"new-this-week",query:"$TRENDING_AI is:public created:>=${repo_shift_date(today,-7)} stars:>=30" },
+        TrendingQuery { label:"new-this-month",query:"$TRENDING_AI is:public created:>=${repo_shift_date(today,-30)} stars:>=200" },
+    ]
+    out
+}
+
+priv fn trending_stale(cat:Catalog,today:str,revision:str) -> bool {
+    (cat.updated ?? "") <= repo_shift_date(today,-1) || cat.reference_revision != .Some(revision.clone())
+}
+
+priv fn trending_adoptable(local:Catalog,published:Catalog,today:str,revision:str) -> bool {
+    if published.repos.is_empty() { return false }
+    if published.reference_revision != .Some(revision.clone()) { return local.repos.is_empty() }
+    let theirs = published.updated ?? ""
+    let ours = local.updated ?? ""
+    theirs > ours || (theirs == ours && !trending_stale(published,today,revision))
+}
+
+priv fn trending_published(file:str) -> str
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let repo = board_display(ghb_brand(),"repo")
+    if !repo.contains("/") { fail UsageError { message:"the brand names no repository" } }
+    let (status,body) = net_get("https://raw.githubusercontent.com/$repo/main/trending/$file",16777216,15000)?
+    if status != 200 { fail UsageError { message:"published $file returned HTTP $status" } }
+    body
+}
+
+priv fn trending_cache_dir() -> str needs { std.sys.Fs } {
+    let root = install_git_root() ?? ws_real(".")
+    native_join(scratch_dir(root) ?? native_join(root,".scratch"),"trending")
+}
+
+priv fn trending_rebuild(dir:str,today:str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock } fails { UsageError } {
+    let req = TrendingRequest { topics:trending_csv(TRENDING_TOPICS),limit:10 }
+    let _ = trending_update(TrendingOptions { dir:dir.clone(),req },today)?
+}
+
+priv fn trending_refresh_docs(dir:str,today:str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock,std.sys.Dns,std.sys.Stdio } {
+    let _ = doc_update(dir,today) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("warning: documentation check failed ($message)"); return }
+    }
+}
+
+/// Bring the catalog up to date and return the folder to search. The tracked
+/// `trending/` copy is only read: refreshed data goes to the scratch copy.
+priv fn trending_refresh(opts:TrendingOptions,today:str) -> str
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock,std.sys.Dns,std.sys.Stdio } {
+    let revision = trending_reference_revision(trending_references() ?? "")
+    let local = trending_load_catalog(native_join(opts.dir,"catalog.json"))
+    if !trending_stale(local,today,revision) { return opts.dir.clone() }
+    let dir = if opts.fixed { opts.dir.clone() } else { trending_cache_dir() }
+    if dir != opts.dir {
+        let cached = trending_load_catalog(native_join(dir,"catalog.json"))
+        if !trending_stale(cached,today,revision) { return dir }
+        if (cached.updated ?? "") >= (local.updated ?? "") && !cached.repos.is_empty() { local = move cached }
+        else {
+            trending_save(dir,local,today) catch {
+                UsageError { message } => {
+                    std.sys.Stdio.eprintln("warning: refresh failed ($message); searching the stale catalog")
+                    return opts.dir.clone()
+                }
+            }
+        }
+    }
+    let text = trending_published("catalog.json") catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("warning: could not read the published catalog ($message)"); "" }
+    }
+    let published = trending_parse_catalog(text)
+    if trending_adoptable(local,published,today,revision) {
+        let fresh = !trending_stale(published,today,revision)
+        let saved = true
+        trending_save(dir,published,today) catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("warning: $message"); saved = false }
+        }
+        if saved {
+            if fresh { return dir }
+            local = move published
+        }
+    }
+    std.sys.Stdio.eprintln("catalog last updated ${local.updated ?? "never"}; rebuilding it")
+    trending_rebuild(dir,today) catch {
+        UsageError { message } => { std.sys.Stdio.eprintln("warning: refresh failed ($message); searching the stale catalog") }
+    }
+    dir
+}

@@ -85,7 +85,7 @@ priv fn recovery_loops(mut h:History) needs {FixtureDb,std.Unsafe,std.sys.Fs,std
     require(recorded(mut h,["checkpoint","--pause","--slug","fixture"])?.out.contains("paused by operator"),"default pause reason")?
     let doc = recovered(mut h,["resume"],"fixture")?
     let rows = array_of(field(doc,"interrupted_loops")?)?
-    require(rows.len() == 2 && field(rows[0],"run_id")?.as_str() == .Some("interrupted-a") && equivalent(loop_shared(parse(full)?,rows[1])?,parse(full)?),"interrupted loop data or order changed")?
+    require(rows.len() == 2 && field(rows[0],"run_id")?.as_str() == .Some("interrupted-a") && equivalent(loop_shared(parse(full)?,rows[1])?,parse(full)?),"interrupted loop data or order changed: ${field(doc,"interrupted_loops")?.encode()}")?
     require(field(field(rows[0],"identity")?,"active_sprint")? == .Null && (try rows[0].get("ignored")) is .Err(_),"invalid optional fields")?
     let text = recorded(mut h,["resume","--slug=fixture"])?.out
     let parts = text.split("Interrupted goal loop alpha: 2 of 7 iterations used")
