@@ -1,0 +1,28 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Agents repeated a struggle that an earlier chat had already solved: - Use the specified verifier model and relay. Check provider routing and the signed-in profile separately, and fix launcher errors without bypassing access restrictions. Confirm startup before relying on the verifier. If it remains blocked, report why, continue unrelated work, and leave dependent checks pending.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "AGENTS.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "fc8a7b8781e1436b1bddd1a6eb0add4e1fcb2c44e4d5821fb09f4d1464f23594",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Update the lessons block learned from earlier chats"
+  },
+  "name": "Agents repeated a struggle that an earlier chat had already solved: - Use the specified verifier model and relay. Check provider routing and the signed-in profile separately, and fix launcher errors without bypassing access restrictions. Confirm startup before relying on the verifier. If it remains blocked, report why, continue unrelated work, and leave dependent checks pending.",
+  "opened_round": 1,
+  "problem_id": "P-16c9d4bf",
+  "proposal_id": "lessons-f22c188dc4ef",
+  "schema_version": 1
+}
