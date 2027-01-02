@@ -25,15 +25,16 @@ jobs:
       BRANCH: bot/refresh-trending
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: ./.github/actions/setup-blood
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          target: linux-x64
+          go-version-file: go.mod
       - name: Refresh the published repository catalog and documentation index
         run: |
           set -euo pipefail
           mkdir -p .scratch
-          blood run dmb.main -- trending update --out trending
-          blood run dmb.main -- trending docs --out trending --limit 100 | tee .scratch/docs-changes.txt
+          go build -o .scratch/dmb ./cmd/dmb
+          .scratch/dmb trending update --out trending
+          .scratch/dmb trending docs --out trending --limit 100 | tee .scratch/docs-changes.txt
       - name: Propose the refresh as one rolling pull request
         run: |
           set -euo pipefail

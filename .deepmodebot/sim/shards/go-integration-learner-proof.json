@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The upstream learner proof names a test path removed by the runtime port.",
+    "domain": "harness",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "Preserve upstream behavior without a second runtime",
+    "predicted": [],
+    "proposal_sha256": "bab34631d7e1bd16ec65edab836b6ee85af487d2550018675263e344d65e1b21",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Point the learner live proof at the shipped synthetic Node test and document what its offline process verifies."
+  },
+  "name": "The upstream learner proof names a test path removed by the runtime port.",
+  "opened_round": 1,
+  "problem_id": "P-d977d88e",
+  "proposal_id": "go-integration-learner-proof",
+  "schema_version": 1
+}

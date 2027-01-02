@@ -25,11 +25,14 @@ func (v *TrendingResponse) SetDefaults() {
 	v.Engine = "blood"
 }
 
+type TrendingQuery struct{ Label, Query string }
+
 type TrendingRequest struct {
-	Base   string
-	Topics []string
-	Orgs   []string
-	Limit  int
+	Base    string
+	Topics  []string
+	Orgs    []string
+	Queries []TrendingQuery
+	Limit   int
 }
 
 // SetDefaults fills in the fields whose default is not the zero value.
@@ -82,7 +85,7 @@ func trendingStars(row jsonx.Value) int64 {
 	return rt.Or(v.AsInt64(), 0)
 }
 
-func trendingNetItem(row jsonx.Value, topic string) (jsonx.Value, error) {
+func trendingNetItem(row jsonx.Value, topic, foundBy string) (jsonx.Value, error) {
 	found := hookString(row, "full_name")
 	if found == nil {
 		return jsonx.Value{}, UsageError{Message: "missing full_name"}
@@ -108,6 +111,10 @@ func trendingNetItem(row jsonx.Value, topic string) (jsonx.Value, error) {
 	}
 	if !(topic == "") {
 		obj.Insert("topic", cockpitStr(topic))
+	}
+	if foundBy != "" {
+		obj.Insert("found_by", cockpitStr(foundBy))
+		obj.Insert("topics", modelList(visualStrings(row, "topics")))
 	}
 	return rulesObj(obj), nil
 }
@@ -136,6 +143,7 @@ type TrendingJob struct {
 	Request RepoRequest
 	Tag     string
 	Label   string
+	FoundBy string
 }
 
 func trendingPrepare(h *Host, req TrendingRequest, term string, org bool) (TrendingJob, error) {
@@ -175,6 +183,22 @@ func trendingPrepare(h *Host, req TrendingRequest, term string, org bool) (Trend
 	return TrendingJob{Request: v2, Tag: tag, Label: label}, nil
 }
 
+func trendingPrepareAt(h *Host, req TrendingRequest, i int) (TrendingJob, error) {
+	topics := len(req.Topics)
+	named := topics + len(req.Orgs)
+	switch {
+	case i < topics:
+		return trendingPrepare(h, req, req.Topics[i], false)
+	case i < named:
+		return trendingPrepare(h, req, req.Orgs[i-topics], true)
+	default:
+		query := req.Queries[i-named]
+		path := "/search/repositories?q=" + trendingForm(query.Query) + "&sort=stars&order=desc&per_page=30"
+		request, err := repoGetPrepare(h, req.Base, path)
+		return TrendingJob{Request: request, Label: query.Label, FoundBy: query.Label}, err
+	}
+}
+
 func trendingFetchOne(h *Host, job TrendingJob) ([]jsonx.Value, error) {
 	label := job.Label
 	data, err := repoGetExecute(h, job.Request)
@@ -184,7 +208,11 @@ func trendingFetchOne(h *Host, job TrendingJob) ([]jsonx.Value, error) {
 	}
 	var items []jsonx.Value
 	for _, row := range rulesRows(data, "items") {
-		v, err := trendingNetItem(row, job.Tag)
+		private, _ := row.Get("private")
+		if rt.Or(private.AsBool(), false) {
+			continue
+		}
+		v, err := trendingNetItem(row, job.Tag, job.FoundBy)
 		if err != nil {
 			return nil, err
 		}
@@ -197,7 +225,7 @@ func trendingFetch(h *Host, req TrendingRequest) TrendingResponse {
 	output := TrendingResponse{Engine: "blood"}
 	var seen rt.Set[string]
 	deadline := h.Clock.Now() + 20000000000
-	total := len(req.Topics) + len(req.Orgs)
+	total := len(req.Topics) + len(req.Orgs) + len(req.Queries)
 	start := 0
 	for start < total {
 		if h.Clock.Now() >= deadline {
@@ -207,14 +235,7 @@ func trendingFetch(h *Host, req TrendingRequest) TrendingResponse {
 		var jobs []TrendingJob
 		end := min(start+4, total)
 		for i := start; i < end; i++ {
-			org := i >= len(req.Topics)
-			var term string
-			if org {
-				term = req.Orgs[i-len(req.Topics)]
-			} else {
-				term = req.Topics[i]
-			}
-			job, err := trendingPrepare(h, req, term, org)
+			job, err := trendingPrepareAt(h, req, i)
 			if err != nil {
 				failure := err.(UsageError)
 				output.Errors = append(output.Errors, failure.Message)

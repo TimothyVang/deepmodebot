@@ -12,18 +12,35 @@ func Test_LearnCLI_TurningLearningOffStopsTheBackgroundWorkerButNotATypedRun(t *
 	h := &Host{}
 	h.Fs = sys.NewMemFs()
 	h.Env = sys.NewEnv()
+	h.Clock = sys.FixedClock()
 	h.Env.Set("DEEPMODEBOT_HOME", "/h")
-	if err := learnWrite(h, "config.json", jsonx.Encode(LearnConfig{On: true, DailyCalls: 60, Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})); err != nil {
+	db, err := openDB(":memory:", false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !learnMayWork(h, false) {
-		t.Fatal("assert failed: !learnMayWork(h, false)")
-	}
-	if err := learnWrite(h, "config.json", jsonx.Encode(LearnConfig{On: false, DailyCalls: 60, Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})); err != nil {
+	defer SqliteClose(db)
+	if err := execute(db, learnSchema); err != nil {
 		t.Fatal(err)
 	}
-	if !(!learnMayWork(h, false) && learnMayWork(h, true)) {
-		t.Fatal("assert failed: !(!learnMayWork(h, false) && learnMayWork(h, true))")
+	on := LearnConfig{On: true}
+	if err := learnWrite(h, "config.json", jsonx.Encode(on)); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := learnMayWork(h, db, on, false); err != nil || !allowed {
+		t.Fatalf("background admission while enabled: %v, %v", allowed, err)
+	}
+	off := LearnConfig{}
+	if err := learnWrite(h, "config.json", jsonx.Encode(off)); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := learnMayWork(h, db, on, false); err != nil || allowed {
+		t.Fatalf("already-running background admission after off: %v, %v", allowed, err)
+	}
+	if allowed, err := learnMayWork(h, db, off, true); err != nil || !allowed {
+		t.Fatalf("explicit admission while disabled: %v, %v", allowed, err)
+	}
+	if allowed, err := learnMayWork(h, db, LearnConfig{DailyCalls: new(uint64(0))}, true); err != nil || allowed {
+		t.Fatalf("explicit admission with zero cap: %v, %v", allowed, err)
 	}
 }
 
@@ -77,7 +94,7 @@ func Test_LearnCLI_APromptThatCallsALessonWrongTurnsOffTheOneShownLast(t *testin
 	if !strings.Contains(v3, "the user said it is wrong") {
 		t.Fatal("assert failed: !strings.Contains(v3, \"the user said it is wrong\")")
 	}
-	v4, err := learnStatus(h, db, LearnConfig{DailyCalls: 60, Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})
+	v4, err := learnStatus(h, db, LearnConfig{DailyCalls: new(uint64(60)), Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +104,7 @@ func Test_LearnCLI_APromptThatCallsALessonWrongTurnsOffTheOneShownLast(t *testin
 	if err := execute(db, "UPDATE lessons SET reason='"+learnRetired+": in 1 of 2 chats before' WHERE id=1"); err != nil {
 		t.Fatal(err)
 	}
-	v5, err := learnStatus(h, db, LearnConfig{DailyCalls: 60, Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})
+	v5, err := learnStatus(h, db, LearnConfig{DailyCalls: new(uint64(60)), Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})
 	if err != nil {
 		t.Fatal(err)
 	}

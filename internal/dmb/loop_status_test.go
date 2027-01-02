@@ -142,4 +142,21 @@ max_iterations: 3
 	if boardDisplay(v, "state", "") != "interrupted" {
 		t.Fatal("assert failed: boardDisplay(v, \"state\", \"\") != \"interrupted\"")
 	}
+	state, _ := payload.Get("run_state")
+	if _, ok := state.Get("deadline_ms"); ok {
+		t.Fatalf("untimed run has a deadline: %s", state)
+	}
+	deadline := int64(1750000000000)
+	if err := h.Fs.WriteText("/log/run-state.json", jsonx.Encode(GoalProgress{Iteration: 1, Limit: 3, DeadlineMS: &deadline})); err != nil {
+		t.Fatal(err)
+	}
+	payload, err = jsonx.Parse(loopStatus(h, ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _ = payload.Get("run_state")
+	got, _ := state.Get("deadline_ms")
+	if got.AsInt64() == nil || *got.AsInt64() != deadline {
+		t.Fatalf("timed run lost its deadline: %s", state)
+	}
 }

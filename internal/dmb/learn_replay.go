@@ -80,7 +80,7 @@ func learnReplayArm(h *Host, db int, config LearnConfig, prompts []string, lesso
 		Prompt: text.String(),
 		Schema: learnReplySchema,
 	}
-	v2, err := learnAsk(h, db, ask)
+	v2, err := learnAsk(h, db, config, ask)
 	if err != nil {
 		return "", err
 	}
@@ -182,7 +182,7 @@ func learnReplay(h *Host, db int, config LearnConfig) (bool, error) {
 		Prompt: text.String(),
 		Schema: learnBlindSchema,
 	}
-	v2, err := learnAsk(h, db, ask)
+	v2, err := learnAsk(h, db, config, ask)
 	if err != nil {
 		return false, err
 	}

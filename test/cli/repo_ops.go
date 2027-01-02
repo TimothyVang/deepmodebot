@@ -92,32 +92,22 @@ func setupOps(h *Host, base string, label, program string) (OpsPair, error) {
 	return OpsPair{Candidate: rt.Clone(locals[0]), Reference: rt.Clone(locals[1])}, nil
 }
 
-// Pairwise overlap intentionally reports the implementation that produced it.
-func compareOverlap(a, b jsonx.Value) error {
-	v, err := field(a, "engine")
-	if err != nil {
-		return err
-	}
-	ok := rt.Equal(v.AsString(), new("blood"))
-	if ok {
-		v2, err := field(b, "engine")
+func compareEngineOutput(a, b jsonx.Value, candidateEngine string) error {
+	for _, side := range []struct {
+		name, engine string
+		doc          jsonx.Value
+	}{{"candidate", candidateEngine, a}, {"reference", "rust-tokio", b}} {
+		value, err := field(side.doc, "engine")
 		if err != nil {
 			return err
 		}
-		ok = rt.Equal(v2.AsString(), new("rust-tokio"))
-	}
-	if err := require(ok, "incorrect overlap engine"); err != nil {
-		return err
-	}
-	if !a.IsObject() {
-		return Failure{Message: "expected overlap object"}
+		if !rt.Equal(value.AsString(), &side.engine) {
+			return Failure{Message: side.name + " engine: expected " + side.engine + ", got " + jsonx.Encode(value)}
+		}
 	}
 	keys := a.Keys()
-	if !b.IsObject() {
-		return Failure{Message: "expected reference overlap object"}
-	}
 	other := b.Keys()
-	if err := require(len(keys) == len(other), "different overlap field counts"); err != nil {
+	if err := require(len(keys) == len(other), "different field counts"); err != nil {
 		return err
 	}
 	for i := range len(keys) {
@@ -131,7 +121,7 @@ func compareOverlap(a, b jsonx.Value) error {
 			if err != nil {
 				return err
 			}
-			if err := require(equivalent(v3, v4), "different overlap field "+k); err != nil {
+			if err := require(equivalent(v3, v4), "different field "+k); err != nil {
 				return err
 			}
 		}
@@ -165,7 +155,7 @@ func dualRun(h *Host, pair Pair, ops OpsPair, args []string, status byte) (Ran, 
 			return Ran{}, err
 		}
 		if args[0] == "pr-overlap" && args[1] == "--json" {
-			if err := compareOverlap(actual, expected); err != nil {
+			if err := compareEngineOutput(actual, expected, "go"); err != nil {
 				return Ran{}, err
 			}
 		} else if err := require(equivalent(actual, expected), label+" JSON mismatch: "+a.Out+" vs "+b.Out); err != nil {
@@ -440,15 +430,42 @@ func roadmapCase(h *Host, pair Pair, base, program string) error {
 	return nil
 }
 
+func trendingHelpCase(h *Host, pair Pair, ops OpsPair) error {
+	const start = "Usage:\n" +
+		"dmb trending list [--out DIR] [--limit 20] [--json]\n" +
+		"dmb trending search|find <terms...> [--out DIR] [--limit 20] [--no-refresh] [--json]\n" +
+		"dmb trending expand <repo|terms...> [--prompt TEXT] [--out DIR] [--limit 5] [--offline] [--json]\n"
+	const candidates = "dmb trending candidates <terms...> [--limit 20] [--json]\n"
+	const update = "dmb trending update [--out DIR] [--topics t1,t2] [--orgs o1,o2] [--limit 10] [--api-base URL] [--offline]\n"
+	const docs = "dmb trending docs [terms...] [--skill NAME] [--out DIR] [--limit 20] [--no-refresh] [--json]\n"
+	const end = "dmb trending org <orgs...> [--limit 25] [--permissive-only] [--json]\n"
+	args := []string{"trending", "--help"}
+	b, err := inputRun(h, ops.Reference, pair.Reference, args, "", 30000000000)
+	if err != nil {
+		return err
+	}
+	if err := require(b.Status == 0 && b.Err == "" && b.Out == start+update+end, "unexpected frozen trending help: "+b.Err+b.Out); err != nil {
+		return err
+	}
+	a, err := inputRun(h, ops.Candidate, pair.Candidate, args, "", 30000000000)
+	if err != nil {
+		return err
+	}
+	return require(a.Status == 0 && a.Err == "" && a.Out == start+candidates+update+docs+end, "unexpected current trending help: "+a.Err+a.Out)
+}
+
 func errorsCase(h *Host, pair Pair, base, program string) error {
 	ops, err := setupOps(h, base, "errors", program)
 	if err != nil {
 		return err
 	}
-	for _, cmd := range []string{"sync-roadmap", "trending", "pr-overlap"} {
+	for _, cmd := range []string{"sync-roadmap", "pr-overlap"} {
 		if _, err := dualRun(h, pair, ops, []string{cmd, "--help"}, 0); err != nil {
 			return err
 		}
+	}
+	if err := trendingHelpCase(h, pair, ops); err != nil {
+		return err
 	}
 	if _, err := dualRun(h, pair, ops, []string{"pr-overlap", "check", "--repo", "acme/notes"}, 2); err != nil {
 		return err

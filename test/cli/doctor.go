@@ -69,7 +69,7 @@ func doctorRun(h *Host, exe string, args []string, empty bool) (Ran, error) {
 	return v, nil
 }
 
-func doctor(h *Host, pair Pair, label string, args []string, blood, empty bool) error {
+func doctor(h *Host, pair Pair, label string, args []string, empty bool) error {
 	expected, err := doctorRun(h, pair.Reference, args, empty)
 	if err != nil {
 		return err
@@ -78,13 +78,22 @@ func doctor(h *Host, pair Pair, label string, args []string, blood, empty bool) 
 	if err != nil {
 		return Failure{Message: "invalid reference doctor report"}
 	}
-	var v byte
-	if report.Ready {
-		v = 0
-	} else {
-		v = 1
+	rustMissing := []string{}
+	for _, tool := range []string{"dmb", "git", "node", "cargo"} {
+		path, found := report.Tools.Get(tool)
+		if !found {
+			return Failure{Message: "reference doctor did not report " + tool}
+		}
+		if path == nil {
+			rustMissing = append(rustMissing, tool)
+		}
 	}
-	if err := require(expected.Status == v, "reference doctor status"); err != nil {
+	var status byte
+	if len(rustMissing) != 0 {
+		status = 1
+	}
+	if err := require(expected.Status == status && report.Ready == (status == 0) &&
+		rt.Equal(report.MissingRequired, rustMissing), "reference doctor readiness or missing-tool order changed"); err != nil {
 		return err
 	}
 	v2, _ := rt.FileNameIn(rt.HostFlavor(), pair.Candidate)
@@ -120,12 +129,8 @@ func doctor(h *Host, pair Pair, label string, args []string, blood, empty bool) 
 		}
 		report.Tools.Insert("dmb", own)
 	}
-	required := []string{"dmb", "git", "node"}
-	if blood {
-		required = append(required, "blood")
-	}
 	report.MissingRequired = []string{}
-	for _, tool := range required {
+	for _, tool := range []string{"dmb", "git", "node"} {
 		v3, _ := report.Tools.Get(tool)
 		if v3 == nil {
 			report.MissingRequired = append(report.MissingRequired, tool)
@@ -138,10 +143,6 @@ func doctor(h *Host, pair Pair, label string, args []string, blood, empty bool) 
 			missingValue = []string{"git", "node"}
 		} else {
 			missingValue = []string{"dmb", "git", "node"}
-		}
-		v3, _ := report.Tools.Get("blood")
-		if v3 == nil {
-			missingValue = append(missingValue, "blood")
 		}
 		if err := require(rt.Equal(report.MissingRequired, missingValue) && !report.Ready, "unexpected missing-tool order"); err != nil {
 			return err
@@ -171,13 +172,13 @@ func doctor(h *Host, pair Pair, label string, args []string, blood, empty bool) 
 }
 
 func doctors(h *Host, pair Pair) error {
-	if err := doctor(h, pair, "doctor", []string{"verify-control", "doctor"}, true, false); err != nil {
+	if err := doctor(h, pair, "doctor", []string{"verify-control", "doctor"}, false); err != nil {
 		return err
 	}
-	if err := doctor(h, pair, "explicit doctor root", []string{"dev", "verify-control", "doctor", "--root", "native"}, false, false); err != nil {
+	if err := doctor(h, pair, "explicit doctor root", []string{"dev", "verify-control", "doctor", "--root", "native"}, false); err != nil {
 		return err
 	}
-	if err := doctor(h, pair, "doctor reports missing tools in requirement order", []string{"verify-control", "doctor"}, true, true); err != nil {
+	if err := doctor(h, pair, "doctor reports missing tools in requirement order", []string{"verify-control", "doctor"}, true); err != nil {
 		return err
 	}
 	return nil

@@ -13,6 +13,7 @@ type LoopCliOpts struct {
 	HarnessOpt       *string
 	MaxIterationsOpt *int
 	CyclesOpt        *int
+	WindowMS         *int64
 	MaxCostOpt       *string
 	SprintOpt        *int64
 	DryRun           bool
@@ -43,6 +44,10 @@ func loopCLIValue(o *LoopCliOpts, flag, raw string) error {
 		o.HarnessOpt = new(raw)
 	case "--write-goal":
 		o.WriteGoalOpt = new(raw)
+	case "--hours":
+		window, err := loopParseWindow(raw)
+		o.WindowMS = window
+		return err
 	case "--max-cost":
 		if _, err := loopParsePositiveCostUsd(raw, flag); err != nil {
 			return err
@@ -66,6 +71,15 @@ func loopCLIValue(o *LoopCliOpts, flag, raw string) error {
 		}
 	}
 	return nil
+}
+
+func loopParseWindow(raw string) (*int64, error) {
+	hours, _ := rt.ParseFloat(rt.Trim(raw))
+	ms := math.Round(hours * 3600000)
+	if !rt.IsFinite(ms) || ms < 1 || ms > 9e15 {
+		return nil, DbError{Message: "--hours must specify a finite duration of at least one millisecond within range"}
+	}
+	return new(int64(ms)), nil
 }
 
 func loopParseCLIOpts(action string, args []string) (LoopCliOpts, error) {
@@ -102,7 +116,7 @@ func loopParseCLIOpts(action string, args []string) (LoopCliOpts, error) {
 		case "--net-negative":
 			o.RatchetFlag = true
 			o.NetNegativeFlag = true
-		case "--harness", "--max-iterations", "--cycles", "--max-cost", "--sprint", "--write-goal":
+		case "--harness", "--max-iterations", "--cycles", "--max-cost", "--hours", "--sprint", "--write-goal":
 			raw, ok := rt.At(args, i)
 			if !ok {
 				return LoopCliOpts{}, DbError{Message: "missing value for " + flag}
@@ -125,6 +139,9 @@ func loopParseCLIOpts(action string, args []string) (LoopCliOpts, error) {
 }
 
 func loopValidateCLIOpts(action string, o LoopCliOpts) error {
+	if o.WindowMS != nil && !slices.Contains([]string{"run", "improve", "supervise", "watch"}, action) {
+		return DbError{Message: "--hours requires loop run, improve, or supervise"}
+	}
 	if o.Background && (action != "supervise" || o.DryRun || o.Ticket != nil) {
 		return DbError{Message: "--background requires loop supervise without --dry-run"}
 	}
@@ -170,6 +187,7 @@ Delivery goal fields: delivery_repo, delivery_head, delivery_base, delivery_work
       requires full requirements, manifest and distinct joined check; background restarts interrupted supervision
   cancel <goal.md>   request a supervised stop at the next worker boundary
   replay <goal.md>   inspect goal-local strategy evidence and decisions
+  --hours N   optional wall-clock window on run, improve, and supervise; persists on resume
 `)); err != nil {
 			return 0, err
 		}

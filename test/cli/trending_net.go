@@ -186,7 +186,7 @@ func trendingRun(h *Host, listener *sys.File, pair Pair, ops OpsPair, args, quer
 		if err != nil {
 			return jsonx.Value{}, err
 		}
-		if err := compareOverlap(actual, v2); err != nil {
+		if err := compareEngineOutput(actual, v2, "blood"); err != nil {
 			return jsonx.Value{}, err
 		}
 		return actual, nil

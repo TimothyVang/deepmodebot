@@ -30,17 +30,16 @@ CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, mode
 `
 
 type LearnConfig struct {
-	On         bool   `json:"on"`
-	Repo       string `json:"repo"`
-	Rules      string `json:"rules"`
-	DailyCalls int    `json:"daily_calls"`
-	Finder     string `json:"finder"`
-	Challenger string `json:"challenger"`
+	On         bool    `json:"on"`
+	Repo       string  `json:"repo"`
+	Rules      string  `json:"rules"`
+	DailyCalls *uint64 `json:"daily_calls,omitempty"`
+	Finder     string  `json:"finder"`
+	Challenger string  `json:"challenger"`
 }
 
 // SetDefaults fills in the fields whose default is not the zero value.
 func (v *LearnConfig) SetDefaults() {
-	v.DailyCalls = 60
 	v.Finder = "anthropic/claude-opus-5-6"
 	v.Challenger = "openai-codex/gpt-6.2-sol"
 }
@@ -60,7 +59,7 @@ func learnConfig(h *Host) LearnConfig {
 	}
 	v, err := jsonx.Decode[LearnConfig](raw)
 	if err != nil {
-		v = LearnConfig{DailyCalls: 60, Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"}
+		v.SetDefaults()
 	}
 	return v
 }

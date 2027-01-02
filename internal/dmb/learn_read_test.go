@@ -7,6 +7,65 @@ import (
 	"github.com/TimothyVang/deepmodebot/internal/sys"
 )
 
+func TestAntigravityTranscriptAdmission(t *testing.T) {
+	h := &Host{Host: sys.Host{Fs: sys.NewMemFs(), Clock: sys.FixedClock()}}
+	db, err := openDB(":memory:", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { SqliteClose(db) })
+	if err := execute(db, learnSchema); err != nil {
+		t.Fatal(err)
+	}
+	row := func(kind, at, content string) string {
+		return `{"type":` + jsonx.Encode(kind) + `,"source":"USER_EXPLICIT","created_at":"2026-12-05T` + at + `:00Z","content":` + jsonx.Encode(content) + "}\n"
+	}
+	prompt := func(at, text string) string {
+		return row("USER_INPUT", at, "<USER_REQUEST>\n"+text+"\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time")
+	}
+	scan := func(src LearnSource, text string, want int) {
+		t.Helper()
+		if err := h.Fs.WriteText(src.Path, text); err != nil {
+			t.Fatal(err)
+		}
+		got, err := learnTailFile(h, db, learnRules(), src)
+		if err != nil || got != want {
+			t.Fatalf("%s: added %d, want %d: %v", src.Path, got, want, err)
+		}
+	}
+	source := LearnSource{Harness: "antigravity", Path: "/known.jsonl", Session: "a1", Cwd: learnAgyFolder(`["file:///c%3A/my%20work/deepmodebot"]`)}
+	first := prompt("01:00", "fix the hook") + row("PLANNER_RESPONSE", "01:01", "fixed it") +
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-12-05T01:02:00Z","tool_calls":[{"name":"edit"}]}` + "\n"
+	scan(source, first, 1)
+	scan(source, first+prompt("01:03", "still broken"), 1)
+	got, err := learnText(db, "SELECT group_concat(prompt||'='||reply,';') FROM (SELECT * FROM turns WHERE session='a1' ORDER BY at)", nil)
+	if err != nil || got != "fix the hook=fixed it;still broken=" {
+		t.Fatalf("stored transcript: %q, %v", got, err)
+	}
+	got, err = learnText(db, "SELECT session||'|'||cwd||'|'||deep FROM turns WHERE session='a1' ORDER BY at LIMIT 1", nil)
+	if err != nil || got != "a1|c:/my work/deepmodebot|1" {
+		t.Fatalf("stored identity: %q, %v", got, err)
+	}
+
+	unconfirmed := LearnSource{Harness: "antigravity", Path: "/unconfirmed.jsonl", Session: "a2", Unconfirmed: true}
+	one := prompt("02:00", "audit this picture")
+	scan(unconfirmed, one, 0)
+	scan(unconfirmed, one+prompt("02:05", "now fix it"), 2)
+
+	pending := LearnSource{Harness: "antigravity", Path: "/pending.jsonl", Session: "a3", Unconfirmed: true}
+	one = prompt("03:00", "review this drawing")
+	scan(pending, one, 0)
+	pending.Unconfirmed = false
+	scan(pending, one, 1)
+
+	job := LearnSource{Harness: "antigravity", Path: "/job.jsonl", Session: "a4", Cwd: "c:/repo/.worktrees/job"}
+	scan(job, prompt("04:00", "exclude this job"), 0)
+	got, err = learnText(db, "SELECT group_concat(session||':'||prompt,';') FROM (SELECT * FROM turns WHERE session<>'a1' ORDER BY at)", nil)
+	if err != nil || got != "a2:audit this picture;a2:now fix it;a3:review this drawing" {
+		t.Fatalf("admitted turns: %q, %v", got, err)
+	}
+}
+
 func Test_LearnRead_HistoryIsReadOnceGrowsByItsNewRowsAndCompletesTheLastReply(t *testing.T) {
 	h := &Host{}
 	h.Fs = sys.NewMemFs()

@@ -8,6 +8,8 @@ import (
 	"github.com/TimothyVang/deepmodebot/internal/rt"
 )
 
+const ytMetadataRevision = 2
+
 func ytWatchMeta(html string) rt.Map[string, string] {
 	var rules rt.Map[string, Pattern]
 	rules.Insert("meta", compileRule(`(?i)<meta\b[^>]*(?:name|property)=["']([^"']+)["'][^>]*content=["']([^"']*)["']|<meta\b[^>]*content=["']([^"']*)["'][^>]*(?:name|property)=["']([^"']+)["']`))
@@ -69,6 +71,29 @@ func ytWatchRenderer(contents []jsonx.Value, key string) jsonx.Value {
 	return jsonx.Value{}
 }
 
+func ytWatchTitle(primary, details jsonx.Value, meta rt.Map[string, string], html string) *string {
+	v, _ := primary.Get("title")
+	if title := ytWatchFallback(ytText(v), details, "title", meta, "title"); title != nil {
+		return title
+	}
+	if found := findRule(compileRule("(?i)<title[^>]*>([\\s\\S]*?)</title>"), html, 0); found != nil {
+		return new(ptUnescapeHTML(rt.Trim(found.Groups[1])))
+	}
+	return nil
+}
+
+func ytWatchDescription(vid string, details, secondary jsonx.Value, meta rt.Map[string, string]) (*string, string, error) {
+	owner := hookString(details, "videoId")
+	if owner != nil && *owner != vid {
+		return nil, "", YtError{Message: "player identity does not match requested video"}
+	}
+	if description := hookString(details, "shortDescription"); owner != nil && description != nil {
+		return description, "matched-player", nil
+	}
+	partial := ytPath(secondary, "attributedDescription/content").AsString()
+	return ytWatchFallback(partial, details, "shortDescription", meta, "description"), "displayed-partial", nil
+}
+
 func ytWatchHTML(h *Host, vid, html string) (jsonx.Value, error) {
 	url := ytWatchURL(vid)
 	if !strings.Contains(html, "ytInitialData") && (strings.Contains(html, "LOGIN_REQUIRED") || strings.Contains(html, "Sign in to confirm")) {
@@ -84,13 +109,11 @@ func ytWatchHTML(h *Host, vid, html string) (jsonx.Value, error) {
 	primary := ytWatchRenderer(contents, "videoPrimaryInfoRenderer")
 	secondary := ytWatchRenderer(contents, "videoSecondaryInfoRenderer")
 	details, _ := player.Get("videoDetails")
-	v, _ := primary.Get("title")
-	title := ytWatchFallback(ytText(v), details, "title", meta, "title")
-	if title == nil {
-		if found := findRule(compileRule("(?i)<title[^>]*>([\\s\\S]*?)</title>"), html, 0); found != nil {
-			title = new(ptUnescapeHTML(rt.Trim(found.Groups[1])))
-		}
+	description, source, err := ytWatchDescription(vid, details, secondary, meta)
+	if err != nil {
+		return jsonx.Value{}, err
 	}
+	title := ytWatchTitle(primary, details, meta, html)
 	v2, _ := primary.Get("dateText")
 	date := ytValue(ytText(v2))
 	views := ytText(ytPath(primary, "viewCount/videoViewCountRenderer/viewCount"))
@@ -99,7 +122,6 @@ func ytWatchHTML(h *Host, vid, html string) (jsonx.Value, error) {
 	if channel == nil {
 		channel = hookString(details, "author")
 	}
-	description := ytWatchFallback(ytPath(secondary, "attributedDescription/content").AsString(), details, "shortDescription", meta, "description")
 	text := rt.Or(description, "")
 	seconds := rt.Try(rt.ParseCount(boardDisplay(details, "lengthSeconds", ""))).Option()
 	hasCaptions := !(len(rulesRows(ytPath(player, "captions/playerCaptionsTracklistRenderer"), "captionTracks")) == 0)
@@ -118,5 +140,18 @@ func ytWatchHTML(h *Host, vid, html string) (jsonx.Value, error) {
 	} else {
 		v3 = likes[0]
 	}
-	return cockpitObject([]rt.Tuple2[string, jsonx.Value]{v4, v5, v6, v7, v8, v9, v10, v11, v12, rt.Tuple2[string, jsonx.Value]{A: "likes", B: v3}, rt.Tuple2[string, jsonx.Value]{A: "length_seconds", B: ytOptionalNumber(seconds)}, rt.Tuple2[string, jsonx.Value]{A: "description", B: ytValue(description)}, rt.Tuple2[string, jsonx.Value]{A: "chapters", B: ytWatchChapters(initial, text)}, rt.Tuple2[string, jsonx.Value]{A: "has_captions", B: jsonx.Bool(hasCaptions)}, rt.Tuple2[string, jsonx.Value]{A: "companion_links", B: ytLinks([]string{text}, []string{})}, rt.Tuple2[string, jsonx.Value]{A: "thumbnails", B: ytThumbnails(vid)}, rt.Tuple2[string, jsonx.Value]{A: "observed_utc", B: cockpitStr(cqIso(h))}}), nil
+	return cockpitObject([]rt.Tuple2[string, jsonx.Value]{
+		v4, v5, v6, v7, v8, v9, v10, v11, v12,
+		{A: "likes", B: v3},
+		{A: "length_seconds", B: ytOptionalNumber(seconds)},
+		{A: "metadata_revision", B: cockpitNum(ytMetadataRevision)},
+		{A: "description_complete", B: jsonx.Bool(source == "matched-player")},
+		{A: "description_source", B: cockpitStr(source)},
+		{A: "description", B: ytValue(description)},
+		{A: "chapters", B: ytWatchChapters(initial, text)},
+		{A: "has_captions", B: jsonx.Bool(hasCaptions)},
+		{A: "companion_links", B: ytLinks([]string{text}, nil)},
+		{A: "thumbnails", B: ytThumbnails(vid)},
+		{A: "observed_utc", B: cockpitStr(cqIso(h))},
+	}), nil
 }

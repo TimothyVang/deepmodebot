@@ -133,6 +133,10 @@ func worldKillTree(h *Host, pid uint32) {
 	WorldHostKillpg(int32(pid), 9)
 }
 
+func worldGroupLeft(pid uint32) bool {
+	return sys.Target() != sys.Windows && WorldHostKillpg(int32(pid), 0) == 0
+}
+
 // The app outlives this command, so it must not keep our own output pipes open.
 func worldSpawnWindows(h *Host, line string, root, log string) *WorldChild {
 	attrs := []int{24, 0, 1}

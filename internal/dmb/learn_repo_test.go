@@ -20,6 +20,26 @@ func Test_LearnRepo_APullRequestWithoutFinishedGreenChecksIsNeverMerged(t *testi
 	}
 }
 
+func TestLearnLandRequiresExactUnvotedHead(t *testing.T) {
+	view, err := jsonx.Parse(`{"headRefOid":"abc","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		sent LearnSent
+		want bool
+	}{
+		{LearnSent{Head: "abc"}, true},
+		{LearnSent{Head: "other"}, false},
+		{LearnSent{}, false},
+		{LearnSent{Head: "abc", Voted: "abc"}, false},
+	} {
+		if got := learnMayLand(tc.sent, view); got != tc.want {
+			t.Fatalf("head %q, voted %q: %v, want %v", tc.sent.Head, tc.sent.Voted, got, tc.want)
+		}
+	}
+}
+
 func Test_LearnRepo_PrivateWordsKeepALessonOutOfThePublicRepository(t *testing.T) {
 	if !learnPublic("- Finish every part before you say done.") {
 		t.Fatal("assert failed: !learnPublic(\"- Finish every part before you say done.\")")
@@ -48,7 +68,7 @@ func Test_LearnRepo_ALessonThatRepeatsThePersonSWordsOrAccountNameIsNotPublic(t 
 	if err := execute(db, learnSchema); err != nil {
 		t.Fatal(err)
 	}
-	if err := execute(db, "INSERT INTO turns VALUES(1,'k','omp','s','/','x','p','r','b',1,'read'); INSERT INTO cases VALUES(1,'t','s','c','open','','x'); INSERT INTO evidence VALUES(1,1,'struggle','I keep having to remind you'),(1,1,'fix','tests')"); err != nil {
+	if err := execute(db, "INSERT INTO turns VALUES(1,'k','omp','s','/','x','p','r','b',1,'read'); INSERT INTO cases VALUES(1,'t','s','c','open','','x'); INSERT INTO evidence VALUES(1,1,'struggle','I keep having to remind you'),(1,1,'fix','tests'),(1,1,'proof','retry export')"); err != nil {
 		t.Fatal(err)
 	}
 	v, err := learnPersonal(h, db, "- When told \"I keep  having to remind YOU\", check first.")
@@ -64,6 +84,10 @@ func Test_LearnRepo_ALessonThatRepeatsThePersonSWordsOrAccountNameIsNotPublic(t 
 	}
 	if !v2 {
 		t.Fatal("assert failed: !v2")
+	}
+	two, err := learnPersonal(h, db, "- Show the retry export message.")
+	if err != nil || !two {
+		t.Fatalf("two-word evidence quote must not be published: %v, %v", two, err)
 	}
 	v3, err := learnPersonal(h, db, "- Run the tests before you say done.")
 	if err != nil {
@@ -94,7 +118,7 @@ func Test_LearnRepo_NothingIsSentWithoutARepositoryWithoutNewsOrTwiceInADay(t *t
 	if err := execute(db, "INSERT INTO cases VALUES(1,'t','s','c','open','','x'); INSERT INTO lessons(id,case_id,text,triggers,scope,state,always,created,live_at) VALUES(1,1,'Finish it.','[]','deepmode','live',1,'x','x')"); err != nil {
 		t.Fatal(err)
 	}
-	v, err := learnPublish(h, db, LearnConfig{DailyCalls: 60, Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})
+	v, err := learnPublish(h, db, LearnConfig{DailyCalls: new(uint64(60)), Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +128,7 @@ func Test_LearnRepo_NothingIsSentWithoutARepositoryWithoutNewsOrTwiceInADay(t *t
 	if err := learnWrite(h, "sent.json", jsonx.Encode(LearnSent{Lines: []string{"- Finish it."}, At: "2000-01-01"})); err != nil {
 		t.Fatal(err)
 	}
-	v2, err := learnPublish(h, db, LearnConfig{Repo: "/r", DailyCalls: 60, Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})
+	v2, err := learnPublish(h, db, LearnConfig{Repo: "/r", DailyCalls: new(uint64(60)), Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +138,7 @@ func Test_LearnRepo_NothingIsSentWithoutARepositoryWithoutNewsOrTwiceInADay(t *t
 	if err := learnWrite(h, "sent.json", jsonx.Encode(LearnSent{Lines: []string{}, At: learnNow(h)})); err != nil {
 		t.Fatal(err)
 	}
-	v3, err := learnPublish(h, db, LearnConfig{Repo: "/r", DailyCalls: 60, Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})
+	v3, err := learnPublish(h, db, LearnConfig{Repo: "/r", DailyCalls: new(uint64(60)), Finder: "anthropic/claude-opus-5-6", Challenger: "openai-codex/gpt-6.2-sol"})
 	if err != nil {
 		t.Fatal(err)
 	}

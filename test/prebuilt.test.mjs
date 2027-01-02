@@ -19,7 +19,7 @@ test("the package ships Go sources and runtime data", () => {
   for (const name of [
     "arena.html", "brand.json", "catalog.json", "doc-sources.json", "font8x8_basic.hex",
     "gen_ui_template.html", "guardrails-catalog.json", "index.html",
-    "repo-references.json", "rule-paths.json",
+    "repo-candidates.json", "repo-references.json", "rule-paths.json",
   ]) {
     const data = readFileSync(join(root, "native", "data", name), "utf8");
     assert.ok(data.trim().length > 0, name);

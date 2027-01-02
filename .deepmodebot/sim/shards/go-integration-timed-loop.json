@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Synthetic Go integration evolve checks",
+    "cause_key": "P-84ca11e9",
+    "domain": "harness",
+    "files": [
+      "internal/dmb/board_recovery.go",
+      "internal/dmb/loop_attempt.go",
+      "internal/dmb/loop_cli.go",
+      "internal/dmb/loop_execute.go",
+      "internal/dmb/loop_improve.go",
+      "internal/dmb/loop_run.go",
+      "internal/dmb/loop_state.go",
+      "internal/dmb/loop_summary.go"
+    ],
+    "fixed": [
+      "supervised-loop"
+    ],
+    "missed": [],
+    "passed": 8,
+    "policy": "Preserve upstream behavior without a second runtime",
+    "predicted": [
+      "supervised-loop"
+    ],
+    "proposal_sha256": "d3fb8e3af69de1d7728f0298de3dc0015d9a67f4267fa5ee6ee21c079958f60d",
+    "round": 2,
+    "sample": "timed-loop",
+    "split": "evolve",
+    "total": 8,
+    "what": "Preserve per-run deadline admission, accounting and persistence in the Go loop while retaining untimed behavior."
+  },
+  "name": "The original autoloop used the retired Python runtime; a per-run time window belongs in the live persisted goal loop.",
+  "opened_round": 2,
+  "problem_id": "P-84ca11e9",
+  "proposal_id": "go-integration-timed-loop",
+  "schema_version": 1
+}

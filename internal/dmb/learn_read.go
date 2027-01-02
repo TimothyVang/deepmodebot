@@ -2,6 +2,7 @@ package dmb
 
 import (
 	"encoding/hex"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -16,8 +17,9 @@ const learnChunk int = 1048576
 const learnHead int = 600
 
 type LearnSource struct {
-	Harness string
-	Path    string
+	Harness, Path string
+	Session, Cwd  string
+	Unconfirmed   bool
 }
 
 type LearnPrompt struct {
@@ -119,8 +121,67 @@ func learnCollect(h *Host, harness, dir string, depth int, out *[]LearnSource) {
 	}
 }
 
+func learnAgySources(h *Host) []LearnSource {
+	root := nativeJoin(homeDir(h), ".gemini")
+	index := nativeJoin(root, "antigravity-cli/conversation_summaries.db")
+	if _, err := h.Fs.Stat(index); err != nil {
+		return nil
+	}
+	db, err := openDB(index, true)
+	if err != nil {
+		return nil
+	}
+	defer SqliteClose(db)
+	rows, err := learnRows(db, "SELECT conversation_id,workspace_uris,app_data_dir FROM conversation_summaries", nil, 3)
+	if err != nil {
+		return nil
+	}
+	history, _ := h.Fs.ReadText(nativeJoin(root, "antigravity-cli/history.jsonl"))
+	typed := make(map[string]bool)
+	for line := range strings.SplitSeq(history, "\n") {
+		if row, err := jsonx.Parse(line); err == nil {
+			if id := boardDisplay(row, "conversationId", ""); id != "" {
+				typed[id] = true
+			}
+		}
+	}
+	var sources []LearnSource
+	for _, row := range rows {
+		id, app := row[0], row[2]
+		if app == "" {
+			app = "antigravity-cli"
+		}
+		if id == "" || id == "." || id == ".." || app == "." || app == ".." || strings.ContainsAny(app+id, `/\:`) {
+			continue
+		}
+		path := nativeJoin(root, app+"/brain/"+id+"/.system_generated/logs/transcript.jsonl")
+		if _, err := h.Fs.Stat(path); err == nil {
+			sources = append(sources, LearnSource{Harness: "antigravity", Path: path, Session: id, Cwd: learnAgyFolder(row[1]), Unconfirmed: !typed[id]})
+		}
+	}
+	return sources
+}
+
+func learnAgyFolder(uris string) string {
+	list, err := jsonx.Decode[[]string](uris)
+	if err != nil || len(list) == 0 {
+		return ""
+	}
+	path, ok := strings.CutPrefix(list[0], "file://")
+	if !ok {
+		return ""
+	}
+	if decoded, err := url.PathUnescape(path); err == nil {
+		path = decoded
+	}
+	if len(path) > 2 && path[0] == '/' && path[2] == ':' {
+		return path[1:]
+	}
+	return path
+}
+
 func learnSources(h *Host) []LearnSource {
-	var out []LearnSource
+	out := learnAgySources(h)
 	learnCollect(h, "omp", nativeJoin(homeDir(h), ".omp/agent/sessions"), 1, &out)
 	learnCollect(h, "claude", nativeJoin(homeDir(h), ".claude/projects"), 1, &out)
 	learnCollect(h, "codex", nativeJoin(homeDir(h), ".codex/sessions"), 3, &out)
@@ -146,8 +207,34 @@ func learnContent(value jsonx.Value) string {
 }
 
 // Opens the message row of any supported chat log, or None when it is not a message a person or model wrote.
+func learnAgyMessage(row jsonx.Value, kind string) *rt.Tuple2[string, string] {
+	text := rt.Or(hookString(row, "content"), "")
+	switch kind {
+	case "PLANNER_RESPONSE":
+		if text = strings.TrimSpace(text); text != "" {
+			return new(rt.Tuple2[string, string]{A: "assistant", B: text})
+		}
+	case "USER_INPUT":
+		if boardDisplay(row, "source", "") != "USER_EXPLICIT" {
+			return nil
+		}
+		_, request, ok := strings.Cut(text, "<USER_REQUEST>")
+		if !ok {
+			return nil
+		}
+		request, _, _ = strings.Cut(request, "</USER_REQUEST>")
+		if request = strings.TrimSpace(request); request != "" && !learnBotText(request) {
+			return new(rt.Tuple2[string, string]{A: "user", B: request})
+		}
+	}
+	return nil
+}
+
 func learnMessage(harness string, row jsonx.Value) *rt.Tuple2[string, string] {
 	kind := boardDisplay(row, "type", "")
+	if harness == "antigravity" {
+		return learnAgyMessage(row, kind)
+	}
 	var message jsonx.Value
 	switch harness {
 	case "codex":
@@ -256,8 +343,36 @@ func learnHas(line []byte, needle string) bool {
 	return rt.FindBytes(line, 0, end, []byte(needle)) < end
 }
 
-// Reads only the rows that can matter. Most of a log is tool output and is skipped by its first bytes.
+func learnAntigravityLine(db int, rules LearnRules, scan *LearnScan, line []byte, at int) error {
+	if scan.Skip || !(learnHas(line, `"USER_INPUT"`) || learnHas(line, `"PLANNER_RESPONSE"`)) {
+		return nil
+	}
+	raw := rt.Lossy(line)
+	row, err := jsonx.Parse(raw)
+	if err != nil {
+		return nil
+	}
+	found := learnMessage(scan.Harness, row)
+	switch {
+	case found == nil:
+		return nil
+	case found.A != "assistant":
+		return learnNextPrompt(db, rules, scan, found.B, boardDisplay(row, "created_at", ""), at)
+	case scan.Open != nil:
+		scan.Answer = raw
+	}
+	return nil
+}
+
 func learnLine(db int, rules LearnRules, scan *LearnScan, line []byte, at int) error {
+	if scan.Harness == "antigravity" {
+		return learnAntigravityLine(db, rules, scan, line, at)
+	}
+	return learnRoleLine(db, rules, scan, line, at)
+}
+
+// Reads only the rows that can matter. Most of a log is tool output and is skipped by its first bytes.
+func learnRoleLine(db int, rules LearnRules, scan *LearnScan, line []byte, at int) error {
 	header := scan.Session == "" && (learnHas(line, "\"session") || learnHas(line, "\"cwd\""))
 	user := learnHas(line, `"role":"user"`)
 	model := !user && learnHas(line, `"role":"assistant"`)
@@ -282,17 +397,17 @@ func learnLine(db int, rules LearnRules, scan *LearnScan, line []byte, at int) e
 		return nil
 	}
 	found := learnMessage(scan.Harness, row)
-	if found == nil {
+	if found == nil || found.A != "user" {
 		return nil
 	}
-	if found.A != "user" {
-		return nil
-	}
+	return learnNextPrompt(db, rules, scan, found.B, boardDisplay(row, "timestamp", ""), at)
+}
+
+func learnNextPrompt(db int, rules LearnRules, scan *LearnScan, text, timeValue string, at int) error {
 	if err := learnFlush(db, rules, scan); err != nil {
 		return err
 	}
-	typed := learnOwnWords(rules, found.B)
-	timeValue := boardDisplay(row, "timestamp", "")
+	typed := learnOwnWords(rules, text)
 	if typed == "" || timeValue == "" {
 		return nil
 	}
@@ -363,7 +478,7 @@ func learnFlush(db int, rules LearnRules, scan *LearnScan) error {
 }
 
 func learnResume(db int, source LearnSource, size int) (LearnScan, error) {
-	scan := LearnScan{Harness: source.Harness, Path: source.Path}
+	scan := LearnScan{Harness: source.Harness, Path: source.Path, Session: source.Session, Cwd: source.Cwd, Skip: learnBotPlace(source.Cwd)}
 	rows, err := learnRows(db, "SELECT offset,session,cwd,skip FROM files WHERE path=?1", []Param{ParamText{source.Path}}, 4)
 	if err != nil {
 		return LearnScan{}, err
@@ -382,26 +497,32 @@ func learnResume(db int, source LearnSource, size int) (LearnScan, error) {
 	return scan, nil
 }
 
-// Reads what a chat log gained since last time. The saved place is the last prompt, so its reply is read again once it is complete.
+func learnTailUnchanged(db int, source LearnSource, size int) (bool, error) {
+	const check = "SELECT count(*) FROM files WHERE path=?1 AND size=?2"
+	args := []Param{ParamText{source.Path}, ParamInteger{int64(size)}}
+	count, err := learnCount(db, check, args)
+	if err == nil && count == 0 && source.Unconfirmed {
+		args[1] = ParamInteger{-int64(size) - 1}
+		count, err = learnCount(db, check, args)
+	}
+	return count > 0, err
+}
+
+// The saved place is the last prompt, so its reply is read again once it is complete.
 func learnTailFile(h *Host, db int, rules LearnRules, source LearnSource) (int, error) {
+	info, err := h.Fs.Stat(source.Path)
+	if err != nil {
+		return 0, nil
+	}
+	size := info.Len
+	if unchanged, err := learnTailUnchanged(db, source, size); err != nil || unchanged {
+		return 0, err
+	}
 	fd, err := h.Fs.Open(source.Path, sys.OpenRead)
 	if err != nil {
 		return 0, nil
 	}
-	defer func() {
-		_ = h.Fs.Close(fd)
-	}()
-	size, err := h.Fs.Size(fd)
-	if err != nil {
-		return 0, nil
-	}
-	v, err := learnCount(db, "SELECT count(*) FROM files WHERE path=?1 AND size=?2", []Param{ParamText{source.Path}, ParamInteger{int64(size)}})
-	if err != nil {
-		return 0, err
-	}
-	if v > 0 {
-		return 0, nil
-	}
+	defer func() { _ = h.Fs.Close(fd) }()
 	scan, err := learnResume(db, source, size)
 	if err != nil {
 		return 0, err
@@ -409,6 +530,17 @@ func learnTailFile(h *Host, db int, rules LearnRules, source LearnSource) (int, 
 	if scan.Skip || scan.Offset >= size {
 		return 0, nil
 	}
+	start, err := learnScanTail(h, db, rules, &scan, fd, size)
+	if err != nil {
+		return 0, err
+	}
+	if err := learnSaveTail(db, rules, &scan, source.Unconfirmed, start, size); err != nil {
+		return 0, err
+	}
+	return scan.Added, nil
+}
+
+func learnScanTail(h *Host, db int, rules LearnRules, scan *LearnScan, fd *sys.File, size int) (int, error) {
 	place := scan.Offset
 	start := place
 	pending := []byte(nil)
@@ -427,17 +559,11 @@ func learnTailFile(h *Host, db int, rules LearnRules, source LearnSource) (int, 
 		place += n
 		used := 0
 		for {
-			var from int
-			if used > scanned {
-				from = used
-			} else {
-				from = scanned
-			}
-			end := rt.FindByte(pending, from, len(pending), 10)
+			end := rt.FindByte(pending, scanned, len(pending), 10)
 			if end >= len(pending) {
 				break
 			}
-			if err := learnLine(db, rules, &scan, pending[used:end], start+used); err != nil {
+			if err := learnLine(db, rules, scan, pending[used:end], start+used); err != nil {
 				return 0, err
 			}
 			used = end + 1
@@ -449,33 +575,40 @@ func learnTailFile(h *Host, db int, rules LearnRules, source LearnSource) (int, 
 			h.Clock.Sleep(time.Duration(5) * time.Millisecond)
 		}
 	}
-	var saved int
+	return start, nil
+}
+
+func learnConfirmTail(db int, scan *LearnScan) (bool, error) {
+	args := []Param{ParamText{scan.Harness}, ParamText{scan.Session}}
+	turns, err := learnCount(db, "SELECT count(*) FROM turns WHERE harness=?1 AND session=?2", args)
+	if err != nil || turns >= 2 {
+		return turns >= 2, err
+	}
+	return false, executeBound(db, "DELETE FROM turns WHERE harness=?1 AND session=?2 AND state='new'", args)
+}
+
+func learnSaveTail(db int, rules LearnRules, scan *LearnScan, unconfirmed bool, saved, size int) error {
 	if scan.Open != nil {
 		saved = scan.Open.Start
-	} else {
-		saved = start
 	}
+	var skip int64
 	if scan.Skip {
-		saved = size
+		saved, skip = size, 1
 	}
-	if err := learnFlush(db, rules, &scan); err != nil {
-		return 0, err
+	if err := learnFlush(db, rules, scan); err != nil {
+		return err
 	}
-	v7 := "INSERT INTO files(path,offset,session,cwd,skip,size) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(path) DO UPDATE SET offset=excluded.offset,session=excluded.session,cwd=excluded.cwd,skip=excluded.skip,size=excluded.size"
-	v3 := ParamText{scan.Path}
-	v4 := ParamInteger{int64(saved)}
-	v5 := ParamText{scan.Session}
-	v6 := ParamText{scan.Cwd}
-	var v2 int64
-	if scan.Skip {
-		v2 = 1
-	} else {
-		v2 = 0
+	if unconfirmed && !scan.Skip {
+		confirmed, err := learnConfirmTail(db, scan)
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			saved, scan.Added, size = 0, 0, -size-1
+		}
 	}
-	if err := executeBound(db, v7, []Param{v3, v4, v5, v6, ParamInteger{v2}, ParamInteger{int64(size)}}); err != nil {
-		return 0, err
-	}
-	return scan.Added, nil
+	const upsert = "INSERT INTO files(path,offset,session,cwd,skip,size) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(path) DO UPDATE SET offset=excluded.offset,session=excluded.session,cwd=excluded.cwd,skip=excluded.skip,size=excluded.size"
+	return executeBound(db, upsert, []Param{ParamText{scan.Path}, ParamInteger{int64(saved)}, ParamText{scan.Session}, ParamText{scan.Cwd}, ParamInteger{skip}, ParamInteger{int64(size)}})
 }
 
 func learnSync(h *Host, db int) (int, error) {

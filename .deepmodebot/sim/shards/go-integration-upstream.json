@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Upstream added a scheduled Blood entrypoint after the verified Go port diverged",
+    "domain": "harness",
+    "files": [
+      ".github/workflows/refresh-trending.yml",
+      ".omp/skills/verify-deepmodebot/features/sources.md",
+      ".agents/skills/verify-deepmodebot/features/sources.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "Preserve upstream behavior without a second runtime",
+    "predicted": [],
+    "proposal_sha256": "a3f287e763112db44efa8cb51976e657994628937f2d2b8751b3609a807ad280",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Reconcile upstream source refresh and verification maps with the existing Go runtime"
+  },
+  "name": "Upstream added a scheduled Blood entrypoint after the verified Go port diverged",
+  "opened_round": 1,
+  "problem_id": "P-31b34e93",
+  "proposal_id": "go-integration-upstream",
+  "schema_version": 1
+}

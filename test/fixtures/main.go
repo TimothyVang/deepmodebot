@@ -78,6 +78,9 @@ func runAll(h *Host) byte {
 	args := h.Env.Args()
 	switch name {
 	case "gh":
+		if path := h.Env.Var("DMB_LESSON_PR_FIXTURE"); path != nil {
+			return lessonPRGh(h, *path, args)
+		}
 		return workflowsGh(h, args)
 	case "curl":
 		return transport(h, args)

@@ -58,7 +58,7 @@
     "test:package": "node test/pack.mjs",
     "test:go": "go vet ./... && go test ./...",
     "pretest": "node -e \"import('./test/dmb-bin.mjs').then(m => m.dmbBin())\"",
-    "test": "node --test --test-concurrency=4 \"test/*.test.mjs\""
+    "test": "node --test --test-concurrency=4 \"test/*.test.mjs\" test/compare/learn_repo_live.test.mjs"
   },
   "publishConfig": {
     "access": "public",

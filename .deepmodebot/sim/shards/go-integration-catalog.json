@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Synthetic Go integration evolve checks",
+    "cause_key": "Upstream catalog, candidate and documentation refresh changes diverged after the Go port.",
+    "domain": "harness",
+    "files": [
+      "internal/dmb/net_http.go",
+      "internal/dmb/repo_ops.go",
+      "internal/dmb/trending.go",
+      "internal/dmb/trending_candidates.go",
+      "internal/dmb/trending_catalog_merge.go",
+      "internal/dmb/trending_docs.go",
+      "internal/dmb/trending_net.go",
+      "internal/dmb/trending_refresh.go"
+    ],
+    "fixed": [
+      "offline-catalog"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "Preserve upstream behavior without a second runtime",
+    "predicted": [
+      "offline-catalog"
+    ],
+    "proposal_sha256": "67a9b8926ddd419e9f0973f4d191a74098268d9f6b4138bb2ba3f81abbb50546",
+    "round": 2,
+    "sample": "catalog",
+    "split": "evolve",
+    "total": 5,
+    "what": "Keep the Go refresh and offline ranking behavior including source-specific HTTPS validation, catalog retention, diff restamping, candidate counts and repository API authentication selection."
+  },
+  "name": "Upstream catalog, candidate and documentation refresh changes diverged after the Go port.",
+  "opened_round": 2,
+  "problem_id": "P-2028cff4",
+  "proposal_id": "go-integration-catalog",
+  "schema_version": 1
+}

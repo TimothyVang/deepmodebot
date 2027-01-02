@@ -136,16 +136,7 @@ func loopPrepareRun(h *Host, ctx LoopContext, action string, args []string) (Loo
 		ok2 = rt.AsciiLower(rt.Trim(v)) == "improve"
 	}
 	improve := ok2
-	found := opts.CyclesOpt
-	if found == nil {
-		v2, _ := fields.Get("cycles")
-		v3, err := rt.ParseCount(v2)
-		if err != nil {
-			v3 = 1
-		}
-		found = new(v3)
-	}
-	cycles := *found
+	cycles := loopCycleLimit(ctx, opts.WindowMS != nil)
 	found2 := opts.HarnessOpt
 	if found2 == nil {
 		v4, ok4 := fields.Get("harness")
@@ -199,6 +190,20 @@ func loopPrepareRun(h *Host, ctx LoopContext, action string, args []string) (Loo
 	}, nil
 }
 
+func loopCycleLimit(ctx LoopContext, timed bool) int {
+	if ctx.Opts.CyclesOpt != nil {
+		return *ctx.Opts.CyclesOpt
+	}
+	raw, _ := ctx.Goal.Fields.Get("cycles")
+	if n, err := rt.ParseCount(raw); err == nil {
+		return max(n, 1)
+	}
+	if timed {
+		return 0
+	}
+	return 1
+}
+
 func loopEnsureScratchGitignore(h *Host, root string) error {
 	scratch, err := boardContained(h, root, ".scratch")
 	if err != nil {
@@ -243,11 +248,15 @@ func loopInitialize(h *Host, run *LoopRun) (*sys.File, error) {
 		run.ConfigGuard = loopGuardrailState(h, ctx.Root, run.Own)
 	}
 	fresh := loopNewState(h, run.State.Identity, run.State.Args, run.State.Limit, run.Guard, run.ConfigGuard)
+	if ms := ctx.Opts.WindowMS; ms != nil {
+		fresh.DeadlineMS = new(loopWallMS(h) + *ms)
+	}
 	fd, state, err := loopBegin(h, dir, fresh, ctx.Opts.Fresh)
 	if err != nil {
 		return nil, err
 	}
 	run.Recovered = state.RunID != fresh.RunID
+	run.Cycles = loopCycleLimit(ctx, state.DeadlineMS != nil)
 	run.State = state
 	return fd, nil
 }

@@ -1,10 +1,8 @@
 package dmb
 
 import (
-	"math"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/TimothyVang/deepmodebot/internal/rt"
 	"github.com/TimothyVang/deepmodebot/internal/sys"
@@ -121,7 +119,7 @@ func loopAttempt(h *Host, run *LoopRun, lock *sys.File) (*int32, error) {
 	retries := 0
 	dir := run.Ctx.LogDir
 	for {
-		if err := loopAdmitWorker(h, run, dir); err != nil {
+		if err := loopCheckTime(h, run.State); err != nil {
 			return nil, err
 		}
 		body, err := loopAttemptInputs(h, *run, false)
@@ -137,6 +135,12 @@ func loopAttempt(h *Host, run *LoopRun, lock *sys.File) (*int32, error) {
 			return nil, LoopStop{Code: 1, Reason: "harness_failure"}
 		}
 		prompt := loopPrompt(h, *run, body, false)
+		if err := loopCheckTime(h, run.State); err != nil {
+			return nil, err
+		}
+		if err := loopAdmitWorker(h, run, dir); err != nil {
+			return nil, err
+		}
 		start := h.Clock.Now()
 		exit, log, err := loopRunHarness(h, run.Ctx.Root, cmd, minutes, prompt, lock, run.Ctx.Opts.Supervise)
 		if err != nil {
@@ -160,7 +164,7 @@ func loopAttempt(h *Host, run *LoopRun, lock *sys.File) (*int32, error) {
 		}
 		if kind == "rate_limit" && retries < maxRetries {
 			delay := loopRateDelay(backoff, suggested)
-			h.Clock.Sleep(time.Duration(int64(math.Round(delay*1000.0))) * time.Millisecond)
+			loopSleep(h, run.State, delay)
 			retries++
 			backoff = loopRateDelay(backoff*2.0, nil)
 			continue

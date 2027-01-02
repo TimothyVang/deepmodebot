@@ -21,7 +21,7 @@ const learnUsage string = `  on [--repo DIR]   Learn from your chats after every
   status            What was read, found and put in use, and whether struggles came back
   cases             Every struggle found, with its state
   case <number>     One struggle with your words and its lessons
-  run               Read and review now, until nothing is left or the daily limit is reached`
+  run               Read and review now, until nothing is left`
 
 func learnTakeNotes(h *Host, db int) (int, error) {
 	taken := 0
@@ -136,19 +136,18 @@ type LearnSpent struct {
 	More  bool
 }
 
-// The background worker stops before its next step once learning is off. A run the user typed goes on.
-func learnMayWork(h *Host, asked bool) bool {
-	return asked || learnConfig(h).On
+func learnMayWork(h *Host, db int, config LearnConfig, asked bool) (bool, error) {
+	if !(asked || config.On) || learnStopped(h, config) {
+		return false, nil
+	}
+	return learnCallsLeft(h, db, config, 3)
 }
 
 // Works until nothing is left or the daily limit is near. One replay takes three calls, so a step starts only when three are left.
 func learnSpend(h *Host, db int, config LearnConfig, loud bool) (LearnSpent, error) {
 	steps := 0
 	for {
-		if !(learnMayWork(h, loud) && config.DailyCalls > 2) {
-			break
-		}
-		v, err := learnCallsLeft(h, db, config.DailyCalls-2)
+		v, err := learnMayWork(h, db, config, loud)
 		if err != nil {
 			return LearnSpent{}, err
 		}
@@ -286,11 +285,15 @@ func learnStatus(h *Host, db int, config LearnConfig) (string, error) {
 	}
 	var out strings.Builder
 	out.WriteString("Learning is " + v + ". " + v2 + ".\n")
-	v3, err := learnCount(db, "SELECT count(*) FROM runs WHERE at>?1", []Param{ParamText{learnAgo(h, 24)}})
+	v3, err := learnCount(db, "SELECT count(*) FROM runs WHERE at>=?1", []Param{ParamText{learnAgo(h, 24)}})
 	if err != nil {
 		return "", err
 	}
-	out.WriteString("Model calls in the last day: " + strconv.FormatInt(v3, 10) + " of " + strconv.Itoa(config.DailyCalls) + ".\n")
+	out.WriteString("Model calls in the last day: " + strconv.FormatInt(v3, 10))
+	if config.DailyCalls != nil {
+		out.WriteString(" of " + strconv.FormatUint(*config.DailyCalls, 10))
+	}
+	out.WriteString(".\n")
 	fault, err := learnText(db, "SELECT model||': '||note FROM runs WHERE ok=0 AND id=(SELECT max(id) FROM runs)", []Param{})
 	if err != nil {
 		return "", err

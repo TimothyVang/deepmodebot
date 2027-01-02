@@ -186,7 +186,11 @@ func repoGetPrepare(h *Host, base, path string) (RepoRequest, error) {
 	if !repoBaseAllowed(origin, local == "1" || local == "true") || !strings.HasPrefix(path, "/") || strings.Contains(path, "\\") || strings.Contains(path, "\n") || strings.Contains(path, "\r") || strings.Contains(path, "\x00") {
 		return RepoRequest{}, UsageError{Message: "unsupported GitHub API URL"}
 	}
-	if origin == "https://api.github.com" && !(rt.Or(h.Env.Var("GITHUB_TOKEN"), "") == "") {
+	token := h.Env.Var("GITHUB_TOKEN")
+	if token == nil {
+		token = h.Env.Var("GH_TOKEN")
+	}
+	if origin == "https://api.github.com" && rt.Or(token, "") != "" {
 		if found := doctorTool(h, "gh"); found != nil {
 			cmd, err := ompCommand(h, *found, []string{"api", "--hostname", "github.com", "-H", "Accept: application/vnd.github+json", path})
 			if err != nil {

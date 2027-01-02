@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Synthetic Go integration evolve checks",
+    "cause_key": "Displayed descriptions can truncate URLs or identify a different video from the requested authoritative player metadata.",
+    "domain": "harness",
+    "files": [
+      "internal/dmb/yt_meta.go",
+      "internal/dmb/yt_parse_watch.go"
+    ],
+    "fixed": [
+      "yt-metadata"
+    ],
+    "missed": [],
+    "passed": 6,
+    "policy": "Preserve upstream behavior without a second runtime",
+    "predicted": [
+      "yt-metadata"
+    ],
+    "proposal_sha256": "a8d424dac978acceca2ef7525290006b5327178cfe86da6d650423d92f660e2b",
+    "round": 2,
+    "sample": "yt",
+    "split": "evolve",
+    "total": 6,
+    "what": "Reconcile identity-aware video descriptions and only resume output rows whose metadata is complete and current."
+  },
+  "name": "Displayed descriptions can truncate URLs or identify a different video from the requested authoritative player metadata.",
+  "opened_round": 2,
+  "problem_id": "P-f3839dc1",
+  "proposal_id": "go-integration-yt",
+  "schema_version": 1
+}

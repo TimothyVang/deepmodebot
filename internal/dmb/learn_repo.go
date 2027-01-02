@@ -18,7 +18,13 @@ type LearnSent struct {
 	At    string   `json:"at"`
 	Note  string   `json:"note"`
 	Open  string   `json:"open"`
+	Head  string   `json:"head"`
 	Voted string   `json:"voted"`
+}
+
+type learnOffer struct {
+	url  string
+	head string
 }
 
 type LearnVote struct {
@@ -55,7 +61,7 @@ func learnPersonal(h *Host, db int, line string) (bool, error) {
 	}
 	for _, row := range v {
 		quote := learnSquash(row[0])
-		if len(rt.Split(quote, " ")) >= 4 && strings.Contains(said, quote) {
+		if strings.Contains(quote, " ") && strings.Contains(said, quote) {
 			return true, nil
 		}
 	}
@@ -138,17 +144,16 @@ func learnPullRequest(h *Host, dir string, lines []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !(rt.Trim(open) == "") {
-		if _, err := learnStepOf(h, "update the pull request", "gh", []string{"pr", "edit", rt.Trim(open), "--body", body}); err != nil {
-			return "", err
-		}
-		return rt.Trim(open), nil
+	path := nativeJoin(dir, ".deepmodebot/lesson-pr-body.md")
+	if err := workflowWriteNew(h, path, []byte(body)); err != nil {
+		return "", DbError{Message: "cannot write the pull request body"}
 	}
-	v2, err := learnSlug(h, dir)
-	if err != nil {
-		return "", err
+	defer func() { _ = h.Fs.Remove(path) }()
+	if open = strings.TrimSpace(open); open != "" {
+		_, err := learnStepOf(h, "update the pull request", "gh", []string{"pr", "edit", open, "--body-file", path})
+		return open, err
 	}
-	v3, err := learnStepOf(h, "open the pull request", "gh", []string{"pr", "create", "--repo", v2, "--base", "main", "--head", learnBranch, "--title", "Add lessons learned from earlier chats", "--body", body})
+	v3, err := learnStepOf(h, "open the pull request", "gh", []string{"pr", "create", "--repo", v, "--base", "main", "--head", learnBranch, "--title", "Add lessons learned from earlier chats", "--body-file", path})
 	if err != nil {
 		return "", err
 	}
@@ -204,69 +209,56 @@ func learnPublish(h *Host, db int, config LearnConfig) (string, error) {
 		return "", nil
 	}
 	dir := nativeJoin(config.Repo, ".worktrees/deepmode-lessons-"+learnMark(learnNow(h)))
-	result := rt.Try(learnPublishNow(h, config, dir, lines))
-	var note string
-	if result.Err == nil {
-		note = result.Value
-	} else if result.Err != nil {
-		if failure, ok := result.Err.(DbError); ok {
-			note = "not sent: " + failure.Message
-		}
-	}
-	done := result.Err == nil
-	var v3 []string
-	if done {
-		v3 = lines
+	offer, err := learnPublishNow(h, config, dir, lines)
+	sent.At = learnNow(h)
+	if err == nil {
+		sent.Lines, sent.Note, sent.Open, sent.Head = lines, offer.url, offer.url, offer.head
+	} else if failure, ok := err.(DbError); ok {
+		sent.Note = "not sent: " + failure.Message
 	} else {
-		v3 = sent.Lines
-	}
-	v5 := learnNow(h)
-	var v4 string
-	if done {
-		v4 = note
-	} else {
-		v4 = sent.Open
-	}
-	if err := learnWrite(h, "sent.json", jsonx.Encode(LearnSent{Lines: v3, At: v5, Note: note, Open: v4, Voted: sent.Voted})); err != nil {
 		return "", err
 	}
-	return note, nil
+	if err := learnWrite(h, "sent.json", jsonx.Encode(sent)); err != nil {
+		return "", err
+	}
+	return sent.Note, nil
 }
 
-func learnPublishNow(h *Host, config LearnConfig, dir string, lines []string) (string, error) {
+func learnPublishNow(h *Host, config LearnConfig, dir string, lines []string) (learnOffer, error) {
+	var offer learnOffer
 	dmb, err := studioExecutable(h)
 	if err != nil {
-		return "", err
+		return offer, err
 	}
 	if _, err := learnGit(h, "fetch", config.Repo, []string{"fetch", "--quiet", "origin", "main"}); err != nil {
-		return "", err
+		return offer, err
 	}
 	if _, err := learnGit(h, "waiting until the learner is in main", config.Repo, []string{"cat-file", "-e", "origin/main:" + learnSource}); err != nil {
-		return "", err
+		return offer, err
 	}
 	if _, err := learnGit(h, "make a folder", config.Repo, []string{"worktree", "add", "--quiet", "--detach", dir, "origin/main"}); err != nil {
-		return "", err
+		return offer, err
 	}
-	defer func() {
-		installCommand(h, "git", []string{"-C", config.Repo, "worktree", "remove", "--force", dir})
-	}()
+	defer installCommand(h, "git", []string{"-C", config.Repo, "worktree", "remove", "--force", dir})
 	if err := learnRecord(h, dmb, dir, lines, config); err != nil {
-		return "", err
+		return offer, err
 	}
 	if _, err := learnGit(h, "stage", dir, []string{"add", "AGENTS.md", ".deepmodebot"}); err != nil {
-		return "", err
+		return offer, err
 	}
 	if _, err := learnGit(h, "commit", dir, []string{"commit", "--quiet", "-m", "Add lessons learned from earlier chats"}); err != nil {
-		return "", err
+		return offer, err
 	}
-	if _, err := learnGit(h, "push", dir, []string{"push", "--quiet", "--force-with-lease", "origin", "HEAD:refs/heads/" + learnBranch}); err != nil {
-		return "", err
-	}
-	v, err := learnPullRequest(h, dir, lines)
+	head, err := learnGit(h, "read the commit", dir, []string{"rev-parse", "HEAD"})
 	if err != nil {
-		return "", err
+		return offer, err
 	}
-	return v, nil
+	offer.head = strings.TrimSpace(head)
+	if _, err := learnGit(h, "push", dir, []string{"push", "--quiet", "--force-with-lease", "origin", "HEAD:refs/heads/" + learnBranch}); err != nil {
+		return offer, err
+	}
+	offer.url, err = learnPullRequest(h, dir, lines)
+	return offer, err
 }
 
 // True only when a check on this commit succeeded and none failed or is still running. A skipped check proves nothing.
@@ -295,6 +287,12 @@ func learnChecksGreen(view jsonx.Value) bool {
 	return passed
 }
 
+func learnMayLand(sent LearnSent, view jsonx.Value) bool {
+	head := boardDisplay(view, "headRefOid", "")
+	return head != "" && head == sent.Head && head != sent.Voted &&
+		boardDisplay(view, "baseRefName", "") == "main" && learnChecksGreen(view)
+}
+
 func learnVotes(h *Host, db int, config LearnConfig, diff string) (bool, error) {
 	yes := 0
 	for _, model := range []string{config.Challenger, config.Finder, config.Challenger} {
@@ -303,10 +301,10 @@ func learnVotes(h *Host, db int, config LearnConfig, diff string) (bool, error) 
 			Model:  model,
 			Effort: "medium",
 			System: learnVoteSystem,
-			Prompt: "DIFF\n" + learnClip(diff, 60000),
+			Prompt: "DIFF\n" + diff,
 			Schema: learnVoteSchema,
 		}
-		v, err := learnAsk(h, db, ask)
+		v, err := learnAsk(h, db, config, ask)
 		if err != nil {
 			return false, err
 		}
@@ -342,54 +340,66 @@ func learnLand(h *Host, db int, config LearnConfig) (string, error) {
 	if err != nil {
 		view = jsonx.Value{}
 	}
-	head := boardDisplay(view, "headRefOid", "")
 	if boardDisplay(view, "state", "") != "OPEN" {
 		sent.Open = ""
-		if err := learnWrite(h, "sent.json", jsonx.Encode(sent)); err != nil {
-			return "", err
-		}
+		return "", learnWrite(h, "sent.json", jsonx.Encode(sent))
+	}
+	if !learnMayLand(sent, view) || learnStopped(h, config) {
 		return "", nil
 	}
-	if head == "" || head == sent.Voted || boardDisplay(view, "baseRefName", "") != "main" || !learnChecksGreen(view) {
-		return "", nil
-	}
-	if _, err := learnGit(h, "fetch", config.Repo, []string{"fetch", "--quiet", "origin", "main"}); err != nil {
+	left, err := learnCallsLeft(h, db, config, 3)
+	if err != nil || !left {
 		return "", err
 	}
-	v3, err := learnGit(h, "read the merge policy", config.Repo, []string{"show", "origin/main:.deepmodebot.json"})
-	if err != nil {
-		v3 = "{}"
+	head := boardDisplay(view, "headRefOid", "")
+	diff, allowed, err := learnLandingDiff(h, config.Repo, head)
+	if err != nil || !allowed {
+		return "", err
 	}
-	policy, err := jsonx.Parse(v3)
-	if err != nil {
-		policy = jsonx.Value{}
-	}
-	v4, _ := policy.Get("autonomousMerge")
-	if rt.Equal(v4.AsBool(), new(false)) {
-		return "", nil
-	}
-	v5, err := learnStepOf(h, "read the change", "gh", []string{"pr", "diff", sent.Open})
+	good, err := learnVotes(h, db, config, diff)
 	if err != nil {
 		return "", err
 	}
-	good, err := learnVotes(h, db, config, v5)
-	if err != nil {
-		return "", err
+	return learnFinishVote(h, config, sent, head, good)
+}
+
+func learnLandingDiff(h *Host, repo, head string) (string, bool, error) {
+	if _, err := learnGit(h, "fetch", repo, []string{"fetch", "--quiet", "--", "origin", "main", head}); err != nil {
+		return "", false, err
 	}
+	raw, _ := learnGit(h, "read the merge policy", repo, []string{"show", "origin/main:.deepmodebot.json"})
+	policy, _ := jsonx.Parse(raw)
+	flag, _ := policy.Get("autonomousMerge")
+	if rt.Equal(flag.AsBool(), new(false)) {
+		return "", false, nil
+	}
+	diff, err := learnGit(h, "read the offered change", repo, []string{"diff", "--no-ext-diff", "--no-textconv", "origin/main..." + head, "--"})
+	if err == nil && len(diff) > 60000 {
+		return "", false, DbError{Message: "the change is too large to review"}
+	}
+	return diff, err == nil, err
+}
+
+func learnFinishVote(h *Host, config LearnConfig, sent LearnSent, head string, good bool) (string, error) {
 	sent.Voted = head
-	if good {
-		sent.Note = "merged " + sent.Open
-	} else {
+	stopped := learnStopped(h, config)
+	switch {
+	case stopped:
+		sent.Note = "learning was turned off before merging " + sent.Open
+	case good:
+		sent.Note = "reviewers approved " + sent.Open
+	default:
 		sent.Note = "the reviewers did not approve " + sent.Open
-	}
-	if good {
-		if _, err := learnStepOf(h, "merge", "gh", []string{"pr", "merge", sent.Open, "--squash", "--match-head-commit", head}); err != nil {
-			return "", err
-		}
-		sent.Open = ""
 	}
 	if err := learnWrite(h, "sent.json", jsonx.Encode(sent)); err != nil {
 		return "", err
 	}
-	return sent.Note, nil
+	if !good || stopped {
+		return sent.Note, nil
+	}
+	if _, err := learnStepOf(h, "merge", "gh", []string{"pr", "merge", sent.Open, "--squash", "--match-head-commit", head}); err != nil {
+		return "", err
+	}
+	sent.Note, sent.Open = "merged "+sent.Open, ""
+	return sent.Note, learnWrite(h, "sent.json", jsonx.Encode(sent))
 }

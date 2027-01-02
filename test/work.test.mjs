@@ -21,10 +21,15 @@ while (!readFileSync(process.argv[2], "utf8").includes("\\nstart ") && Date.now(
 const again = existsSync(id + ".txt");
 writeFileSync(id + ".txt", brief);
 appendFileSync(process.argv[2], "end " + id + "\\n");
-if (id === "messy" && !again) { console.log("I forgot to commit"); process.exit(0); }
-if (id === "hopeless") { execFileSync("git", ["clean", "-fdq"]); console.log("This cannot be done"); process.exit(0); }
-execFileSync("git", ["add", "-A"]);
-execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", id]);
+if (id === "messy" && !again) {
+  console.log("I forgot to commit");
+} else if (id === "hopeless") {
+  execFileSync("git", ["clean", "-fdq"]);
+  console.log("This cannot be done");
+} else {
+  execFileSync("git", ["add", "-A"]);
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", id]);
+}
 `;
 
 test("workers do all jobs side by side, repeat a failed one and set a hopeless one aside", async () => {

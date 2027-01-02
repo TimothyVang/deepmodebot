@@ -218,6 +218,9 @@ func loopResumeOr(h *Host, newState GoalProgress, dir string, fresh bool) (GoalP
 			Message: "protected files or guardrail configs changed while this loop was interrupted; restore them, or rerun with --fresh to accept them and start over",
 		}
 	}
+	if prior.DeadlineMS == nil && newState.DeadlineMS != nil {
+		return GoalProgress{}, LoopBeginError{Code: 4, Message: "an untimed interrupted run already exists; use --fresh to start a time window"}
+	}
 	prior.Args = slices.Clone(newState.Args)
 	prior.PID = newState.PID
 	prior.Limit = newState.Limit
@@ -308,6 +311,31 @@ func loopAfterHarness(state *GoalProgress, exit *int32, fields rt.Map[string, st
 	return delay, nil
 }
 
+func loopWallMS(h *Host) int64 {
+	return h.Clock.Wall().Ns / int64(time.Millisecond)
+}
+
+func loopCheckTime(h *Host, state GoalProgress) error {
+	if state.DeadlineMS != nil && loopWallMS(h) >= *state.DeadlineMS {
+		h.Stdio.Eprintln("time window expired; no more workers will be launched")
+		return LoopStop{Code: 2, Reason: "time_window"}
+	}
+	return nil
+}
+
+func loopSleep(h *Host, state GoalProgress, seconds float64) {
+	if !(seconds > 0) {
+		return
+	}
+	ms := math.Round(seconds * 1000)
+	if state.DeadlineMS != nil {
+		ms = min(ms, float64(*state.DeadlineMS-loopWallMS(h)))
+	}
+	if ms > 0 {
+		h.Clock.Sleep(time.Duration(min(ms, float64(math.MaxInt64/int64(time.Millisecond)))) * time.Millisecond)
+	}
+}
+
 func loopWaitForQuota(h *Host, state *GoalProgress, dir string, fields rt.Map[string, string]) bool {
 	v, _ := fields.Get("quota_wait_minutes")
 	v2, _ := rt.ParseFloat(v)
@@ -323,7 +351,7 @@ func loopWaitForQuota(h *Host, state *GoalProgress, dir string, fields rt.Map[st
 	}
 	h.Stdio.Eprintln("iteration " + strconv.Itoa(state.Iteration) + ": usage limit reached; trying again in " + strconv.Itoa(int(math.Round(nap))) + " min")
 	loopStateSave(h, state, dir, "waiting_quota")
-	h.Clock.Sleep(time.Duration(int64(math.Round(nap*60000.0))) * time.Millisecond)
+	loopSleep(h, *state, nap*60)
 	state.QuotaWaitedMinutes += nap
 	state.OnFallback = false
 	return true

@@ -9,6 +9,49 @@ import (
 	"github.com/TimothyVang/deepmodebot/internal/sys"
 )
 
+func TestLearnerPreservesNewerSolutions(t *testing.T) {
+	h := &Host{Host: sys.Host{Clock: sys.FixedClock()}}
+	db, err := openDB(":memory:", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { SqliteClose(db) })
+	if err := execute(db, learnSchema); err != nil {
+		t.Fatal(err)
+	}
+	if err := execute(db, `INSERT INTO turns VALUES
+		(1,'a','omp','s','/r','2026-12-01','why do you keep stopping','sorry','b',1,'new'),
+		(2,'b','omp','s','/r','2026-12-02','the stop check fixed it','ok','b2',1,'new'),
+		(3,'c','antigravity','t','/r','2026-11-01','asking twice fixed it','ok','b3',1,'new'),
+		(4,'d','omp','u','/r','2026-12-09','the task list fixed it','ok','b4',1,'new')`); err != nil {
+		t.Fatal(err)
+	}
+	item := LearnFoundCase{Title: "Stops early", Solution: "stop check", Evidence: []LearnQuote{
+		{Turn: 1, Kind: "struggle", Quote: "you keep stopping"},
+		{Turn: 2, Kind: "fix", Quote: "the stop check fixed it"},
+	}}
+	if err := learnStoreCase(h, db, item); err != nil {
+		t.Fatal(err)
+	}
+	item.ID, item.Solution = 1, "ask twice"
+	item.Evidence = []LearnQuote{{Turn: 3, Kind: "fix", Quote: "asking twice fixed it"}}
+	if err := learnStoreCase(h, db, item); err != nil {
+		t.Fatal(err)
+	}
+	const state = "SELECT solution||':'||(SELECT count(*) FROM evidence) FROM cases"
+	if got, err := learnText(db, state, nil); err != nil || got != "stop check:3" {
+		t.Fatalf("late older evidence: %q, %v", got, err)
+	}
+	item.Solution = "task list"
+	item.Evidence = []LearnQuote{{Turn: 4, Kind: "fix", Quote: "the task list fixed it"}}
+	if err := learnStoreCase(h, db, item); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := learnText(db, state, nil); err != nil || got != "task list:4" {
+		t.Fatalf("new evidence: %q, %v", got, err)
+	}
+}
+
 func Test_LearnReview_ALessonIsWordedFromItsWholeCaseAndThenLeftAlone(t *testing.T) {
 	h := &Host{}
 	h.Clock = sys.FixedClock()

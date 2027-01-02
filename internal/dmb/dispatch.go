@@ -141,6 +141,8 @@ func developerEntry(h *Host, args []string, explicit bool) (byte, error) {
 		tail = slices.Clone(args[1:len(args)])
 	}
 	switch tool {
+	case "har":
+		return harCLI(h, tail)
 	case "scrape", "yt-meta", "yt-enrich":
 		v, err := ytCLI(h, tool, tail)
 		if err != nil {

@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "go-integration",
+    "cause_key": "P13",
+    "domain": "harness",
+    "files": [
+      "internal/dmb/learn_model.go",
+      "internal/dmb/learn_read.go",
+      "internal/dmb/learn_repo.go",
+      "internal/dmb/loop_cli.go",
+      "internal/dmb/loop_execute.go",
+      "internal/dmb/trending.go",
+      "internal/dmb/trending_docs.go",
+      "internal/dmb/yt_parse_watch.go"
+    ],
+    "fixed": [
+      "complexity-thresholds",
+      "cli-behavior"
+    ],
+    "missed": [],
+    "passed": 18,
+    "policy": "local-review",
+    "predicted": [
+      "complexity-thresholds",
+      "cli-behavior"
+    ],
+    "proposal_sha256": "bd62566900a4eaa697887ff8d2e34935d688ff4a4095ea7142bf2bb42f1b93c0",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 18,
+    "what": "Separate transcript intake, exact-head lesson review, loop setup, and catalog parsing and rendering at cohesive operation boundaries while retaining command behavior"
+  },
+  "name": "Agents pass tests while shipping structurally eroded, deeply nested, stringly-typed code because deepmodebot has no built-in polyglot code-quality backpressure tool (cognitive, cyclomatic, NPath, nesting, exits, structural erosion, anti-gaming trivial-wrapper counter-metric, and base-vs-head significant diffs) or automatic check-as-you-go injection across Antigravity, Claude Code, omp, self-grill, and loop",
+  "opened_round": 2,
+  "problem_id": "P13",
+  "proposal_id": "go-integration-complexity",
+  "schema_version": 1
+}

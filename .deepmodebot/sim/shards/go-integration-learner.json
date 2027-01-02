@@ -1,0 +1,39 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Synthetic Go integration evolve checks",
+    "cause_key": "The Go integration must preserve upstream learner admission, transcript handling, and exact-head PR gates without live model calls.",
+    "domain": "harness",
+    "files": [
+      "internal/dmb/learn_cli.go",
+      "internal/dmb/learn_hook.go",
+      "internal/dmb/learn_model.go",
+      "internal/dmb/learn_read.go",
+      "internal/dmb/learn_replay.go",
+      "internal/dmb/learn_repo.go",
+      "internal/dmb/learn_review.go",
+      "internal/dmb/learn_store.go"
+    ],
+    "fixed": [
+      "offline-learner"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "Preserve upstream behavior without a second runtime",
+    "predicted": [
+      "offline-learner"
+    ],
+    "proposal_sha256": "6f3d2dfd026bfd14a8e1c37b8061a46b10028cb0393a1ca921ac2d44418e5e4a",
+    "round": 2,
+    "sample": "learner",
+    "split": "evolve",
+    "total": 1,
+    "what": "Reconcile upstream learner changes and exercise synthetic transcript, model budget, vote eligibility and PR fixtures with no real model or vote."
+  },
+  "name": "The Go integration must preserve upstream learner admission, transcript handling, and exact-head PR gates without live model calls.",
+  "opened_round": 2,
+  "problem_id": "P-73137208",
+  "proposal_id": "go-integration-learner",
+  "schema_version": 1
+}

@@ -194,7 +194,7 @@ func learnFind(h *Host, db int, config LearnConfig) (bool, error) {
 		Prompt: text.String(),
 		Schema: learnFindSchema,
 	}
-	v2, err := learnAsk(h, db, ask)
+	v2, err := learnAsk(h, db, config, ask)
 	if err != nil {
 		return false, err
 	}
@@ -289,13 +289,23 @@ func learnStoreCase(h *Host, db int, item LearnFoundCase) error {
 		}
 		id = v2
 	}
+	settled, err := learnText(db, "SELECT COALESCE(max(t.at),'') FROM evidence e JOIN turns t ON t.id=e.turn_id WHERE e.case_id=?1 AND e.kind<>'struggle'", []Param{ParamInteger{id}})
+	if err != nil {
+		return err
+	}
+	newest := ""
 	for _, quote2 := range proven {
 		if err := executeBound(db, "INSERT OR IGNORE INTO evidence(case_id,turn_id,kind,quote) VALUES(?1,?2,?3,?4)", []Param{ParamInteger{id}, ParamInteger{quote2.Turn}, ParamText{quote2.Kind}, ParamText{quote2.Quote}}); err != nil {
 			return err
 		}
+		at, err := learnText(db, "SELECT at FROM turns WHERE id=?1", []Param{ParamInteger{quote2.Turn}})
+		if err != nil {
+			return err
+		}
+		newest = max(newest, at)
 	}
-	if !(rt.Trim(item.Solution) == "") {
-		if err := executeBound(db, "UPDATE cases SET solution=?2 WHERE id=?1", []Param{ParamInteger{id}, ParamText{item.Solution}}); err != nil {
+	if rt.Trim(item.Solution) != "" {
+		if err := executeBound(db, "UPDATE cases SET solution=?2 WHERE id=?1 AND (solution='' OR ?3>=?4)", []Param{ParamInteger{id}, ParamText{item.Solution}, ParamText{newest}, ParamText{settled}}); err != nil {
 			return err
 		}
 	}
@@ -497,7 +507,7 @@ func learnWord(h *Host, db int, config LearnConfig) (bool, error) {
 		Prompt: text.String(),
 		Schema: learnWordSchema,
 	}
-	answer, err := learnWordings(h, db, ask)
+	answer, err := learnWordings(h, db, config, ask)
 	if err != nil {
 		return false, err
 	}
@@ -510,8 +520,8 @@ func learnWord(h *Host, db int, config LearnConfig) (bool, error) {
 	return true, nil
 }
 
-func learnWordings(h *Host, db int, ask LearnAsk) (LearnWordings, error) {
-	v, err := learnAsk(h, db, ask)
+func learnWordings(h *Host, db int, config LearnConfig, ask LearnAsk) (LearnWordings, error) {
+	v, err := learnAsk(h, db, config, ask)
 	if err != nil {
 		return LearnWordings{}, err
 	}
@@ -554,7 +564,7 @@ func learnReword(h *Host, db int, config LearnConfig) (bool, error) {
 		Prompt: text.String(),
 		Schema: learnWordSchema,
 	}
-	answer, err := learnWordings(h, db, ask)
+	answer, err := learnWordings(h, db, config, ask)
 	if err != nil {
 		return false, err
 	}
@@ -641,7 +651,7 @@ func learnChallenge(h *Host, db int, config LearnConfig) (bool, error) {
 		Prompt: text.String(),
 		Schema: learnJudgeSchema,
 	}
-	v3, err := learnAsk(h, db, ask)
+	v3, err := learnAsk(h, db, config, ask)
 	if err != nil {
 		return false, err
 	}

@@ -84,13 +84,10 @@ func ytMetaResume(existing string, ids []string) (int, []string) {
 		if err != nil {
 			continue
 		}
-		v, v2 := row.Get("error")
-		ok := rt.TryOK(v, v2, rt.NotFound{}).Err == nil
-		if !ok {
-			v3, v4 := row.Get("skipped")
-			ok = rt.TryOK(v3, v4, rt.NotFound{}).Err == nil
-		}
-		if ok || boardDisplay(row, "state", "") == "blocked" {
+		_, failed := row.Get("error")
+		_, skipped := row.Get("skipped")
+		revision, _ := row.Get("metadata_revision")
+		if failed || skipped || boardDisplay(row, "state", "") == "blocked" || rt.Or(revision.AsInt(), 0) != ytMetadataRevision || !mcpBool(row, "description_complete") {
 			continue
 		}
 		v5, _ := row.Get("id")
@@ -142,7 +139,7 @@ func ytMetaBatch(h *Host, input, output string) (byte, error) {
 	defer func() {
 		_ = h.Fs.Close(fd)
 	}()
-	errorsValue := 0
+	errorsValue, partials := 0, 0
 	for _, vid := range pending {
 		rec, err := ytFetchWatch(h, vid)
 		if err != nil {
@@ -154,12 +151,14 @@ func ytMetaBatch(h *Host, input, output string) (byte, error) {
 				errorsValue++
 				rec = cockpitObject([]rt.Tuple2[string, jsonx.Value]{rt.Tuple2[string, jsonx.Value]{A: "id", B: cockpitStr(vid)}, rt.Tuple2[string, jsonx.Value]{A: "error", B: cockpitStr(failure.Message)}})
 			}
+		} else if !mcpBool(rec, "description_complete") {
+			partials++
 		}
 		if err := h.Fs.WriteAll(fd, []byte(orderedJSON(rec)+"\n")); err != nil {
 			return 0, err
 		}
 	}
-	if err := h.Stdio.Write([]byte("finished errors=" + strconv.Itoa(errorsValue) + "\n")); err != nil {
+	if err := h.Stdio.Write([]byte("finished errors=" + strconv.Itoa(errorsValue) + " partial_descriptions=" + strconv.Itoa(partials) + "\n")); err != nil {
 		return 0, err
 	}
 	return 0, nil

@@ -10,12 +10,17 @@ import (
 	"github.com/TimothyVang/deepmodebot/internal/sys"
 )
 
+const trendingTopics = "agent-skills,claude-skills,claude-code,mcp,mcp-server,ai-agents"
+
 type TrendingOptions struct {
-	Dir     string
-	Req     TrendingRequest
-	JSON    bool
-	Offline bool
-	Terms   []string
+	Dir, Skill string
+	Req        TrendingRequest
+	JSON       bool
+	Offline    bool
+	NoRefresh  bool
+	Fixed      bool
+	Custom     bool
+	Terms      []string
 }
 
 func trendingValue(opts *TrendingOptions, sub string, token, val string, limit int, update bool) bool {
@@ -26,11 +31,13 @@ func trendingValue(opts *TrendingOptions, sub string, token, val string, limit i
 		}
 		opts.Req.Limit = v
 	} else if token == "--out" && sub != "org" {
-		opts.Dir = val
+		opts.Dir, opts.Fixed = val, true
+	} else if sub == "docs" && token == "--skill" {
+		opts.Skill = val
 	} else if update && token == "--topics" {
-		opts.Req.Topics = trendingCsv(val)
+		opts.Req.Topics, opts.Custom = trendingCsv(val), true
 	} else if update && token == "--orgs" {
-		opts.Req.Orgs = trendingCsv(val)
+		opts.Req.Orgs, opts.Custom = trendingCsv(val), true
 	} else if update && token == "--api-base" {
 		opts.Req.Base = val
 	} else if sub != "org" || token != "--days" && token != "--min-stars" {
@@ -51,7 +58,7 @@ func trendingOptions(h *Host, sub string, args []string) TrendingOptions {
 	}
 	opts := TrendingOptions{Dir: trendingDir(h), Req: TrendingRequest{Limit: limit, Base: trendingAPI}}
 	if update {
-		opts.Req.Topics = trendingCsv("agent-skills,claude-skills,claude-code,mcp,mcp-server,ai-agents")
+		opts.Req.Topics = trendingCsv(trendingTopics)
 	}
 	i := 0
 	for i < len(args) {
@@ -63,6 +70,10 @@ func trendingOptions(h *Host, sub string, args []string) TrendingOptions {
 		}
 		if token == "--offline" {
 			opts.Offline = true
+			continue
+		}
+		if token == "--no-refresh" {
+			opts.NoRefresh = true
 			continue
 		}
 		if !strings.HasPrefix(token, "-") {
@@ -95,31 +106,50 @@ func trendingUpdate(h *Host, opts TrendingOptions, today string) (string, error)
 	cat.Sources.Insert("reference-library", strconv.Itoa(n)+" repos")
 	if opts.Offline {
 		cat.Updated = new(today)
-	} else {
-		out := trendingFetch(h, opts.Req)
-		cat.Sources.Insert("dmb-net", strconv.Itoa(out.Count)+" repos ("+strconv.Itoa(len(out.Errors))+" errors)")
-		trendingMergeItems(&cat, out.Repos, today)
+	} else if err := trendingMergeDiscovery(h, &cat, opts, today); err != nil {
+		return "", err
 	}
+	if err := trendingSave(h, opts.Dir, cat, today); err != nil {
+		return "", err
+	}
+	return "updated " + path + " (" + strconv.Itoa(cat.Repos.Len()) + " repos)", nil
+}
+
+func trendingMergeDiscovery(h *Host, cat *Catalog, opts TrendingOptions, today string) error {
+	req := opts.Req
+	if !opts.Custom {
+		req = trendingDiscovery(req, today)
+	}
+	out := trendingFetch(h, req)
+	if out.Count == 0 && len(out.Errors) != 0 {
+		return UsageError{Message: "no GitHub search succeeded, so the catalog is unchanged: " + out.Errors[0]}
+	}
+	cat.Sources.Insert("dmb-net", strconv.Itoa(out.Count)+" repos ("+strconv.Itoa(len(out.Errors))+" errors)")
+	trendingMergeItems(cat, out.Repos, today)
+	return nil
+}
+
+func trendingSave(h *Host, dir string, cat Catalog, today string) error {
 	readme := trendingReadme(cat, today)
 	json := prettyJSON(jsonx.Encode(cat))
 	file := "catalog.json"
 	if err := func() error {
-		if err := h.Fs.MakeDirAll(opts.Dir); err != nil {
+		if err := h.Fs.MakeDirAll(dir); err != nil {
 			return err
 		}
-		if err := h.Fs.WriteAtomic(path, []byte(json+"\n")); err != nil {
+		if err := h.Fs.WriteAtomic(nativeJoin(dir, file), []byte(json+"\n")); err != nil {
 			return err
 		}
 		file = "README.md"
-		if err := h.Fs.WriteAtomic(nativeJoin(opts.Dir, file), []byte(readme)); err != nil {
+		if err := h.Fs.WriteAtomic(nativeJoin(dir, file), []byte(readme)); err != nil {
 			return err
 		}
 		return nil
 	}(); err != nil {
 		failure := err.(sys.IoError)
-		return "", UsageError{Message: "failed writing " + file + ": " + gateMapError(failure.Kind)}
+		return UsageError{Message: "failed writing " + file + ": " + gateMapError(failure.Kind)}
 	}
-	return "updated " + path + " (" + strconv.Itoa(cat.Repos.Len()) + " repos)", nil
+	return nil
 }
 
 func trendingList(cat Catalog, limit int) []CatalogEntry {
@@ -134,7 +164,7 @@ func trendingList(cat Catalog, limit int) []CatalogEntry {
 	return rt.Clone(rows[0:limit])
 }
 
-func trendingResults(h *Host, opts TrendingOptions, search bool, today string) {
+func trendingResults(h *Host, opts TrendingOptions, changes []DocChange, search bool, today string) {
 	cat := trendingLoadCatalog(h, nativeJoin(opts.Dir, "catalog.json"))
 	if cat.Repos.Len() == 0 {
 		_, _ = trendingMergeReferences(h, &cat, today)
@@ -145,27 +175,33 @@ func trendingResults(h *Host, opts TrendingOptions, search bool, today string) {
 	} else {
 		entries = trendingList(cat, opts.Req.Limit)
 	}
-	count := len(entries)
 	if opts.JSON {
-		items := jsonx.Encode(entries)
-		updated := jsonx.Encode(cat.Updated)
-		var tail string
-		if search {
-			tail = "\"query\":" + jsonx.Encode(opts.Terms) + ",\"results\":" + items
-		} else {
-			tail = "\"repos\":" + items
-		}
-		rulesPrint(h, prettyJSON("{\"count\":"+strconv.Itoa(count)+","+tail+",\"updated\":"+updated+"}"))
+		rulesPrint(h, trendingResultsJSON(cat.Updated, opts.Terms, entries, changes, search))
 		return
 	}
 	if search {
 		path := nativeJoin(opts.Dir, "README.md")
 		stamp := rt.Or(cat.Updated, "embedded")
-		rulesPrint(h, "catalog updated "+stamp+" ("+path+"); "+strconv.Itoa(count)+" matches for "+strings.Join(opts.Terms, " "))
+		rulesPrint(h, "catalog updated "+stamp+" ("+path+"); "+strconv.Itoa(len(entries))+" matches for "+strings.Join(opts.Terms, " "))
 	}
 	for _, row := range entries {
 		rulesPrint(h, trendingLine(row, nil)+" · ["+trendingCategory(row)+"]")
 	}
+	for _, change := range changes {
+		rulesPrint(h, docLine(change))
+	}
+}
+
+func trendingResultsJSON(updated *string, terms []string, entries []CatalogEntry, changes []DocChange, search bool) string {
+	items := jsonx.Encode(entries)
+	tail := "\"repos\":" + items
+	switch {
+	case search && len(changes) != 0:
+		tail = "\"docs\":" + jsonx.Encode(changes) + ",\"query\":" + jsonx.Encode(terms) + ",\"results\":" + items
+	case search:
+		tail = "\"query\":" + jsonx.Encode(terms) + ",\"results\":" + items
+	}
+	return prettyJSON("{\"count\":" + strconv.Itoa(len(entries)) + "," + tail + ",\"updated\":" + jsonx.Encode(updated) + "}")
 }
 
 func trendingCLI(h *Host, args []string) (byte, error) {
@@ -173,39 +209,52 @@ func trendingCLI(h *Host, args []string) (byte, error) {
 	if !ok {
 		sub = "help"
 	}
-	if ciIn([]string{"help", "--help", "-h"}, sub) {
-		rulesPrint(h, strings.Join([]string{"Usage:", "dmb trending list [--out DIR] [--limit 20] [--json]", "dmb trending search|find <terms...> [--out DIR] [--limit 20] [--no-refresh] [--json]", "dmb trending expand <repo|terms...> [--prompt TEXT] [--out DIR] [--limit 5] [--offline] [--json]", "dmb trending update [--out DIR] [--topics t1,t2] [--orgs o1,o2] [--limit 10] [--api-base URL] [--offline]", "dmb trending org <orgs...> [--limit 25] [--permissive-only] [--json]"}, "\n"))
+	sub = rt.AsciiLower(sub)
+	if sub == "help" || ciIn(args, "--help") || ciIn(args, "-h") {
+		rulesPrint(h, strings.Join([]string{
+			"Usage:",
+			"dmb trending list [--out DIR] [--limit 20] [--json]",
+			"dmb trending search|find <terms...> [--out DIR] [--limit 20] [--no-refresh] [--json]",
+			"dmb trending expand <repo|terms...> [--prompt TEXT] [--out DIR] [--limit 5] [--offline] [--json]",
+			"dmb trending candidates <terms...> [--limit 20] [--json]",
+			"dmb trending update [--out DIR] [--topics t1,t2] [--orgs o1,o2] [--limit 10] [--api-base URL] [--offline]",
+			"dmb trending docs [terms...] [--skill NAME] [--out DIR] [--limit 20] [--no-refresh] [--json]",
+			"dmb trending org <orgs...> [--limit 25] [--permissive-only] [--json]",
+		}, "\n"))
 		return 0, nil
 	}
-	rest := slices.Clone(args[1:len(args)])
-	today := repoToday(h)
-	if sub == "expand" {
-		v, err := trendingExpand(h, rest, today)
-		if err != nil {
-			return 0, err
-		}
-		return v, nil
-	}
-	if !ciIn([]string{"list", "find", "search", "update", "org"}, sub) {
+	switch sub {
+	case "expand":
+		return trendingExpand(h, args[1:], repoToday(h))
+	case "list", "find", "search", "update", "org", "docs", "candidates":
+		return trendingCatalogCLI(h, sub, trendingOptions(h, sub, args[1:]), repoToday(h)), nil
+	default:
 		return trendingNetCLI(h, args), nil
 	}
-	opts := trendingOptions(h, sub, rest)
-	if sub == "update" {
+}
+
+func trendingCatalogCLI(h *Host, sub string, opts TrendingOptions, today string) byte {
+	switch sub {
+	case "search", "find", "docs":
+		return trendingLookup(h, sub, opts, today)
+	case "candidates":
+		if len(opts.Terms) == 0 {
+			h.Stdio.Eprintln("trending candidates: provide at least one search term")
+			return 2
+		}
+		return trendingCandidates(h, opts)
+	case "update":
 		status, err := trendingUpdate(h, opts, today)
 		if err != nil {
 			failure := err.(UsageError)
 			h.Stdio.Eprintln("trending update: " + failure.Message)
-			return 1, nil
+			return 1
 		}
 		rulesPrint(h, status)
-	} else if sub == "org" {
+	case "org":
 		rulesPrint(h, trendingShow(trendingFetch(h, opts.Req), len(opts.Req.Orgs), opts.JSON))
-	} else {
-		if sub != "list" && len(opts.Terms) == 0 {
-			h.Stdio.Eprintln("trending " + sub + ": provide at least one search term")
-			return 2, nil
-		}
-		trendingResults(h, opts, sub != "list", today)
+	case "list":
+		trendingResults(h, opts, nil, false, today)
 	}
-	return 0, nil
+	return 0
 }

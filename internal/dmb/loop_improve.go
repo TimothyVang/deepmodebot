@@ -111,7 +111,7 @@ func loopAdvanceImproveStage(h *Host, ctx LoopImproveCycle, state *LoopImproveCh
 	}
 	state.StagesDone = append(state.StagesDone, "c"+strconv.Itoa(state.Cycle)+":"+loopImproveStages[2])
 	state.Changed = changed
-	if state.Cycle < ctx.ImproveCycles {
+	if ctx.ImproveCycles == 0 || state.Cycle < ctx.ImproveCycles {
 		state.Cycle++
 		state.Idx = 0
 		state.Changed = []string{}
@@ -134,7 +134,11 @@ var loopDirectives []string = []string{"STAGE 1/3 — AUDIT & BUILD: Read the fr
 
 func loopBuildStageDirective(idx int, cycle, totalCycles int, auditText string, changedFiles []string) string {
 	i := min(idx, 2)
-	parts := []string{"=== 3-STAGE IMPROVE LOOP (cycle " + strconv.Itoa(cycle) + "/" + strconv.Itoa(totalCycles) + ", stage " + strconv.Itoa(i+1) + "/3: " + loopImproveStages[i] + ") ===", loopDirectives[i]}
+	cycleLabel := strconv.Itoa(cycle)
+	if totalCycles != 0 {
+		cycleLabel += "/" + strconv.Itoa(totalCycles)
+	}
+	parts := []string{"=== 3-STAGE IMPROVE LOOP (cycle " + cycleLabel + ", stage " + strconv.Itoa(i+1) + "/3: " + loopImproveStages[i] + ") ===", loopDirectives[i]}
 	if !(len(changedFiles) == 0) {
 		listed := slices.Clone(changedFiles[0:min(25, len(changedFiles))])
 		parts = append(parts, "Files modified in this cycle: "+strings.Join(listed, ", "))

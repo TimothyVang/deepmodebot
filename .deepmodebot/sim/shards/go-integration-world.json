@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Synthetic Go integration evolve checks",
+    "cause_key": "P-5ee8e8ad",
+    "domain": "harness",
+    "files": [
+      "internal/dmb/native_unix.go",
+      "internal/dmb/world_copy.go",
+      "internal/dmb/world_process.go"
+    ],
+    "fixed": [
+      "world-owner-cleanup"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "Preserve upstream behavior without a second runtime",
+    "predicted": [
+      "world-owner-cleanup"
+    ],
+    "proposal_sha256": "10f0300729caac74f4378909841369f14d43b270fc0311d8015dbda1593ee111",
+    "round": 2,
+    "sample": "world",
+    "split": "evolve",
+    "total": 3,
+    "what": "Preserve verified process ownership and wait for Unix descendants; let interrupted polling recheck child state instead of reporting failed supervision."
+  },
+  "name": "Worker claims and world leases were held only by wrappers with no Unix owner for child cleanup; the verification map also needs its matching agent mirror",
+  "opened_round": 2,
+  "problem_id": "P-5ee8e8ad",
+  "proposal_id": "go-integration-world",
+  "schema_version": 1
+}

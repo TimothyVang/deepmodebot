@@ -290,7 +290,11 @@ func worldStop(h *Host, copyValue WorldCopy) (bool, error) {
 				if h.Clock.Now() > end {
 					return UsageError{Message: "process " + strconv.Itoa(int(found.PID)) + " does not end"}
 				}
-				h.Clock.Sleep(time.Duration(50) * time.Millisecond)
+				h.Clock.Sleep(50 * time.Millisecond)
+			}
+			gone := h.Clock.Now() + int(2*time.Second)
+			for worldGroupLeft(found.PID) && h.Clock.Now() < gone {
+				h.Clock.Sleep(10 * time.Millisecond)
 			}
 			return nil
 		}()

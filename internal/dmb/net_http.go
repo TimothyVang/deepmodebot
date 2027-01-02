@@ -17,14 +17,14 @@ type NetUrl struct {
 	Local  bool
 }
 
-func netValidateOrigin(h *Host, host string, port *uint16, scheme string) (bool, error) {
+func netValidateOrigin(h *Host, host string, port *uint16, scheme string, extra ...string) (bool, error) {
 	flag := rt.AsciiLower(rt.Trim(rt.Or(h.Env.Var("DMB_ALLOW_LOCAL_API_BASE"), "")))
 	local := (flag == "1" || flag == "true") && (host == "localhost" || host == "127.0.0.1" || host == "::1")
 	if scheme != "https" && !(local && scheme == "http") {
 		return false, UsageError{Message: "egress URL must use https:// (got \"" + scheme + "\")"}
 	}
 	if !local {
-		if !ciIn([]string{"api.github.com", "github.com", "export.arxiv.org", "arxiv.org", "api.openalex.org", "api.ror.org", "api.crossref.org", "api.semanticscholar.org", "www.ebi.ac.uk", "eutils.ncbi.nlm.nih.gov", "api2.openreview.net", "api.ies.ed.gov", "clinicaltrials.gov", "api.biorxiv.org", "zenodo.org", "api.archives-ouvertes.fr", "api.datacite.org", "huggingface.co", "datatracker.ietf.org", "registry.npmjs.org", "crates.io", "pypi.org", "api.deps.dev", "www.federalregister.gov", "search.worldbank.org", "hn.algolia.com", "api.fxtwitter.com", "api.stackexchange.com", "en.wikipedia.org", "www.wikidata.org"}, host) {
+		if !ciIn(extra, host) && !ciIn([]string{"api.github.com", "github.com", "raw.githubusercontent.com", "export.arxiv.org", "arxiv.org", "api.openalex.org", "api.ror.org", "api.crossref.org", "api.semanticscholar.org", "www.ebi.ac.uk", "eutils.ncbi.nlm.nih.gov", "api2.openreview.net", "api.ies.ed.gov", "clinicaltrials.gov", "api.biorxiv.org", "zenodo.org", "api.archives-ouvertes.fr", "api.datacite.org", "huggingface.co", "datatracker.ietf.org", "registry.npmjs.org", "crates.io", "pypi.org", "api.deps.dev", "www.federalregister.gov", "search.worldbank.org", "hn.algolia.com", "api.fxtwitter.com", "api.stackexchange.com", "en.wikipedia.org", "www.wikidata.org"}, host) {
 			return false, UsageError{Message: "egress host \"" + host + "\" is not in the allowlist (set DMB_ALLOW_LOCAL_API_BASE=1 for loopback local tests)"}
 		}
 		if port != nil && *port != 443 {
@@ -34,7 +34,7 @@ func netValidateOrigin(h *Host, host string, port *uint16, scheme string) (bool,
 	return local, nil
 }
 
-func netTarget(h *Host, raw string) (NetUrl, error) {
+func netTarget(h *Host, raw string, extra ...string) (NetUrl, error) {
 	url := rt.Trim(raw)
 	if url == "" {
 		return NetUrl{}, UsageError{Message: "empty egress URL"}
@@ -65,7 +65,7 @@ func netTarget(h *Host, raw string) (NetUrl, error) {
 		return NetUrl{}, UsageError{Message: "egress URL must not contain embedded credentials"}
 	}
 	host, port := httpSplitHostPort(authority)
-	local, err := netValidateOrigin(h, host, port, scheme)
+	local, err := netValidateOrigin(h, host, port, scheme, extra...)
 	if err != nil {
 		return NetUrl{}, err
 	}
@@ -231,8 +231,8 @@ func netTransfer(h *Host, target NetUrl, maxBytes, timeoutMs int, json bool) (Ne
 	return v, nil
 }
 
-func netRequest(h *Host, url string, maxBytes, timeoutMs int, json bool) (NetResponse, error) {
-	target, err := netTarget(h, url)
+func netRequest(h *Host, url string, maxBytes, timeoutMs int, json bool, extra ...string) (NetResponse, error) {
+	target, err := netTarget(h, url, extra...)
 	if err != nil {
 		return NetResponse{}, err
 	}
@@ -244,7 +244,7 @@ func netRequest(h *Host, url string, maxBytes, timeoutMs int, json bool) (NetRes
 		if resp.Redirect == "" || resp.Status < 300 || resp.Status >= 400 {
 			return resp, nil
 		}
-		next, err := netTarget(h, resp.Redirect)
+		next, err := netTarget(h, resp.Redirect, extra...)
 		if err != nil {
 			return NetResponse{}, err
 		}
@@ -256,8 +256,8 @@ func netRequest(h *Host, url string, maxBytes, timeoutMs int, json bool) (NetRes
 	return NetResponse{}, UsageError{Message: "too many redirects"}
 }
 
-func netGet(h *Host, url string, maxBytes, timeoutMs int) (uint16, string, error) {
-	resp, err := netRequest(h, url, maxBytes, timeoutMs, false)
+func netGet(h *Host, url string, maxBytes, timeoutMs int, extra ...string) (uint16, string, error) {
+	resp, err := netRequest(h, url, maxBytes, timeoutMs, false, extra...)
 	if err != nil {
 		return 0, "", err
 	}

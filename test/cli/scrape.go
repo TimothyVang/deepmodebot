@@ -17,6 +17,7 @@ type Media struct {
 	Origin  string
 	Paths   []string
 	Records []jsonx.Value
+	Current bool
 }
 
 func mediaReply(req LocalRequest) LocalReply {
@@ -201,7 +202,7 @@ func mediaSuite(h *Host, pair Pair, base string) error {
 			if err != nil {
 				return err
 			}
-			c := Media{Local: v3, Exe: exe, Origin: origin}
+			c := Media{Local: v3, Exe: exe, Origin: origin, Current: side == "candidate"}
 			switch label {
 			case "metadata":
 				if err := mediaMetadata(h, listener, &c); err != nil {
@@ -238,6 +239,18 @@ func mediaSuite(h *Host, pair Pair, base string) error {
 	return nil
 }
 
+func mediaBatchReceipt(c *Media, output jsonx.Value, legacy string) error {
+	expected := legacy + "\n"
+	if c.Current {
+		expected = legacy + " partial_descriptions=0\n"
+	}
+	if err := require(rt.Or(output.AsString(), "") == expected, "unexpected batch progress: "+output.Encode()); err != nil {
+		return err
+	}
+	c.Records[len(c.Records)-1] = jsonx.String(legacy + "\n")
+	return nil
+}
+
 func mediaMetadata(h *Host, listener *sys.File, c *Media) error {
 	for _, name := range []string{"scrape", "yt-meta", "yt-enrich"} {
 		if _, err := mediaRun(h, listener, c, []string{name}, 0); err != nil {
@@ -268,7 +281,7 @@ func mediaMetadata(h *Host, listener *sys.File, c *Media) error {
 	if err := writeJSON(h, c.Local.Repo, "ids.json", `["bad","skip","missing","blocked"]`); err != nil {
 		return err
 	}
-	if err := writeJSON(h, c.Local.Repo, "batch/out.jsonl", `{"id":"skip","state":"ok"}
+	if err := writeJSON(h, c.Local.Repo, "batch/out.jsonl", `{"id":"skip","state":"ok","metadata_revision":2,"description_complete":true}
 {"id":"missing","error":"old error"}
 {"id":"blocked","state":"blocked"}
 `); err != nil {
@@ -278,11 +291,7 @@ func mediaMetadata(h *Host, listener *sys.File, c *Media) error {
 	if err != nil {
 		return err
 	}
-	progressText := rt.Or(progress.AsString(), "")
-	if err := require(strings.Contains(progressText, "1 done, 3 to fetch"), "missing batch progress"); err != nil {
-		return err
-	}
-	if err := require(strings.Contains(progressText, "finished errors=3"), "missing batch errors"); err != nil {
+	if err := mediaBatchReceipt(c, progress, "1 done, 3 to fetch\nfinished errors=3"); err != nil {
 		return err
 	}
 	rows, err := mediaRead(h, *c, "batch/out.jsonl")
@@ -322,7 +331,11 @@ func mediaMetadata(h *Host, listener *sys.File, c *Media) error {
 	if err := writeJSON(h, c.Local.Repo, "empty.json", "[]"); err != nil {
 		return err
 	}
-	if _, err := mediaRun(h, listener, c, []string{"yt-meta", "empty.json", "empty.jsonl"}, 0); err != nil {
+	progress, err = mediaRun(h, listener, c, []string{"yt-meta", "empty.json", "empty.jsonl"}, 0)
+	if err != nil {
+		return err
+	}
+	if err := mediaBatchReceipt(c, progress, "0 done, 0 to fetch\nfinished errors=0"); err != nil {
 		return err
 	}
 	v, err := mediaRead(h, *c, "empty.jsonl")

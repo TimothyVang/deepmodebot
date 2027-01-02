@@ -113,11 +113,12 @@ func trendingObservation(item jsonx.Value, today string) CatalogEntry {
 	topic := boardDisplay(item, "topic", "")
 	v, _ := item.Get("stargazers_count")
 	stars := rt.Or(v.AsInt64(), 0)
+	foundBy := boardDisplay(item, "found_by", topic)
 	var label string
-	if topic == "" {
+	if foundBy == "" {
 		label = "github-search"
 	} else {
-		label = "github-search:" + topic
+		label = "github-search:" + foundBy
 	}
 	var v2 string
 	if url == "" {
@@ -145,6 +146,7 @@ func trendingObservation(item jsonx.Value, today string) CatalogEntry {
 	if !(topic == "") {
 		entry.Topics = append(entry.Topics, topic)
 	}
+	trendingUnion(&entry.Topics, visualStrings(item, "topics"))
 	return entry
 }
 

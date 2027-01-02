@@ -33,16 +33,18 @@ func Test_YtMeta_YtMetaAcceptsSingleAndBatchFormsAndRejectsMissingFlagValues(t *
 	}
 }
 
-func Test_YtMeta_YtMetaResumesOnlySuccessfulRowsAndPreservesPendingInputOrder(t *testing.T) {
+func Test_YtMeta_ResumesOnlyCompleteCurrentRows(t *testing.T) {
 	raw := `bad
-{"id":"a"}
-{"id":"a"}
-{"id":"b","error":null}
-{"id":"c","skipped":false}
-{"id":"d","state":"blocked"}`
-	count, pending := ytMetaResume(raw, []string{"d", "a", "c", "b", "b"})
-	if !(count == 1 && rt.Equal(pending, []string{"d", "c", "b", "b"})) {
-		t.Fatal("assert failed: !(count == 1 && rt.Equal(pending, []string{\"d\", \"c\", \"b\", \"b\"}))")
+{"id":"a","metadata_revision":2,"description_complete":true}
+{"id":"a","metadata_revision":2,"description_complete":true}
+{"id":"b","error":null,"metadata_revision":2,"description_complete":true}
+{"id":"c","skipped":false,"metadata_revision":2,"description_complete":true}
+{"id":"d","state":"blocked","metadata_revision":2,"description_complete":true}
+{"id":"old"}
+{"id":"part","metadata_revision":2,"description_complete":false}`
+	count, pending := ytMetaResume(raw, []string{"d", "a", "c", "b", "b", "old", "part"})
+	if count != 1 || !rt.Equal(pending, []string{"d", "c", "b", "b", "old", "part"}) {
+		t.Fatalf("complete=%d pending=%v", count, pending)
 	}
 }
 

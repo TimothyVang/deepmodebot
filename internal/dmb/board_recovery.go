@@ -34,6 +34,7 @@ type GoalProgress struct {
 	Unchanged           int          `json:"unchanged"`
 	QuotaWaitedMinutes  float64      `json:"quota_waited_minutes"`
 	UnpricedWorker      bool         `json:"unpriced_worker"`
+	DeadlineMS          *int64       `json:"deadline_ms,omitempty"`
 }
 
 // SetDefaults fills in the fields whose default is not the zero value.

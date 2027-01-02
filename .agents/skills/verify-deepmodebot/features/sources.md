@@ -28,3 +28,13 @@ Export authored summaries, factual indexes/citations and limited source-frame qu
 Full third-party code/docs require verified redistribution terms and required notices, not merely public accessibility.
 Never publish credential-shaped links, sealed tokens, cookies, headers, signed media URLs or personal/session configs, even when found in a public source.
 Private source capture is not public-code adoption, original proprietary implementation proof, a security audit or reproduced performance.
+
+## Repository and documentation refresh
+
+Use `dmb trending find <terms> --out DIR --json` with a stale fixture catalog. On failed refresh, require a warning, retained search results and byte-identical catalog files. Use `--no-refresh` to prove the same catalog stays usable without network access.
+Use `dmb trending docs <terms> --skill NAME --out DIR --no-refresh --json` with saved source state. Check the source restriction, result order and saved failure warnings. Only bundled HTTPS documentation hosts may be contacted; prove first fetch, changes and restamp suppression with synthetic index responses.
+Use `dmb trending candidates <terms> --limit 1 --json` to distinguish the total metadata matches from displayed rows. The snapshot neither approves licensing nor establishes that a repository is suitable.
+
+## HAR minimization
+
+Run `dmb har sanitize --har INPUT --output NEW` on a synthetic capture. Check removal of headers, cookies, fragment, query values and opaque bodies; check the ordered query names and JSON shapes that remain. Refuse credential-bearing or non-HTTP(S) URLs. Run again against the existing output and verify that its original bytes survive. Review paths, names and shapes before sharing even a sanitized capture.

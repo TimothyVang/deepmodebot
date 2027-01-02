@@ -116,6 +116,9 @@ func loopSummaryData(h *Host, run LoopRun, code byte, reason string, iters int, 
 		v7 = jsonx.Value{}
 	}
 	fields.Insert("max_cost_usd", v7)
+	if ms := run.State.DeadlineMS; ms != nil {
+		fields.Insert("deadline_ms", jsonx.Number(strconv.FormatInt(*ms, 10)))
+	}
 	if includeImprove {
 		fields.Insert("improve", cockpitObject([]rt.Tuple2[string, jsonx.Value]{rt.Tuple2[string, jsonx.Value]{A: "cycle", B: cockpitNum(run.Imp.Cycle)}, rt.Tuple2[string, jsonx.Value]{A: "cycles_target", B: cockpitNum(run.Cycles)}, rt.Tuple2[string, jsonx.Value]{A: "stages_completed", B: modelList(run.Imp.StagesDone)}, rt.Tuple2[string, jsonx.Value]{A: "initial_findings", B: cockpitNum(run.Imp.InitialFindings)}, rt.Tuple2[string, jsonx.Value]{A: "changed_files", B: modelList(run.Imp.Changed)}}))
 	}

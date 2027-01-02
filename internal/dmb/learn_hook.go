@@ -162,7 +162,7 @@ func learnPrompt(h *Host, harness, sid string, cwd, prompt string) string {
 	if err := h.Fs.WriteAtomic(learnFile(h, "inbox/"+session+"-"+strconv.FormatInt(h.Clock.Wall().Ns, 10)+".json"), []byte(jsonx.Encode(note))); err != nil {
 		return ""
 	}
-	if config.DailyCalls > 0 && !learnWorking(h) {
+	if rt.Or(config.DailyCalls, 1) > 0 && !learnWorking(h) {
 		learnStartWorker(h)
 	}
 	if len(lines) == 0 {

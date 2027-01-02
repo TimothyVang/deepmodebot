@@ -63,6 +63,9 @@ func LeaseHostFlags(fd, command, value int32) int32 {
 func LeaseHostPoll(event *[]int32, _ int, millis int32) int32 {
 	fds := []unix.PollFd{{Fd: (*event)[0], Events: int16((*event)[1])}}
 	got, err := unix.Poll(fds, int(millis))
+	if err == unix.EINTR {
+		return 0
+	}
 	if err != nil {
 		return -1
 	}

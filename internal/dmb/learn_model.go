@@ -60,8 +60,9 @@ func learnHarness(h *Host, model string) (string, string, error) {
 func learnChildEnv(h *Host) []string {
 	vars := []string{learnChildEnvValue + "=1"}
 	for _, pair := range childEnv(h) {
-		key := rt.AsciiUpper(rt.Split(pair, "=")[0])
-		if key == learnChildEnvValue || ciIn([]string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}, key) {
+		key, _, _ := strings.Cut(pair, "=")
+		key = rt.AsciiUpper(key)
+		if key == learnChildEnvValue || childScrub(key, true) {
 			continue
 		}
 		vars = append(vars, pair)
@@ -229,21 +230,38 @@ func learnAskOnce(h *Host, ask LearnAsk) (LearnReply, error) {
 	return v5, nil
 }
 
-// Every call is counted, so the daily limit also holds for calls that failed.
-func learnAsk(h *Host, db int, ask LearnAsk) (jsonx.Value, error) {
-	at := learnNow(h)
-	subject := rt.Try(learnAskOnce(h, ask))
-	if subject.Err == nil {
-		if err := learnLogRun(db, ask, at, subject.Value.Input, subject.Value.Output, ""); err != nil {
-			return jsonx.Value{}, err
-		}
-		return subject.Value.Value, nil
+func learnStopped(h *Host, config LearnConfig) bool {
+	return config.On && !learnConfig(h).On
+}
+
+func learnAuthorizeCall(h *Host, db int, config LearnConfig) error {
+	if learnStopped(h, config) {
+		return DbError{Message: "learning was turned off"}
 	}
-	errorValue := subject.Err.(DbError)
-	if err := learnLogRun(db, ask, at, 0, 0, errorValue.Message); err != nil {
+	left, err := learnCallsLeft(h, db, config, 1)
+	if err == nil && !left {
+		return DbError{Message: "no model calls left right now"}
+	}
+	return err
+}
+
+func learnAsk(h *Host, db int, config LearnConfig, ask LearnAsk) (jsonx.Value, error) {
+	if err := learnAuthorizeCall(h, db, config); err != nil {
 		return jsonx.Value{}, err
 	}
-	return jsonx.Value{}, errorValue
+	at := learnNow(h)
+	reply, err := learnAskOnce(h, ask)
+	if logErr := learnLogReply(db, ask, at, reply, err); logErr != nil {
+		return jsonx.Value{}, logErr
+	}
+	return reply.Value, err
+}
+
+func learnLogReply(db int, ask LearnAsk, at string, reply LearnReply, err error) error {
+	if err != nil {
+		return learnLogRun(db, ask, at, 0, 0, err.(DbError).Message)
+	}
+	return learnLogRun(db, ask, at, reply.Input, reply.Output, "")
 }
 
 func learnLogRun(db int, ask LearnAsk, at string, input, output int64, note string) error {
@@ -272,7 +290,7 @@ func learnResting(h *Host, db int) (bool, error) {
 	return v == 2, nil
 }
 
-func learnCallsLeft(h *Host, db, limit int) (bool, error) {
+func learnCallsLeft(h *Host, db int, config LearnConfig, wanted uint64) (bool, error) {
 	v, err := learnResting(h, db)
 	if err != nil {
 		return false, err
@@ -280,9 +298,13 @@ func learnCallsLeft(h *Host, db, limit int) (bool, error) {
 	if v {
 		return false, nil
 	}
-	v2, err := learnCount(db, "SELECT count(*) FROM runs WHERE at>=?1", []Param{ParamText{learnAgo(h, 24)}})
-	if err != nil {
-		return false, err
+	if config.DailyCalls == nil {
+		return true, nil
 	}
-	return v2 < int64(limit), nil
+	limit := *config.DailyCalls
+	if wanted > limit {
+		return false, nil
+	}
+	used, err := learnCount(db, "SELECT count(*) FROM runs WHERE at>=?1", []Param{ParamText{learnAgo(h, 24)}})
+	return err == nil && uint64(used) <= limit-wanted, err
 }

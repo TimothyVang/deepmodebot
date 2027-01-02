@@ -9,6 +9,35 @@ import (
 	"github.com/TimothyVang/deepmodebot/internal/sys"
 )
 
+func TestLearnerScrubsCredentialsDespiteRuntimeOptOut(t *testing.T) {
+	h := &Host{Host: sys.Host{Env: sys.NewEnv(), Fs: sys.NewMemFs()}}
+	h.Env.Set("DEEPMODEBOT_HOME", "/learner")
+	h.Env.Set("OpEnAi_ApI_KeY", "synthetic-key")
+	h.Env.Set("GH_TOKEN", "synthetic-token")
+	h.Env.Set(learnChildEnvValue, "0")
+	h.Env.Set("DMB_TEST_SENTINEL", "preserved")
+	if err := h.Fs.MakeDirAll("/learner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Fs.WriteText("/learner/runtime.json", `{"use_subscription":false,"extra_env":{"gemini_api_key":"synthetic-extra"}}`); err != nil {
+		t.Fatal(err)
+	}
+	before := strings.ToLower(strings.Join(childEnv(h), "\n"))
+	if !strings.Contains(before, "openai_api_key=synthetic-key") || !strings.Contains(before, "gemini_api_key=synthetic-extra") {
+		t.Fatal("fixture did not exercise a configured opt-out and inherited credentials")
+	}
+	env := learnChildEnv(h)
+	for _, pair := range env {
+		key, _, _ := strings.Cut(pair, "=")
+		if childScrub(key, true) {
+			t.Fatalf("credential key %s reached the learner", key)
+		}
+	}
+	if !slices.Contains(env, learnChildEnvValue+"=1") || slices.Contains(env, learnChildEnvValue+"=0") || !slices.Contains(env, "DMB_TEST_SENTINEL=preserved") {
+		t.Fatal("learner marker or ordinary environment was not preserved")
+	}
+}
+
 func Test_LearnModel_TwoFailedCallsInARowPauseTheModelCalls(t *testing.T) {
 	h := &Host{}
 	h.Clock = sys.FixedClock()
@@ -26,7 +55,7 @@ func Test_LearnModel_TwoFailedCallsInARowPauseTheModelCalls(t *testing.T) {
 	if err := learnLogRun(db, ask, learnNow(h), 0, 0, "limit reached"); err != nil {
 		t.Fatal(err)
 	}
-	v, err := learnCallsLeft(h, db, 9)
+	v, err := learnCallsLeft(h, db, LearnConfig{}, 9)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +65,7 @@ func Test_LearnModel_TwoFailedCallsInARowPauseTheModelCalls(t *testing.T) {
 	if err := learnLogRun(db, ask, learnNow(h), 0, 0, "limit reached"); err != nil {
 		t.Fatal(err)
 	}
-	v2, err := learnCallsLeft(h, db, 9)
+	v2, err := learnCallsLeft(h, db, LearnConfig{}, 9)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,14 +75,14 @@ func Test_LearnModel_TwoFailedCallsInARowPauseTheModelCalls(t *testing.T) {
 	if err := learnLogRun(db, ask, learnNow(h), 1, 1, ""); err != nil {
 		t.Fatal(err)
 	}
-	v3, err := learnCallsLeft(h, db, 9)
+	v3, err := learnCallsLeft(h, db, LearnConfig{}, 9)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !v3 {
 		t.Fatal("assert failed: !v3")
 	}
-	v4, err := learnCallsLeft(h, db, 3)
+	v4, err := learnCallsLeft(h, db, LearnConfig{DailyCalls: new(uint64(5))}, 3)
 	if err != nil {
 		t.Fatal(err)
 	}

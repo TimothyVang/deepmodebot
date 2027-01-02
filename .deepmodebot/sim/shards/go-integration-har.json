@@ -1,0 +1,34 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Synthetic Go integration evolve checks",
+    "cause_key": "The upstream HAR minimizer was only implemented in the retired runtime.",
+    "domain": "harness",
+    "files": [
+      "internal/dmb/dispatch.go",
+      "internal/dmb/front.go",
+      "internal/dmb/har.go"
+    ],
+    "fixed": [
+      "har-minimization"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "Preserve upstream behavior without a second runtime",
+    "predicted": [
+      "har-minimization"
+    ],
+    "proposal_sha256": "2ac2ed4950287dc5116ab6e49dd4d67a0e259e4e1c676a6664a9020d8f293fba",
+    "round": 2,
+    "sample": "har",
+    "split": "evolve",
+    "total": 5,
+    "what": "Route HAR sanitization through Go and minimize synthetic requests without modifying the input or an existing output file."
+  },
+  "name": "The upstream HAR minimizer was only implemented in the retired runtime.",
+  "opened_round": 2,
+  "problem_id": "P-629d33bc",
+  "proposal_id": "go-integration-har",
+  "schema_version": 1
+}

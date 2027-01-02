@@ -1,10 +1,8 @@
 package dmb
 
 import (
-	"math"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/TimothyVang/deepmodebot/internal/jsonx"
 	"github.com/TimothyVang/deepmodebot/internal/rt"
@@ -185,12 +183,6 @@ func loopCheckRound(h *Host, run *LoopRun, iter int, improve bool) (*byte, error
 	return nil, nil
 }
 
-func loopSleep(h *Host, seconds float64) {
-	if seconds > 0.0 {
-		h.Clock.Sleep(time.Duration(int64(math.Round(seconds*1000.0))) * time.Millisecond)
-	}
-}
-
 func loopDispatchRound(h *Host, run *LoopRun, lock *sys.File, workspace *string) (*int32, bool, error) {
 	supervised := run.Ctx.Opts.Supervise
 	var trial LoopTrial
@@ -248,6 +240,9 @@ func loopPlanRetry(h *Host, run *LoopRun, exit *int32, progressed bool, previous
 		run.State.Unchanged++
 	}
 	*previous = output
+	if err := loopCheckTime(h, run.State); err != nil {
+		return 0, err
+	}
 	if loopOverBudget(h, *run, run.State.Iteration) {
 		return 0, LoopStop{Code: 2, Reason: "cost_cap"}
 	}
@@ -263,51 +258,63 @@ func loopPlanRetry(h *Host, run *LoopRun, exit *int32, progressed bool, previous
 	return delay, nil
 }
 
-func loopExecute(h *Host, run *LoopRun, lock *sys.File) (byte, error) {
+func loopPrepareExecution(h *Host, run *LoopRun) (*byte, error) {
 	ctx := run.Ctx
-	fields := ctx.Goal.Fields
 	improve := run.State.Identity.IsImprove
-	v, _ := fields.Get("cooldown_seconds")
-	cooldown, _ := rt.ParseFloat(v)
 	run.Slop = loopHeadSlopCounts(h, ctx.Root, run.Skip)
 	run.Started = h.Clock.Now()
+	if err := loopCheckTime(h, run.State); err != nil {
+		stop := err.(LoopStop)
+		return new(loopEnd(h, *run, stop.Code, stop.Reason, run.State.Iteration, false)), nil
+	}
 	loopVerifyRound(h, run)
 	if ctx.Opts.Supervise && loopCancelled(h, *run) {
-		return loopEnd(h, *run, 6, "cancelled", run.State.Iteration, true), nil
+		return new(loopEnd(h, *run, 6, "cancelled", run.State.Iteration, true)), nil
 	}
-	v2, err := loopInitialResult(h, *run, improve)
-	if err != nil {
-		return 0, err
-	}
-	if v2 != nil {
-		return *v2, nil
+	if result, err := loopInitialResult(h, *run, improve); result != nil || err != nil {
+		return result, err
 	}
 	if ctx.Opts.Supervise && run.Cap != nil && run.State.UnpricedWorker {
-		return loopEnd(h, *run, 2, "unknown_cost", run.State.Iteration, true), nil
+		return new(loopEnd(h, *run, 2, "unknown_cost", run.State.Iteration, true)), nil
 	}
 	if improve {
 		loopRestoreCycle(h, run)
 	}
+	return nil, nil
+}
+
+func loopExecute(h *Host, run *LoopRun, lock *sys.File) (byte, error) {
+	result, err := loopPrepareExecution(h, run)
+	if result != nil || err != nil {
+		return rt.Or(result, 0), err
+	}
+	ctx := run.Ctx
+	improve := run.State.Identity.IsImprove
+	raw, _ := ctx.Goal.Fields.Get("cooldown_seconds")
+	cooldown, _ := rt.ParseFloat(raw)
 	previous := loopNormalizeStallOutput(run.Gate.Output)
 	var workspace string
-	if ctx.Opts.Supervise {
-		workspace = ""
-	} else {
+	if !ctx.Opts.Supervise {
 		workspace = loopWorkspaceState(h, ctx.Root, run.Own)
 	}
 	run.Own.Insert(".scratch/loop")
 	var delay float64
 	for loopHasNext(run.State) {
-		loopSleep(h, delay)
+		loopSleep(h, run.State, delay)
 		delay = 0.0
 		iter := run.State.Iteration + 1
 		if loopOverBudget(h, *run, iter) {
 			return loopEnd(h, *run, 2, "cost_cap", iter-1, true), nil
 		}
 		if iter > 1 {
-			loopSleep(h, cooldown)
+			loopSleep(h, run.State, cooldown)
+		}
+		if err := loopCheckTime(h, run.State); err != nil {
+			stop := err.(LoopStop)
+			return loopEnd(h, *run, stop.Code, stop.Reason, iter-1, true), nil
 		}
 		run.State.Iteration = iter
+		attempts := run.InvocationCost.Priced + run.InvocationCost.Unpriced
 		var exit *int32
 		var progressed bool
 		subject := rt.Try2(loopDispatchRound(h, run, lock, &workspace))
@@ -315,7 +322,10 @@ func loopExecute(h *Host, run *LoopRun, lock *sys.File) (byte, error) {
 			exit, progressed = subject.Value.A, subject.Value.B
 		} else {
 			stop := subject.Err.(LoopStop)
-			return loopEnd(h, *run, stop.Code, stop.Reason, iter, true), nil
+			if stop.Reason == "time_window" && attempts == run.InvocationCost.Priced+run.InvocationCost.Unpriced {
+				run.State.Iteration--
+			}
+			return loopEnd(h, *run, stop.Code, stop.Reason, run.State.Iteration, true), nil
 		}
 		v3, err := loopCheckRound(h, run, iter, improve)
 		if err != nil {

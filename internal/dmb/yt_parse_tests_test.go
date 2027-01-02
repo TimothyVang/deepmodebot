@@ -101,6 +101,27 @@ func Test_YtParseTests_WatchMetadataSupportsBothMetaOrdersDuplicateMarkersAndExp
 	}
 }
 
+func Test_YtParseTests_WatchDescriptionIdentity(t *testing.T) {
+	h := &Host{Host: sys.Host{Clock: sys.FixedClock()}}
+	shown := `<script>var ytInitialData = {"contents":{"twoColumnWatchNextResults":{"results":{"results":{"contents":[{"videoSecondaryInfoRenderer":{"attributedDescription":{"content":"github.com/a/lo..."}}}]}}}}};`
+	for _, tc := range []struct {
+		player, description, source string
+	}{
+		{`{"videoId":"abcdefghijk","shortDescription":"https://github.com/a/long"}`, "https://github.com/a/long", "matched-player"},
+		{`{"videoId":"abcdefghijk","shortDescription":""}`, "", "matched-player"},
+		{`{}`, "github.com/a/lo...", "displayed-partial"},
+	} {
+		row, err := ytWatchHTML(h, "abcdefghijk", shown+` window["ytInitialPlayerResponse"] = {"videoDetails":`+tc.player+`};</script>`)
+		if err != nil || boardDisplay(row, "description", "missing") != tc.description ||
+			boardDisplay(row, "description_source", "") != tc.source || mcpBool(row, "description_complete") != (tc.source == "matched-player") {
+			t.Fatalf("%s: %v, %v", tc.player, row, err)
+		}
+	}
+	if _, err := ytWatchHTML(h, "abcdefghijk", shown+` window["ytInitialPlayerResponse"] = {"videoDetails":{"videoId":"zzzzzzzzzzz"}};</script>`); err == nil {
+		t.Fatal("accepted another video's player")
+	}
+}
+
 func Test_YtParseTests_ChannelParserDeduplicatesLockupAndVideoRenderersAndWithholdsWrongTabItems(t *testing.T) {
 	h := &Host{}
 	h.Clock = sys.FixedClock()
