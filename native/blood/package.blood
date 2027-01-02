@@ -1,6 +1,6 @@
 Package {
     name: "dmb"
-    version: "0.11.14"
+    version: "0.12.0"
     ffi: Ffi {
         symbols: ["sqlite3_open_v2", "sqlite3_close_v2", "sqlite3_exec", "sqlite3_errmsg", "sqlite3_prepare_v2", "sqlite3_step", "sqlite3_finalize", "sqlite3_column_text", "sqlite3_column_bytes", "sqlite3_column_int64", "sqlite3_changes", "sqlite3_bind_text", "sqlite3_bind_double", "sqlite3_bind_int64", "sqlite3_bind_null", "sqlite3_column_double", "GlobalMemoryStatusEx", "mach_host_self", "host_page_size", "host_statistics64","host_statistics","GetSystemTimes", "OpenProcess", "GetProcessTimes", "GetStdHandle", "GetHandleInformation", "SetHandleInformation", "killpg", "proc_pidinfo", "GetFileAttributesW", "GetVolumePathNameW", "GetDriveTypeW", "GetVolumeInformationW", "CreateFileW", "GetFileInformationByHandleEx", "GetFileInformationByHandle", "CloseHandle", "statfs", "DeviceIoControl", "CreateJobObjectW", "CreateProcessW", "AssignProcessToJobObject", "ResumeThread", "WaitForSingleObject", "GetExitCodeProcess", "TerminateProcess", "QueryInformationJobObject", "wait4", "GetCurrentProcess", "SetInformationJobObject", "GetDiskFreeSpaceExW", "setrlimit", "statvfs", "GetCurrentProcessId", "getpid", "_localtime64_s", "localtime_r", "strftime", "close", "pipe", "fcntl", "poll", "prctl", "kill", "waitpid"]
         windows: Link { libs: ["winsqlite3"] }

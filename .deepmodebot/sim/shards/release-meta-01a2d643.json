@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Version drift between plugin installers and the shipped CLI could prevent clients from loading the matching PostgreSQL routing",
+    "domain": "release",
+    "files": [
+      ".agents/plugins/marketplace.json",
+      ".claude-plugin/marketplace.json",
+      ".omp-plugin/marketplace.json",
+      "plugins/deepmodebot/.antigravity-plugin/plugin.json",
+      "plugins/deepmodebot/.claude-plugin/plugin.json",
+      "plugins/deepmodebot/.codex-plugin/plugin.json",
+      "native/blood/autoroute.blood",
+      "native/blood/version.blood",
+      "native/blood/package.blood",
+      "package.json"
+    ],
+    "fixed": [
+      "version-routing"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "deepmodebot",
+    "predicted": [
+      "version-routing"
+    ],
+    "proposal_sha256": "91decc67c38a032a774f18049042bb788e67b39daa10c2e6251de6c9337b1465",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Release the integrated routing and delivery changes as 0.12.0 with matching runtime, package and marketplace versions"
+  },
+  "name": "Version drift between plugin installers and the shipped CLI could prevent clients from loading the matching PostgreSQL routing",
+  "opened_round": 1,
+  "problem_id": "P-eb60453c",
+  "proposal_id": "release-meta-01a2d643",
+  "schema_version": 1
+}

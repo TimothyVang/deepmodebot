@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "PostgreSQL symptoms miss the routing gate and review lacks paired migration evidence",
+    "domain": "postgres",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/README.md",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/expand-contract.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/self-grill.md",
+      "plugins/deepmodebot/skills/software-architecture/SKILL.md",
+      "plugins/deepmodebot/skills/software-architecture/references/databases.md",
+      "plugins/deepmodebot/skills/software-architecture/references/postgres-preview.md",
+      "plugins/deepmodebot/skills/software-architecture/references/postgres-snapshot.sql"
+    ],
+    "fixed": [
+      "pg-route",
+      "pg-preview",
+      "pg-review"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "deepmodebot",
+    "predicted": [
+      "pg-route",
+      "pg-preview",
+      "pg-review"
+    ],
+    "proposal_sha256": "fbc8d2d500518b70df4056a1d90cb18d29820bcf54fca66be28ee12439dbb038",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Route Postgres operational prompts and require blocked and healthy migration rehearsals, resume checks, and read-only diagnostics."
+  },
+  "name": "PostgreSQL symptoms miss the routing gate and review lacks paired migration evidence",
+  "opened_round": 1,
+  "problem_id": "P-97842f0c",
+  "proposal_id": "pg-ship-01a2d643",
+  "schema_version": 1
+}
