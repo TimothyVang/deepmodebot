@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { dmbBin, testEnv } from './dmb-bin.mjs';
 
 function project(t, workflow) {
@@ -67,7 +68,7 @@ if (readFileSync('left.txt','utf8') === 'docs') appendFileSync('guide.txt', 'cha
   assert.match(JSON.parse(drift.stdout).verify.output_tail, /tree changed/);
 });
 
-test('stop leaves one slow proof running, reuses its result and preserves a real exit 124', t => {
+test('stop leaves one slow proof running, reuses its result and preserves a real exit 124', async t => {
   const { cwd, write, read, env } = project(t, '  check:\n    steps:\n      - run: node -v\n');
   env.DEEPMODEBOT_SPEC_RUBRIC = 'always';
   env.DEEPMODEBOT_CODE_QUALITY = 'off';
@@ -90,12 +91,13 @@ test('stop leaves one slow proof running, reuses its result and preserves a real
     import { setTimeout as delay } from 'node:timers/promises';
     const mode = readFileSync('mode', 'utf8');
     appendFileSync('.scratch/runs', mode + ';');
-    if (mode === 'fail') process.exit(124);
-    if (mode === 'hold') {
+    if (mode !== 'pass') {
+      const release = '.scratch/release-' + mode;
       const end = Date.now() + 15000;
-      while (!existsSync('.scratch/release') && Date.now() < end) await delay(20);
-      if (!existsSync('.scratch/release')) throw Error('stop did not return control');
-    }`);
+      while (!existsSync(release) && Date.now() < end) await delay(20);
+      if (!existsSync(release)) throw Error('stop did not return control');
+    }
+    if (mode === 'fail') process.exit(124);`);
   spec('init', '--session', session, '--title', 'Slow', '--spec', 'S1|Long proof|cmd:node verify.mjs');
   spec('verify', '--id', 'S1');
   write('mode', 'hold');
@@ -109,15 +111,38 @@ test('stop leaves one slow proof running, reuses its result and preserves a real
     assert.deepEqual(spec('status').stale_ids, ['S1']);
     assert.equal(read('.scratch/runs'), 'pass;hold;');
   } finally {
-    write('.scratch/release');
+    write('.scratch/release-hold');
   }
   const after = spec('reverify-all', '--stale-only');
   assert.equal(after.execution.unique_commands, 0);
   assert.equal(after.board.verified_fresh, 1);
   assert.notEqual(stop().decision, 'block');
   write('mode', 'fail');
-  assert.match(stop().reason, /exit 124/);
-  assert.match(stop(session, true).reason, /exit 124/);
+  try {
+    const failing = stop();
+    assert.equal(failing.decision, 'block');
+    assert.match(failing.reason, /still running/);
+  } finally {
+    write('.scratch/release-fail');
+  }
+  const deadline = performance.now() + 15000;
+  let status = spec('status');
+  while (status.stale_ids.includes('S1') && performance.now() < deadline) {
+    await delay(50);
+    status = spec('status');
+  }
+  assert.deepEqual(status.open_ids, ['S1']);
+  assert.match(status.specs[0].gap_to_100, /\bexit 124\b/);
+  let codex = stop();
+  while (/still running/.test(codex.reason) && performance.now() < deadline) {
+    await delay(50);
+    codex = stop();
+  }
+  const omp = stop(session, true);
+  for (const verdict of [codex, omp]) {
+    assert.equal(verdict.decision, 'block');
+    assert.match(verdict.reason, /\bexit 124\b/);
+  }
   assert.equal(read('.scratch/runs'), 'pass;hold;fail;');
 });
 

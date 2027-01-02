@@ -1,6 +1,7 @@
 // node native/blood/ci.test.mjs .scratch/dmb-blood.exe [dmb]
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
+import {createHash} from "node:crypto";
 import {copyFileSync,existsSync,mkdirSync,readFileSync,symlinkSync,unlinkSync,writeFileSync} from "node:fs";
 import {delimiter,dirname,join} from "node:path";
 import test from "node:test";
@@ -11,6 +12,9 @@ const receipt = ".scratch/dmb-ci-full.json";
 const cache = ".scratch/dmb-ci-cache.kv";
 const windows = process.platform==="win32";
 const serial = ["--parallelism","1"];
+function opaqueFailure(command, ordinal=0) {
+  return {check:createHash("sha256").update(JSON.stringify([String(ordinal),"",command])).digest("hex"),cases:[]};
+}
 const dag = [
   "name: local",
   "jobs:",
@@ -53,7 +57,7 @@ function compare(label,exercise) {
       write(".gitignore","/.scratch/\n");
       mkdirSync(join(repo,".scratch"));
       for(const file of ["a.txt","b.txt","c.txt","d.txt"]) write(file,file+"\n");
-      function ci(args,status=0,json=true,checkout=repo) {
+      function ci(args,status=0,json=true,checkout=repo,failures={}) {
         const argv = ["gate","ci",...args,"--root",checkout,...(json?["--json"]:[])];
         const proc = spawnSync(exe,argv,{cwd:repo,env,input:"",encoding:"utf8",windowsHide:true,timeout:30000});
         if(proc.error) throw proc.error;
@@ -61,15 +65,29 @@ function compare(label,exercise) {
         assert.equal(proc.status,status,[exe,...argv,stdout,stderr].join(" "));
         const output = json && stdout ? JSON.parse(stdout) : stdout;
         if(status===0) assert.equal(stderr,"");
-        if(output.jobs) assert.equal(output.ok,status===0);
-        records.push({status,output,stderr});
+        let legacy = output;
+        if(output.jobs) {
+          assert.equal(output.ok,status===0);
+          const evidence = {};
+          const jobs = output.jobs.map(job=>{
+            if(!Object.hasOwn(job,"failure")) return job;
+            const {failure,...rest} = job;
+            assert.equal(job.status,"failed");
+            evidence[job.id] = failure;
+            return rest;
+          });
+          assert.deepEqual(evidence,exe===blood ? failures : {},argv.join(" "));
+          legacy = {...output,jobs};
+        }
+        records.push({status,output:legacy,stderr});
         return output || stderr;
       }
-      function jobs(flags=[],status=0) {
-        const data = ci(["run",...serial,...flags],status);
+      const failingCi = (args,failures)=>ci(args,1,true,repo,failures);
+      function jobs(flags=[]) {
+        const data = ci(["run",...serial,...flags]);
         return Object.fromEntries(data.jobs.map(j=>[j.id,j.status]));
       }
-      exercise({repo,env,git,tools,write,exists,read,ci,jobs,records});
+      exercise({repo,env,git,tools,write,exists,read,ci,failingCi,jobs,records});
       const normalized = JSON.parse(JSON.stringify(records,(key,value)=>{
         if(key==="seconds") {
           assert.ok(Number.isFinite(value) && value>=0);
@@ -112,16 +130,18 @@ compare("planning, filters and actual prerequisite execution",({ci,jobs,write,re
   assert.equal(read(".scratch/docs.txt").trim(),"docs");
 });
 
-compare("failure propagation, soft failure and memory limits",({write,ci,exists,read,jobs})=>{
+compare("failure propagation, soft failure and memory limits",({write,failingCi,exists,read,jobs})=>{
+  const bad = "echo error: fixture failure && exit 9";
   write(workflow,[
     "jobs:",
-    "  bad:","    steps:","      - run: echo error: fixture failure && exit 9",
+    "  bad:","    steps:",`      - run: ${bad}`,
     "  blocked:","    needs: bad","    steps:","      - run: echo blocked> .scratch/blocked",
     "  independent:","    steps:","      - run: echo independent> .scratch/independent",
   ].join("\n")+"\n");
-  assert.deepEqual(jobs(["--memory-mb","1","--job-memory-mb","2"],1),{bad:"failed",blocked:"failed",independent:"failed"});
+  const reserved = failingCi(["run",...serial,"--memory-mb","1","--job-memory-mb","2"],{bad:null,blocked:null,independent:null});
+  assert.deepEqual(Object.fromEntries(reserved.jobs.map(j=>[j.id,j.status])),{bad:"failed",blocked:"failed",independent:"failed"});
   assert.equal(exists(".scratch/independent"),false);
-  const report = ci(["run",...serial],1);
+  const report = failingCi(["run",...serial],{bad:opaqueFailure(bad)});
   assert.deepEqual(Object.fromEntries(report.jobs.map(j=>[j.id,j.status])),{bad:"failed",blocked:"skipped",independent:"passed"});
   assert.match(report.jobs.find(j=>j.id==="bad").tail,/fixture failure/);
   assert.match(read(".scratch/logs/ci-bad.log"),/fixture failure/);
@@ -132,18 +152,20 @@ compare("failure propagation, soft failure and memory limits",({write,ci,exists,
   assert.equal(read(".scratch/after").trim(),"after");
 });
 
-compare("test count with local Node test runner",({tools,write,ci,jobs})=>{
+compare("test count with local Node test runner",({tools,write,failingCi,jobs})=>{
   if(windows) copyFileSync(process.execPath,join(tools,"node.exe"));
   else symlinkSync(process.execPath,join(tools,"node"));
-  const step = "      - run: node --test --test-reporter=tap suite.test.mjs\n";
+  const command = "node --test --test-reporter=tap suite.test.mjs";
+  const step = `      - run: ${command}\n`;
   const job = "jobs:\n  unit:\n    steps:\n"+step;
   write("suite.test.mjs",'import test from "node:test";\ntest.skip("empty",()=>{});\n');
   write(workflow,job);
-  assert.match(ci(["run"],1).jobs[0].tail,/did not report any executed tests: node/);
+  assert.match(failingCi(["run"],{unit:opaqueFailure(command)}).jobs[0].tail,/did not report any executed tests: node/);
   write(workflow,job+"        allow_zero_tests: true\n");
   assert.deepEqual(jobs(),{unit:"passed"});
   write(workflow,job+"        allow-zero-tests: true\n"+step);
-  assert.deepEqual(jobs([],1),{unit:"failed"});
+  const repeated = failingCi(["run",...serial],{unit:opaqueFailure(command,1)});
+  assert.deepEqual(Object.fromEntries(repeated.jobs.map(j=>[j.id,j.status])),{unit:"failed"});
   write(workflow,job);
   write("suite.test.mjs",'import test from "node:test";\nimport assert from "node:assert/strict";\ntest("sum",()=>assert.equal(1+1,2));\n');
   assert.deepEqual(jobs(),{unit:"passed"});
@@ -198,7 +220,7 @@ compare("shared cache between registered worktrees",({tools,repo,write,git,ci,ex
   assert.equal(existsSync(join(peer,".scratch","ran")),true);
 });
 
-compare("full receipt, rerun, commit and input changes",({repo,git,ci,write,read,exists,records})=>{
+compare("full receipt, rerun, commit and input changes",({repo,git,ci,failingCi,write,read,exists,records})=>{
   const yaml = "name: full-check\njobs:\n  verify:\n    steps:\n      - run: echo ran>> .scratch/runs.txt\n";
   write(workflow,yaml);
   write(cache,"sentinel=unchanged\n");
@@ -231,7 +253,7 @@ compare("full receipt, rerun, commit and input changes",({repo,git,ci,write,read
   assert.equal(count(),4);
   assert.equal(read(cache),"sentinel=unchanged\n");
   write(workflow,yaml.replace("echo ran>> .scratch/runs.txt","exit 8"));
-  assert.equal(ci(["run","--full","--rerun"],1).ok,false);
+  assert.equal(failingCi(["run","--full","--rerun"],{verify:opaqueFailure("exit 8")}).ok,false);
   assert.equal(exists(receipt),false);
   write(workflow,yaml.replace("echo ran>> .scratch/runs.txt","echo changed> a.txt"));
   assert.equal(ci(["run","--full"],1).ok,false);

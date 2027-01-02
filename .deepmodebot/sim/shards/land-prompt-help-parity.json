@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "The historical comparator treats help and missing-subcommand usage as invariant despite explicitly authorized new prompt commands",
+    "domain": "cli",
+    "files": [
+      "native/blood/prompt.test.mjs"
+    ],
+    "fixed": [
+      "All three help aliases expose exactly the new routes while the historical reference stays unchanged",
+      "No-argument usage advertises new routes and preserves exit 2",
+      "with unchanged errors still exactly matching the reference"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "All three help aliases expose exactly the new routes while the historical reference stays unchanged",
+      "No-argument usage advertises new routes and preserves exit 2",
+      "with unchanged errors still exactly matching the reference"
+    ],
+    "proposal_sha256": "43d1dfc932da1f0456d65c845010c72eef35679371ae16a07f1296b96e382ee1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Assert exact old and expanded output for the three help aliases and missing subcommand; leave unrelated parser errors and exit codes under exact comparison"
+  },
+  "name": "The historical comparator treats help and missing-subcommand usage as invariant despite explicitly authorized new prompt commands",
+  "opened_round": 1,
+  "problem_id": "P-d545d974",
+  "proposal_id": "land-prompt-help-parity",
+  "schema_version": 1
+}

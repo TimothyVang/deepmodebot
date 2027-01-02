@@ -75,7 +75,11 @@ priv fn loop_after_check(mut state: GoalProgress,fields: Map<str,str>,default_st
     if !state.escalated && !state.on_fallback && loop_has_next(state) && escalate is .Some(n) && state.consecutive_failures >= n {
         state.escalated = true
         state.unchanged = 0
-    } else if state.unchanged >= stall { fail LoopStop { code:3,reason:"stalled" } }
+        return
+    }
+    let repeat: Option<u64> = try std.num.parse_u64(fields.get("repeat_failure_limit") ?? "")
+    if repeat is .Some(n) && state.failure_streak >= n { fail LoopStop { code:3,reason:"repeated_failure" } }
+    if state.unchanged >= stall { fail LoopStop { code:3,reason:"stalled" } }
 }
 
 priv fn loop_initial_result(run:LoopRun,improve:bool) -> Option<u8> needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
@@ -107,6 +111,7 @@ priv fn loop_check_round(mut run:LoopRun,iter:u64,improve:bool) -> Option<u8> ne
             .NextStage => {
                 run.state.unchanged = 0
                 run.state.consecutive_failures = 0
+                resilience_repeat(mut run.state,"")
                 return .None
             }
             .Completed => {
@@ -150,6 +155,8 @@ priv fn loop_dispatch_round(mut run:LoopRun,lock:view std.os.Fd,mut workspace:st
 
 priv fn loop_plan_retry(mut run:LoopRun,exit:Option<i32>,progressed:bool,mut previous:str) -> f64
     needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { LoopStop } {
+    let signature = if exit == .Some(0) { resilience_signature(run.gate.stage,run.gate.exit_code,run.gate.output) } else { "" }
+    resilience_repeat(mut run.state,signature)
     let fields = run.ctx.goal.fields
     let delay = match try loop_after_harness(mut run.state,exit,fields) {
         .Ok(seconds) => seconds

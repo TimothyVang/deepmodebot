@@ -1,0 +1,36 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "Prompt requirements cannot be transported verbatim across formats and staged inputs have no non-mutating checkpoint",
+    "domain": "cli",
+    "files": [
+      "native/blood/prompt_checkpoint.blood",
+      "native/blood/prompt_cli.blood",
+      "native/blood/prompt_signature.blood"
+    ],
+    "fixed": [
+      "All adapters retain source bytes and rot names the dropped requirement",
+      "Checkpoint preserves staged and worktree bytes on full and split indexes"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "All adapters retain source bytes and rot names the dropped requirement",
+      "Checkpoint preserves staged and worktree bytes on full and split indexes"
+    ],
+    "proposal_sha256": "16124b4865d7cc7b44b4031c0d88328dffcff4eba356e9670581762c1c01bee7",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Add opt-in Blood signature adapters, lexical drift and checkpoint refs without changing real index"
+  },
+  "name": "Prompt requirements cannot be transported verbatim across formats and staged inputs have no non-mutating checkpoint",
+  "opened_round": 1,
+  "problem_id": "P-8d9ea873",
+  "proposal_id": "land-pr-213-runtime",
+  "schema_version": 1
+}

@@ -1,0 +1,116 @@
+namespace dmb
+
+priv fn persistent_schema(db:u64) needs {Sqlite,std.Unsafe} fails {DbError} {
+    execute(db,"CREATE TABLE IF NOT EXISTS persistent_owner(id INTEGER PRIMARY KEY CHECK(id=1), actor TEXT NOT NULL); CREATE TABLE IF NOT EXISTS persistent_spaces(name TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('curated','automatic','approval'))); CREATE TABLE IF NOT EXISTS persistent_members(space TEXT NOT NULL, actor TEXT NOT NULL, access TEXT NOT NULL CHECK(access IN ('read','contribute')), PRIMARY KEY(space,actor)); CREATE TABLE IF NOT EXISTS persistent_revisions(id INTEGER PRIMARY KEY, space TEXT NOT NULL, key TEXT NOT NULL, author TEXT NOT NULL, content TEXT NOT NULL, UNIQUE(space,key,id)); CREATE INDEX IF NOT EXISTS persistent_history ON persistent_revisions(space,key,id); CREATE TABLE IF NOT EXISTS persistent_publications(space TEXT NOT NULL, key TEXT NOT NULL, id INTEGER NOT NULL, PRIMARY KEY(space,key), FOREIGN KEY(space,key,id) REFERENCES persistent_revisions(space,key,id)); CREATE VIRTUAL TABLE IF NOT EXISTS persistent_terms USING fts5(key,content,tokenize='porter unicode61');")?
+}
+
+priv fn persistent_id(raw:str,label:str) -> str fails {DbError} {
+    if raw.is_empty() || raw.len()>100 { fail DbError {message:"$label must be 1 to 100 identifier bytes"} }
+    for b in std.bytes.of_str(raw) {
+        if !std.text.is_ascii_alnum(b) && b!=45 && b!=46 && b!=95 { fail DbError {message:"invalid $label identifier"} }
+    }
+    raw.clone()
+}
+
+priv fn persistent_value(db:u64,sql:str,values:Vec<Param>) -> str needs {Sqlite,std.Unsafe} fails {DbError} {
+    let stmt = prepare_bound(db,sql,values)?
+    defer { let _ = Sqlite.finalize(stmt) }
+    if next_row(db,stmt)? { column_text(stmt,0) } else { "" }
+}
+
+priv fn persistent_space_mode(db:u64,space:str) -> str needs {Sqlite,std.Unsafe} fails {DbError} {
+    let mode = persistent_value(db,"SELECT mode FROM persistent_spaces WHERE name=?1",[.Text(space.clone())])?
+    if mode.is_empty() { fail DbError {message:"unknown persistent space"} }
+    mode
+}
+
+priv fn persistent_access(db:u64,space:str,owner:str,actor:str,write:bool) needs {Sqlite,std.Unsafe} fails {DbError} {
+    if owner==actor { return }
+    let grant = persistent_value(db,"SELECT access FROM persistent_members WHERE space=?1 AND actor=?2",[.Text(space.clone()),.Text(actor.clone())])?
+    if grant.is_empty() || (write && grant!="contribute") { fail DbError {message:"space access denied"} }
+}
+
+priv fn persistent_owner_only(owner:str,actor:str) fails {DbError} {
+    if owner!=actor { fail DbError {message:"operation requires the store owner"} }
+}
+
+priv fn persistent_screen(content:str) fails {DbError} {
+    if content.trim().is_empty() || content.len()>65536 || std.bytes.of_str(content).contains(0) { fail DbError {message:"memory content must be nonempty UTF-8 of at most 64 KiB without NUL"} }
+    let rules = steward_rules()
+    if steward_redact(rules,content)!=content || !note_violations(screen_rules(),[content.clone()]).is_empty() {
+        fail DbError {message:"memory content refused by secret and instruction screening"}
+    }
+}
+
+@derive(std.Json)
+priv struct PersistentChange { id:i64, published:bool }
+
+priv fn persistent_publish(db:u64,space:str,key:str,id:i64) needs {Sqlite,std.Unsafe} fails {DbError} {
+    let current = persistent_value(db,"SELECT CAST(id AS TEXT) FROM persistent_publications WHERE space=?1 AND key=?2",[.Text(space.clone()),.Text(key.clone())])?
+    let previous = std.num.parse_i64(current) ?? 0
+    if previous>id { fail DbError {message:"cannot publish an older revision"} }
+    if previous==id { return }
+    if previous>0 { execute_bound(db,"DELETE FROM persistent_terms WHERE rowid=?1",[.Integer(previous)])? }
+    execute_bound(db,"INSERT INTO persistent_terms(rowid,key,content) SELECT id,key,content FROM persistent_revisions WHERE id=?1",[.Integer(id)])?
+    execute_bound(db,"INSERT INTO persistent_publications(space,key,id) VALUES(?1,?2,?3) ON CONFLICT(space,key) DO UPDATE SET id=excluded.id",[.Text(space.clone()),.Text(key.clone()),.Integer(id)])?
+}
+
+priv fn persistent_put(db:u64,owner:str,space:str,actor:str,key:str,content:str) -> PersistentChange needs {Sqlite,std.Unsafe} fails {DbError} {
+    persistent_screen(content)?
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    let result = persistent_insert(db,owner,space,actor,key,content)?
+    execute(db,"COMMIT")?
+    result
+}
+
+priv fn persistent_insert(db:u64,owner:str,space:str,actor:str,key:str,content:str) -> PersistentChange needs {Sqlite,std.Unsafe} fails {DbError} {
+    let mode = persistent_space_mode(db,space)?
+    persistent_access(db,space,owner,actor,true)?
+    if mode=="curated" { persistent_owner_only(owner,actor)? }
+    execute_bound(db,"INSERT INTO persistent_revisions(space,key,author,content) VALUES(?1,?2,?3,?4)",[.Text(space.clone()),.Text(key.clone()),.Text(actor.clone()),.Text(content.clone())])?
+    let id = scalar(db,"SELECT last_insert_rowid()")?
+    let published = mode!="approval"
+    if published { persistent_publish(db,space,key,id)? }
+    PersistentChange {id,published}
+}
+
+priv fn persistent_approve(db:u64,space:str,key:str,id:i64) -> PersistentChange needs {Sqlite,std.Unsafe} fails {DbError} {
+    execute(db,"BEGIN IMMEDIATE")?
+    errdefer { execute(db,"ROLLBACK") ?? () }
+    if persistent_space_mode(db,space)? != "approval" { fail DbError {message:"space does not use approval publication"} }
+    let author = persistent_value(db,"SELECT author FROM persistent_revisions WHERE space=?1 AND key=?2 AND id=?3",[.Text(space.clone()),.Text(key.clone()),.Integer(id)])?
+    if author.is_empty() { fail DbError {message:"unknown revision for this space and key"} }
+    persistent_publish(db,space,key,id)?
+    execute(db,"COMMIT")?
+    PersistentChange {id,published:true}
+}
+
+@derive(std.Json)
+priv struct PersistentRevision { id:i64, key:str, author:str, content:str, current:bool }
+
+priv fn persistent_rows(db:u64,stmt:u64) -> Vec<PersistentRevision> needs {Sqlite,std.Unsafe} fails {DbError} {
+    defer { let _ = Sqlite.finalize(stmt) }
+    let rows:Vec<PersistentRevision> = []
+    while next_row(db,stmt)? {
+        rows.push(PersistentRevision {id:Sqlite.number(stmt,0),key:column_text(stmt,1),author:column_text(stmt,2),content:column_text(stmt,3),current:Sqlite.number(stmt,4)==1})
+    }
+    rows
+}
+
+priv fn persistent_history(db:u64,space:str,key:str,after:i64) -> str needs {Sqlite,std.Unsafe} fails {DbError} {
+    let sql = "SELECT r.id,r.key,r.author,r.content,coalesce(r.id=p.id,0) FROM persistent_revisions r LEFT JOIN persistent_publications p USING(space,key) WHERE r.space=?1 AND r.key=?2 AND r.id>?3 ORDER BY r.id LIMIT 100"
+    std.json.encode(persistent_rows(db,prepare_bound(db,sql,[.Text(space.clone()),.Text(key.clone()),.Integer(after)])?)?)
+}
+
+priv fn persistent_search(db:u64,space:str,query:str,limit:i64) -> str needs {Sqlite,std.Unsafe} fails {DbError} {
+    if query.trim().is_empty() || query.len()>512 { fail DbError {message:"search requires a query of at most 512 bytes"} }
+    let text = query.trim()
+    let terms = fts_query(text)
+    if terms.is_empty() {
+        let sql = "SELECT r.id,r.key,r.author,r.content,1 FROM persistent_publications p JOIN persistent_revisions r USING(id) WHERE p.space=?1 AND instr(lower(p.key),lower(?2))>0 ORDER BY r.id DESC LIMIT ?3"
+        return std.json.encode(persistent_rows(db,prepare_bound(db,sql,[.Text(space.clone()),.Text(text.clone()),.Integer(limit)])?)?)
+    }
+    let sql = "WITH hits AS MATERIALIZED (SELECT rowid,rank,1 AS kind FROM persistent_terms WHERE persistent_terms MATCH ?2 UNION ALL SELECT id,0.0,0 FROM persistent_publications WHERE space=?1 AND instr(lower(key),lower(?3))>0), ranked AS (SELECT p.id,min(h.kind) AS kind,min(h.rank) AS score FROM hits h JOIN persistent_publications p ON p.id=h.rowid WHERE p.space=?1 GROUP BY p.id ORDER BY kind,score,p.id DESC LIMIT ?4) SELECT r.id,r.key,r.author,r.content,1 FROM ranked JOIN persistent_revisions r USING(id) ORDER BY ranked.kind,ranked.score,r.id DESC"
+    std.json.encode(persistent_rows(db,prepare_bound(db,sql,[.Text(space.clone()),.Text(terms),.Text(text.clone()),.Integer(limit)])?)?)
+}

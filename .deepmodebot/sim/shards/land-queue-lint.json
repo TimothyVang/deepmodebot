@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "CI evidence scoping test copies its second job at the last use and fails lint",
+    "domain": "cli",
+    "files": [
+      "native/blood/land_cli.blood"
+    ],
+    "fixed": [
+      "Merge-queue evidence assertions pass without a needless clone warning"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Merge-queue evidence assertions pass without a needless clone warning"
+    ],
+    "proposal_sha256": "16cac6838e6342033a2fcdc40f95eb058f38f113a7e1405304a1e65ab46edab1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Move the fixture at its last use with all assertions unchanged"
+  },
+  "name": "CI evidence scoping test copies its second job at the last use and fails lint",
+  "opened_round": 1,
+  "problem_id": "P-d27fdbe8",
+  "proposal_id": "land-queue-lint",
+  "schema_version": 1
+}

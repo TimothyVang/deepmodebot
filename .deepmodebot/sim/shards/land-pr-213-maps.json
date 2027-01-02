@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "Installed verification maps lack candidate CLI cases for the ported feature",
+    "domain": "cli",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/review.md",
+      ".agents/skills/verify-deepmodebot/features/review.md"
+    ],
+    "fixed": [
+      "Adapters retain exact source input",
+      "The checkpoint retains staged and worktree bytes without changing the real index"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Adapters retain exact source input",
+      "The checkpoint retains staged and worktree bytes without changing the real index"
+    ],
+    "proposal_sha256": "5930c55793ae5a1f43d7440fb4dd57400bc26c1a3ac9cd1e6fcbef975994d5a8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Prove opt-in signature adapters and two-parent Git checkpoints through the candidate CLI"
+  },
+  "name": "Installed verification maps lack candidate CLI cases for the ported feature",
+  "opened_round": 1,
+  "problem_id": "P-ee0b7d63",
+  "proposal_id": "land-pr-213-maps",
+  "schema_version": 1
+}

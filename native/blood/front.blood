@@ -49,7 +49,7 @@ priv fn frontdoor(args: Vec<str>) -> Frontdoor {
         "prove", "compact", "watch-pr", "checkpoint", "resume",
         "research", "setup", "init", "gate", "sim",
         "rules", "spec", "spec-rubric", "quality", "codequality",
-        "code-quality", "map", "workspace-map", "memory", "project-memory",
+        "code-quality", "map", "workspace-map", "memory", "project-memory", "persistent",
         "project-setup", "model-setup", "hook", "mcp", "net",
         "studio", "serve", "providers", "harnesses", "run",
         "status", "attach", "threads", "cancel", "autostart",

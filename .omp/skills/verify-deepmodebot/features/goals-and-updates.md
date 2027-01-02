@@ -25,7 +25,11 @@ Retain rejected attempts, missing votes and minority findings. Planning consensu
 
 Run `node --test --test-name-pattern="time window" test/persistent-loop.test.mjs` against a built CLI. Interrupt both a timed run and a timed supervisor in disposable projects, wait for the saved deadline, and invoke `dmb loop resume`. Expect `time_window` with exit 2, the original deadline in the summary, and no second worker. An untimed improvement still defaults to one cycle; a timed improvement with no cycle count can start the next cycle.
 
-For interrupted goals, compare `dmb loop status <goal.md> --json` against the pinned CLI. Untimed `run_state` omits `deadline_ms`; timed `run_state` reports the saved timestamp as a number.
+For interrupted goals, compare `dmb loop status <goal.md> --json` against the pinned CLI. Untimed `run_state` omits `deadline_ms`; timed `run_state` reports the saved timestamp as a number. No actionable streak means no `failure_signature` or `failure_streak`.
+
+## Escalation and repeated failures
+
+Run `node --test --test-name-pattern="live repeat breaker" test/persistent-loop.test.mjs` against the candidate. Stable actionable failures trip `repeat_failure_limit` and produce a harvestable streak; alternating or unavailable checks do not. On alternating check output, `escalate_after` still switches the next worker without tripping the repeat breaker. The offline CLI comparison's `loop run repair` case also requires escalation after a silent failed check.
 
 ## Supervised goals
 
@@ -88,3 +92,7 @@ Run `dmb github-app update --dry-run` against the installed configuration only a
 After publication, activate through the canonical installation path and record per-target outcomes; never force dirty copies to match.
 Report whether the existing watcher actually restarted, or merely has new files to load at its next between-cycle handover.
 A disposable fixture proves updater behavior, not that every arbitrary directory on the machine was discovered or every platform's autostart works.
+
+## Opt-in persistent memory
+
+After the doctor, run `node --test test/persistent-memory.test.mjs` with `DMB_BIN` set to the candidate. Verify opt-in, role changes, exact publication approval, retained revisions and current-only search in disposable projects. Drive `cut`, `project` and `replay` over append-only JSONL; the latest user turn and source bytes survive unchanged, and provider counters remain separate from modeled cache and peak context. Actor labels are policy selectors under an OS account, not credentials. An observer invocation needs explicit provider and data authorization; the offline store and replay tests do not exercise a live model.

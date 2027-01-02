@@ -3,9 +3,10 @@
 import assert from "node:assert/strict";
 import {createHmac} from "node:crypto";
 import {once} from "node:events";
-import {mkdirSync,writeFileSync} from "node:fs";
+import {appendFileSync,existsSync,mkdirSync,writeFileSync} from "node:fs";
 import {createServer} from "node:http";
 import {join} from "node:path";
+import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 import {blood,referenceOnly,rust,workspace} from "./live.test.mjs";
@@ -211,5 +212,72 @@ compare("arena routes and independent acceptance",async({start,env,repo,initial,
   });
   await start(async call=>{
     assert.equal((await call(alias+"/"+id)).status,"error");
+  });
+});
+
+test("Studio Arena card isolates the latest attempt without deleting history",{skip:referenceOnly},async()=>{
+  const context=workspace("arena-attempt-history");
+  const {db,env,repo}=context;
+  appendFileSync(join(repo,".git","info","exclude"),"\n/.arena-waiting\n/.arena-release\n");
+  const verifier=join(env.HOME,"verify.cjs");
+  writeFileSync(verifier,"process.exitCode=1;\n");
+  env.DMB_ARENA_ACCEPTANCE_JSON=JSON.stringify([process.execPath,verifier]);
+  await serve(blood,context,true,async origin=>{
+    const call=async(path,method="GET",body,status=200)=>{
+      const {status:actual,raw}=await query(origin,path,method,body,{Authorization:"Bearer "+token});
+      assert.equal(actual,status,raw.toString());
+      return JSON.parse(raw);
+    };
+    const pending=await call("/api/arena/run","POST",{
+      prompt:"Inspect Arena attempt history",repo_root:repo,candidates:[{harness:"claude",model:"fixture-model"}],
+    },202);
+    const path="/api/studio/arena/"+pending.id;
+    let candidate;
+    const deadline=Date.now()+15000;
+    while(Date.now()<deadline) {
+      const match=await call(path);
+      [candidate]=match.candidates;
+      assert.equal(match.status,"running",JSON.stringify(candidate));
+      if(candidate.worktree&&existsSync(join(candidate.worktree,".arena-waiting"))) break;
+      await delay(50);
+    }
+    const {worktree,thread_id:thread}=candidate;
+    assert.ok(worktree&&existsSync(join(worktree,".arena-waiting")),"fixture did not reach the blocked turn");
+    const sql=new DatabaseSync(db);
+    let run;
+    try {
+      const roots=sql.prepare("SELECT id FROM runs WHERE thread_id=? AND run_type='chain'").all(thread);
+      assert.equal(roots.length,1);
+      run=roots[0].id;
+      const insert=sql.prepare("INSERT INTO gate_verdicts(id,run_id,thread_id,attempt,gate_name,ok,created_at) VALUES (?,?,?,?,?,?,?)");
+      insert.run("old",run,thread,1,"stale failure",0,"9999");
+      insert.run("pass",run,thread,2,"current pass",1,"0001");
+      insert.run("fail",run,thread,2,"current failure",0,"0002");
+      insert.run("foreign-thread",run,"other-thread",9,"foreign thread",1,"9999");
+      insert.run("foreign-run","other-run",thread,9,"foreign run",1,"9999");
+    } finally {
+      sql.close();
+      writeFileSync(join(worktree,".arena-release"),"");
+    }
+    const until=Date.now()+15000;
+    let match;
+    do {
+      await delay(50);
+      match=await call(path);
+    } while(match.status==="running"&&Date.now()<until);
+    [candidate]=match.candidates;
+    assert.equal(match.status,"error",JSON.stringify(candidate));
+    assert.equal(candidate.answer,"Read complete.\nFirst answer.");
+    assert.equal(candidate.run_id,run);
+    assert.equal(candidate.thread_id,thread);
+    assert.equal(candidate.diff_lines,0);
+    assert.equal(candidate.acceptance_passed,false);
+    assert.equal(candidate.gates_passed,1);
+    assert.equal(candidate.gates_total,2);
+    assert.deepEqual(candidate.verdicts.map(v=>[v.attempt,v.gate_name,v.ok]),[
+      [2,"current failure",false],[2,"current pass",true],
+    ]);
+    const {verdicts}=await call("/api/studio/gates?thread_id="+thread);
+    assert.deepEqual(verdicts.map(v=>v.id).sort(),["fail","foreign-run","old","pass"]);
   });
 });

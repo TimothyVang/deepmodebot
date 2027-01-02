@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "The existing first failing singleton treats every red base as the sole cause and shell startup failures as product failures",
+    "domain": "delivery",
+    "files": [
+      "native/blood/land_queue.blood",
+      "native/blood/land_cli.blood",
+      "native/blood/land_queue_tests.blood",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 11,
+    "policy": "evidence-first",
+    "predicted": [],
+    "proposal_sha256": "0efbe8b3f1244a865518ab0709522ac5ad7ffa0147df447183380d60a9c2d97a",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 11,
+    "what": "Differentiate shared, introduced and unavailable checks before handing any job to rework"
+  },
+  "name": "The existing first failing singleton treats every red base as the sole cause and shell startup failures as product failures",
+  "opened_round": 1,
+  "problem_id": "P-e027f3e5",
+  "proposal_id": "land-pr-137-triage",
+  "schema_version": 1
+}

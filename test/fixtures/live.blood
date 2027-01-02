@@ -36,7 +36,8 @@ priv fn live(args:Vec<str>) -> u8 needs {std.sys.Fs,std.sys.Stdio,std.sys.Clock}
     }
     let mcp = prompt == "Inspect MCP README" || prompt == "[Live Steering Override] Inspect MCP README"
     let wait_http = prompt == "Wait for HTTP cancellation"
-    let first = wait_http || mcp || prompt == "Inspect README.md"
+    let wait_arena = prompt == "Inspect Arena attempt history"
+    let first = wait_http || wait_arena || mcp || prompt == "Inspect README.md"
     let again = prompt == "Read it again"
     let refused = prompt == "Report a fixture failure"
     if !first && !again && !refused { return 81 }
@@ -50,7 +51,7 @@ priv fn live(args:Vec<str>) -> u8 needs {std.sys.Fs,std.sys.Stdio,std.sys.Clock}
     }
     if args.len() <= i + 1 || args[i] != "--model" || args[i + 1] != "fixture-model" { return 85 }
     i += 2
-    if first && !mcp && !wait_http {
+    if first && !mcp && !wait_http && !wait_arena {
         if args.len() <= i || args[i] != "two words" { return 86 }
         i += 1
     }
@@ -63,6 +64,15 @@ priv fn live(args:Vec<str>) -> u8 needs {std.sys.Fs,std.sys.Stdio,std.sys.Clock}
         std.sys.Clock.sleep(std.time.millis(15000))
         err("HTTP cancellation fixture timed out\n")
         return 90
+    }
+    if wait_arena {
+        let ready = std.sys.Fs.open(".arena-waiting",.CreateNew) ?? { return 91 }
+        std.sys.Fs.close(move ready) ?? { return 91 }
+        let deadline = std.sys.Clock.now()+10000000000
+        while !(std.sys.Fs.exists(".arena-release") ?? false) {
+            if std.sys.Clock.now() >= deadline { return 92 }
+            std.sys.Clock.sleep(std.time.millis(25))
+        }
     }
     if refused {
         err("fixture refused the request\n")

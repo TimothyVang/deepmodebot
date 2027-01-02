@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "CI parity compares serialized job rows to a reference that predates additive typed Blood failure evidence",
+    "domain": "cli",
+    "files": [
+      "native/blood/ci.test.mjs"
+    ],
+    "fixed": [
+      "Reservation failures emit null; command and count failures emit exact check identities with no named cases; legacy parity remains strict"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Reservation failures emit null; command and count failures emit exact check identities with no named cases; legacy parity remains strict"
+    ],
+    "proposal_sha256": "0f2535b1c773dde728fcc1498d2612d26041b252212944b7ec1f6c05832751e5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Check exact per-job failure evidence and reference omission independently, then compare all legacy output fields"
+  },
+  "name": "CI parity compares serialized job rows to a reference that predates additive typed Blood failure evidence",
+  "opened_round": 1,
+  "problem_id": "P-8db3ea18",
+  "proposal_id": "land-ci-evidence-parity",
+  "schema_version": 1
+}

@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "The test required the detached refresh to report a terminal verdict within the stop hook UI budget",
+    "domain": "cli",
+    "files": [
+      "test/verification-reuse.test.mjs"
+    ],
+    "fixed": [
+      "Slow stop refresh preserves one execution and exit 124 independent of command startup timing"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Slow stop refresh preserves one execution and exit 124 independent of command startup timing"
+    ],
+    "proposal_sha256": "90656740e0792573a72bfeb6c3cbce7af3073eaede8583cd653b19eb31910ee5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Wait for the existing verifier by observing board status then assert the exact exit and single execution"
+  },
+  "name": "The test required the detached refresh to report a terminal verdict within the stop hook UI budget",
+  "opened_round": 1,
+  "problem_id": "P-22f4c5c6",
+  "proposal_id": "land-verification-reuse-timing",
+  "schema_version": 1
+}

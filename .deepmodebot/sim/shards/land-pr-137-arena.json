@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "studio-arena",
+    "cause_key": "Arena counts stale verdicts as if they belong to the most recent candidate attempt",
+    "domain": "delivery",
+    "files": [
+      "native/blood/http_arena_worker.blood",
+      "native/blood/http_arena_tests.blood",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "arena-verdict-isolation"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "openai-codex/gpt-6.2-sol",
+    "predicted": [
+      "arena-verdict-isolation"
+    ],
+    "proposal_sha256": "dce28830f2e7c02c0b96d65cb566f47166100969eaafcc446e2301e06b9d4490",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Report verdicts from the latest attempt for this exact Arena candidate only"
+  },
+  "name": "Arena counts stale verdicts as if they belong to the most recent candidate attempt",
+  "opened_round": 1,
+  "problem_id": "P-23bfd014",
+  "proposal_id": "land-pr-137-arena",
+  "schema_version": 1
+}

@@ -214,9 +214,19 @@ test "loop status prefers interrupted run state to an older successful summary" 
         let payload = std.json.Value.parse(loop_status(ctx))?
         assert board_display(payload,"resume_command") == "dmb loop resume"
         assert board_display(payload.get("guidance")?,"state") == "interrupted"
-        assert payload.get("run_state")?.get_view("deadline_ms").is_none()
+        let state = payload.get("run_state")?
+        assert state.get_view("deadline_ms").is_none()
+        assert state.get_view("failure_signature").is_none()
+        assert state.get_view("failure_streak").is_none()
         std.sys.write_text("/log/run-state.json",std.json.encode(GoalProgress { iteration:1,limit:3,deadline_ms:.Some(1750000000000) }))?
-        let timed = std.json.Value.parse(loop_status(ctx))?
-        assert timed.get("run_state")?.get("deadline_ms")?.as_i64() == .Some(1750000000000)
+        let timed = std.json.Value.parse(loop_status(ctx))?.get("run_state")?
+        assert timed.get("deadline_ms")?.as_i64() == .Some(1750000000000)
+        assert timed.get_view("failure_signature").is_none()
+        std.sys.write_text("/log/run-state.json",std.json.encode(GoalProgress { iteration:1,limit:3,consecutive_failures:4,failure_signature:"recorded-streak",failure_streak:2 }))?
+        let streak = std.json.Value.parse(loop_status(ctx))?.get("run_state")?
+        assert streak.get_view("deadline_ms").is_none()
+        assert streak.get("failure_signature")?.as_str() == .Some("recorded-streak")
+        assert streak.get("failure_streak")?.as_i64() == .Some(2)
+        assert streak.get("consecutive_failures")?.as_i64() == .Some(4)
     }
 }

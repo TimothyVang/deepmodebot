@@ -107,6 +107,7 @@ priv fn compare(pair:Pair,program:str) needs {std.sys.Net,FixtureDb,std.Unsafe,s
     stage_worker(program,worker)?
     workflow_suite(pair,fixture(base,"workflow")?,worker)?
     pr_agent(pair,fixture(base,"pr-agent")?,program)?
+    pr_state_suite(pair,fixture(base,"pr-state")?,program)?
     review_context(pair,fixture(base,"review")?)?
     std.sys.Stdio.write_out("ok: GitHub review context follows committed imports and whole-file limits\n")?
     net(pair,fixture(base,"net")?)?
@@ -123,6 +124,7 @@ pub fn main() -> u8 needs {std.sys.Net,std.sys.Fs,std.sys.Env,std.sys.Process,st
     let name = std.path.file_name_in(std.path.host_flavor(),program) ?? ""
     if name == "crontab" { return install_scheduler(args) }
     if name == "gh" || name == "gh${std.os.EXE_SUFFIX}" {
+        if std.sys.Env.var("DMB_PR_STATE_FIXTURE") is .Some(root) { return ps_gh(args,root) }
         if std.sys.Env.var("DMB_PR_THREAD_FIXTURE").is_some() { return thread_gh(args) }
         if std.sys.Env.var("DMB_APP_FIXTURE").is_some() { return app_gh(args) }
         if std.sys.Env.var("DMB_REPO_OPS_FIXTURE").is_some() { return repo_gh(args) }

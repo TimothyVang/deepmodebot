@@ -8,6 +8,7 @@ priv struct TapFrame {
     count: u64 = 0,
     ordered: bool = false,
     plan: Option<u64> = .None,
+    failure_start: u64 = 0,
 }
 
 priv struct TapReport {
@@ -17,6 +18,7 @@ priv struct TapReport {
     results: Vec<std.json.Value> = [],
     errors: Vec<str> = [],
     passed: u64 = 0,
+    failures: Vec<str> = [],
     duplicate: bool = false,
     diagnostic: Option<u64> = .None,
     last_result: Option<u64> = .None,
@@ -133,7 +135,7 @@ priv fn tap_subtest(mut report: TapReport,depth: u64,label: str) {
     let .Some(frame) = report.frames.get_view(depth) else { report.errors.push("orphan TAP subtest"); return }
     if !report.pending.insert(depth) { report.errors.push("overlapping TAP subtest"); return }
     let prefix = "${frame.prefix}$label / "
-    report.frames.insert(depth+4,TapFrame { prefix })
+    report.frames.insert(depth+4,TapFrame { prefix,failure_start:report.failures.len() })
 }
 
 priv fn tap_plan(mut report: TapReport,depth: u64,number: Option<u64>) {
@@ -145,6 +147,18 @@ priv fn tap_plan(mut report: TapReport,depth: u64,number: Option<u64>) {
     report.frames.insert(depth,frame)
 }
 
+priv fn tap_close_child(mut report: TapReport,depth: u64,executed: bool) -> bool {
+    if !report.pending.remove(depth) { return false }
+    for item in report.pending.items() {
+        if item > depth { report.errors.push("unfinished nested TAP subtest"); break }
+    }
+    let .Some(child) = report.frames.remove(depth+4) else { return false }
+    if child.count > 0 && child.plan != .Some(child.count) { report.errors.push("missing nested TAP plan") }
+    if child.failure_start >= report.failures.len() { return false }
+    if !executed { report.failures.truncate(child.failure_start) }
+    true
+}
+
 priv fn tap_result(mut report: TapReport,depth: u64,line: TapLine) {
     let frame = report.frames.remove(depth) ?? { report.errors.push("orphan TAP result"); return }
     if frame.plan.is_some() { report.errors.push("result after TAP plan") }
@@ -154,18 +168,12 @@ priv fn tap_result(mut report: TapReport,depth: u64,line: TapLine) {
     if line.label.is_empty() { report.errors.push("unnamed TAP result") }
     let name = "${frame.prefix}${line.label}"
     report.frames.insert(depth,frame)
-    if report.pending.remove(depth) {
-        for item in report.pending.items() {
-            if item > depth { report.errors.push("unfinished nested TAP subtest"); break }
-        }
-        if report.frames.remove(depth+4) is .Some(child) {
-            if child.count > 0 && child.plan != .Some(child.count) { report.errors.push("missing nested TAP plan") }
-        }
-    }
     if !report.names.insert(name.clone()) { report.duplicate = true }
     let executed = line.directive.is_none()
+    let child_failed = tap_close_child(mut report,depth,executed)
     let ok = !line.failed && executed
     if ok { report.passed += 1 }
+    if line.failed && executed && !child_failed { report.failures.push(name.clone()) }
     let directive: std.json.Value = if line.directive is .Some(word) { cockpit_str(word) } else { .Null }
     report.results.push(cockpit_object([("name",cockpit_str(name)),("ok",.Bool {value:ok}),("executed",.Bool {value:executed}),
         ("directive",directive),("reason",cockpit_str(line.reason))]))
@@ -207,7 +215,7 @@ priv fn tap_process(mut report: TapReport,line: str) {
     }
 }
 
-priv fn outcome_parse(stdout: str,code: i64) -> std.json.Value {
+priv fn tap_read(stdout: str) -> TapReport {
     let report = TapReport {}
     report.frames.insert(0,TapFrame {})
     let start: u64 = 0
@@ -227,6 +235,19 @@ priv fn outcome_parse(stdout: str,code: i64) -> std.json.Value {
     if !report.pending.is_empty() { report.errors.push("unfinished TAP subtest") }
     if report.diagnostic.is_some() { report.errors.push("unterminated TAP diagnostic") }
     if report.duplicate { report.errors.push("duplicate TAP identity") }
+    report
+}
+
+priv fn tap_failure_ids(stdout: str) -> Vec<str> {
+    if !stdout.starts_with("TAP version 13\n") && !stdout.starts_with("TAP version 13\r\n") { return [] }
+    let report = tap_read(stdout)
+    if !report.errors.is_empty() { return [] }
+    report.failures.sort()
+    report.failures
+}
+
+priv fn outcome_parse(stdout: str,code: i64) -> std.json.Value {
+    let report = tap_read(stdout)
     let valid = report.errors.is_empty() && code == 0
     let passed = if valid { report.passed } else { 0 }
     cockpit_object([("exit",std.json.Value.parse("$code") ?? .Null),("pass",cockpit_num(passed)),

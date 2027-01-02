@@ -201,51 +201,77 @@ priv fn ci_deadline(start:u64, minutes:Option<u64>) -> u64 {
     start+std.num.min<u64>(std.u64.MAX-start,n*CI_MINUTE_NS)
 }
 
-priv fn ci_timed_shell(cmd:std.sys.Command,deadline:u64) -> (bool,str) needs { std.sys.Process,std.sys.Clock } {
+priv struct CiShellResult {
+    code: Option<i64> = .None,
+    stdout: str = "",
+    stderr: str = "",
+}
+
+priv fn ci_timed_shell(cmd:std.sys.Command,deadline:u64) -> CiShellResult needs { std.sys.Process,std.sys.Clock } {
     let options = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Capture,own_group:true,reset_sigpipe:true }
     let child = std.sys.spawn_io(cmd,options) catch {
-        std.sys.IoError { kind,.. } => { return (false,"spawn failed: ${gate_map_error(kind)}") }
+        std.sys.IoError { kind,.. } => { return CiShellResult { stderr:"spawn failed: ${gate_map_error(kind)}" } }
     }
     let stdout = std.bytes.Bytes.new()
     let stderr = std.bytes.Bytes.new()
     let pump = try route_pump(mut child,"",deadline,mut stdout,mut stderr)
-    let join = if stdout.len() == 0 || stderr.len() == 0 { "" } else { "\n" }
-    let output = "${std.text.from_utf8_lossy(stdout.view_of())}$join${std.text.from_utf8_lossy(stderr.view_of())}"
+    let result = CiShellResult { stdout:std.text.from_utf8_lossy(stdout.view_of()),stderr:std.text.from_utf8_lossy(stderr.view_of()) }
     if pump is .Err(err) {
         std.sys.IoChild.abort(move child)
-        return (false,"${gate_map_error(err.kind)}\n$output")
+        result.stderr = "${gate_map_error(err.kind)}\n${result.stderr}"
+        return result
     }
     let status = std.sys.IoChild.close_exit(move child) catch {
-        std.sys.IoError { kind,.. } => { return (false,"${gate_map_error(kind)}\n$output") }
+        std.sys.IoError { kind,.. } => { result.stderr = "${gate_map_error(kind)}\n${result.stderr}"; return result }
     }
-    (status == (.Code { code:0 }),output)
+    if status is .Code { code } { result.code = .Some(code.to_i64()) }
+    result
 }
 
-priv fn ci_run_shell(shell: CiShellStep,deadline:u64) -> (bool,str) needs { std.sys.Process,std.sys.Clock } {
-    if shell.error is .Some(message) { return (false,message.clone()) }
-    if std.sys.Clock.now() >= deadline { return (false,"") }
+priv fn ci_run_shell(shell: CiShellStep,deadline:u64) -> CiShellResult needs { std.sys.Process,std.sys.Clock } {
+    if shell.error is .Some(message) { return CiShellResult { stderr:message.clone() } }
+    if std.sys.Clock.now() >= deadline { return CiShellResult {} }
     if deadline != std.u64.MAX { return ci_timed_shell(shell.cmd,deadline) }
     let out = std.sys.Process.run(shell.cmd) catch {
         std.sys.Nonzero { output } => output
-        std.sys.IoError { kind, .. } => { return (false,"spawn failed: ${gate_map_error(kind)}") }
+        std.sys.IoError { kind, .. } => { return CiShellResult { stderr:"spawn failed: ${gate_map_error(kind)}" } }
     }
-    let join = if out.stdout.is_empty() || out.stderr.is_empty() { "" } else { "\n" }
-    (out.status == (.Code { code:0 }),"${out.stdout}$join${out.stderr}")
+    let code: Option<i64> = if out.status is .Code { code } { .Some(code.to_i64()) } else { .None }
+    CiShellResult { code,stdout:out.stdout,stderr:out.stderr }
+}
+
+priv fn ci_case_id(name: str) -> str { std.enc.hex_32(std.crypto.sha256(name)) }
+
+priv fn ci_failure(step: CiStep, ordinal: u64, result: CiShellResult, output: str, deadline_hit: bool) -> Option<CiFailure> {
+    let code = result.code ?? { return .None }
+    if deadline_hit || !loop_environment_note("$code",output).is_empty() { return .None }
+    let identity: Vec<str> = ["$ordinal",step.name.clone(),step.run.clone()]
+    let check = ci_case_id(std.json.encode(identity))
+    let cases: Vec<str> = []
+    if code == 1 {
+        for name in tap_failure_ids(result.stdout) { cases.push(ci_case_id(name)) }
+    }
+    .Some(CiFailure { check,cases })
 }
 
 priv fn ci_execute(work: CiWork) -> CiResult needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let start = std.sys.Clock.now()
     let deadline = ci_deadline(start,work.timeout_minutes)
+    let ordinal: u64 = 0
     for shell in work.steps {
-        let (ok,output) = ci_run_shell(shell,deadline)
-        let failure: Option<str> = if std.sys.Clock.now() >= deadline {
+        let result = ci_run_shell(shell,deadline)
+        let ok = result.code == .Some(0)
+        let output = proof_combined(result.stdout,result.stderr)
+        let deadline_hit = std.sys.Clock.now() >= deadline
+        let failure: Option<str> = if deadline_hit {
             .Some("job timed out after ${work.timeout_minutes ?? 0} minute(s)")
         } else if ok && !shell.step.allow_zero_tests { ci_count_failure(shell.step.run,output) } else { .None }
         if failure.is_some() || (!ok && !shell.step.continue_on_error) {
             let report = ci_failure_report(work.root,work.id,output)
             let tail = if failure is .Some(reason) { "$reason\n$report" } else { report }
-            return CiResult { id:work.id.clone(),status:"failed",tail,seconds:(std.sys.Clock.now()-start).to_f64()/1000000000.0 }
+            return CiResult { id:work.id.clone(),status:"failed",tail,failure:ci_failure(shell.step,ordinal,result,output,deadline_hit),seconds:(std.sys.Clock.now()-start).to_f64()/1000000000.0 }
         }
+        ordinal += 1
     }
     CiResult { id:work.id.clone(),status:"passed",hash:work.hash.clone(),seconds:(std.sys.Clock.now()-start).to_f64()/1000000000.0 }
 }

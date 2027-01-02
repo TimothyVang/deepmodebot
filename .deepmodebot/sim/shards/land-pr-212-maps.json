@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "Installed verification maps lack candidate CLI cases for the ported feature",
+    "domain": "cli",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [
+      "Readers see only approved current revisions",
+      "Monotonic cuts preserve source bytes and separate observed usage from modeled usage"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Readers see only approved current revisions",
+      "Monotonic cuts preserve source bytes and separate observed usage from modeled usage"
+    ],
+    "proposal_sha256": "aa1f52c21f551715f5a65331570109d57cf524c8010852f3b0190e09fba06fe8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Prove opt-in local persistent spaces and append-only context through the candidate CLI"
+  },
+  "name": "Installed verification maps lack candidate CLI cases for the ported feature",
+  "opened_round": 1,
+  "problem_id": "P-ee0b7d63",
+  "proposal_id": "land-pr-212-maps",
+  "schema_version": 1
+}

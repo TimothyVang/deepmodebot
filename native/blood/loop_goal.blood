@@ -158,7 +158,7 @@ priv fn loop_number(fields: Map<str,str>, key: str) -> f64 {
 }
 
 priv fn loop_goal_limits(fields: Map<str,str>, label: str) fails { DbError } {
-    for key in ["max_iterations","stall_after"] { loop_positive(fields,key,label)? }
+    for key in ["max_iterations","stall_after","repeat_failure_limit"] { loop_positive(fields,key,label)? }
     for key in ["iteration_minutes","check_minutes","fast_check_minutes"] {
         if loop_number(fields,key) <= 0.0 { fail DbError { message:"$label: $key must be a positive finite number" } }
     }

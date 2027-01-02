@@ -1,0 +1,41 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Bounded steward fixture and release preview",
+    "cause_key": "Automatic context expansion spends tokens without evidence and cannot verify citations",
+    "domain": "native-loop",
+    "files": [
+      "native/blood/resilience_steward.blood",
+      "native/blood/pr_reviewer.blood",
+      "native/blood/gate_cli.blood",
+      "native/blood/gate_help.blood",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "Untrusted input stays bounded",
+      "preview is offline",
+      "and quote/identity failures request human review"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "no-fallback",
+    "predicted": [
+      "Untrusted input stays bounded",
+      "preview is offline",
+      "and quote/identity failures request human review"
+    ],
+    "proposal_sha256": "d2dc85c81c4f028c648dfb7ef7d608145ee092277abb2ecc92947b69ca7226c1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Add bounded explicit stuck-run advice using the existing sealed OMP path"
+  },
+  "name": "Automatic context expansion spends tokens without evidence and cannot verify citations",
+  "opened_round": 1,
+  "problem_id": "P-8d47c499",
+  "proposal_id": "land-pr-137-sealed-steward",
+  "schema_version": 1
+}

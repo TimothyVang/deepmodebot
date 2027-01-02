@@ -83,17 +83,33 @@ priv layer LandPretendHost(world: view LandWorld): LandHost needs { std.sys.Fs,s
 
 /// The project's checks fail on a file named `bad…`, and when both `x` and `y` are there.
 priv layer LandPretendJudge(world: view LandWorld): LandJudge needs { std.sys.Fs } {
-    fn check(dir: str) -> Option<str> {
+    fn check(dir: str) -> LandCheck {
         land_t_count(world,"checks") ?? ()
         let names: Vec<str> = []
         for entry in std.sys.Fs.list(dir) ?? [] { names.push(entry.name.clone()) }
-        for name in names { if name.starts_with("bad") { return .Some("a bad file") } }
-        if ci_in(names,"x") && ci_in(names,"y") { .Some("x and y do not work together") } else { .None }
+        if (ci_in(names,"unavailable") && !ci_in(names,"recovered"))
+            || (ci_in(names,"base-only") && !ci_in(names,"bad"))
+            || (ci_in(names,"bad-race") && !ci_in(names,"race")) {
+            return .Unavailable { reason:"check environment unavailable" }
+        }
+        if ci_in(names,"flake") && land_t_get(world.base,"flake-seen") == "" {
+            land_t_put(world.base,"flake-seen","yes") ?? ()
+            return .Failed { text:"transient failure",ids:["intermittent"] }
+        }
+        let ids: Vec<str> = []
+        for name in names {
+            if name.starts_with("bad") && !(name == "bad-trunk" && ci_in(names,"mask-trunk")) { ids.push(name.clone()) }
+        }
+        ids.sort()
+        if !ids.is_empty() {
+            return .Failed { text:"a bad file: ${std.text.join(ids,",")}",ids:if ci_in(names,"opaque") { [] } else { ids } }
+        }
+        if ci_in(names,"x") && ci_in(names,"y") { .Failed { text:"x and y do not work together",ids:["interaction"] } } else { .Pass }
     }
     fn trusts_host() -> bool { land_t_get(world.base,"rest") != "" }
-    fn rest(dir: str) -> Option<str> {
+    fn rest(dir: str) -> LandCheck {
         land_t_count(world,"rests") ?? ()
-        if land_t_get(world.base,"rest") == "passes" { .None } else { .Some("no") }
+        if land_t_get(world.base,"rest") == "passes" { .Pass } else { .Failed { text:"no",ids:[] } }
     }
     fn review(job: WorkJob, head: str, trunk: str) -> LandDecision fails { DbError } {
         let nobody = land_t_get(world.base,"nobody-${job.id}")
@@ -344,6 +360,102 @@ test "nobody is blamed for a broken trunk" {
         assert repair.starts_with("repair-") && land_t_job(world,repair)?.note.contains("a bad file")
         let _ = land_t_pass(world)?
         assert jobs_read(world.board.db)?.len() == 3
+    }
+}
+
+@tag("merge-queue")
+test "a red base isolates only a candidate's new failure" {
+    provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
+        let world = land_t_world()?
+        defer { land_t_end(world) }
+        land_t_work(world,"a","good","work")?
+        land_t_work(world,"b","bad-candidate","work")?
+        land_t_other(world,"bad-trunk","base")?
+        assert land_t_pass(world)? == "landed: back:b waiting: undone: broken"
+        assert land_t_job(world,"a")?.state == JOB_BUILT
+        let why = land_t_job(world,"b")?.note
+        assert why.contains("bad-candidate") && !why.contains("bad-trunk")
+        assert land_t_trunk(world)? == "bad-trunk"
+    }
+}
+
+@tag("merge-queue")
+test "opaque and disjoint red-base failures cannot blame a candidate" {
+    provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
+        for marker in ["opaque","mask-trunk"] {
+            let world = land_t_world()?
+            defer { land_t_end(world) }
+            land_t_start(world,["a"])?
+            let dir = land_t_job(world,"a")?.worktree
+            land_t_put(dir,marker,"work")?
+            land_t_finish(world,"a","bad-candidate","work")?
+            land_t_other(world,"bad-trunk","base")?
+            assert land_t_pass(world)? == "landed: back: waiting: undone: broken"
+            assert land_t_job(world,"a")?.state == JOB_BUILT
+        }
+    }
+}
+
+@tag("merge-queue")
+test "a successful same-candidate retry lands without rework or base check" {
+    provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
+        let world = land_t_world()?
+        defer { land_t_end(world) }
+        land_t_work(world,"a","flake","work")?
+        assert land_t_pass(world)? == "landed:a back: waiting: undone:"
+        assert land_t_get(world.base,"checks") == ".."
+        assert land_t_trunk(world)? == "flake"
+    }
+}
+
+@tag("merge-queue")
+test "unavailable candidate or baseline does not send a job back or schedule a repair" {
+    provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
+        for name in ["unavailable","bad"] {
+            let world = land_t_world()?
+            defer { land_t_end(world) }
+            land_t_work(world,"a",name,"work")?
+            if name == "bad" { land_t_other(world,"base-only","base")? }
+            assert land_t_pass(world)? == "landed: back: waiting:a undone:"
+            assert land_t_job(world,"a")?.state == JOB_BUILT
+            assert jobs_read(world.board.db)?.len() == 1
+        }
+    }
+}
+
+@tag("merge-queue")
+test "unavailable checks on a divergent merged tree do not trigger rollback" {
+    provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
+        let world = land_t_world()?
+        defer { land_t_end(world) }
+        land_t_work(world,"a","a","work")?
+        land_t_put(world.base,"meanwhile","unavailable")?
+        assert land_t_pass(world)? == "landed: back: waiting:a undone:"
+        assert land_t_job(world,"a")?.state == JOB_BUILT
+        assert land_t_trunk(world)? == "a,unavailable"
+        land_t_put(world.base,"verdict-a","merged")?
+        assert land_t_pass(world)? == "landed: back: waiting:a undone:"
+        assert land_t_job(world,"a")?.state == JOB_BUILT
+        land_t_other(world,"recovered","base")?
+        assert land_t_pass(world)? == "landed:a back: waiting: undone:"
+        assert land_t_get(world.base,"merges") == "."
+    }
+}
+
+@tag("merge-queue")
+test "a failing or unavailable revert comparison cannot blame a merged job" {
+    provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
+        for marker in ["bad-external","bad-race"] {
+            let world = land_t_world()?
+            defer { land_t_end(world) }
+            land_t_work(world,"a","race","work")?
+            land_t_put(world.base,"meanwhile",marker)?
+            let expected = if marker == "bad-external" { " broken" } else { "" }
+            assert land_t_pass(world)? == "landed: back: waiting:a undone:$expected"
+            assert land_t_job(world,"a")?.state == JOB_BUILT
+            assert land_t_trunk(world)? == "$marker,race"
+            assert land_t_get(world.base,"checks") == "..."
+        }
     }
 }
 

@@ -59,28 +59,151 @@ priv fn land_check_command(custom: Option<str>, dir: str) -> std.sys.Command
         fail DbError { message:"the project has no .deepmodebot/ci.yml, so name its checks with --check" }
     }
     let cmd = std.sys.command(std.sys.Process.self_path() ?? { fail DbError { message:"cannot find this program" } })
-    cmd.args = ["gate","ci","run","--cached","--root","."]
+    cmd.args = ["gate","ci","run","--cached","--json","--root","."]
     cmd.cwd = dir.clone()
     cmd
 }
 
-/// What went wrong, or `None` when the check passed.
-priv fn land_run_check(custom: Option<str>, dir: str) -> Option<str>
+@derive(std.Json)
+priv struct LandCiJob {
+    id: str,
+    status: str,
+    failure: Option<CiFailure> = .None,
+}
+
+@derive(std.Json)
+priv struct LandCiSummary {
+    ok: bool,
+    jobs: Vec<LandCiJob>,
+}
+
+priv fn land_ci_jobs_valid(summary: LandCiSummary) -> bool {
+    if summary.jobs.is_empty() { return false }
+    let jobs = Set.new<str>()
+    let failed = false
+    for job in summary.jobs {
+        if job.id.trim().is_empty() || !jobs.insert(job.id.clone()) { return false }
+        if job.status == "failed" { failed = true; continue }
+        if job.failure.is_some() || !ci_in(["passed","cached","skipped"],job.status) { return false }
+        if summary.ok && job.status == "skipped" { return false }
+    }
+    failed != summary.ok
+}
+
+priv fn land_ci_add_cases(job: str, evidence: CiFailure, mut cases: Set<str>) -> bool {
+    if !e2e_hex64(evidence.check) { return false }
+    for case in evidence.cases {
+        if !e2e_hex64(case) || !cases.insert(land_ci_case(job,evidence.check,case)) { return false }
+    }
+    true
+}
+
+priv fn land_ci_check(code: i64, stdout: str) -> LandCheck {
+    let invalid: LandCheck = .Unavailable { reason:"local CI did not return a consistent job report" }
+    if code != 0 && code != 1 { return invalid }
+    let summary = std.json.decode<LandCiSummary>(stdout) ?? { return invalid }
+    if summary.ok != (code == 0) || !land_ci_jobs_valid(summary) { return invalid }
+    if summary.ok { return .Pass }
+    let cases = Set.new<str>()
+    let opaque = false
+    let failed: Vec<str> = []
+    for job in summary.jobs {
+        if job.status != "failed" { continue }
+        let .Some(evidence) = job.failure else {
+            return .Unavailable { reason:"local CI could not verify a failed job: ${land_check_text(job.id)}" }
+        }
+        if !land_ci_add_cases(job.id,evidence,mut cases) { return invalid }
+        failed.push(land_check_text(job.id))
+        if evidence.cases.is_empty() { opaque = true }
+    }
+    let ids: Vec<str> = []
+    if !opaque { for item in cases.items() { ids.push(item.clone()) } }
+    ids.sort()
+    .Failed { text:land_shortened("Local CI failed: ${std.text.join(failed,", ")}"),ids }
+}
+
+priv fn land_ci_case(job: str, check: str, case: str) -> str {
+    let identity: Vec<str> = [job.clone(),check.clone(),case.clone()]
+    ci_case_id(std.json.encode(identity))
+}
+
+priv fn land_check_text(text: str) -> str {
+    land_shortened(learn_redact(learn_rules(),text))
+}
+
+priv fn land_custom_check(code: i64, stdout: str, stderr: str) -> LandCheck {
+    if code == 0 { return .Pass }
+    let text = proof_combined(stdout,stderr)
+    let environment = loop_environment_note("$code",text)
+    if !environment.is_empty() { return .Unavailable { reason:environment } }
+    let ids: Vec<str> = []
+    if code == 1 {
+        for case in tap_failure_ids(stdout) { ids.push(ci_case_id(case)) }
+    }
+    let note = if text.trim().is_empty() { "check exited $code without output" } else { land_check_text(text) }
+    .Failed { text:note,ids }
+}
+
+priv fn land_check_result(custom: bool, code: i64, stdout: str, stderr: str) -> LandCheck {
+    if custom { land_custom_check(code,stdout,stderr) } else { land_ci_check(code,stdout) }
+}
+
+@tag("merge-queue")
+test "land names only executed TAP failures from a complete unambiguous report" {
+    assert tap_failure_ids("TAP version 13\nnot ok 1 - shared\nnot ok 2 - ignored # TODO later\nok 3 - skip # SKIP\n1..3\n") == ["shared"]
+    assert tap_failure_ids("TAP version 13\nnot ok 1 - duplicate\nnot ok 2 - duplicate\n1..2\n").is_empty()
+    assert tap_failure_ids("TAP version 13\nnot ok 1 - truncated\n1..2\n").is_empty()
+    assert tap_failure_ids("TAP version 13\n# Subtest: suite\n    not ok 1 - leaf\n    1..1\nnot ok 1 - suite\n1..1\n") == ["suite / leaf"]
+    assert tap_failure_ids("TAP version 13\nnot ok 1 - outside\n# Subtest: suite\n    not ok 1 - leaf\n    1..1\nnot ok 2 - suite # TODO later\n1..2\n") == ["outside"]
+    assert tap_failure_ids("TAP version 13\n# Subtest: suite\n    # Subtest: inner\n        not ok 1 - leaf\n        1..1\n    not ok 1 - inner\n    1..1\nok 1 - suite # SKIP in this lane\n1..1\n").is_empty()
+}
+ 
+@tag("merge-queue")
+test "default land checks reject missing or inconsistent CI evidence" {
+    assert land_ci_check(0,"not json") is .Unavailable { .. }
+    assert land_ci_check(1,r#"{"ok":false,"jobs":[{"id":"suite","status":"failed","failure":null}]}"#) is .Unavailable { .. }
+    assert land_ci_check(1,r#"{"ok":true,"jobs":[{"id":"suite","status":"cached"}]}"#) is .Unavailable { .. }
+    assert land_ci_check(0,r#"{"ok":true,"jobs":[{"id":"suite","status":"cached"}]}"#) is .Pass
+}
+ 
+@tag("merge-queue")
+test "CI evidence scopes identical cases to jobs and refuses opaque comparisons" {
+    let case = ci_case_id("password: planted-secret")
+    let stdout = "TAP version 13\nnot ok 1 - password: planted-secret\n1..1\n"
+    let step = CiStep { run:"command" }
+    let .Some(evidence) = ci_failure(step,0,CiShellResult { code:.Some(1),stdout:stdout.clone() },stdout,false) else { assert false; return }
+    let expected: Vec<str> = [case.clone()]
+    assert evidence.cases == expected
+    let a = LandCiJob { id:"a",status:"failed",failure:.Some(evidence.clone()) }
+    let b = LandCiJob { id:"b",status:"failed",failure:.Some(evidence.clone()) }
+    let base = LandCiSummary { ok:false,jobs:[a.clone()] }
+    let candidate = LandCiSummary { ok:false,jobs:[a.clone(),b] }
+    let .Failed { ids:base_ids,.. } = land_ci_check(1,std.json.encode(base)) else { assert false; return }
+    let .Failed { ids,.. } = land_ci_check(1,std.json.encode(candidate)) else { assert false; return }
+    assert land_new_failures(ids,base_ids) == [land_ci_case("b",evidence.check,case)]
+    let opaque = LandCiJob { id:"opaque",status:"failed",failure:.Some(CiFailure { check:evidence.check.clone(),cases:[] }) }
+    let .Failed { ids:opaque_ids,.. } = land_ci_check(1,std.json.encode(LandCiSummary { ok:false,jobs:[a,opaque] })) else { assert false; return }
+    assert opaque_ids.is_empty()
+    assert !std.json.encode(evidence).contains("planted-secret")
+}
+
+priv fn land_run_check(custom: Option<str>, dir: str) -> LandCheck
     needs { LoadCpu,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio } {
     let cmd = land_check_command(custom,dir) catch {
-        DbError { message } => { return .Some(message) }
+        DbError { message } => { return .Unavailable { reason:message } }
     }
     let machine = std.tasks.Tasks.width()
     let held = load_take(load_directory(),machine,"landing",std.num.max<u64>(1,machine/4),"merge queue") catch {
-        std.sys.IoError { kind,.. } => { return .Some(gate_map_error(kind)) }
+        std.sys.IoError { kind,.. } => { return .Unavailable { reason:gate_map_error(kind) } }
     }
     defer { load_release(move held) }
     cmd.env = .Some(load_env(load_limits(held,false)))
-    let _ = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { output } => { return .Some("${output.stdout}${output.stderr}") }
-        std.sys.IoError { kind,.. } => { return .Some("cannot start the checks: ${gate_map_error(kind)}") }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => output
+        std.sys.IoError { kind,.. } => { return .Unavailable { reason:"cannot start the checks: ${gate_map_error(kind)}" } }
     }
-    .None
+    let .Code { code } = out.status else { return .Unavailable { reason:"check process was interrupted" } }
+    land_check_result(custom.is_some(),code.to_i64(),out.stdout,out.stderr)
 }
 
 priv fn land_first_line(text: str) -> str { (text.lines().get(0) ?? "").clone() }
@@ -114,9 +237,9 @@ priv layer LandOnGitHub(hub: view LandGitHub): LandHost needs { std.sys.Process,
 
 priv layer LandByCommand(options: view LandOptions, hub: view LandGitHub): LandJudge
     needs { LoadCpu,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio,LandReader } {
-    fn check(dir: str) -> Option<str> { land_run_check(options.check,dir) }
+    fn check(dir: str) -> LandCheck { land_run_check(options.check,dir) }
     fn trusts_host() -> bool { options.rest.is_some() }
-    fn rest(dir: str) -> Option<str> { land_run_check(options.rest,dir) }
+    fn rest(dir: str) -> LandCheck { land_run_check(options.rest,dir) }
     fn review(job: WorkJob, head: str, trunk: str) -> LandDecision fails { DbError } {
         if options.models.is_empty() { return LandDecision { news:"",refusal:"" } }
         land_review(hub.root,job,head,trunk)?
@@ -138,7 +261,7 @@ priv fn land_until_done(options: LandOptions, board: WorkBoard) -> u8
         let report = land_pass(board)?
         let text = std.json.encode(report)
         if text != last { land_tell(report,options.json) }
-        if !options.watch { return if report.trunk_broken.is_some() { 1 } else { 0 } }
+        if !options.watch { return if report.trunk_broken.is_some() || report.checks_unavailable { 1 } else { 0 } }
         if jobs_settled(jobs_read(board.db)?) { return 0 }
         last = text
         std.sys.Clock.sleep(std.time.millis(LAND_LOOK_EVERY_MS))

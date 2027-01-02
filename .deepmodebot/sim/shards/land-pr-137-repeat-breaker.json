@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Live repeat breaker and harvest fixture",
+    "cause_key": "Equivalent output can consume worker launches and environment failures must not advance recurrence",
+    "domain": "native-loop",
+    "files": [
+      "native/blood/resilience.blood",
+      "native/blood/loop_execute.blood",
+      "native/blood/loop_goal.blood",
+      "native/blood/loop_summary.blood",
+      "native/blood/gate_help.blood",
+      "test/persistent-loop.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/delivery.md",
+      ".agents/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [],
+    "missed": [
+      "A configured limit stops repeat failures",
+      "alternate or unavailable checks do not advance it",
+      "and harvest reports only run references and hashes"
+    ],
+    "passed": 3,
+    "policy": "no-fallback",
+    "predicted": [
+      "A configured limit stops repeat failures",
+      "alternate or unavailable checks do not advance it",
+      "and harvest reports only run references and hashes"
+    ],
+    "proposal_sha256": "81e537a57a180e7a8921af2b830d7da7b977a35458afc2f6e2506eabd8332ed1",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Distinguish unavailable checks and add an explicit repeat-failure stop"
+  },
+  "name": "Equivalent output can consume worker launches and environment failures must not advance recurrence",
+  "opened_round": 1,
+  "problem_id": "P-470bb0e3",
+  "proposal_id": "land-pr-137-repeat-breaker",
+  "schema_version": 1
+}

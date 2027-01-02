@@ -1,0 +1,208 @@
+namespace parity
+
+priv const PS_REPO:str = "fixture/state"
+priv const PS_HEAD:str = "0123456789012345678901234567890123456789"
+priv const PS_ISSUE:str = "https://api.github.com/repos/fixture/state/issues/4"
+priv const PS_ROUTE:str = "repos/fixture/state/issues/4/comments"
+priv const PS_ACTOR:str = r#"{"login":"review-bot","id":42}"#
+
+priv fn ps_read(path:str) -> str needs {std.sys.Fs} fails {Failure} {
+    std.sys.Fs.read_text(path) ?? { fail Failure {message:"cannot read forge fixture $path"} }
+}
+
+priv fn ps_gh(args:Vec<str>,root:str) -> u8 needs {std.sys.Fs,std.sys.Stdio} {
+    ps_serve(args,root) catch {
+        Failure {message} => { std.sys.Stdio.eprintln(message); 64 }
+        std.sys.IoError {path,..} => { std.sys.Stdio.eprintln("fixture I/O failed: $path"); 64 }
+    }
+}
+
+priv fn ps_serve(args:Vec<str>,root:str) -> u8 needs {std.sys.Fs,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    require(args.len() >= 6 && args[0] == "api" && args[1] == "--hostname" && args[2] == "github.com" && args[3] == "--method","wrong API invocation")?
+    let method = args[4]
+    let route = args[5]
+    let reply = ""
+    if method == "GET" && route == "user" { reply = ps_read(join(root,"actor.json"))? }
+    else if method == "GET" && route == "repos/$PS_REPO/pulls/4" {
+        let count = array_of(parse(ps_read(join(root,"comments.json"))?)?)?.len()
+        let override_count = std.sys.Fs.read_text(join(root,"count.txt")) ?? ""
+        let n = std.num.parse_u64(override_count) ?? count
+        let head = std.sys.Fs.read_text(join(root,"head.txt")) ?? PS_HEAD
+        reply = "{\"number\":4,\"comments\":$n,\"state\":\"open\",\"base\":{\"repo\":{\"full_name\":\"$PS_REPO\"}},\"head\":{\"sha\":\"$head\"}}"
+    } else if method == "GET" && route.starts_with("$PS_ROUTE?per_page=100&page=") {
+        let prefix = "$PS_ROUTE?per_page=100&page="
+        let page = std.num.parse_u64(route[prefix.len()..]) ?? 0
+        require(page >= 1 && page <= 4,"unexpected comment page")?
+        let rows = array_of(parse(ps_read(join(root,"comments.json"))?)?)?
+        let start = (page-1)*100
+        let part:Vec<std.json.Value> = []
+        for i in start..std.num.min(start+100,rows.len()) { part.push(rows[i].clone()) }
+        reply = std.json.encode(part)
+        let replacement = std.sys.Fs.read_text(join(root,"replacement.json")) ?? ""
+        if !replacement.is_empty() {
+            std.sys.write_text(join(root,"comments.json"),replacement)?
+            std.sys.write_text(join(root,"replacement.json"),"")?
+        }
+    } else if method == "POST" && route == PS_ROUTE {
+        require(args.len() == 8 && args[6] == "--input","unexpected comment write")?
+        let payload = ps_read(args[7])?
+        let body = field(parse(payload)?,"body")?.as_str() ?? ""
+        let rows = array_of(parse(ps_read(join(root,"comments.json"))?)?)?
+        reply = ps_row(1001+rows.len(),PS_ACTOR,PS_ISSUE,body)
+        let after:Vec<std.json.Value> = []
+        for i in 0..rows.len() { after.push(rows[i].clone()) }
+        after.push(parse(reply)?)
+        std.sys.write_text(join(root,"comments.json"),std.json.encode(after))?
+        std.sys.write_text(join(root,"post.json"),payload)?
+    } else { fail Failure {message:"unexpected forge request $method $route"} }
+    std.sys.Stdio.write_out(reply)?
+    0
+}
+
+priv fn ps_row(id:u64,actor:str,issue:str,body:str) -> str {
+    "{\"id\":$id,\"user\":$actor,\"issue_url\":${std.json.encode(issue)},\"body\":${std.json.encode(body)}}"
+}
+
+priv fn ps_packet(status:str,updated:u64,rounds:u64,panels:u64,syncs:u64,comments:Vec<str>,reviews:Vec<str>,round:str) -> str {
+    let spec = std.text.repeat("a",64)
+    "{\"version\":2,\"binding\":{\"repo\":\"$PS_REPO\",\"pr_number\":4,\"work_key\":\"local-work\",\"head_sha\":\"$PS_HEAD\",\"attempt\":\"attempt-1\",\"spec_sha256\":\"$spec\"},\"status\":${std.json.encode(status)},\"updated_ms\":$updated,\"rounds_used\":$rounds,\"panel_attempts\":$panels,\"sync_rounds\":$syncs,\"handled_comment_ids\":${std.json.encode(comments)},\"handled_review_ids\":${std.json.encode(reviews)},\"rounds\":[{\"kind\":\"review\",\"id\":\"$round\",\"head_sha\":\"$PS_HEAD\",\"at_ms\":$updated,\"outcome\":${std.json.encode(status)}}]}"
+}
+
+priv struct PsCase { candidate:str, root:str, path:str, post:str, env:Vec<str> }
+
+priv fn ps_invoke(c:PsCase,raw:str,extra:Vec<str>) -> Result needs {std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    std.sys.write_text(c.path,raw)?
+    let args:Vec<str> = ["gate","pr-state","--packet",c.path.clone(),"--login","review-bot","--actor-id","42"]
+    for flag in extra { args.push(flag.clone()) }
+    isolated_run(c.candidate,args,c.root,c.env)?
+}
+
+priv fn ps_expect(c:PsCase,packet:str,extra:Vec<str>,status:str) -> std.json.Value
+    needs {std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    let result = parse(success(ps_invoke(c,packet,extra)?)?)?
+    require((field(result,"status")?.as_str() ?? "") == status,"expected $status: ${result.encode()}")?
+    field(result,"state")?
+}
+
+priv fn ps_refuse(c:PsCase,packet:str,extra:Vec<str>,reason:str,status:u8=1)
+    needs {std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    let result = ps_invoke(c,packet,extra)?
+    require(result.status == status && result.err.contains(reason),"expected refusal $reason, got ${result.status}: ${result.err} ${result.out}")?
+    require(!std.sys.Fs.exists(c.post)?,"refused request attempted to publish")?
+}
+
+priv fn ps_post_body(c:PsCase) -> str needs {std.sys.Fs} fails {Failure,std.sys.IoError} {
+    let result = field(parse(ps_read(c.post)?)?,"body")?.as_str() ?? ""
+    require(!result.is_empty(),"missing post body")?
+    std.sys.Fs.remove(c.post)?
+    result
+}
+
+priv fn ps_data(body:str) -> str fails {Failure} {
+    let prefix = "<!-- deepmodebot:run-state-data "
+    let start = body.find(prefix) ?? { fail Failure {message:"missing state envelope"} }
+    let data = body[start+prefix.len()..]
+    let end = data.find(" sha256:") ?? { fail Failure {message:"missing state digest"} }
+    let bytes = std.enc.base64_decode_vec(data[..end],.Standard) ?? { fail Failure {message:"invalid state payload"} }
+    std.text.from_utf8_slice(bytes.view_of()) ?? { fail Failure {message:"invalid state payload encoding"} }
+}
+
+priv fn ps_merge(c:PsCase,left:str,right:str) -> (str,str) needs {std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    let file = join(c.root,"comments.json")
+    let publish:Vec<str> = ["--publish"]
+    let _ = ps_expect(c,left,[],"reconciled")?
+    require(!std.sys.Fs.exists(c.post)?,"read-only reconciliation published a comment")?
+    let _ = ps_expect(c,left,publish,"published")?
+    let a = ps_post_body(c)?
+    std.sys.write_text(file,"[]")?
+    let _ = ps_expect(c,right,publish,"published")?
+    let b = ps_post_body(c)?
+    let comment_a = ps_row(1,PS_ACTOR,PS_ISSUE,a)
+    let comment_b = ps_row(2,PS_ACTOR,PS_ISSUE,b)
+    let rows:Vec<str> = [comment_a.clone()]
+    for id in 3..102 { rows.push(ps_row(id,PS_ACTOR,PS_ISSUE,"ordinary comment")) }
+    rows.push(comment_b)
+    std.sys.write_text(file,"[${std.text.join(rows,",")}]")?
+    let state = ps_expect(c,left,["--anchor","2","--publish"],"published")?
+    let merged = ps_data(ps_post_body(c)?)?
+    require(equivalent(state,parse(merged)?),"published payload differs from reconciled receipt")?
+    count(state,"rounds_used",7)?
+    count(state,"panel_attempts",6)?
+    count(state,"sync_rounds",9)?
+    require(equivalent(field(state,"handled_comment_ids")?,parse(r#"["1","2","3"]"#)?),"comments were lost across pages")?
+    require(equivalent(field(state,"handled_review_ids")?,parse(r#"["a","b","c"]"#)?),"reviews were lost across pages")?
+    require(array_of(field(state,"rounds")?)?.len() == 2,"round history was lost")?
+    require(!merged.contains("planted-secret") && merged.contains("[secret]"),"published state was not redacted")?
+    let _ = ps_expect(c,left,publish,"unchanged")?
+    require(!std.sys.Fs.exists(c.post)?,"retry appended a duplicate snapshot")?
+    (a,b)
+}
+
+priv fn ps_rejections(c:PsCase,left:str,a:str,b:str) needs {std.sys.Fs,std.sys.Process} fails {Failure,std.sys.IoError} {
+    let file = join(c.root,"comments.json")
+    let actor = join(c.root,"actor.json")
+    let publish:Vec<str> = ["--publish"]
+    let anchor:Vec<str> = ["--anchor","1","--publish"]
+    for wrong in [PS_ACTOR.replace("review-bot","other"),PS_ACTOR.replace("42","43")] {
+        std.sys.write_text(actor,wrong)?
+        ps_refuse(c,left,publish,"authenticated GitHub actor")?
+    }
+    std.sys.write_text(actor,PS_ACTOR)?
+    let trusted = ps_row(1,PS_ACTOR,PS_ISSUE,a)
+    for wrong in [trusted.replace("review-bot","other"),trusted.replace("\"id\":42","\"id\":43"),trusted.replace(PS_ISSUE,"https://api.github.com/repos/fixture/state/issues/5")] {
+        std.sys.write_text(file,"[$wrong]")?
+        ps_refuse(c,left,anchor,"does not belong")?
+    }
+    std.sys.write_text(file,"[]")?
+    ps_refuse(c,left,anchor,"anchor is not listed")?
+    ps_refuse(c,left.replace(PS_HEAD,std.text.repeat("f",40)),publish,"does not match state packet")?
+    for wrong in [left.replace(PS_REPO,"fixture/other"),left.replace("\"pr_number\":4","\"pr_number\":5")] {
+        ps_refuse(c,wrong,publish,"sync request failed")?
+    }
+    std.sys.write_text(file,"[$trusted]")?
+    for wrong in [left.replace("local-work","other-work"),left.replace("attempt-1","attempt-2"),left.replace(std.text.repeat("a",64),std.text.repeat("b",64))] {
+        ps_refuse(c,wrong,anchor,"malformed PR state comment")?
+    }
+    let split = a.find(" sha256:") ?? { fail Failure {message:"missing digest"} }
+    let invalid = "${a[..split]} sha256:${std.text.repeat("0",64)} -->"
+    std.sys.write_text(file,"[${ps_row(1,PS_ACTOR,PS_ISSUE,invalid)}]")?
+    ps_refuse(c,left,publish,"digest mismatch")?
+    for malformed in [left.replace("\"version\":2","\"unknown\":1,\"version\":2"),left.replace("\"version\":2","\"version\":2,\"version\":2")] {
+        ps_refuse(c,malformed,publish,"packet schema")?
+    }
+    std.sys.write_text(file,"[$trusted,$trusted]")?
+    ps_refuse(c,left,publish,"listing changed")?
+    std.sys.write_text(file,"[$trusted]")?
+    ps_refuse(c,left.replace("\"at_ms\":10","\"at_ms\":11"),publish,"conflicting immutable PR state round")?
+    std.sys.write_text(join(c.root,"count.txt"),"2")?
+    ps_refuse(c,left,publish,"listing changed")?
+    std.sys.write_text(join(c.root,"count.txt"),"")?
+    std.sys.write_text(join(c.root,"replacement.json"),"[${ps_row(2,PS_ACTOR,PS_ISSUE,a)}]")?
+    ps_refuse(c,ps_data(b)?,publish,"listing changed")?
+    std.sys.write_text(file,"[$trusted]")?
+    std.sys.write_text(join(c.root,"replacement.json"),"[${ps_row(1,PS_ACTOR,PS_ISSUE,b)}]")?
+    ps_refuse(c,left.replace("\"rounds_used\":7","\"rounds_used\":8"),publish,"listing changed")?
+    std.sys.write_text(join(c.root,"count.txt"),"401")?
+    ps_refuse(c,left,publish,"comment count exceeds")?
+    std.sys.write_text(join(c.root,"count.txt"),"")?
+}
+
+priv fn pr_state_suite(pair:Pair,root:str,program:str)
+    needs {std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio} fails {Failure,std.sys.IoError} {
+    stage_worker(program,join(root,"gh${std.os.EXE_SUFFIX}"))?
+    let env = isolated_env(root,root,root)
+    env.push("DMB_PR_STATE_FIXTURE=$root")
+    let c = PsCase {candidate:pair.candidate.clone(),root:root.clone(),path:join(root,"packet.json"),post:join(root,"post.json"),env}
+    std.sys.write_text(join(root,"comments.json"),"[]")?
+    std.sys.write_text(join(root,"actor.json"),PS_ACTOR)?
+    let a = ps_packet("analysis",10,7,1,2,["2","1"],["a","b"],"r1")
+    let b = ps_packet("Bearer planted-secret-12345678",20,2,6,9,["3","2"],["c","b"],"r2")
+    let (body_a,body_b) = ps_merge(c,a,b)?
+    ps_rejections(c,a,body_a,body_b)?
+    let ids:Vec<str> = []
+    for i in 10..210 { ids.push("$i") }
+    let many = ps_packet("many",10,0,0,0,ids,[],"large")
+    std.sys.write_text(join(root,"comments.json"),"[${ps_row(1,PS_ACTOR,PS_ISSUE,body_a)}]")?
+    ps_refuse(c,many,["--publish"],"union exceeds handled ID limit")?
+    std.sys.Stdio.write_out("ok: PR state enforces trusted identity and exact binding, unions capped snapshots and retries without new comments\n")?
+}

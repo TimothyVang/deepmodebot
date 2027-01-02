@@ -1,0 +1,53 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct PromptCheckpoint { refname:str, commit:str, head:str, index_commit:str }
+
+priv fn signature_checkpoint_commit(root:str,tree:str,parent:str,label:str,second:str="") -> str
+    needs {std.sys.Process,std.sys.Env} fails {DbError} {
+    let args:Vec<str> = ["-c","user.name=Deepmodebot Checkpoint","-c","user.email=checkpoint@deepmodebot.invalid","-c","commit.gpgSign=false","commit-tree",tree.clone(),"-p",parent.clone(),"-m",label.clone()]
+    if !second.is_empty() { args.push("-p"); args.push(second.clone()) }
+    http_arena_git(root,args)?.trim()
+}
+
+priv fn signature_checkpoint(dir:str) -> PromptCheckpoint
+    needs {std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock} fails {DbError} {
+    let root = http_arena_git(dir,["rev-parse","--show-toplevel"])?.trim()
+    let head = http_arena_git(root,["rev-parse","--verify","HEAD^{commit}"])?.trim()
+    let actual = http_arena_git(root,["rev-parse","--path-format=absolute","--git-path","index"])?.trim()
+    let fingerprint = board_digest(actual)
+    if fingerprint.len() != 64 { fail DbError {message:"checkpoint requires an existing readable Git index"} }
+    let scratch = scratch_dir(root) catch {
+        std.sys.IoError {..} => { fail DbError {message:"cannot create checkpoint scratch directory"} }
+        DbError {message} => { fail DbError {message} }
+    }
+    let temp = f2p_temp(scratch,"prompt-checkpoint-") catch { UsageError {message} => { fail DbError {message} } }
+    defer { f2p_cleanup(temp) }
+    let index = native_join(temp,"index")
+    let _ = std.sys.Fs.copy_file(actual,index) ?? { fail DbError {message:"cannot copy Git index"} }
+    if board_digest(index) != fingerprint { fail DbError {message:"Git index changed during checkpoint"} }
+    let staged = http_arena_git(root,["-c","core.splitIndex=false","write-tree"],index)?.trim()
+    let index_commit = signature_checkpoint_commit(root,staged,head,"Deepmodebot staged checkpoint")?
+    let _ = http_arena_git(root,["-c","core.splitIndex=false","add","-A","--",".",":(exclude,top).scratch"],index,60)?
+    let work = http_arena_git(root,["-c","core.splitIndex=false","write-tree"],index)?.trim()
+    let commit = signature_checkpoint_commit(root,work,head,"Deepmodebot worktree checkpoint",index_commit)?
+    if http_arena_head(root) != head || board_digest(actual) != fingerprint { fail DbError {message:"Git HEAD or index changed during checkpoint"} }
+    let refname = "refs/deepmodebot/checkpoints/$commit"
+    let old = (http_arena_git(root,["rev-parse","--verify",refname.clone()]) ?? "").trim()
+    if old != commit {
+        let _ = http_arena_git(root,["update-ref",refname.clone(),commit.clone(),std.text.repeat("0",commit.len())])?
+    }
+    PromptCheckpoint {refname,commit,head,index_commit}
+}
+
+priv fn signature_checkpoint_cli(args:Vec<str>) -> str
+    needs {std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock} fails {DbError} {
+    let root = "."
+    if args.len() != 1 {
+        if args.len() != 3 || args[1] != "--root" || args[2].trim().is_empty() {
+            fail DbError {message:"usage: prompt checkpoint [--root DIR]"}
+        }
+        root = args[2].clone()
+    }
+    std.json.encode(signature_checkpoint(root)?)
+}
