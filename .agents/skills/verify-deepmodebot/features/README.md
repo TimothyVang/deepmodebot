@@ -19,6 +19,8 @@ For impact failure diagnostics, query an existing local store with `dmb verify-c
 
 ## Routing and tournament bracket
 
+For PostgreSQL, run `node --test test/postgres-routing.test.mjs` against the checkout CLI. Open the installed `software-architecture` skill and follow its PostgreSQL preview link. On a disposable PostgreSQL instance run `postgres-snapshot.sql` both idle and with DDL queued behind a reader. Check read-only mode, both freeze ages, blocker PIDs and recovery after releasing the reader. Do not use production credentials.
+
 For autoroute CLI changes, run `npm run test:blood`. Install the checkout via the real omp marketplace CLI in fresh `.scratch/evidence/` state after confirming `omp config path` is isolated. Use `omp skill list --json` to locate the installed skill and run `dmb autoroute menu --prompt "<req>" --json` and `dmb autoroute verify --prompt "<req>" --decision-stdin --strict --json` with explicit decisions.
 Verify `visual-e2e` as primary and as a companion, rejection of a wrong `playbooks/visual-e2e.md` route_file with no locked plan, and distinct `research` and `skill://research` routes. Open the exact `locked_plan.read_targets` against the installed skill roots and retain the decisions, results and opened paths. This proves routing and packaging without model calls, not video capture or model route selection.
 

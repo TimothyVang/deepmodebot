@@ -1,6 +1,6 @@
 ---
 name: software-architecture
-description: "Repo layout/monorepos, domain ontology & typed models, databases/migrations/RLS, queues/workflows, APIs, observability, and deploy/IaC guidance."
+description: "Repo layout/monorepos, domain ontology & typed models, databases/migrations/RLS, PostgreSQL plans, locks, autovacuum and PgBouncer, queues/workflows, APIs, observability, and deploy/IaC guidance."
 metadata:
   as-of: "2026-12-06"
 ---
@@ -16,6 +16,7 @@ Read before designing or changing a project's shape: repo layout and workspace t
 | `references/ontology-systems-blueprint.md` | Building executable ontology systems end-to-end: `L1`-`L5` coupling ladder, W3C SHACL sandbox-validate-commit gate, table-backed 4-tool operational ontology (`propose_action` + audit log), 3-layer priority token packer + tool quality gate + 4-check `L4` output validator, and replay harness |
 | `skill://deepmodebot/references/techniques/folder-structure.md` | Laying out folders for agents and people: folder map, stage contracts, note schemas, and the `dmb gate structure` rules that enforce them |
 | `references/databases.md` | Choosing a database or extension, hosted free tiers and branching, schema and migrations in the repo, ORMs, zero-downtime migrations, tenancy and RLS, IDs, backups, and letting agents near a database safely |
+| [PostgreSQL preview and triage](references/postgres-preview.md) | Before PostgreSQL DDL, backfills, query tuning or incident work. Use the read-only snapshot for lock queues and freeze ages; reproduce on an isolated preview before recommending a change. |
 
 These files build on `skill://domain-rules/references/backend-system-design.md` and `skill://deepmodebot/references/principles/model-the-domain.md`; where they disagree, these primary-source files win. For opinionated SvelteKit/Convex/Cloudflare web-app defaults, see `skill://deep-stack`; this skill holds primary-source defaults for relational monoliths, Postgres 18, and single-package vs monorepo decisions. Cloud security lives in `skill://cloud-devsecops`; secrets and auth in `skill://secrets-and-auth`.
 

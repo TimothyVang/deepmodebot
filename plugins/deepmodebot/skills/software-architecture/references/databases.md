@@ -118,6 +118,8 @@ apps/api, apps/worker   # import @acme/db; never open their own connections
 
 ## 7. Migrations
 
+For PostgreSQL, follow [preview and triage](postgres-preview.md) before rollout. Prove lock impact, scan/rewrite cost and plans during the backfill separately.
+
 | Tool | Style | License | Latest | Agent notes | Source |
 |---|---|---|---|---|---|
 | Drizzle Kit | Codebase-first: `generate` SQL + `migrate`, or `push` | Apache-2.0 | 0.31.11 (latest), 1.0.0-rc.5 (2026-10-21) | `push --force` auto-approves data-loss statements; keep `push` for local prototyping | [migrations](https://orm.drizzle.team/docs/migrations), [push](https://orm.drizzle.team/docs/drizzle-kit-push) |
@@ -143,11 +145,11 @@ apps/api, apps/worker   # import @acme/db; never open their own connections
 
 Expand-contract rules (zero-downtime) ([ParallelChange](https://martinfowler.com/bliki/ParallelChange.html), [GitLab](https://docs.gitlab.com/development/database/avoiding_downtime_in_migrations/)):
 1. Expand: add the new column/table as nullable or defaulted. Deploy code that writes both old and new.
-2. Backfill in batches. Switch reads. Then add constraints as `NOT VALID` and `VALIDATE CONSTRAINT` separately ([ALTER TABLE](https://www.postgresql.org/docs/current/sql-altertable.html)).
+2. Backfill in resumable batches. Before switching reads, refresh statistics on newly queried columns and compare plans. For supported constraints such as checks and foreign keys, add `NOT VALID` and run `VALIDATE CONSTRAINT` separately ([ALTER TABLE](https://www.postgresql.org/docs/current/sql-altertable.html)).
 3. Contract in a **later** release: stop referencing the old column in code first, drop it next release. GitLab splits a column drop across three releases.
 4. Renames are add-copy-switch-drop, never `RENAME` while old code still runs.
 5. Build indexes with `CREATE INDEX CONCURRENTLY`. It cannot run inside a transaction block, so mark that migration non-transactional ([CREATE INDEX](https://www.postgresql.org/docs/current/sql-createindex.html)).
-6. Start every migration with `SET lock_timeout = '5s';` so it fails fast instead of queueing behind long queries and blocking all traffic ([client config](https://www.postgresql.org/docs/current/runtime-config-client.html)). Retry with backoff.
+6. Set a short [lock timeout](https://www.postgresql.org/docs/current/runtime-config-client.html) below the traffic wait budget. Even a waiting DDL request can stall later readers. Use `SET LOCAL` inside a transaction, or scope session settings to a dedicated connection for nontransactional work. Retry safe lock failures from the client with fresh transactions and bounded backoff.
 7. Migrations are forward-only once merged. Fix mistakes with a new migration, and never edit an applied file.
 
 ## 8. Schema conventions

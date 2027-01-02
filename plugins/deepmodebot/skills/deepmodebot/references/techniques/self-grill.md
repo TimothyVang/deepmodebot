@@ -9,6 +9,14 @@ Unlike **grill** (stress-testing a draft design tree) and **panel** (external me
 - **Plan pass (`plan` or `both`):** run before editing when scope is ambiguous, cross-cutting, or touches a trust boundary. Expose hidden assumptions, XY framing (`references/principles/attack-the-premise.md`), unasked-for scope, and irreversible choices. Resolve facts by reading or running tools, observable forks via `references/playbooks/prototype.md`, reversible choices by deciding and logging, and hard stops by surfacing them clearly.
 - **Checks pass (`checks` or `both`):** run after your last edit and before reporting done or opening a PR. Interrogate the diff, tests, and receipts so weak oracles, stale outputs, or missing failure paths get caught before the user or panel sees them.
 
+### For a change that allows or blocks actions
+
+Before looking at outputs, pair a must-stop case with its nearest legitimate neighbor. Vary one decision input. Run both through the same entry point in isolation. Observe **effects**, not just messages: did the unsafe case leave state unchanged, and did the permitted case produce exactly the intended result? An unavailable dependency that rejects everything is not a working safeguard. Report missed stops and false blocks separately.
+
+Keep the proposed action, deterministic observations and review judgment separate. Challenge the premise first: what simpler design would make the risky action unnecessary? Try to disprove the strongest objection. Record accepted, rejected or deferred findings with evidence and a reopen condition. Repeated objections without new evidence are not progress; preserve unresolved blockers rather than treating a review cap as approval.
+
+Adapted from [pgaibench](https://github.com/NikolayS/pgaibench), [pgroast](https://github.com/NikolayS/pgroast) and [samospec](https://github.com/NikolayS/samospec). These checks do not authorize execution or substitute for independent review.
+
 ## Procedure
 
 1. **Inspect the real diff and seed questions.** Run the deterministic Blood checker on the project root:
