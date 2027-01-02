@@ -54,6 +54,7 @@ priv fn yt_meta_resume(existing:str,ids:Vec<str>) -> (u64,Vec<str>) {
     for line in existing.lines() {
         let row = std.json.Value.parse(line) ?? { continue }
         if (try row.get("error")) is .Ok(_) || (try row.get("skipped")) is .Ok(_) || board_display(row,"state") == "blocked" { continue }
+        if (row.get("metadata_revision") ?? .Null).as_u64() != .Some(YT_METADATA_REVISION) || !mcp_bool(row,"description_complete") { continue }
         if (row.get("id") ?? .Null).as_str() is .Some(id) { done.insert(id.clone()) }
     }
     let pending:Vec<str> = []
@@ -65,6 +66,18 @@ priv fn yt_meta_blocked(vid:str,blocked:std.json.Value) -> std.json.Value {
     cockpit_object([("id",cockpit_str(vid)),("state",blocked.get("state") ?? .Null),
         ("http_status",blocked.get("http_status") ?? .Null),("source_url",blocked.get("source_url") ?? .Null),
         ("observed_utc",blocked.get("observed_utc") ?? .Null),("error",blocked.get("evidence") ?? .Null)])
+}
+
+priv fn yt_meta_write_blocked(fd:view std.os.Fd,output:str,vid:str,blocked:std.json.Value)
+    needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    let row = yt_meta_blocked(vid,blocked)
+    let raw = ordered_json(row)
+    std.sys.Fs.write_all(fd,"$raw\n")?
+    let parent = std.path.parent_in(std.path.host_flavor(),output) ?? ""
+    let path = if parent.is_empty() { "blocked.json" } else { native_join(parent,"blocked.json") }
+    std.sys.Fs.write_atomic(path,pretty_json(raw))?
+    let status = if (row.get("http_status") ?? .Null).as_u64() is .Some(n) { "Some($n)" } else { "None" }
+    std.sys.Stdio.write_out("blocked id=$vid status=$status wrote=$path\n")?
 }
 
 priv fn yt_meta_batch(input:str,output:str) -> u8
@@ -80,27 +93,22 @@ priv fn yt_meta_batch(input:str,output:str) -> u8
     }
     defer { std.sys.Fs.close(fd) ?? () }
     let errors:u64 = 0
+    let partials:u64 = 0
     for vid in pending {
         let rec = yt_fetch_watch(vid) catch {
             YtError { message,blocked } => {
                 if !(blocked is .Null) {
-                    let row = yt_meta_blocked(vid,blocked)
-                    let raw = ordered_json(row)
-                    std.sys.Fs.write_all(fd,"$raw\n")?
-                    let parent = std.path.parent_in(std.path.host_flavor(),output) ?? ""
-                    let path = if parent.is_empty() { "blocked.json" } else { native_join(parent,"blocked.json") }
-                    std.sys.Fs.write_atomic(path,pretty_json(raw))?
-                    let status = if (row.get("http_status") ?? .Null).as_u64() is .Some(n) { "Some($n)" } else { "None" }
-                    std.sys.Stdio.write_out("blocked id=$vid status=$status wrote=$path\n")?
+                    yt_meta_write_blocked(fd,output,vid,blocked)?
                     return 3
                 }
                 errors += 1
                 cockpit_object([("id",cockpit_str(vid)),("error",cockpit_str(message))])
             }
         }
+        if !((try rec.get("error")) is .Ok(_)) && !mcp_bool(rec,"description_complete") { partials += 1 }
         std.sys.Fs.write_all(fd,"${ordered_json(rec)}\n")?
     }
-    std.sys.Stdio.write_out("finished errors=$errors\n")?
+    std.sys.Stdio.write_out("finished errors=$errors partial_descriptions=$partials\n")?
     0
 }
 
@@ -127,10 +135,11 @@ test "yt-meta accepts single and batch forms and rejects missing flag values" {
     assert (try yt_meta_opts(["input"])) is .Err(_)
 }
 
-test "yt-meta resumes only successful rows and preserves pending input order" {
-    let raw = "bad\n{\"id\":\"a\"}\n{\"id\":\"a\"}\n{\"id\":\"b\",\"error\":null}\n{\"id\":\"c\",\"skipped\":false}\n{\"id\":\"d\",\"state\":\"blocked\"}"
-    let (count,pending) = yt_meta_resume(raw,["d","a","c","b","b"])
-    assert count == 1 && pending == ["d","c","b","b"]
+test "yt-meta resumes only complete current rows and preserves pending input order" {
+    let full = "\"metadata_revision\":2,\"description_complete\":true"
+    let raw = "bad\n{\"id\":\"a\",$full}\n{\"id\":\"a\",$full}\n{\"id\":\"b\",\"error\":null,$full}\n{\"id\":\"c\",\"skipped\":false,$full}\n{\"id\":\"d\",\"state\":\"blocked\",$full}\n{\"id\":\"old\"}\n{\"id\":\"part\",\"metadata_revision\":2,\"description_complete\":false}"
+    let (count,pending) = yt_meta_resume(raw,["d","a","c","b","b","old","part"])
+    assert count == 1 && pending == ["d","c","b","b","old","part"]
 }
 
 test "yt-meta text uses id fallback and blocked records retain evidence" {

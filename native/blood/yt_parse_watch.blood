@@ -1,5 +1,7 @@
 namespace dmb
 
+priv const YT_METADATA_REVISION:u64 = 2
+
 priv fn yt_watch_meta(html:str) -> Map<str,str> {
     let rules = Map.new<str,Pattern>()
     rules.insert("meta",compile_rule(r#"(?i)<meta\b[^>]*(?:name|property)=["']([^"']+)["'][^>]*content=["']([^"']*)["']|<meta\b[^>]*content=["']([^"']*)["'][^>]*(?:name|property)=["']([^"']+)["']"#))
@@ -45,8 +47,7 @@ priv fn yt_watch_renderer(contents:Vec<std.json.Value>,key:str) -> std.json.Valu
     .Null
 }
 
-priv fn yt_watch_html(vid:str,html:str) -> std.json.Value needs { std.sys.Clock } fails { YtError } {
-    let url = yt_watch_url(vid)
+priv fn yt_watch_sources(url:str,html:str) -> (std.json.Value,std.json.Value,Map<str,str>) needs { std.sys.Clock } fails { YtError } {
     if !html.contains("ytInitialData") && (html.contains("LOGIN_REQUIRED") || html.contains("Sign in to confirm")) {
         fail yt_blocked("$url&hl=en",200,"bot_or_login_wall","bot_or_login_wall (stopped immediately without retry)")
     }
@@ -56,10 +57,26 @@ priv fn yt_watch_html(vid:str,html:str) -> std.json.Value needs { std.sys.Clock 
     if initial is .Null && player is .Null && meta.is_empty() {
         fail YtError { message:"no ytInitialData or HTML meta found" }
     }
+    (initial,player,meta)
+}
+
+priv fn yt_watch_description(vid:str,details:std.json.Value,secondary:std.json.Value,meta:Map<str,str>) -> (Option<str>,bool) fails { YtError } {
+    let owner = hook_string(details,"videoId")
+    if (owner ?? vid) != vid { fail YtError { message:"player identity does not match requested video" } }
+    let player_text = hook_string(details,"shortDescription")
+    let matched = owner.is_some() && player_text.is_some()
+    let displayed = if matched { player_text } else { yt_path(secondary,"attributedDescription/content").as_str() }
+    (yt_watch_fallback(displayed,details,"shortDescription",meta,"description"),matched)
+}
+
+priv fn yt_watch_html(vid:str,html:str) -> std.json.Value needs { std.sys.Clock } fails { YtError } {
+    let url = yt_watch_url(vid)
+    let (initial,player,meta) = yt_watch_sources(url,html)?
     let contents = rules_rows(yt_path(initial,"contents/twoColumnWatchNextResults/results/results"),"contents")
     let primary = yt_watch_renderer(contents,"videoPrimaryInfoRenderer")
     let secondary = yt_watch_renderer(contents,"videoSecondaryInfoRenderer")
     let details = player.get("videoDetails") ?? .Null
+    let (description,matched) = yt_watch_description(vid,details,secondary,meta)?
     let title = yt_watch_fallback(yt_text(primary.get("title") ?? .Null),details,"title",meta,"title")
     if title.is_none() {
         if find_rule(compile_rule(r"(?i)<title[^>]*>([\s\S]*?)</title>"),html,0) is .Some(hit) {
@@ -71,13 +88,14 @@ priv fn yt_watch_html(vid:str,html:str) -> std.json.Value needs { std.sys.Clock 
     let likes = yt_hits(primary,"likeCountIfLikedNumber")
     let channel = yt_text(yt_path(secondary,"owner/videoOwnerRenderer/title"))
     if channel.is_none() { channel = hook_string(details,"author") }
-    let description = yt_watch_fallback(yt_path(secondary,"attributedDescription/content").as_str(),details,"shortDescription",meta,"description")
     let text = description ?? ""
     let seconds:Option<u64> = try std.num.parse_u64(board_display(details,"lengthSeconds"))
     let has_captions = !rules_rows(yt_path(player,"captions/playerCaptionsTracklistRenderer"),"captionTracks").is_empty()
     cockpit_object([("id",cockpit_str(vid)),("url",cockpit_str(url)),("state",cockpit_str("ok")),("source_tier",cockpit_str("tier2_watch_html")),
         ("title",yt_value(title)),("channel_name",yt_value(channel)),("date",date.clone()),("date_text",date),("views_text",yt_value(views)),
         ("likes",if likes.is_empty() { .Null } else { likes[0].clone() }),("length_seconds",yt_optional_number(seconds)),
+        ("metadata_revision",cockpit_num(YT_METADATA_REVISION)),("description_complete",.Bool { value:matched }),
+        ("description_source",cockpit_str(if matched { "matched-player" } else { "displayed-partial" })),
         ("description",yt_value(description)),("chapters",yt_watch_chapters(initial,text)),("has_captions",.Bool { value:has_captions }),
         ("companion_links",yt_links([text.clone()],[])),("thumbnails",yt_thumbnails(vid)),("observed_utc",cockpit_str(cq_iso()))])
 }

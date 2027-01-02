@@ -21,6 +21,10 @@ A separate local repair pilot can run the approved draft through `dmb loop run` 
 It must show the original failing consumer behavior becoming correct; a model-written pass receipt is not sufficient.
 Retain rejected attempts, missing votes and minority findings. Planning consensus and parser compatibility do not prove the user's application was fixed.
 
+## Opt-in time windows
+
+Run `node --test --test-name-pattern="time window" test/persistent-loop.test.mjs` against a built CLI. Interrupt a timed run in a disposable project, wait for the saved deadline, and invoke `dmb loop resume`. Expect `time_window` with exit 2, the original deadline in the summary, and no second worker. An untimed improvement still defaults to one cycle; a timed improvement with no cycle count can start the next cycle.
+
 ## Supervised goals
 
 Run `node --test test/persistent-loop.test.mjs` against the built Blood CLI. In an isolated project, use `dmb loop supervise goal.md --background` with original requirements, a manifest and a distinct joined check. Verify early success is retried, a second launch is refused, killing the supervisor resumes the same run, and `dmb loop cancel goal.md` prevents another launch. Inspect `dmb loop replay goal.md` and the final summary. A missing requirement or modified evaluator must not produce success. Run `blood test -k evolve` in `native/blood` for promotion and rollback.

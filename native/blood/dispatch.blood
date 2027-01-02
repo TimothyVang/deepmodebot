@@ -62,6 +62,7 @@ priv fn developer_entry(args:Vec<str>, explicit:bool) -> u8 needs { std.sys.Rand
     let tail = if args.is_empty() { [] } else { args.slice(1,args.len()) }
     match tool {
         "scrape" | "yt-meta" | "yt-enrich" => yt_cli(tool,tail)?
+        "har" => har_cli(tail)?
         "dl" => dl_cli(tail)?
         "check-agy" => agy_check_cli(tail)
         "trending" => trending_cli(tail)?

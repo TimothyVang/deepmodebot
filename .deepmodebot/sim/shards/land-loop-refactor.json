@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Inline window parsing and admission complicated the loop, and the retry regression did not bound elapsed time",
+    "domain": "verification",
+    "files": [
+      "native/blood/loop_cli.blood",
+      "native/blood/loop_execute.blood",
+      "test/persistent-loop.test.mjs"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "behavior-evidence",
+    "predicted": [],
+    "proposal_sha256": "d27d462470eec73bb24562c0bcdf75a7397c29e0f30b170a604340b665d6257d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Keep parser and round admission bounded without changing persistent deadlines; prove cooldown and retry clipping"
+  },
+  "name": "Inline window parsing and admission complicated the loop, and the retry regression did not bound elapsed time",
+  "opened_round": 1,
+  "problem_id": "P-81d34845",
+  "proposal_id": "land-loop-refactor",
+  "schema_version": 1
+}
