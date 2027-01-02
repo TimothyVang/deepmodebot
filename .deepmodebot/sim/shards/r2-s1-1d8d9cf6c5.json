@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "recovery",
+    "cause_key": "P-543f5f5b",
+    "domain": "harness",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/delivery.md",
+      ".omp/skills/verify-deepmodebot/features/delivery.md"
+    ],
+    "fixed": [
+      "stop-publication-under-contention"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "openai-codex/gpt-6.2-sol",
+    "predicted": [
+      "stop-publication-under-contention"
+    ],
+    "proposal_sha256": "1d8d9cf6c5c0acfa68fd5c84780ecd8b6c5251971166a56c4ba6fcf4749069a6",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Document that stop adapters can return pending before the proof publishes. Hold each proof until both adapters observe pending, then assert the exact execution count, reuse of the successful result, and the published exit 124 without widening the production deadline."
+  },
+  "name": "Git-backed successful recovery assertions shared the production stop deadline under multiple concurrent checkout tests",
+  "opened_round": 2,
+  "problem_id": "P-543f5f5b",
+  "proposal_id": "r2-s1-1d8d9cf6c5",
+  "schema_version": 1
+}
