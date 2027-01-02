@@ -204,6 +204,7 @@ compare("api-engineering",({repo,run,verify,write})=>{
     "verify Stripe webhook signatures using the raw body",
     "ensure idempotency for payments",
     "ensure idempotency for payments stored in a database",
+    "ensure idempotency for client requests stored in a database",
     "implement idempotency keys",
     "prevent SSRF in webhook delivery",
     "build a GraphQL endpoint",
@@ -219,6 +220,7 @@ compare("api-engineering",({repo,run,verify,write})=>{
     "ensure idempotency for database migrations on retry",
     "create a VPC endpoint",
     "create a VPC interface endpoint",
+    "create a public VPC endpoint",
   ]) {
     const packet=run(["menu","--root",repo,"--prompt",negativePrompt,"--json"]);
     assert.ok(!packet.advisory_prior.reference_skill_hints.includes("skill://api-engineering"),negativePrompt);
