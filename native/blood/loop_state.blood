@@ -20,7 +20,11 @@ priv fn loop_state_load(log_dir: str) -> Option<GoalProgress> needs { std.sys.Fs
 }
 
 priv fn loop_state_json(state: GoalProgress) -> std.json.Value {
-    std.json.Value.parse(std.json.encode(state)) ?? .Null
+    let value = std.json.Value.parse(std.json.encode(state)) ?? .Null
+    if state.deadline_ms.is_some() { return value }
+    let fields = decision_fields(value)
+    let _ = fields.remove("deadline_ms")
+    rules_obj(fields)
 }
 
 priv fn loop_iterations(state: GoalProgress) -> str {

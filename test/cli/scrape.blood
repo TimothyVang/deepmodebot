@@ -93,7 +93,7 @@ priv fn media_suite(pair:Pair,base:str)
             let exe = if side == "reference" { pair.reference.clone() } else { pair.candidate.clone() }
             let c = Media {local:git_fixture(fixture(root,side)?)?,exe,origin:origin.clone()}
             match label {
-                "metadata" => media_metadata(listener,mut c)?
+                "metadata" => media_metadata(listener,mut c,side == "candidate")?
                 "links" => media_links(listener,mut c)?
                 "render" => media_render(listener,mut c)?
                 _ => media_channels(listener,mut c)?
@@ -106,7 +106,16 @@ priv fn media_suite(pair:Pair,base:str)
 }
 
 
-priv fn media_metadata(listener:std.os.Fd,mut c:Media) needs {std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Net} fails {Failure,std.sys.IoError} {
+priv fn media_batch(listener:std.os.Fd,mut c:Media,args:Vec<str>,candidate:bool,expected:str)
+    needs {std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Net} fails {Failure,std.sys.IoError} {
+    let output = media_run(listener,mut c,args)?
+    let suffix = if candidate { " partial_descriptions=0" } else { "" }
+    require((output.as_str() ?? "").replace("\r\n","\n") == "$expected$suffix\n","unexpected metadata batch receipt: ${output.encode()}")?
+    c.records[c.records.len()-1] = parse(std.json.encode("$expected\n"))?
+}
+
+priv fn media_metadata(listener:std.os.Fd,mut c:Media,candidate:bool)
+    needs {std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Net} fails {Failure,std.sys.IoError} {
     for name in ["scrape","yt-meta","yt-enrich"] { let _ = media_run(listener,mut c,[name.clone()])? }
     let _ = media_run(listener,mut c,["scrape","meta","--help"])?
     let _ = media_run(listener,mut c,["scrape","yt-enrich","--help"])?
@@ -116,14 +125,11 @@ priv fn media_metadata(listener:std.os.Fd,mut c:Media) needs {std.sys.Process,st
     write_json(c.local.repo,"bad.json",r#"{"ids":[]}"#)?
     let _ = media_run(listener,mut c,["yt-meta","bad.json","items.jsonl"],1)?
     write_json(c.local.repo,"ids.json",r#"["bad","skip","missing","blocked"]"#)?
-    write_json(c.local.repo,"batch/out.jsonl",r#"{"id":"skip","state":"ok"}
+    write_json(c.local.repo,"batch/out.jsonl",r#"{"id":"skip","state":"ok","metadata_revision":2,"description_complete":true}
 {"id":"missing","error":"old error"}
 {"id":"blocked","state":"blocked"}
 "#)?
-    let progress=media_run(listener,mut c,["scrape","meta","ids.json","batch/out.jsonl","--workers","2"])?
-    let progress_text=progress.as_str() ?? ""
-    require(progress_text.contains("1 done, 3 to fetch"),"missing batch progress")?
-    require(progress_text.contains("finished errors=3"),"missing batch errors")?
+    media_batch(listener,mut c,["scrape","meta","ids.json","batch/out.jsonl","--workers","2"],candidate,"1 done, 3 to fetch\nfinished errors=3")?
     let rows=media_read(c,"batch/out.jsonl")?
     let row_lines=rows.trim().split("\n")
     require(row_lines.len() == 6,"wrong number of batch results")?
@@ -137,7 +143,7 @@ priv fn media_metadata(listener:std.os.Fd,mut c:Media) needs {std.sys.Process,st
     }
     let _ = media_tree(mut c,"batch")?
     write_json(c.local.repo,"empty.json",r#"[]"#)?
-    let _ = media_run(listener,mut c,["yt-meta","empty.json","empty.jsonl"])?
+    media_batch(listener,mut c,["yt-meta","empty.json","empty.jsonl"],candidate,"0 done, 0 to fetch\nfinished errors=0")?
     require(media_read(c,"empty.jsonl")? == "","nonempty batch")?
     let invalid_inputs:Vec<Vec<str>> = [["inspect","bad"],["oembed","bad"],["feed","not an id"],["thumbs","bad"],["channel-tabs","@demo","--tab","other"],["unknown"]]
     for args in invalid_inputs {

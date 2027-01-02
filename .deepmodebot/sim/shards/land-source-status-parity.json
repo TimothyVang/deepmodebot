@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "landing",
+    "cause_key": "Optional saved goal fields leaked null into stable loop status JSON compared with the pinned release",
+    "domain": "cli",
+    "files": [
+      "native/blood/loop_state.blood",
+      "native/blood/loop_status.blood"
+    ],
+    "fixed": [
+      "Untimed status omits deadline_ms",
+      "Timed status retains the exact deadline",
+      "Pinned Rust CLI status parity passes"
+    ],
+    "missed": [],
+    "passed": 3,
+    "policy": "gpt-6.2-sol",
+    "predicted": [
+      "Untimed status omits deadline_ms",
+      "Timed status retains the exact deadline",
+      "Pinned Rust CLI status parity passes"
+    ],
+    "proposal_sha256": "a23032a13bedd3aaefeecd37058efe0493cabff2a3ab5cf14c673a0c8929af58",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Omit only a missing deadline in the public status projection; retain the saved deadline and compare exact timed and untimed shapes"
+  },
+  "name": "Optional saved goal fields leaked null into stable loop status JSON compared with the pinned release",
+  "opened_round": 1,
+  "problem_id": "P-27fc2e2d",
+  "proposal_id": "land-source-status-parity",
+  "schema_version": 1
+}
