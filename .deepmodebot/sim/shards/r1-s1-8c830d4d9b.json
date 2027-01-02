@@ -1,0 +1,50 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "skill-routing",
+    "cause_key": "deepmodebot lacked a dedicated API engineering skill covering OpenAPI 3.1, RFC 9457, Standard Webhooks, idempotency, SSRF protection, and multi-surface SDK/CLI/MCP design",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/autoroute.blood",
+      "native/blood/menu_full.blood",
+      "native/blood/repo_check.blood",
+      "plugins/deepmodebot/skills/api-engineering/SKILL.md",
+      "plugins/deepmodebot/skills/api-engineering/references/async-gateways-and-webhooks.md",
+      "plugins/deepmodebot/skills/api-engineering/references/contracts-versioning-and-errors.md",
+      "plugins/deepmodebot/skills/api-engineering/references/multi-surface-sdk-cli-mcp.md",
+      "plugins/deepmodebot/skills/api-engineering/references/security-idempotency-and-testing.md",
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/README.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/flows.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/autoroute.md"
+    ],
+    "fixed": [
+      "skill-check-passes",
+      "api-engineering-routes-accurately",
+      "postgres-isolated",
+      "local-ci-and-tests-pass"
+    ],
+    "missed": [],
+    "passed": 87,
+    "policy": "omp",
+    "predicted": [
+      "skill-check-passes",
+      "api-engineering-routes-accurately",
+      "postgres-isolated",
+      "local-ci-and-tests-pass"
+    ],
+    "proposal_sha256": "317edfbba171146f8771dd4db5cdeedd6c36d9959692dd61dbbfd6ef558445c6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 87,
+    "what": "Add api-engineering reference skill and wire autoroute, menu_full, repo_check, catalog, flows, README, and SKILL.md without colliding with postgres or reverse-api-engineer"
+  },
+  "name": "deepmodebot lacked a dedicated API engineering skill covering OpenAPI 3.1, RFC 9457, Standard Webhooks, idempotency, SSRF protection, and multi-surface SDK/CLI/MCP design",
+  "opened_round": 1,
+  "problem_id": "P-bf99770c",
+  "proposal_id": "r1-s1-8c830d4d9b",
+  "schema_version": 1
+}

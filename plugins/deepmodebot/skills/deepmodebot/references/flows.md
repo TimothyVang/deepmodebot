@@ -36,6 +36,7 @@ Skip phases the work doesn't need. One PR of settled work starts at phase 5 with
 | Hardening fast local checks and anti-slop guards before unattended loops or queues | **inner-loop** (`references/techniques/inner-loop.md`) |
 | A workflow done the same way twice, or a goal to run unattended until a check passes | Self-authoring (`references/playbooks/self-authoring.md`), to write and prove a prompt, skill, goal, or loop |
 | Choosing a repo layout, data model, database, or backend shape | `skill://software-architecture` |
+| Designing, securing, testing, or exposing HTTP/REST/GraphQL/gRPC APIs, webhooks, failover gateways, or SDK/CLI/MCP surfaces | `skill://api-engineering` (contract-first OpenAPI/TypeSpec, RFC 9457/9745/8594, SSRF pinning, scoped idempotency, Schemathesis/Pact) |
 | Secrets, logins, or agent authentication | `skill://secrets-and-auth` |
 | Running in or scripting omp, Claude Code, Codex, or Antigravity; MCP or ACP | `skill://agent-harnesses` |
 

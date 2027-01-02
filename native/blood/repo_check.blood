@@ -23,6 +23,7 @@ priv const REPO_WHITE_LABEL_EXEMPT: Vec<str> = [
 
 priv const REPO_LIBRARY_SKILLS: Vec<str> = [
     "agent-harnesses",
+    "api-engineering",
     "app-automation-relay",
     "cloud-devsecops",
     "deep-learning",
