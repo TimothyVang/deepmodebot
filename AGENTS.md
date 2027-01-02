@@ -52,3 +52,10 @@
 | `test/` | Node tests of the packaged command line |
 | `trending/` | the generated catalog of trending repositories |
 | `ui/` | source of the live page that builds into `native/data/live-view/` |
+
+<!-- deepmodebot-lessons:begin (written by dmb lessons; undo with `dmb lessons undo`) -->
+## Lessons from earlier chats
+
+- Use the specified verifier model and relay. Check provider routing and the signed-in profile separately, and fix launcher errors without bypassing access restrictions. Confirm startup before relying on the verifier. If it remains blocked, report why, continue unrelated work, and leave dependent checks pending.
+- When the person has asked for a pull request to be finished or merged, carry it through: get the project's required independent review, fix findings, rerun checks, then complete what they authorized without asking again. Leave other pull requests alone, and report any unmet requirement.
+<!-- deepmodebot-lessons:end -->
