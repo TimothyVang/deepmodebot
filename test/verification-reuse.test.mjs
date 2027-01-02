@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { dmbBin, testEnv } from './dmb-bin.mjs';
 
 function project(t, workflow) {
@@ -67,7 +68,7 @@ if (readFileSync('left.txt','utf8') === 'docs') appendFileSync('guide.txt', 'cha
   assert.match(JSON.parse(drift.stdout).verify.output_tail, /tree changed/);
 });
 
-test('stop leaves one slow proof running, reuses its result and preserves a real exit 124', t => {
+test('stop leaves one slow proof running, reuses its result and preserves a real exit 124', async t => {
   const { cwd, write, read, env } = project(t, '  check:\n    steps:\n      - run: node -v\n');
   env.DEEPMODEBOT_SPEC_RUBRIC = 'always';
   env.DEEPMODEBOT_CODE_QUALITY = 'off';
@@ -84,40 +85,64 @@ test('stop leaves one slow proof running, reuses its result and preserves a real
     const output = execFileSync(dmbBin(), ['hook', ...args], { ...opts, input: JSON.stringify(event) });
     return JSON.parse(output || '{}');
   }
+  const running = /still running/;
+  async function until(readState, pending) {
+    const end = performance.now() + opts.timeout;
+    let state = readState();
+    while (pending(state) && performance.now() < end) {
+      await delay(25);
+      state = readState();
+    }
+    return state;
+  }
+  async function holdProof(mode, previous, omp) {
+    try {
+      const first = stop(session, omp);
+      assert.equal(first.decision, 'block');
+      assert.match(first.reason, running);
+      const expected = `${previous}${mode};`;
+      assert.equal(await until(() => read('.scratch/runs'), runs => runs === previous), expected);
+      const second = stop(session, !omp);
+      assert.equal(second.decision, 'block');
+      assert.match(second.reason, running);
+      assert.deepEqual(spec('status').stale_ids, ['S1']);
+      assert.equal(read('.scratch/runs'), expected);
+    } finally {
+      write(`.scratch/release-${mode}`);
+    }
+  }
   write('mode', 'pass');
   write('verify.mjs', `
     import { appendFileSync, existsSync, readFileSync } from 'node:fs';
     import { setTimeout as delay } from 'node:timers/promises';
     const mode = readFileSync('mode', 'utf8');
     appendFileSync('.scratch/runs', mode + ';');
-    if (mode === 'fail') process.exit(124);
-    if (mode === 'hold') {
+    if (mode !== 'pass') {
+      const release = '.scratch/release-' + mode;
       const end = Date.now() + 15000;
-      while (!existsSync('.scratch/release') && Date.now() < end) await delay(20);
-      if (!existsSync('.scratch/release')) throw Error('stop did not return control');
-    }`);
+      while (!existsSync(release) && Date.now() < end) await delay(20);
+      if (!existsSync(release)) throw Error('stop did not return control');
+    }
+    if (mode === 'fail') process.exit(124);`);
   spec('init', '--session', session, '--title', 'Slow', '--spec', 'S1|Long proof|cmd:node verify.mjs');
   spec('verify', '--id', 'S1');
   write('mode', 'hold');
   assert.notEqual(stop('other').decision, 'block');
   assert.equal(read('.scratch/runs'), 'pass;');
-  try {
-    const first = stop(session, true);
-    assert.equal(first.decision, 'block');
-    assert.match(first.reason, /still running/);
-    assert.match(stop().reason, /still running/);
-    assert.deepEqual(spec('status').stale_ids, ['S1']);
-    assert.equal(read('.scratch/runs'), 'pass;hold;');
-  } finally {
-    write('.scratch/release');
-  }
+  await holdProof('hold', 'pass;', true);
   const after = spec('reverify-all', '--stale-only');
   assert.equal(after.execution.unique_commands, 0);
   assert.equal(after.board.verified_fresh, 1);
   assert.notEqual(stop().decision, 'block');
   write('mode', 'fail');
-  assert.match(stop().reason, /exit 124/);
-  assert.match(stop(session, true).reason, /exit 124/);
+  await holdProof('fail', 'pass;hold;', false);
+  const exit = /exit 124/;
+  assert.match(await until(() => read('.scratch/spec-rubric/slow.md'), text => !exit.test(text)), exit);
+  for (const omp of [false, true]) {
+    const failed = await until(() => stop(session, omp), result => running.test(result.reason));
+    assert.equal(failed.decision, 'block');
+    assert.match(failed.reason, exit);
+  }
   assert.equal(read('.scratch/runs'), 'pass;hold;fail;');
 });
 
