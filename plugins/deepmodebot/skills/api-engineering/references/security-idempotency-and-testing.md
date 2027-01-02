@@ -28,11 +28,12 @@ Non-idempotent `POST`/`PATCH` mutations (payments, emails, webhooks, resource cr
    ```
    This prevents cross-tenant collisions and stops one action or principal from reading another's cached response.
 2. **Bind canonical payload hash:** Canonicalize request parameters (RFC 8785 JCS or sorted-key UTF-8 JSON without floats ambiguity) and store `payload_hash = sha256(canonical_body)`.
-3. **Three-state transition machine:**
-   - **New key:** Atomically insert `(scope_key, payload_hash, state='in_progress', expires_at)` inside a unique constraint / Redis `SET NX PX` lock before executing side effects.
+3. **Durable coordination & three-state transition machine (never rely on an expiring lock alone):**
+   - **New key:** Atomically insert `(scope_key, payload_hash, state='in_progress', fencing_token, expires_at)` using a **durable primary-store unique constraint** (DB row / transactional outbox — never a standalone expiring Redis `SET NX PX` lock, because lease expiry while a slow handler is still running or before its response commits permits duplicate side effects).
    - **In-progress collision:** If a concurrent duplicate arrives while `state='in_progress'`, return `409 Conflict` (or `425 Too Early`) with `Retry-After: 1` (never execute twice).
+   - **Ambiguous outcomes & downstream propagation:** Derive a deterministic downstream idempotency key from `scope_key` when calling external side-effecting APIs, or commit side effects and the idempotency outcome together inside one DB transaction / outbox. Never blindly re-execute after a timeout or stale lease; reconcile downstream state with a higher fencing token before transitioning an in-doubt record to `completed` or `failed`.
    - **Completed replay:** If `payload_hash` differs, return `422` / `409 idempotency_key_reused_with_different_payload`. If `payload_hash` matches, replay the stored HTTP status, safe headers, and response body with `Idempotency-Replayed: true`.
-4. **Failure handling:** Release or mark failed keys appropriately when validation fails pre-commit (`4xx`); retain completed responses for a bounded TTL (e.g., 24h).
+4. **Failure handling:** Release or mark failed keys appropriately only when validation or pre-commit checks fail before any external side effect; retain completed responses for a bounded TTL (e.g., 24h).
 
 ## 3. Rate limiting and OWASP API Security Top 10
 

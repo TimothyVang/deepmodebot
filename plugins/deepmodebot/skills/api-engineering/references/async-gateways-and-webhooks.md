@@ -25,13 +25,17 @@ When routing requests across multiple upstream model or API providers (synthesiz
 
 ## 3. Webhooks: fail-closed verification and dual-secret rotation
 
-Follow [Standard Webhooks](https://www.standardwebhooks.com/) (`webhook-id`, `webhook-timestamp`, `webhook-signature` with `whsec_` base64 HMAC-SHA256 or Ed25519) or structured `t=<unix>,v1=<hex>` signatures (`Anil-matcha/open-agent-email` `sdks/typescript/src/webhooks.ts`).
+Prefer [Standard Webhooks](https://www.standardwebhooks.com/) (`webhook-id`, `webhook-timestamp`, `webhook-signature`) for new webhook contracts, or support legacy `t=<unix>,v1=<hex>` headers (`Anil-matcha/open-agent-email` `sdks/typescript/src/webhooks.ts`) where an upstream already emits Stripe-style headers.
 
 ### Verification rules
 
-- **Verify over raw bytes:** Compute HMAC over `<timestamp>.<raw_utf8_body>` before JSON parsing or whitespace normalization.
+- **Standard Webhooks format (symmetric & asymmetric):**
+  - **Signed content:** `<webhook-id>.<webhook-timestamp>.<raw_utf8_body>` over the exact raw request bytes before JSON parsing or whitespace normalization.
+  - **HMAC-SHA256 (`whsec_<base64>`):** Strip the `whsec_` prefix and base64-decode the secret key; parse space-delimited entries in `webhook-signature` (`v1,<base64_sig> v1,<base64_rotated>`).
+  - **Asymmetric Ed25519 (`pk_`):** Verify space-delimited `v1a,<base64_sig>` signatures against the same `<webhook-id>.<webhook-timestamp>.<raw_utf8_body>` payload.
+- **Stripe / `open-agent-email` `t=...,v1=...` format:** Compute HMAC-SHA256 over `<t>.<raw_utf8_body>` and parse comma-delimited `v1=<hex>` signatures (`t=...,v1=<old_or_new>,v1=<rotated>`).
 - **Anti-replay window:** Reject missing or non-numeric timestamps and timestamps outside `abs(now - t) <= 300` seconds (`DEFAULT_TOLERANCE_SECONDS = 300`).
-- **Dual-secret zero-downtime rotation:** Parse all `v1` signatures in the header (`t=...,v1=<old_or_new>,v1=<rotated>`). Verify each candidate in constant time (`crypto.timingSafeEqual` / `hmac.compare_digest`) and accept if `anyMatch` is true (without early-returning on the first mismatch inside the constant-time compare). Keep dual signing active for 24h during rotation.
+- **Dual-secret zero-downtime rotation:** Verify every candidate signature matching the expected version prefix (`v1,` / `v1a,` or `v1=`) in constant time (`crypto.timingSafeEqual` / `hmac.compare_digest`) and accept only if `anyMatch` is true (never early-return on the first mismatch). Keep dual signing active for 24h during rotation.
 - **Hard fail-closed rule:** Reject `SamurAIGPT/pixelrelay`'s `webhook_verify.py` anti-pattern of `return True` when `signing_secret` or `public_key` is unset. An unset verification key MUST raise or return `false` (`401`/`500`) in every environment except an explicit local-only test flag.
 
 ### Outbound webhook delivery hygiene

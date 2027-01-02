@@ -5,7 +5,7 @@ Ship HTTP APIs alongside first-class SDK, CLI, and MCP surfaces derived from one
 ## 1. Thin, idiomatic SDKs (`Seedance-3-API` and `open-agent-email`)
 
 - **Central endpoint table:** Keep `BASE_URL` (overridable for staging/self-hosted/proxy tests) and an `ENDPOINTS` table in one module rather than scattering raw URL strings across methods.
-- **Explicit timeouts and retry policy:** Never leave HTTP client timeouts infinite (`timeout=None`). Retry only on `429`, `502`/`503`/`504`, or network reset with bounded jittered exponential backoff, honoring `Retry-After`, and ONLY on safe methods or calls carrying an `Idempotency-Key`.
+- **Explicit timeouts and retry policy:** Never leave HTTP client timeouts infinite (`timeout=None`). Retry only on `429`, `502`/`503`/`504`, or network reset with bounded jittered exponential backoff, honoring `Retry-After`, and ONLY on safe/idempotent methods or mutations whose endpoint contract explicitly guarantees server-side idempotency — reusing the exact same `Idempotency-Key` and canonical payload within the documented retention window (never assume attaching an `Idempotency-Key` header makes an arbitrary upstream mutation safe to retry).
 - **Sync vs async-job ergonomics (`Seedance-3-API` pattern):**
   - Provide non-blocking submit (`wait=False`) returning `{ request_id, status }` for webhook/queue callers.
   - Provide resumable `wait(request_id, poll_interval=..., timeout=...)` that handles `completed`, `failed`, and `cancelled` and embeds `request_id` in timeout errors so callers do not re-submit duplicate jobs.
