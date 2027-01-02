@@ -58,6 +58,10 @@ Capture commands and outputs under `.scratch/evidence/`. Report platform, packag
 These checks do not verify model inference, provider authentication, Antigravity runtime startup, or permission enforcement during model turns.
 Model-backed examples require separate approved provider/data/spend boundaries; do not silently turn a local installation check into an agent run.
 
+## Optional REA artifact API
+
+With `DMB_TEST_REA_ENTRY` set to the absolute `rea-agents/scripts/rea.mjs` path of a trusted REA 6.8.0 installation and a REA-compatible Node on `PATH`, run `go -C integrations/rea test -count=1 -v .`. Require `TestLiveMCP` to run, not skip. It launches the checked-out stdio server and calls REA on a generated Windows Go executable, checking build, import, and export evidence. It also checks rejected URL/escape/directory/extra-argument cases, refusal to call a non-advertised tool, and provider failure on a non-executable file. The path tests cover links that resolve outside the configured root when the host permits creating symlinks. This does not verify ELF fixtures, live app inspection, or any automatic harness installation.
+
 ## Managed Deep Agents integration
 
 From [`integrations/managed-deep-agents`](../../../../integrations/managed-deep-agents/), run `uv sync`, `uv run pytest`, and `uv run mda build` to check the Deepmode worker guard and compile the agent locally. `mda dev` and `mda deploy` require real LangSmith and model credentials and were not run.

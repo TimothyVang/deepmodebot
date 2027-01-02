@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "rea-artifact-mcp",
+    "cause_key": "Optional third-party integrations need explicit real-provider proof to distinguish an executed end-to-end check from a skipped optional test.",
+    "domain": "integration",
+    "files": [
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "openai-codex/gpt-6.2-sol",
+    "predicted": [],
+    "proposal_sha256": "c0dd65fb5cfc2b0fbcb5da59526665a46902c5fe9cdd7573e8929958999138c3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Add the real REA stdio verification command, required provider setup and result boundaries to both Deepmode feature maps."
+  },
+  "name": "Optional third-party integrations need explicit real-provider proof to distinguish an executed end-to-end check from a skipped optional test.",
+  "opened_round": 1,
+  "problem_id": "P-adf5d668",
+  "proposal_id": "rea-artifact-api-maps",
+  "schema_version": 1
+}

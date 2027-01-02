@@ -318,6 +318,35 @@ Prerequisites: the native `dmb` binary on `PATH` (install via `dmb build-native`
 The plugin ships a native `.antigravity-plugin` manifest, root `skills/` (including `/deep`, `/suggest`, `/research`, `/tournament`, `/review-pr`, `/land-pr`, `/pr-thread`, `/show`), 5 bundled subagents (`comment-sicko`, `researcher`, `reviewer`, `scout`, `security-reviewer`), the `omp` MCP server (`dmb mcp omp`), root `hooks.json` containment/holdout/Spec-to-100 guards covering native file/shell/workflow/swarm/MCP tools, and a compact `<16 KB` `SKILL.md` well under Antigravity's 24 KB limit.
 To update an existing Antigravity install, run `git pull` in your clone, re-run `agy plugin install ./plugins/deepmodebot`, and check `agy plugin validate ./plugins/deepmodebot --json`.
 
+### Optional REA artifact API
+
+This checkout includes an opt-in stdio MCP integration with [morluto/rea](https://github.com/morluto/rea). It exposes static Go build metadata, PE imports, and PE/ELF exports for artifacts you are authorized to inspect. It does not execute targets, connect to running apps, or register itself with any harness.
+
+Build it with Go 1.24+ and install REA separately in a trusted directory. REA needs its own supported Node version; `6.8.0` is the verified REA release.
+
+```bash
+go -C integrations/rea build -o /absolute/tools/deepmode-rea .
+npm install --prefix /absolute/tools/rea --no-save rea-agents@6.8.0
+```
+
+Add the server explicitly in your harness's project MCP settings:
+
+```json
+{
+  "mcpServers": {
+    "deepmode-rea": {
+      "command": "/absolute/tools/deepmode-rea",
+      "args": [
+        "-root", "/absolute/artifacts",
+        "-rea-entry", "/absolute/tools/rea/node_modules/rea-agents/scripts/rea.mjs"
+      ]
+    }
+  }
+}
+```
+
+Use native absolute paths and an `.exe` suffix on Windows. Pass `-node` with an absolute executable path if your harness's `PATH` does not select a REA-compatible Node. Keep the artifact directory limited to approved files and under your control while the server is running; this is path scoping, not an OS sandbox. Each tool takes `{"path":"relative/path/to/artifact"}` and returns REA JSON evidence as untrusted text. The bridge limits inputs to regular files up to 64 MiB and bounds the provider call and output. Evidence may include build paths and other embedded metadata; do not share it without review.
+
 ### Manual
 
 Copy every folder in `plugins/deepmodebot/skills/` to `~/.omp/agent/skills/` (or `~/.claude/skills/`, or `~/.agents/skills/` for Codex), and the files in `plugins/deepmodebot/commands/` to your commands folder. Cursor and other harnesses that load `SKILL.md` skills take the same folders in their own skills folder. In Claude Code a manual install arms the guard only when you invoke the `deepmodebot` skill itself.
