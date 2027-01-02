@@ -23,7 +23,7 @@ Retain rejected attempts, missing votes and minority findings. Planning consensu
 
 ## Opt-in time windows
 
-Run `node --test --test-name-pattern="time window" test/persistent-loop.test.mjs` against a built CLI. Interrupt a timed run in a disposable project, wait for the saved deadline, and invoke `dmb loop resume`. Expect `time_window` with exit 2, the original deadline in the summary, and no second worker. An untimed improvement still defaults to one cycle; a timed improvement with no cycle count can start the next cycle.
+Run `node --test --test-name-pattern="time window" test/persistent-loop.test.mjs` against a built CLI. Interrupt both a timed run and a timed supervisor in disposable projects, wait for the saved deadline, and invoke `dmb loop resume`. Expect `time_window` with exit 2, the original deadline in the summary, and no second worker. An untimed improvement still defaults to one cycle; a timed improvement with no cycle count can start the next cycle.
 
 ## Supervised goals
 

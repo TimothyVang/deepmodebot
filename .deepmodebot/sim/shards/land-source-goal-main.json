@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Offline CLI routes, prompt parity and time window fixtures",
+    "cause_key": "New document lookup overlaps the candidate router, and a bad-flags fixture writes to a process that exits without reading",
+    "domain": "native-cli",
+    "files": [
+      "native/blood/trending.blood",
+      "native/blood/prompt.test.mjs",
+      "test/persistent-loop.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/goals-and-updates.md",
+      ".agents/skills/verify-deepmodebot/features/goals-and-updates.md"
+    ],
+    "fixed": [],
+    "missed": [
+      "Both lookup routes work",
+      "the exact Rust parity command retains its error cases",
+      "and timed supervised resume does not launch after the original deadline"
+    ],
+    "passed": 3,
+    "policy": "no-fallback",
+    "predicted": [
+      "Both lookup routes work",
+      "the exact Rust parity command retains its error cases",
+      "and timed supervised resume does not launch after the original deadline"
+    ],
+    "proposal_sha256": "5f56bf875a2893ca646eb1fa86f8efe014f5db969ca1a5fc75633d963e0899a3",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Join the candidate and document lookup routes, close unused parity stdin, and prove supervised deadline resume"
+  },
+  "name": "New document lookup overlaps the candidate router, and a bad-flags fixture writes to a process that exits without reading",
+  "opened_round": 1,
+  "problem_id": "P-6be4625b",
+  "proposal_id": "land-source-goal-main",
+  "schema_version": 1
+}
