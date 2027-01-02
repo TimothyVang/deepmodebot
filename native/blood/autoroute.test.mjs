@@ -189,3 +189,18 @@ compare("errors",({repo,run})=>{
     ["reroute","--failed-attempts","oops"],["reroute","--competing-shapes","-1"],["reroute","--bad"],
   ]) run(args,args.includes("--decision-stdin")?"{":"",2);
 });
+
+compare("api-engineering",({repo,run,verify,write})=>{
+  write("skills/api-engineering/SKILL.md","---\ndescription: API engineering guide\n---\n");
+  for (const prompt of [
+    "design a webhook",
+    "design a public REST API",
+    "implement Standard Webhooks verification",
+  ]) {
+    const packet=run(["menu","--root",repo,"--prompt",prompt,"--json"]);
+    assert.ok(packet.advisory_prior.reference_skill_hints.includes("skill://api-engineering"),prompt);
+  }
+  const checked=verify({},"design a webhook",["--strict"]);
+  assert.equal(checked.status,"APPROVED");
+  assert.deepEqual(checked.auto_repairs.add_reference_skills,["skill://api-engineering"]);
+});
