@@ -62,6 +62,10 @@ Model-backed examples require separate approved provider/data/spend boundaries; 
 
 With `DMB_TEST_REA_ENTRY` set to the absolute `rea-agents/scripts/rea.mjs` path of a trusted REA 6.8.0 installation and a REA-compatible Node on `PATH`, run `go -C integrations/rea test -count=1 -v .`. Require `TestLiveMCP` to run, not skip. It launches the checked-out stdio server and calls REA on a generated Windows Go executable, checking build, import, and export evidence. It also checks rejected URL/escape/directory/extra-argument cases, refusal to call a non-advertised tool, and provider failure on a non-executable file. The path tests cover links that resolve outside the configured root when the host permits creating symlinks. This does not verify ELF fixtures, live app inspection, or any automatic harness installation.
 
+## Required RAE capture handoff
+
+Run `node test/reverse-api-engineer-live.mjs` from the checkout with `uv`, Python 3.11+ and the pinned Blood compiler available, or set `DMB_BIN` to the candidate native build. The proof uses the pinned upstream RAE recorder to serialize a synthetic HTTP exchange, then runs `dmb har import-rae` on it. It checks the preserved endpoint shape, removed private values, rejection of a non-RAE HAR, and refusal to overwrite the output. It does not open a browser, call a model or replay requests.
+
 ## Managed Deep Agents integration
 
 From [`integrations/managed-deep-agents`](../../../../integrations/managed-deep-agents/), run `uv sync`, `uv run pytest`, and `uv run mda build` to check the Deepmode worker guard and compile the agent locally. `mda dev` and `mda deploy` require real LangSmith and model credentials and were not run.

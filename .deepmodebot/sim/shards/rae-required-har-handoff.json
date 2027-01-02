@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "rae-har-handoff",
+    "cause_key": "P-adf5d668",
+    "domain": "integration",
+    "files": [
+      "plugins/deepmodebot/skills/reverse-api-engineer/SKILL.md",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "openai-codex/gpt-6.2-sol",
+    "predicted": [],
+    "proposal_sha256": "a129e8c70acc3baba341bc1fb865318437df777eba457a9e25d70407245e650c",
+    "round": 3,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Require the exact upstream RAE in Deepmode reverse API engineering, hand off saved authorized recordings to the native sanitizer, and verify with the pinned upstream recorder"
+  },
+  "name": "Optional third-party integrations need explicit real-provider proof to distinguish an executed end-to-end check from a skipped optional test.",
+  "opened_round": 3,
+  "problem_id": "P-adf5d668",
+  "proposal_id": "rae-required-har-handoff",
+  "schema_version": 1
+}

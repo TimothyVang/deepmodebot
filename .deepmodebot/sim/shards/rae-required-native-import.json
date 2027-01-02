@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "rae-har-handoff",
+    "cause_key": "P-adf5d668",
+    "domain": "integration",
+    "files": [
+      "native/blood/har.blood",
+      "plugins/deepmodebot/skills/reverse-api-engineer/requirements.txt"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "openai-codex/gpt-6.2-sol",
+    "predicted": [],
+    "proposal_sha256": "daccbd82a56230f1d8579e7058a2055e92856da4a7da47e780aa4d6e1509444c",
+    "round": 4,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Pin the exact upstream package and require its HAR creator marker for the new native import command while preserving separate generic sanitization"
+  },
+  "name": "Optional third-party integrations need explicit real-provider proof to distinguish an executed end-to-end check from a skipped optional test.",
+  "opened_round": 4,
+  "problem_id": "P-adf5d668",
+  "proposal_id": "rae-required-native-import",
+  "schema_version": 1
+}

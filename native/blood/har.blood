@@ -1,6 +1,6 @@
 namespace dmb
 
-priv const HAR_HELP:str = "Usage: dmb har sanitize --har <recording.har> --output <new-file>\nWrites a minimized HAR: no headers, cookies, query values or non-JSON bodies; JSON values become type-shaped examples.\nURL paths and field names remain. Review the result before sharing it.\n"
+priv const HAR_HELP:str = "Usage: dmb har import-rae --har <recording.har> --output <new-file>\n       dmb har sanitize --har <recording.har> --output <new-file>\nimport-rae requires a recording from reverse-api-engineer. Both commands minimize HTTP(S) HARs.\nURL paths and field names remain. Review the result before sharing it.\n"
 
 priv fn har_base(raw:str) -> (str,str) fails { UsageError } {
     let url = std.url.parse(raw) ?? { fail UsageError { message:"HAR has an invalid request URL" } }
@@ -83,27 +83,32 @@ priv fn har_entry(entry:std.json.Value) -> std.json.Value fails { UsageError } {
         ("timings",cockpit_object([("send",cockpit_num(0)),("wait",cockpit_num(0)),("receive",cockpit_num(0))]))])
 }
 
-priv fn har_sanitized(raw:str) -> str fails { UsageError } {
+priv fn har_sanitized(raw:str,require_rae:bool) -> str fails { UsageError } {
     let doc = std.json.Value.parse(raw) catch {
         bad => { fail UsageError { message:"invalid HAR JSON: ${guard_json_error(raw,bad)}" } }
     }
-    let rows = rules_rows(doc.get("log") ?? .Null,"entries")
+    let log = doc.get("log") ?? .Null
+    if require_rae && hook_string(log.get("creator") ?? .Null,"name") != .Some("reverse-api-engineer") {
+        fail UsageError { message:"expected reverse-api-engineer recording.har (missing RAE creator marker)" }
+    }
+    let rows = rules_rows(log,"entries")
     if rows.is_empty() { fail UsageError { message:"HAR contains no requests" } }
     let entries:Vec<std.json.Value> = []
     for row in rows { entries.push(har_entry(row)?) }
     let creator = cockpit_object([("name",cockpit_str("dmb har sanitize")),("version",cockpit_str("1"))])
-    let log = cockpit_object([("version",cockpit_str("1.2")),("creator",creator),("entries",tour_rows(entries))])
-    "${pretty_json(ordered_json(cockpit_object([("log",log)])))}\n"
+    let clean_log = cockpit_object([("version",cockpit_str("1.2")),("creator",creator),("entries",tour_rows(entries))])
+    "${pretty_json(ordered_json(cockpit_object([("log",clean_log)])))}\n"
 }
 
 priv fn har_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
     if args.is_empty() || ci_in(["-h","--help"],args[0]) { std.sys.Stdio.write_out(HAR_HELP)?; return 0 }
-    if args.len() != 5 || args[0] != "sanitize" || args[1] != "--har" || args[3] != "--output" {
+    let import_rae = args[0] == "import-rae"
+    if args.len() != 5 || (!import_rae && args[0] != "sanitize") || args[1] != "--har" || args[3] != "--output" {
         std.sys.Stdio.eprintln(HAR_HELP.trim())
         return 2
     }
     let raw = std.sys.Fs.read_text(args[2]) ?? { std.sys.Stdio.eprintln("har: cannot read ${args[2]}"); return 1 }
-    let clean = har_sanitized(raw) catch {
+    let clean = har_sanitized(raw,import_rae) catch {
         UsageError { message } => { std.sys.Stdio.eprintln("har: $message"); return 1 }
     }
     workflow_write_new(args[4],std.bytes.of_str(clean)) catch {
@@ -115,7 +120,7 @@ priv fn har_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { 
 
 test "har sanitize drops secrets and keeps endpoint shape" {
     let raw = r#"{"log":{"entries":[{"request":{"method":"POST","url":"https://api.test/v1/items?token=s3cret&page=2#frag","headers":[{"name":"Authorization","value":"s3cret"}],"cookies":[{"name":"sid","value":"s3cret"}],"postData":{"mimeType":"application/json","text":"{\"password\":\"s3cret\",\"n\":7}"}},"response":{"status":201,"headers":[{"name":"Set-Cookie","value":"s3cret"}],"content":{"mimeType":"application/json; charset=utf-8","text":"{\"rows\":[{\"id\":42,\"ok\":true,\"name\":\"s3cret\",\"gone\":null},{\"id\":43}]}"}}}]}}"#
-    let clean = har_sanitized(raw)?
+    let clean = har_sanitized(raw,false)?
     assert !clean.contains("s3cret")
     assert !clean.contains("42")
     assert !clean.contains("Authorization")
@@ -135,7 +140,7 @@ test "har sanitize drops secrets and keeps endpoint shape" {
 test "har sanitize omits bodies it cannot shape" {
     for content in [r#"{"mimeType":"text/html","text":"s3cret"}"#,r#"{"mimeType":"application/json","text":"s3cret"}"#,r#"{"mimeType":"application/json","encoding":"base64","text":"InMzY3JldCI="}"#] {
         let raw = r#"{"log":{"entries":[{"request":{"method":"GET","url":"http://localhost:8080/a"},"response":{"status":200,"content":BODY}}]}}"#.replace("BODY",content)
-        let clean = har_sanitized(raw)?
+        let clean = har_sanitized(raw,false)?
         assert !clean.contains("\"text\"")
         assert !clean.contains("s3cret")
     }
@@ -146,7 +151,7 @@ test "har sanitize refuses empty captures and credential URLs" {
         r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://user:pw@api.test/"},"response":{"status":200}}]}}"#,
         r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://user:pw@api.test?a=b"},"response":{"status":200}}]}}"#,
         r#"{"log":{"entries":[{"request":{"method":"GET","url":"file:///etc/passwd"},"response":{"status":200}}]}}"#] {
-        assert (try har_sanitized(raw)) is .Err(_)
+        assert (try har_sanitized(raw,false)) is .Err(_)
     }
 }
 
