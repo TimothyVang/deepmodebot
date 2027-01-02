@@ -93,6 +93,7 @@ Verify with `npm run test:blood` and `npm test`.
 ## Fail-to-pass gate (`dmb gate f2p`), hidden holdouts (`dmb loop holdout`) & mutation gate (`dmb gate mutate`)
 
 - **Fail-to-pass:** `dmb gate f2p freeze` / `dmb gate f2p verify --base` (`native/blood/f2p.blood`). Verify in a disposable repo that modified tests fail on BASE and pass on HEAD.
+- **Automatic check in `dmb prove`:** a passing `test:` or `cmd:` proof scores 100 only if the tests changed since the board was created check something, failed before the change, and were not deleted without a replacement (`native/blood/board_integrity.blood`). Version commands such as `go version` are not proof. In a disposable repo, gut the failing test and run `dmb prove`: expect exit 1 and a score below 100. Log `dmb note --decision 'tests exempt: <why>'` for an honest refactor and prove again: expect 100. Covered by `node --test test/proof-integrity.test.mjs`.
 - **Hidden holdout suites:** `dmb loop holdout add --root R --name N --cmd CMD` and `dmb loop holdout run --root R`; suites live outside the checkout and gate `dmb loop run` completion.
 - **Mutation gate:** `dmb gate mutate run --root R --base BASE [--test-cmd CMD]` (default `--min-score 0.6`, `native/blood/mutate.blood`). Run in a disposable repo against a hollow test (must fail with `file:line` survivors) and a strong test (must pass) and confirm no `mutate-*` directory remains.
 
@@ -140,3 +141,13 @@ Run `dmb relay --self-test`. The live loopback exchange must reject an unauthent
 
 For `dmb gate sec` changes, scan a disposable project containing a shell command built with an f-string. The strict scan must exit 1 and name the finding; `--advisory` must exit 0 and still show it. Scan a clean project too.
 For `dmb lessons` changes, point `DMB_LESSONS_PATH` at a small JSONL file and run `stats` and `search TERM --domain NAME`. A missing file must exit 1 and name `DMB_LESSONS_PATH`. Run `rpc-probe` and confirm it registers one tool, prints the session state and leaves no `omp` process behind.
+
+For learning from chats (`dmb lessons on|run|status|cases|undo`, `native/blood/learn_*.blood`), set `DEEPMODEBOT_HOME` to a folder in `.scratch/` and put `"rules"` in its `learn/config.json`, so no real rule file changes. Then:
+
+- `dmb lessons run` with `"daily_calls":0` reads the real history without calling a model. A second run must add nothing. In `learn.db`, `turns` must have `antigravity` rows with the typed words only, and no Antigravity chat with a single prompt that is missing from `~/.gemini/antigravity-cli/history.jsonl`.
+- Remove `daily_calls`, so there is no limit, and run again. `status` must show the count of calls without a limit. `dmb lessons cases` must show struggles, and each quote in `case <number>` must be in the named chat.
+- Pipe a prompt into `dmb hook omp before-agent-start`, `dmb hook claude activate` and `dmb hook codex activate`. A fitting lesson appears once per chat. With learning off, a broken `cards.json` or `DMB_LEARN_CHILD=1`, the answer must match the one without learning, with exit code 0.
+- Compare prompt time with learning on and off, using a new chat each time. There must be no clear difference.
+- Start `dmb lessons run` with learning on, and run `dmb lessons off` while a model call runs. The run must end after that call, and the count of model calls in `status` must not rise again.
+- `dmb lessons undo` must take the newest lesson out of the rule file and leave all other text unchanged.
+- In a copy of `learn.db`, set the `live_at` of a live lesson 20 days back, give its struggle evidence in 3 chats that started since, and run `dmb lessons run` with `"daily_calls":0`. If the struggle is as common as before, the lesson must leave the rule file and `status` must name the reason. A lesson with the reason `allowed by the user` must stay.

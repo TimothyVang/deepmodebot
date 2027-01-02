@@ -1,0 +1,31 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "The sceptic rejected 91 of 101 lessons from the real history on their wording, so the most repeated struggles ended with no lesson at all",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_review.blood",
+      "native/blood/learn_cli.blood",
+      "native/blood/learn_apply.blood",
+      "native/blood/learn_model.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 5,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "89f1ac0759e629c734a4f549a4391a3957c05521117f1c0bc8f3e82a5caf9e29",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Give a lesson that describes a real struggle but goes too far one rewrite that must meet the objection, then let the same sceptic judge it again. A second no is final. The edit was already unit tested before this entry."
+  },
+  "name": "The sceptic rejected 91 of 101 lessons from the real history on their wording, so the most repeated struggles ended with no lesson at all",
+  "opened_round": 1,
+  "problem_id": "P-7fdccbfa",
+  "proposal_id": "prompt-lessons-reword-1",
+  "schema_version": 1
+}

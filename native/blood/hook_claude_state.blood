@@ -42,7 +42,7 @@ priv fn claude_stop(root: str,sid: str,mark: str) -> Option<str>
 
 priv fn claude_activation(prompt: str) -> (bool,bool) {
     let activate = compile_rule(r"^\s*/(?:deepmodebot:|(?:deep|deepmodebot|suggest|research|tournament|review-pr|land-pr|pr-thread|contribute|project-brief)\b)")
-    let read_only = compile_rule(r"(?i)^\s*/(?:deepmodebot:)?(?:review-pr|pr-thread)\b")
+    let read_only = compile_rule(r"(?i)^\s*/(?:deepmodebot:)?(?:review-pr|pr-thread|show)\b")
     (find_rule(activate,prompt,0).is_some(),find_rule(read_only,prompt,0).is_some())
 }
 

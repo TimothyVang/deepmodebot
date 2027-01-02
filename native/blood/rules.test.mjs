@@ -1,11 +1,12 @@
 // node native/blood/rules.test.mjs .scratch/dmb-blood.exe [dmb]
 import assert from "node:assert/strict";
+import {assertSpawned} from "./fixture.mjs";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
+import {existsSync,mkdirSync,readFileSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 import test from "node:test";
-import {rust,blood,referenceOnly,workspace} from "./live.test.mjs";
+import {rust,blood,referenceOnly,workspace,moveFolder} from "./live.test.mjs";
 
 const baseline = "# Rules\n- Keep commits atomic.\n";
 const draft = baseline+"- Run the local checks.\n";
@@ -47,7 +48,7 @@ function compare(name,exercise) {
       }
       function run(args,{status=0,input="",json=false,program=exe}={}) {
         const result = spawnSync(program,args,{cwd:repo,env,input,encoding:"utf8",timeout:30000,windowsHide:true});
-        if(result.error) throw result.error;
+        assertSpawned(result);
         const {stdout,stderr} = result;
         assert.equal(result.status,status,[program,...args,stdout,stderr].join(" "));
         const output = json ? JSON.parse(stdout) : stdout;
@@ -87,7 +88,7 @@ function compare(name,exercise) {
     if(referenceOnly) return;
     // Watch fingerprints include absolute paths. Reuse the same isolated
     // home path with entirely fresh Git, ledger, notification and cache state.
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     assert.deepEqual(scenario(blood).records,expected.records);
   });
 }

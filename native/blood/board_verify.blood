@@ -121,7 +121,7 @@ priv fn board_lock(root: str, wait: u64) -> std.os.Fd needs { std.sys.Fs, std.sy
 }
 
 priv fn board_verify(root: str, args: Vec<str>) -> (u8,str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe } fails { DbError } {
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Sqlite, std.Unsafe } fails { DbError } {
     let slug = board_target(root,args)?
     let id = board_option(args,"--id") ?? { fail DbError { message:"--id is required" } }
     let fd = board_lock(root,0)?
@@ -133,7 +133,8 @@ priv fn board_verify(root: str, args: Vec<str>) -> (u8,str)
         let row = spec.clone()
         row.verified_tree_sha = state.current_tree_sha.clone()
         let checks = std.json.decode<Vec<BoardCheck>>(row.subchecks.encode()) ?? { fail DbError { message:"invalid subchecks for $id" } }
-        let proof = board_prove_row(root,row,args,mut checks)?
+        let seen: Option<TestIntegrity> = .None
+        let proof = board_hold(root,slug,row,move board_prove_row(root,row,args,mut checks)?,mut seen)?
         {
             let db = board_open(root,slug)?
             defer { let _ = Sqlite.close(db) }

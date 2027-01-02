@@ -1,11 +1,12 @@
 // node native/blood/outcome_setup.test.mjs .scratch/dmb-blood.exe path/to/reference/dmb.exe
 // node native/blood/outcome_setup.test.mjs --reference-only path/to/reference/dmb.exe
+import {assertSpawned} from "./fixture.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {existsSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from "node:fs";
+import {existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync} from "node:fs";
 import {delimiter,dirname,join} from "node:path";
 import test from "node:test";
-import {blood,referenceOnly,rust,workspace} from "./live.test.mjs";
+import {blood,referenceOnly,rust,workspace,moveFolder} from "./live.test.mjs";
 
 const task="evals/outcome/tasks/notes/";
 const plugin="plugins/notes/";
@@ -61,7 +62,7 @@ function compare(label,exercise) {
         const argv=["verify-control",command,"--root",".",...args];
         const proc=spawnSync(binary,argv,{cwd:repo,env,input:JSON.stringify(packet),encoding:"utf8",
           timeout:90000,windowsHide:true,maxBuffer:8*1024*1024});
-        if (proc.error) throw proc.error;
+        assertSpawned(proc);
         const {stdout,stderr}=proc;
         assert.equal(proc.status,status,[binary,...argv,stdout,stderr].join(" "));
         const output=stdout.trim().startsWith("{")?JSON.parse(stdout):stdout;
@@ -74,7 +75,7 @@ function compare(label,exercise) {
     }
     const expected=scenario(rust);
     if (referenceOnly) return;
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     assert.deepEqual(scenario(blood),expected);
   });
 }

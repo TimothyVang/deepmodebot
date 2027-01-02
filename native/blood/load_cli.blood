@@ -7,6 +7,12 @@ struct LoadRequest { kind: str, cores: u64, who: str, command: Vec<str> }
 @derive(std.Json)
 struct LoadShown { cores: u64, budget: u64, used: u64, jobs: Vec<LoadEntry> }
 
+priv fn load_cores_flag(text: str) -> u64 fails { UsageError } {
+    let cores = std.num.parse_u64(text) ?? 0
+    if cores == 0 { fail UsageError { message:"--cores must be a whole number above 0" } }
+    cores
+}
+
 priv fn load_request(args: Vec<str>, machine: u64) -> LoadRequest fails { UsageError } {
     let split = args.len()
     for i in 0..args.len() {
@@ -26,10 +32,7 @@ priv fn load_request(args: Vec<str>, machine: u64) -> LoadRequest fails { UsageE
         } else if flag == "--who" || flag == "--cores" {
             i += 1
             if i >= split { fail UsageError { message:"$flag needs a value" } }
-            if flag == "--who" { request.who = args[i].clone() } else {
-                request.cores = std.num.parse_u64(args[i]) ?? 0
-                if request.cores == 0 { fail UsageError { message:"--cores must be a whole number above 0" } }
-            }
+            if flag == "--who" { request.who = args[i].clone() } else { request.cores = load_cores_flag(args[i])? }
         } else {
             fail UsageError { message:"unexpected argument $flag" }
         }

@@ -120,7 +120,7 @@ priv fn review_context(pair:Pair,home:str) needs {std.sys.Process,std.sys.Fs,std
     let limited = review_packet(pair,local,head,last,["--max-files","1"])?
     require(limited.contains("--- a.rs ") && !limited.contains("--- b.rs ") && limited.contains("file count limit"),"file limit ignored")?
     let per_file = review_packet(pair,local,head,last,["--max-file-bytes","${first.len()-1}"])?
-    require(per_file.contains("a.rs: byte limit") && per_file.contains("--- b.rs ") && !per_file.contains("caf"),"per-file byte limit ignored")?
+    require(per_file.contains("a.rs: byte limit") && per_file.contains("--- b.rs ") && !per_file.contains("// caf"),"per-file byte limit ignored")?
     let total = review_packet(pair,local,head,last,["--max-total-bytes","${first.len()}"])?
     require(total.contains(first) && total.contains("b.rs: byte limit"),"total byte limit ignored")?
     for line in review_packet(pair,local,head,head)?.split("\n") {

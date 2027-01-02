@@ -116,6 +116,13 @@ export function stopDecision(result: Record<string, unknown> | undefined) {
 	return { decision: "block", reason: result.reason };
 }
 
+const investigating = new Set<string>();
+
+function investigationKey(ctx: Record<string, unknown>): string {
+	const { sessionId, sessionFile } = resolveSessionId(ctx);
+	return sessionId || sessionFile;
+}
+
 export default function (api: {
 	on(event: string, handler: (ev: unknown, ctx: Record<string, unknown>) => Promise<unknown>): void;
 }): void {
@@ -147,6 +154,8 @@ export default function (api: {
 	});
 	api.on("before_agent_start", async (ev, ctx) => {
 		const res = await callRustHook("before-agent-start", ev, ctx);
+		if (res?.investigation === true) investigating.add(investigationKey(ctx));
+		else investigating.delete(investigationKey(ctx));
 		const ui = ctx?.ui as { setStatus?(k: string, t: string | undefined): void } | undefined;
 		if (res && typeof res.specStatus === "string" && res.specStatus) {
 			ui?.setStatus?.("deepmodebot-spec", res.specStatus);
@@ -155,5 +164,12 @@ export default function (api: {
 	});
 	api.on("before_subagent_spawn", async (ev, ctx) => callRustHook("before-subagent-spawn", ev, ctx));
 	api.on("tool_call", async (ev, ctx) => callRustHook("tool-call", ev, ctx, true));
+	api.on("tool_result", async (ev, ctx) => {
+		if (!investigating.has(investigationKey(ctx))) return undefined;
+		const res = await callRustHook("tool-result", ev, ctx);
+		const content = (ev as { content?: unknown } | undefined)?.content;
+		if (typeof res?.note !== "string" || !res.note || !Array.isArray(content)) return undefined;
+		return { content: [...content, { type: "text", text: res.note }] };
+	});
 	api.on("session_stop", async (ev, ctx) => stopDecision(await callRustHook("session-stop", ev, ctx)));
 }

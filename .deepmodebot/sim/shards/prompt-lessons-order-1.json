@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "The learner could ask about one skipped lesson on every step, and the daily limit could end before the most repeated struggles were tested",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_review.blood",
+      "native/blood/learn_replay.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 4,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "99c59fcd6325b768bfd1c6d0973353a6c87ff436941c830d58867db73cdc72cc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 4,
+    "what": "Reject a lesson the sceptic skipped instead of asking again forever, and test the struggles seen in the most chats first. The skip fix was already unit tested before this entry; the ordering was not."
+  },
+  "name": "The learner could ask about one skipped lesson on every step, and the daily limit could end before the most repeated struggles were tested",
+  "opened_round": 1,
+  "problem_id": "P-8499bc5e",
+  "proposal_id": "prompt-lessons-order-1",
+  "schema_version": 1
+}

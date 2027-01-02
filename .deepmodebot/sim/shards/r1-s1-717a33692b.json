@@ -1,0 +1,37 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "People had no live page for an agent plan, proof and questions without a Node server",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/SKILL.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/catalog.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/live-view.md",
+      "plugins/deepmodebot/commands/show.md",
+      ".omp/skills/verify-deepmodebot/features/processes.md",
+      ".agents/skills/verify-deepmodebot/features/processes.md"
+    ],
+    "fixed": [
+      "live-view-page"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "native-runtime",
+    "predicted": [
+      "live-view-page"
+    ],
+    "proposal_sha256": "717a33692b7b196c337e63b939a9925d974ac0273ad2f9972edffe0489320d0c",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Add the live-view technique, show command and live page check recipe for dmb live-view"
+  },
+  "name": "People had no live page for an agent plan, proof and questions without a Node server",
+  "opened_round": 1,
+  "problem_id": "P-7548934d",
+  "proposal_id": "r1-s1-717a33692b",
+  "schema_version": 1
+}

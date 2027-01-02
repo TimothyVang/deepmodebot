@@ -156,6 +156,7 @@ priv fn pr_agent(pair:Pair,home:str,program:str)
     // Run a separate copy so the CLI can inspect and pin the exact executable it launches.
     let reviewer = join(tools,"pr-fixture${std.os.EXE_SUFFIX}")
     let digest = stage_reviewer(program,reviewer)?
+    if std.os.target() != .Windows { let _ = success(run("/bin/chmod",["700",reviewer.clone()])?)? }
     pr_sealed(pr_case(pair,fixture(home,"review")?,tools)?,reviewer,digest)?
     std.sys.Stdio.write_out("ok: PR agent binds a local executable and verifies sealed fixture responses\n")?
 }

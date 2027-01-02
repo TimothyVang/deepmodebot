@@ -229,6 +229,20 @@ priv fn land_t_has_trunk(world: LandWorld, id: str) -> bool needs { Sqlite,std.U
 }
 
 @tag("merge-queue")
+test "an idle queue does not need the remote but a built job does" {
+    provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
+        let world = land_t_world()?
+        defer { land_t_end(world) }
+        land_t_start(world,["a"])?
+        let _ = land_t_run(world.main,["remote","set-url","origin","missing.git"])?
+        assert land_t_pass(world)? == "landed: back: waiting: undone:"
+        land_t_finish(world,"a","a","work")?
+        assert (try land_t_pass(world)) is .Err(_)
+        assert land_t_job(world,"a")?.state == JOB_BUILT
+    }
+}
+
+@tag("merge-queue")
 test "good jobs land together after one check" {
     provide { Sqlite,std.Unsafe,std.tasks.PoolTasks,std.sys.SystemFs,std.sys.SystemProcess,std.sys.SystemEnv,std.sys.Clock.Live,std.sys.Random.Live,std.sys.Stdio.Capture } {
         let world = land_t_world()?

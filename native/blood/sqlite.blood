@@ -49,6 +49,22 @@ priv fn open_db(path: str, readonly: bool) -> u64 needs { Sqlite, std.Unsafe } f
             let _ = Sqlite.close(handle[0])
             fail err
         }
+        // SQLITE_CANTOPEN: some builds cannot read a closed WAL database through a read-only handle.
+        let probe = std.ffi.CStr.from_str("PRAGMA schema_version;") ?? { fail DbError { message: "Invalid SQL" } }
+        if readonly && Sqlite.exec(handle[0], probe, 0, 0, 0) == 14 {
+            let _ = Sqlite.close(handle[0])
+            if Sqlite.open(name, mut handle, 2, 0) != 0 {
+                let err = db_error(handle[0])
+                let _ = Sqlite.close(handle[0])
+                fail err
+            }
+            let guard = std.ffi.CStr.from_str("PRAGMA query_only=ON;") ?? { fail DbError { message: "Invalid SQL" } }
+            if Sqlite.exec(handle[0], guard, 0, 0, 0) != 0 {
+                let err = db_error(handle[0])
+                let _ = Sqlite.close(handle[0])
+                fail err
+            }
+        }
     }
     handle[0]
 }

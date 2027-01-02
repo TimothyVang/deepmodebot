@@ -2,10 +2,10 @@
 // node native/blood/gen_ui.test.mjs --reference-only
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {existsSync,readFileSync,renameSync,writeFileSync} from "node:fs";
+import {existsSync,readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import test from "node:test";
-import {blood,rust,referenceOnly,workspace} from "./live.test.mjs";
+import {blood,rust,referenceOnly,workspace,moveFolder} from "./live.test.mjs";
 
 const spec={
   title:'Roadmap <Q1> & "Q2" __A2UI_JSON__',
@@ -77,7 +77,7 @@ function compare(label,exercise) {
     const expected=scenario(rust);
     if (referenceOnly) return;
     // Keep paths identical without allowing existing files to satisfy a generation check.
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     const actual=scenario(blood);
     assert.deepEqual(actual.records,expected.records);
     assert.equal(actual.artifacts.length,expected.artifacts.length);

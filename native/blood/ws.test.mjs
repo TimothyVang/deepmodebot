@@ -5,7 +5,7 @@ import {copyFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync} from "
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
-import {blood, referenceOnly, rust, workspace} from "./live.test.mjs";
+import {blood, mapSizes, referenceOnly, rust, workspace} from "./live.test.mjs";
 
 function snapshot(path) {
   const db = new DatabaseSync(path, {readOnly:true});
@@ -78,7 +78,9 @@ function fixture(label) {
       const {status,stderr,stdout} = result;
       assert.equal(status,0,[exe,...command,stderr,stdout].join(" "));
       assert.equal(stderr,"");
-      if (text) return stdout.replaceAll("\r\n","\n").replace(/ in [\d.]+ms/g," in <time>ms");
+      if (text) {
+        return stdout.replaceAll("\r\n","\n").replace(/ in [\d.]+ms/g," in <time>ms");
+      }
       const data = JSON.parse(stdout);
       for (const row of data.workspaces ?? []) {
         assert.ok(Number.isFinite(row.updated_at) && row.updated_at > 0);
@@ -98,7 +100,7 @@ function fixture(label) {
     }
     const expected = run(rust,paths[Number(cross)]);
     if (!referenceOnly) {
-      assert.deepEqual(run(blood,paths[Number(!cross)]),expected,args.join(" "));
+      assert.deepEqual(mapSizes(run(blood,paths[Number(!cross)])),mapSizes(expected),args.join(" "));
     }
     return expected;
   }

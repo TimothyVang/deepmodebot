@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
+import {existsSync,mkdirSync,readFileSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 import test from "node:test";
-import {blood,rust,referenceOnly,workspace} from "./live.test.mjs";
+import {blood,rust,referenceOnly,workspace,moveFolder} from "./live.test.mjs";
 
 function compare(label,setup,exercise) {
   test("self-grill "+label,()=>{
@@ -51,7 +51,7 @@ function compare(label,setup,exercise) {
     if (referenceOnly) return;
     // Preserve immutable Git history and the same root while isolating each implementation's state.
     const sessionRoot=join(repo,".scratch","self-grill");
-    if (existsSync(sessionRoot)) renameSync(sessionRoot,join(env.HOME,"reference-grill"));
+    if (existsSync(sessionRoot)) moveFolder(sessionRoot,join(env.HOME,"reference-grill"));
     assert.deepEqual(scenario(blood),expected);
   });
 }

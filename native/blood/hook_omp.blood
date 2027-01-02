@@ -383,12 +383,12 @@ priv fn hook_handle_omp_event(event_kind: str,payload: std.json.Value) -> std.js
     }
 }
 
-priv fn hook_omp_cli(args: Vec<str>,raw: str) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
+priv fn hook_omp_cli(args: Vec<str>,raw: str) -> u8 needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Random,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
     if args.is_empty() {
-        std.sys.Stdio.eprintln("usage: dmb hook omp <session-start|before-agent-start|before-subagent-spawn|tool-call|session-stop>")
+        std.sys.Stdio.eprintln("usage: dmb hook omp <session-start|before-agent-start|before-subagent-spawn|tool-call|tool-result|session-stop>")
         return 1
     }
-    let result = hook_handle_omp_event(args[0],std.json.Value.parse(raw) ?? .Null)
+    let result = omp_hook(args[0],std.json.Value.parse(raw) ?? .Null)
     std.sys.Stdio.write_out(result.encode())?
     std.sys.Stdio.write_out("\n")?
     0
@@ -443,7 +443,7 @@ test "omp inspection state cannot override an armed edit turn" {
 }
 
 test "omp event routing rejects malformed edits and preserves task input" {
-    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Clock.Fixed,std.sys.Process.Test,std.sys.Stdio.Capture,
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Random.Fixed,std.sys.Clock.Fixed,std.sys.Process.Test,std.sys.Stdio.Capture,
               std.tasks.Tasks.Deterministic,Sqlite,std.Unsafe,CiVolumes } {
         std.sys.Env.Test.set("OMP_GUARD_DATA_DIR","/fixture")
         std.sys.Fs.make_dir_all("/repo/.git")?

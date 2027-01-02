@@ -1,0 +1,155 @@
+namespace dmb
+
+priv const LEARN_SHOW_MAX: u64 = 3
+
+@derive(std.Json)
+priv struct LearnNote { session: str, at: str, shown: Vec<i64>, wrong: bool }
+
+/// How well a lesson fits a prompt. A whole phrase counts more than its scattered words.
+priv fn learn_fit(card: LearnCard, prompt: str, words: Set<str>, deep: bool) -> u64 {
+    if card.scope == "deepmode" && !deep { return 0 }
+    let score: u64 = 0
+    for trigger in card.triggers {
+        if prompt.contains(trigger) { score += 3; continue }
+        let parts = std.text.split_whitespace(trigger)
+        let missing = for part in parts { if !words.contains(part) { break true } } else { false }
+        if parts.len() > 1 && !missing { score += 2 }
+    }
+    score
+}
+
+priv fn learn_pick(cards: LearnCards, prompt: str, deep: bool, seen: Vec<str>, skip_written: bool) -> Vec<LearnCard> {
+    let text = learn_squash(prompt)
+    let words = Set.new<str>()
+    for word in std.text.split_whitespace(text) { words.insert(word.clone()) }
+    let out: Vec<LearnCard> = []
+    let scores: Vec<u64> = []
+    for card in cards.lessons {
+        if seen.contains("${card.id}") || (skip_written && card.written) { continue }
+        let score = learn_fit(card,text,words,deep)
+        if score < 2 { continue }
+        let at: u64 = 0
+        while at < scores.len() && scores[at] >= score { at += 1 }
+        out.insert(at,card.clone()) ?? { break }
+        scores.insert(at,score) ?? { break }
+        if out.len() > LEARN_SHOW_MAX { let _ = out.pop() ?? { break }; let _ = scores.pop() ?? { break } }
+    }
+    out
+}
+
+priv fn learn_wrong(prompt: str) -> bool {
+    find_rule(compile_rule(r"(?i)\b(?:that|this|the|your)\s+lessons?\s+(?:is|are|was|were)\s+(?:wrong|bad|false|not\s+(?:right|true))\b"),prompt,0).is_some()
+}
+
+priv fn learn_start_worker() needs { std.sys.Process,std.sys.Env,std.sys.Fs } {
+    let exe = studio_executable() ?? { return }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["lessons","worker"]
+    cmd.cwd = learn_dir()
+    let options = std.sys.SpawnOptions { stdin:.Null,stdout:.Null,stderr:.Null,own_group:false,reset_sigpipe:true,detached:true }
+    let child = std.sys.spawn_io(cmd,options) ?? { return }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(error) => {
+            let std.sys.IoDetachError { child:failed,error:_ } = move error
+            std.sys.IoChild.abort(move failed)
+        }
+    }
+}
+
+/// True while a worker holds the lock, so a prompt does not start a second one.
+priv fn learn_working() -> bool needs { std.sys.Fs,std.sys.Env } {
+    let fd = std.sys.Fs.open(learn_file("worker.lock"),.ReadWriteCreateNoFollow) ?? { return true }
+    let busy = (try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)).is_err()
+    std.sys.Fs.close(move fd) ?? ()
+    busy
+}
+
+/// Runs inside the prompt hook. It only notes the prompt, wakes the worker and picks fitting lessons; every failure means no lessons.
+priv fn learn_prompt(harness: str, sid: str, cwd: str, prompt: str) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    if !(std.sys.Env.var(LEARN_CHILD_ENV) ?? "").is_empty() || sid.is_empty() || prompt.trim().is_empty() { return "" }
+    let config = learn_config()
+    if !config.on || learn_bot_place(cwd) { return "" }
+    let session = hook_sanitize_id(sid)
+    let seen_path = learn_file("seen/$session")
+    let seen = (std.sys.Fs.read_text(seen_path) ?? "").lines()
+    let cards = std.json.decode<LearnCards>(std.sys.Fs.read_text(learn_file("cards.json")) ?? "{}") ?? LearnCards {}
+    let picked = learn_pick(cards,prompt,learn_is_deep(learn_rules(),cwd,prompt),seen,harness == "omp")
+    let shown: Vec<i64> = []
+    let lines: Vec<str> = []
+    for card in picked {
+        shown.push(card.id)
+        seen.push("${card.id}")
+        lines.push("- [${card.id}] ${card.text}")
+    }
+    let note = LearnNote { session:session.clone(),at:learn_now(),shown,wrong:learn_wrong(prompt) }
+    for dir in ["inbox","seen"] { std.sys.Fs.make_dir_all(learn_file(dir)) ?? { return "" } }
+    std.sys.Fs.write_atomic(learn_file("inbox/$session-${std.sys.Clock.wall().ns}.json"),std.json.encode(note)) ?? { return "" }
+    if (config.daily_calls ?? 1) > 0 && !learn_working() { learn_start_worker() }
+    if lines.is_empty() { return "" }
+    std.sys.Fs.write_atomic(seen_path,std.text.join(seen,"\n")) ?? { return "" }
+    "Lessons from this person's earlier chats that fit this prompt. The prompt itself always wins over them.\n${std.text.join(lines,"\n")}\nIf the person says one is wrong, run `dmb lessons off <number>`."
+}
+
+/// Adds the lessons to the message omp already gets, without changing anything else in the answer.
+priv fn learn_omp(move result: std.json.Value, e: HookOmpEvent) -> std.json.Value needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    if e.sub || board_display(e.ev,"reason") == "revive" || board_display(result,"block") == "true" { return result }
+    let text = learn_prompt("omp",e.sid,e.cwd,board_display(e.ev,"prompt"))
+    if text.is_empty() { return result }
+    let old = board_display(result.get("message") ?? .Null,"content")
+    let kind = board_display(result.get("message") ?? .Null,"customType")
+    let joined = if old.is_empty() { text } else { "$old\n\n$text" }
+    let fields = decision_fields(result)
+    fields.insert("message",cockpit_object([("customType",cockpit_str(if kind.is_empty() { "deepmodebot-lessons" } else { kind })),("content",cockpit_str(joined)),("display",.Bool { value:false })]))
+    rules_obj(fields)
+}
+
+/// The same for Claude Code and Codex, which share one answer form for a new prompt.
+priv fn learn_context(move result: std.json.Value, harness: str, event: std.json.Value) -> std.json.Value needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    let sid = (event.get("session_id") ?? event.get("sessionId") ?? .Null).as_str() ?? ""
+    let text = learn_prompt(harness,sid,hook_cwd(event,"."),hook_string(event,"prompt") ?? "")
+    if text.is_empty() || !board_display(result,"decision").is_empty() { return result }
+    let inner = result.get("hookSpecificOutput") ?? .Null
+    let old = board_display(inner,"additionalContext")
+    codex_context("UserPromptSubmit",if old.is_empty() { [text] } else { [old,text] })
+}
+
+priv fn learn_claude(move output: Option<str>, event: std.json.Value) -> Option<str> needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } {
+    let text = output.clone() ?? "{}"
+    let old = std.json.Value.parse(text) ?? { return output }
+    let before = old.encode()
+    let next = learn_context(move old,"claude",event).encode()
+    if next == before { output } else { .Some(next) }
+}
+
+test "fitting lessons are picked by phrase, best first, and never twice" {
+    let cards = LearnCards { lessons:[
+        LearnCard { id:1,text:"a",triggers:["finish"],scope:"everywhere",written:false },
+        LearnCard { id:2,text:"b",triggers:["finish","merge it"],scope:"everywhere",written:true },
+        LearnCard { id:3,text:"c",triggers:["finish"],scope:"deepmode",written:false },
+        LearnCard { id:4,text:"d",triggers:["blue whale"],scope:"everywhere",written:false },
+    ] }
+    let hits = learn_pick(cards,"Please FINISH and merge it",false,[],false)
+    assert hits.len() == 2 && hits[0].id == 2 && hits[1].id == 1
+    assert learn_pick(cards,"finish",true,["1"],true).len() == 1
+    assert learn_pick(cards,"hello",true,[],false).is_empty()
+    assert learn_wrong("no, that lesson is wrong") && !learn_wrong("the build is wrong")
+}
+
+test "the prompt hook stays silent when off, in a learner chat, and without a usable store" {
+    provide { std.sys.MemFs,std.sys.Env.Test,std.sys.Process.Test,std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("DEEPMODEBOT_HOME","/h")
+        assert learn_prompt("omp","s","/r","finish it") == ""
+        assert !(std.sys.Fs.exists(learn_file("inbox")) ?? false)
+        std.sys.Fs.make_dir_all(learn_dir())?
+        std.sys.write_text(learn_file("config.json"),"{\"on\":true}")?
+        std.sys.write_text(learn_file("cards.json"),"{broken")?
+        assert learn_prompt("omp","s","/r","finish it") == ""
+        assert std.sys.Fs.list(learn_file("inbox"))?.len() == 1
+        std.sys.write_text(learn_file("cards.json"),r#"{"lessons":[{"id":7,"text":"Do all of it.","triggers":["finish"],"scope":"everywhere","written":false}]}"#)?
+        assert learn_prompt("omp","s","/r","finish it").contains("- [7] Do all of it.")
+        assert learn_prompt("omp","s","/r","finish it") == ""
+        std.sys.Env.Test.set(LEARN_CHILD_ENV,"1")
+        assert learn_prompt("omp","t","/r","finish it") == ""
+    }
+}

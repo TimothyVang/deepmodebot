@@ -153,6 +153,17 @@ priv fn running_rust(tokens: Vec<SlopToken>, test_file: bool) -> Vec<u64> {
 @derive(Copy)
 priv struct PythonScope { depth: u64, tested: bool }
 
+priv fn python_depth(line: str) -> u64 {
+    let depth: u64 = 0
+    while depth < line.len() && (line.byte(depth) == 32 || line.byte(depth) == 9) { depth += 1 }
+    depth
+}
+
+priv fn python_leave(mut scopes: Vec<PythonScope>, body: str, depth: u64) {
+    if body.starts_with(")") || body.starts_with("]") || body.starts_with("}") { return }
+    while !scopes.is_empty() && scopes[scopes.len()-1].depth >= depth { scopes.truncate(scopes.len()-1) }
+}
+
 /// Lines inside `def test…`, without the triple-quoted text and the functions
 /// defined inside it.
 priv fn live_python_lines(text: str) -> Set<u64> {
@@ -165,13 +176,10 @@ priv fn live_python_lines(text: str) -> Set<u64> {
         let quotes = line.split("\"\"\"").len()+line.split("'''").len()-2
         let code = !in_text && quotes == 0
         if quotes % 2 == 1 { in_text = !in_text }
-        let depth: u64 = 0
-        while depth < line.len() && (line.byte(depth) == 32 || line.byte(depth) == 9) { depth += 1 }
+        let depth = python_depth(line)
         let body = line[depth..line.len()].trim()
         if !code || body.is_empty() || body.starts_with("#") { continue }
-        if !body.starts_with(")") && !body.starts_with("]") && !body.starts_with("}") {
-            while !scopes.is_empty() && scopes[scopes.len()-1].depth >= depth { scopes.truncate(scopes.len()-1) }
-        }
+        python_leave(mut scopes,body,depth)
         let rest = if body.starts_with("async ") { body[6..body.len()].clone() } else { body.clone() }
         if rest.starts_with("def ") {
             scopes.push(PythonScope { depth, tested: rest.starts_with("def test") })
@@ -182,31 +190,36 @@ priv fn live_python_lines(text: str) -> Set<u64> {
     out
 }
 
+priv fn live_skipped(text: str) -> bool {
+    let low = std.text.ascii_lower_str(text)
+    for skip in LIVE_SKIPS { if low.contains(skip) { return true } }
+    false
+}
+
+priv fn live_body_tokens(tokens: Vec<SlopToken>, ext: str) -> Vec<u64> {
+    let bodies: Vec<TestBody> = []
+    if ext == "blood" { bodies = blood_test_bodies(tokens) } else {
+        for at in 0..tokens.len() { if test_body(tokens,at,ext) is .Some(body) { bodies.push(body) } }
+    }
+    let unused = unused_bindings(tokens)
+    let live: Vec<u64> = []
+    for body in bodies {
+        for at in own_tokens(TokenSpan { start: body.start, end: body.end },[],unused) { live.push(at) }
+    }
+    live
+}
+
 /// Lines of the tests that a test run reaches: no comments, text, ignored tests
 /// or functions that no test calls. A file in a language without its own ignore
 /// rules here has none once it mentions a skip.
 priv fn live_test_lines(rel: str, text: str) -> Set<u64> {
     let ext = std.text.ascii_lower_str(std.path.extension(rel) ?? "")
     if ext != "rs" && ext != "blood" {
-        if !slop_test_file(rel) { return Set.new<u64>() }
-        let low = std.text.ascii_lower_str(text)
-        for skip in LIVE_SKIPS { if low.contains(skip) { return Set.new<u64>() } }
+        if !slop_test_file(rel) || live_skipped(text) { return Set.new<u64>() }
         if ext == "py" { return live_python_lines(text) }
     }
     let tokens = slop_tokens(text,ext)
-    let live: Vec<u64> = []
-    if ext == "rs" {
-        live = running_rust(tokens,slop_test_file(rel))
-    } else {
-        let bodies: Vec<TestBody> = []
-        if ext == "blood" { bodies = blood_test_bodies(tokens) } else {
-            for at in 0..tokens.len() { if test_body(tokens,at,ext) is .Some(body) { bodies.push(body) } }
-        }
-        let unused = unused_bindings(tokens)
-        for body in bodies {
-            for at in own_tokens(TokenSpan { start: body.start, end: body.end },[],unused) { live.push(at) }
-        }
-    }
+    let live = if ext == "rs" { running_rust(tokens,slop_test_file(rel)) } else { live_body_tokens(tokens,ext) }
     let out = Set.new<u64>()
     for at in live { if tokens[at].value != "<literal>" { let _ = out.insert(tokens[at].line) } }
     out

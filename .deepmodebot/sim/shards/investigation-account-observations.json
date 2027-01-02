@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Overwriting a prior account observation loses conflicts and public digests expose guessable identifiers",
+    "domain": "hooks",
+    "files": [
+      "native/crates/dmb-hooks/src/investigation.rs",
+      "native/crates/dmb-hooks/tests/investigation.rs"
+    ],
+    "fixed": [
+      "account-conflict",
+      "private-fingerprints"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "review",
+    "predicted": [
+      "account-conflict",
+      "private-fingerprints"
+    ],
+    "proposal_sha256": "802c74d9c3dc2149adc01c2676fd537e551434fa6e4fd3de7c6a0fb18922a6f2",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Preserve distinct conflicting account observations and protect persisted fingerprints with a separate random key."
+  },
+  "name": "Overwriting a prior account observation loses conflicts and public digests expose guessable identifiers",
+  "opened_round": 1,
+  "problem_id": "P-6c5e64cc",
+  "proposal_id": "investigation-account-observations",
+  "schema_version": 1
+}

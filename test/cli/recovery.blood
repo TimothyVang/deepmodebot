@@ -85,7 +85,7 @@ priv fn recovery_loops(mut h:History) needs {FixtureDb,std.Unsafe,std.sys.Fs,std
     require(recorded(mut h,["checkpoint","--pause","--slug","fixture"])?.out.contains("paused by operator"),"default pause reason")?
     let doc = recovered(mut h,["resume"],"fixture")?
     let rows = array_of(field(doc,"interrupted_loops")?)?
-    require(rows.len() == 2 && field(rows[0],"run_id")?.as_str() == .Some("interrupted-a") && equivalent(rows[1],parse(full)?),"interrupted loop data or order changed")?
+    require(rows.len() == 2 && field(rows[0],"run_id")?.as_str() == .Some("interrupted-a") && equivalent(loop_shared(parse(full)?,rows[1])?,parse(full)?),"interrupted loop data or order changed")?
     require(field(field(rows[0],"identity")?,"active_sprint")? == .Null && (try rows[0].get("ignored")) is .Err(_),"invalid optional fields")?
     let text = recorded(mut h,["resume","--slug=fixture"])?.out
     let parts = text.split("Interrupted goal loop alpha: 2 of 7 iterations used")
@@ -118,6 +118,8 @@ priv fn recovery_suite(pair:Pair,base:str) needs {FixtureDb,std.Unsafe,std.sys.F
         let dir = fixture(base,label)?
         let expected = recovery_case(dir,label,pair,false)?
         let actual = recovery_case(dir,label,pair,true)?
+        require(actual.records.len() == expected.records.len(),"$label record count mismatch")?
+        for i in 0..actual.records.len() { actual.records[i] = loop_shared(expected.records[i],actual.records[i])? }
         compare_history(label,actual,expected,true)?
         std.sys.Stdio.write_out("ok: recovery $label\n")?
     }

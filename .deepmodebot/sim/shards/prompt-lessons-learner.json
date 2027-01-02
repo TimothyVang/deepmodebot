@@ -1,0 +1,52 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Struggles the person already solved came back because nothing carried the solution from earlier chats into later prompts and rule files",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/README.md",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      "native/blood/hook_investigation_wire.blood",
+      "native/blood/lessons.blood",
+      "native/blood/learn_apply.blood",
+      "native/blood/learn_cli.blood",
+      "native/blood/learn_hook.blood",
+      "native/blood/learn_model.blood",
+      "native/blood/learn_read.blood",
+      "native/blood/learn_replay.blood",
+      "native/blood/learn_repo.blood",
+      "native/blood/learn_review.blood",
+      "native/blood/learn_store.blood"
+    ],
+    "fixed": [
+      "lesson-reaches-omp",
+      "lesson-reaches-claude",
+      "lesson-reaches-codex",
+      "broken-learner-never-blocks",
+      "invented-quote-rejected"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [
+      "lesson-reaches-omp",
+      "lesson-reaches-claude",
+      "lesson-reaches-codex",
+      "broken-learner-never-blocks",
+      "invented-quote-rejected"
+    ],
+    "proposal_sha256": "89747fb7dcc82f3290acd7ca0ef8fa0e62e8bc4756d2e2c6a7f86e9c78ade49b",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Learn from the person's own chats: read omp, Claude Code and Codex history, let Opus find struggles and ChatGPT disprove the lessons, test them by replay, and hand fitting ones to later prompts without ever blocking one"
+  },
+  "name": "Struggles the person already solved came back because nothing carried the solution from earlier chats into later prompts and rule files",
+  "opened_round": 1,
+  "problem_id": "P-9b385cf3",
+  "proposal_id": "prompt-lessons-learner",
+  "schema_version": 1
+}

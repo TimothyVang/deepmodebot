@@ -1,14 +1,14 @@
 // node native/blood/outcome_live.test.mjs .scratch/dmb-blood.exe path/to/reference/dmb.exe
 // node native/blood/outcome_live.test.mjs --reference-only path/to/reference/dmb.exe
-import {installFixture} from "./fixture.mjs";
+import {assertSpawned,installFixture} from "./fixture.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {copyFileSync,existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
+import {copyFileSync,existsSync,mkdirSync,readFileSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
-import {bin,blood,referenceOnly,rust,workspace} from "./live.test.mjs";
+import {bin,blood,referenceOnly,rust,workspace,moveFolder} from "./live.test.mjs";
 
 const windows=process.platform==="win32";
 const suffix=windows?".exe":"";
@@ -66,7 +66,7 @@ function compare(command,exercise) {
         const argv=["verify-control",command,"--root",".",...args];
         const proc=spawnSync(binary,argv,{cwd:repo,env,input:JSON.stringify(packet),encoding:"utf8",
           timeout:30000,windowsHide:true});
-        if (proc.error) throw proc.error;
+        assertSpawned(proc);
         const {stdout,stderr}=proc;
         assert.equal(proc.status,status,[binary,...argv,stdout,stderr].join(" "));
         // Concurrent exits can arrive in either order. Keep all names and exit codes.
@@ -81,7 +81,7 @@ function compare(command,exercise) {
     }
     const expected=scenario(programs[0]);
     if (!referenceOnly) {
-      renameSync(expected.home,expected.home+"-reference");
+      moveFolder(expected.home,expected.home+"-reference");
       assert.deepEqual(scenario(programs[1]),expected);
     }
   });

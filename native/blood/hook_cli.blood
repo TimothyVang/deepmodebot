@@ -72,12 +72,12 @@ priv fn hook_git_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sy
     0
 }
 
-priv fn hook_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Clock,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
+priv fn hook_cli(args: Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Clock,std.sys.Random,std.tasks.Tasks,Sqlite,std.Unsafe,CiVolumes } fails { std.sys.IoError } {
     let at: u64 = if (args.get(0) ?? "") == "hook" { 1 } else { 0 }
     let sub = args.get(at) ?? ""
     match sub {
         "" | "--help" | "-h" | "help" => {
-            std.sys.Stdio.write_out("dmb hook — native Blood lifecycle hooks\nUsage:\ndmb hook agy [enforce]\ndmb hook claude [enforce | if-active <data-dir> | activate <data-dir> | session-notice | stop <data-dir>]\ndmb hook codex [auto | session-start | activate | if-active | enforce | stop] [data-dir | --data-dir <dir>]\ndmb hook omp <session-start | before-agent-start | before-subagent-spawn | tool-call | session-stop>\ndmb hook git [--command <cmd> | --check <cmd>] [--cwd <dir>] [--json]\n")?
+            std.sys.Stdio.write_out("dmb hook — native Blood lifecycle hooks\nUsage:\ndmb hook agy [enforce]\ndmb hook claude [enforce | if-active <data-dir> | activate <data-dir> | session-notice | post <data-dir> | stop <data-dir>]\ndmb hook codex [auto | session-start | activate | if-active | enforce | post | stop] [data-dir | --data-dir <dir>]\ndmb hook omp <session-start | before-agent-start | before-subagent-spawn | tool-call | tool-result | session-stop>\ndmb hook git [--command <cmd> | --check <cmd>] [--cwd <dir>] [--json]\n")?
             if sub.is_empty() { 1 } else { 0 }
         }
         "git" | "git-guard" => hook_git_cli(args.slice(at+1,args.len()))?

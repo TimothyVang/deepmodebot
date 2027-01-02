@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "Two blind reviewers found that off did not reach a running worker, skipped checks counted as passed, a quoted sentence could reach the public repository, and an existing folder could be removed.",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_cli.blood",
+      "native/blood/learn_repo.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 7,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "6e6a6b2c30fb8397171766e50dfbdc6b64324297259d17ed71d7b325ea7e6cbf",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 7,
+    "what": "Stop a running background worker once learning is off, keep lessons that repeat the person's words or account name out of the public repository, merge only when a check really succeeded, and use a fresh folder for each pull request. The edit was compiled and partly unit tested before this entry."
+  },
+  "name": "Two blind reviewers found that off did not reach a running worker, skipped checks counted as passed, a quoted sentence could reach the public repository, and an existing folder could be removed.",
+  "opened_round": 1,
+  "problem_id": "P-758cff90",
+  "proposal_id": "prompt-lessons-review-1",
+  "schema_version": 1
+}

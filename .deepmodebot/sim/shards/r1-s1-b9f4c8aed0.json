@@ -1,0 +1,40 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "investigation",
+    "cause_key": "P-8c761f04",
+    "domain": "agents",
+    "files": [
+      "native/blood/hook_investigation.blood",
+      "native/blood/hook_investigation_wire.blood",
+      "native/blood/hook_investigation_tests.blood",
+      "native/blood/hook_omp.blood",
+      "native/blood/hook_claude.blood",
+      "native/blood/hook_codex.blood",
+      "native/blood/hook_agy.blood",
+      "native/blood/hook_cli.blood",
+      "plugins/deepmodebot/hooks.json",
+      "plugins/deepmodebot/hooks/hooks.json",
+      "plugins/deepmodebot/skills/deepmodebot/assets/contain/omp-contain.ts",
+      ".omp/skills/verify-deepmodebot/features/workflows.md",
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1697,
+    "policy": "Rust hooks; isolated session receipts; preserve existing denials",
+    "predicted": [],
+    "proposal_sha256": "b9f4c8aed0e7f97a60482569c45c678b7ca6c1c8a20c51c2d8626ef275257dd6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1697,
+    "what": "Port the investigation evidence state to the Blood hooks. Stalled tool calls get a note instead of a denial, repeated or premature questions to the user stay denied, and only the first unverified stop continues the work. Written before this entry was filed; the focused tests had already run."
+  },
+  "name": "Pre-call streaks discard failed investigations between prompts and do not distinguish outcome proof, conflicting user observations or repeated escalations",
+  "opened_round": 1,
+  "problem_id": "P-8c761f04",
+  "proposal_id": "r1-s1-b9f4c8aed0",
+  "schema_version": 1
+}

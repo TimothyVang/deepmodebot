@@ -229,7 +229,12 @@ priv fn loop_run_suite(pair:Pair,base:str,program:str)
             let c = RunCase {local,exe,candidate}
             run_scenario(mut c,label)?
             if candidate {
-                compare_records(label,expected,c.records)?
+                compare_loop_records(label,expected,c.records)?
+                if label == "preview" {
+                    let routine = false
+                    for i in 0..c.records.len() { routine = routine || (c.records[i].as_str() ?? "").contains(LOOP_ROUTINE) }
+                    require(routine,"prompt lost the routine decision rule")?
+                }
                 if label == "preview" {
                     let goal = "---\ngoal: Verify local notes\ncheck: git grep -q step9 -- notes.txt\nprotect: README.md\nharness: omp\nharness_args: progress\n---\n"
                     std.sys.write_text(join(c.local.repo,"notes.md"),goal)?

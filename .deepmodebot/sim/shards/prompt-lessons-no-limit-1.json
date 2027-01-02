@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "The learner stopped for the day at 60 model calls, so 917 old prompts and the newest ones stayed unreviewed",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_hook.blood",
+      "native/blood/learn_model.blood",
+      "native/blood/learn_store.blood",
+      "native/blood/learn_cli.blood",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1748,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "5a0ae4221bbde6207946d7e2252e9e08d70a258e01ee00cccbfd0bf54833bad6",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1748,
+    "what": "Remove the default limit of 60 model calls a day, as the user asked. A number in daily_calls still sets one, 0 still means no calls, and two failed calls still bring an hour of rest."
+  },
+  "name": "The learner stopped for the day at 60 model calls, so 917 old prompts and the newest ones stayed unreviewed",
+  "opened_round": 1,
+  "problem_id": "P-aba5945c",
+  "proposal_id": "prompt-lessons-no-limit-1",
+  "schema_version": 1
+}

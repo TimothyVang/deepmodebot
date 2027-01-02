@@ -1,0 +1,32 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "P-8c761f04",
+    "domain": "harness",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/workflows.md"
+    ],
+    "fixed": [
+      "mirror-parity"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "default",
+    "predicted": [
+      "mirror-parity"
+    ],
+    "proposal_sha256": "2ccfbc94c19f8690e685d63c5ba83da516957f2b75fa8496cb3ef7168e77d6c8",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Keep generated verification feature map in sync with its source for all harnesses"
+  },
+  "name": "Pre-call streaks discard failed investigations between prompts and do not distinguish outcome proof, conflicting user observations or repeated escalations",
+  "opened_round": 1,
+  "problem_id": "P-8c761f04",
+  "proposal_id": "investigation-mirror",
+  "schema_version": 1
+}

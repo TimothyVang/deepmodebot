@@ -107,6 +107,12 @@ function compare(name,exercise,auth=false) {
           } else {
             assert.match(type,/^application\/json/);
             value = JSON.parse(text);
+            if(path.split("?")[0]==="/api/studio/sim" && Array.isArray(value.files)) {
+              const byName = value.files.toSorted((a,b)=>a.name<b.name?-1:1);
+              // The reference returns directory order, which depends on the filesystem.
+              if(label==="blood") assert.deepEqual(value.files,byName);
+              value.files = byName;
+            }
           }
           const cors = {};
           if(headers.Origin) {

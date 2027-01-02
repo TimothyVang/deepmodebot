@@ -49,7 +49,7 @@ priv fn lifecycle_run(mut h:Lifecycle,args:Vec<str>,status:u8 = 0,input:str = ""
     let r = input_run(h.local,h.exe,args,input,30000000000)?
     require(r.status == status,"${std.json.encode(args)} expected $status, got ${r.status}: ${r.err} ${r.out}")?
     h.records.push(parse(std.json.encode(r.err))?)
-    h.records.push(if status == 0 && args.contains("--json") { parse(r.out)? } else { parse(std.json.encode(r.out))? })
+    h.records.push(if status == 0 && args.contains("--json") { board_json(r.out)? } else { parse(std.json.encode(r.out))? })
     r
 }
 
@@ -67,7 +67,7 @@ priv fn lifecycle_mutate(mut h:Lifecycle,command:str,args:Vec<str> = [],plain:bo
     for arg in args { argv.push(arg.clone()) }
     if !plain { argv.push("--json") }
     let r = lifecycle_run(mut h,argv,0,input)?
-    let state = if plain { parse("null")? } else { parse(r.out)? }
+    let state = if plain { parse("null")? } else { board_json(r.out)? }
     let files = lifecycle_snapshot(h.local)?
     h.records.push(files.clone())
     let pointer = if std.sys.Fs.exists(join(h.local.repo,".scratch/spec-rubric/latest.json"))? {
@@ -79,7 +79,7 @@ priv fn lifecycle_mutate(mut h:Lifecycle,command:str,args:Vec<str> = [],plain:bo
     }
     let stored = field(files,"$slug.db")?
     let board = first_board(stored)?
-    let reference = parse(board_run(h.local,h.reader,["spec","status","--slug",slug.clone(),"--json"])?.out)?
+    let reference = board_json(board_run(h.local,h.reader,["spec","status","--slug",slug.clone(),"--json"])?.out)?
     require(field(reference,"lock_ok")?.as_bool() == .Some(true),"board lock failed")?
     require(field(reference,"current_tree_sha")? == field(board,"baseline_tree_sha")?,"tree mismatch")?
     require(digest_text(field(reference,"current_tree_sha")?.as_str() ?? ""),"invalid tree digest")?
@@ -89,7 +89,7 @@ priv fn lifecycle_mutate(mut h:Lifecycle,command:str,args:Vec<str> = [],plain:bo
     if plain && command != "resume" { require(r.out == "$markdown\n","plain output mismatch")? }
     if !plain {
         let selected = state.get("board") ?? state.clone()
-        require(equivalent(selected,reference),"state mismatch")?
+        require(equivalent(selected,reference),"state mismatch after $command: ${json_difference(selected,reference)}")?
     }
     if command == "init" || command == "attach" {
         require(field(pointer,"slug")?.as_str() == .Some(slug.clone()),"pointer slug mismatch")?

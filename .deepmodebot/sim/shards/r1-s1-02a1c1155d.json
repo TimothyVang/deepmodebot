@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Inventory only gates candidates already listed and scrape was pinned to size none, so collection stopped at partial coverage and the user had to re-prompt",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/crates/dmb-orchestrate/src/loop_runner.rs",
+      "native/crates/dmb-orchestrate/src/loop_runner/scope.rs",
+      "native/crates/dmb-orchestrate/src/tournament.rs",
+      "native/crates/dmb-orchestrate/src/autoroute.rs",
+      "plugins/deepmodebot/skills/deepmodebot/references/full-scope.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/scrape.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 54,
+    "policy": "omp/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "02a1c1155dfbc2f3b3c10d8eedcca68a9228e5c0d7cb71612f01b2ba742a59b4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 54,
+    "what": "Gate collect-everything jobs on source coverage, dry sweeps and downloaded artifacts; route them to scrape with a real size"
+  },
+  "name": "Inventory only gates candidates already listed and scrape was pinned to size none, so collection stopped at partial coverage and the user had to re-prompt",
+  "opened_round": 1,
+  "problem_id": "P-b4d600be",
+  "proposal_id": "r1-s1-02a1c1155d",
+  "schema_version": 1
+}

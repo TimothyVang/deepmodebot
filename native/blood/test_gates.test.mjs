@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {copyFileSync,existsSync,mkdirSync,readFileSync,renameSync,symlinkSync,writeFileSync} from "node:fs";
+import {copyFileSync,existsSync,mkdirSync,readFileSync,symlinkSync,writeFileSync} from "node:fs";
 import {delimiter,dirname,join} from "node:path";
 import test from "node:test";
-import {blood,rust,referenceOnly,workspace} from "./live.test.mjs";
+import {blood,rust,referenceOnly,workspace,moveFolder} from "./live.test.mjs";
 
 const file = "src/math.cjs";
 const spec = "eligible.test.cjs";
@@ -65,7 +65,7 @@ function compare(gate,exercise) {
     }
     const expected=scenario(rust);
     if (referenceOnly) return;
-    renameSync(expected.home,expected.home+"-reference");
+    moveFolder(expected.home,expected.home+"-reference");
     assert.deepEqual(scenario(blood).records,expected.records);
   });
 }

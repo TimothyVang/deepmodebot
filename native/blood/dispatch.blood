@@ -89,6 +89,7 @@ priv fn dispatch_cli(command:str, args:Vec<str>, studio:bool) -> u8 needs { Leas
         "init" | "project-setup" => project_setup_cli(rest,command == "init")?
         "model-setup" => model_setup_cli(rest)?
         "relay" => relay_cli(rest)?
+        "live-view" => live_view_cli(rest)?
         "statechart" => chart_cli(rest)?
         "sim" => sim_cli(rest)
         "board" => jobs_cli(rest)

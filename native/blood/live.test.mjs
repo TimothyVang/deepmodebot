@@ -3,7 +3,7 @@
 import {installFixture,linkFixtureTool,testFolder} from "./fixture.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from "node:fs";
+import {copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync} from "node:fs";
 import {delimiter, dirname, join, resolve} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {fileURLToPath} from "node:url";
@@ -24,6 +24,18 @@ function executable(name) {
     }
   }
   throw new Error("Executable not found: " + name);
+}
+
+// Windows refuses to rename a folder while a scanner or an exiting process still holds a file in it.
+export function moveFolder(from, to) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return renameSync(from, to);
+    } catch (error) {
+      if (!windows || tries === 25 || !["EPERM","EBUSY","EACCES"].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    }
+  }
 }
 
 const rust = executable(process.argv[3] ?? "dmb");
@@ -329,7 +341,34 @@ function rejectedTurn(exe,label,quota) {
 }
 
 // The MCP comparison reuses this fixture without registering live CLI tests.
-export {rust, blood, referenceOnly, workspace, fake, image, bin, rows};
+// Blood reports each proof's input fingerprint. The pinned reference predates that field.
+function parseShared(text) {
+  return JSON.parse(text,(key,value)=>{
+    if(key!=="current_proof_sha") return value;
+    assert.match(value,/^[a-f0-9]{64}$/);
+    return undefined;
+  });
+}
+
+// Blood links the macOS system SQLite, whose map files differ in size from the
+// reference's bundled copy. Zero stays distinct because it means no map exists.
+const ownSqlite = process.platform === "darwin";
+function mapSizes(data) {
+  if(!ownSqlite) return data;
+  return JSON.parse(JSON.stringify(data),(key,value)=>{
+    if(typeof value==="string") return value
+      .replace(/\b[1-9]\d*\.\d( ?KB\b)/g,"<size>$1")
+      .replace(/reclaimed \d+ bytes \([1-9]\d* -> [1-9]\d*\)/g,"reclaimed <size> bytes");
+    if(["db_size_kb","before_bytes","after_bytes"].includes(key) && value>0) return "<size>";
+    if(key==="reclaimed_bytes") {
+      assert.ok(Number.isInteger(value) && value>=0);
+      return "<size>";
+    }
+    return value;
+  });
+}
+
+export {rust, blood, referenceOnly, workspace, fake, image, bin, rows, parseShared, mapSizes};
 
 if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) registerLiveTests();
 

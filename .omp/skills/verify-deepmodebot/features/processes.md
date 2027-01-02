@@ -15,3 +15,7 @@ Retain any readiness/cleanup failure and controller diagnostics. Fresh verificat
 ## Test world copies
 
 Run `node --test test/world.test.mjs` against the checkout's `dmb`. In a disposable project, pair an old slot record with a replacement copy's PID. `world stop` must report zero ended and leave the replacement serving the same world. `world run` must refuse the occupied port without resetting it. Repeat shutdown with a legacy PID-only record. Then close a verified copy's listener without exiting. `world stop` must report one ended, the app process must be gone and the slot record removed.
+
+## Live page
+
+Run from a disposable project: `dmb live-view open --no-browser`, then `plan`, `visual`, `proof` and `ask "Ship it?" --choices "Yes|No"`. Open the printed address in a browser and press an answer. `ask` must print that answer and the page must show it. Without the token the address must return 401. A second `open` must print the same address. After `done` the page must say it is finished, and `stop` must end the process and remove `.scratch/live-view/session.json`.

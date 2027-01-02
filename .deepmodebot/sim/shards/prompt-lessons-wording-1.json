@@ -1,0 +1,30 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "A draft lesson followed only the newest example of its case, so its wording missed most of the struggles it was meant to prevent",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "native/blood/learn_apply.blood",
+      "native/blood/learn_cli.blood",
+      "native/blood/learn_review.blood"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 6,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [],
+    "proposal_sha256": "a5d3560cc7a3da6d1ea44f39ab790d767ef4d80f3f656b30a601a5710d61d0dc",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 6,
+    "what": "Write each lesson once more from its whole case before the sceptic judges it, and only for struggles seen in two chats or an explicit always. The step was already unit tested before this entry."
+  },
+  "name": "A draft lesson followed only the newest example of its case, so its wording missed most of the struggles it was meant to prevent",
+  "opened_round": 1,
+  "problem_id": "P-d28d96e9",
+  "proposal_id": "prompt-lessons-wording-1",
+  "schema_version": 1
+}

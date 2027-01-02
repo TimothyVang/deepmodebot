@@ -116,15 +116,14 @@ priv fn moved_deleted_whole(rel: str, hunk: RewardHunk) -> bool {
     false
 }
 
-/// Takes deleted assertions out of the hunks when the same assertion arrived in
-/// a test that runs. One arrival explains one deletion.
-priv fn moved_credit(changes: SlopChanges, mut all: Vec<MovedFile>) needs { std.sys.Fs, std.sys.Process } {
-    let deleted = false
+priv fn moved_any_deleted(all: Vec<MovedFile>) -> bool {
     for file in all {
-        for hunk in file.hunks { if moved_deleted_whole(file.rel,hunk) { deleted = true; break } }
-        if deleted { break }
+        for hunk in file.hunks { if moved_deleted_whole(file.rel,hunk) { return true } }
     }
-    if !deleted { return }
+    false
+}
+
+priv fn moved_arrivals(changes: SlopChanges, all: Vec<MovedFile>) -> Map<str,u64> needs { std.sys.Fs, std.sys.Process } {
     let arrived = Map.new<str,u64>()
     for file in all {
         let here = Map.new<str,u64>()
@@ -134,19 +133,28 @@ priv fn moved_credit(changes: SlopChanges, mut all: Vec<MovedFile>) needs { std.
         }
         for key in here.keys() { moved_add(mut arrived,key,here.get(key) ?? 0) }
     }
+    arrived
+}
+
+priv fn moved_kept(rel: str, removed: Vec<str>, mut arrived: Map<str,u64>) -> Vec<str> {
+    let gone = Set.new<u64>()
+    for old in moved_removed(rel,removed) {
+        if moved_take(mut arrived,old.text) { let _ = gone.insert(old.at) }
+    }
+    let kept: Vec<str> = []
+    for at in 0..removed.len() { if !gone.contains(at) { kept.push(removed[at].clone()) } }
+    kept
+}
+
+/// Takes deleted assertions out of the hunks when the same assertion arrived in
+/// a test that runs. One arrival explains one deletion.
+priv fn moved_credit(changes: SlopChanges, mut all: Vec<MovedFile>) needs { std.sys.Fs, std.sys.Process } {
+    if !moved_any_deleted(all) { return }
+    let arrived = moved_arrivals(changes,all)
     for f in 0..all.len() {
         for h in 0..all[f].hunks.len() {
             if !moved_deleted_whole(all[f].rel,all[f].hunks[h]) { continue }
-            let gone = Set.new<u64>()
-            for old in moved_removed(all[f].rel,all[f].hunks[h].removed) {
-                if moved_take(mut arrived,old.text) { let _ = gone.insert(old.at) }
-            }
-            if gone.is_empty() { continue }
-            let kept: Vec<str> = []
-            for at in 0..all[f].hunks[h].removed.len() {
-                if !gone.contains(at) { kept.push(all[f].hunks[h].removed[at].clone()) }
-            }
-            all[f].hunks[h].removed = kept
+            all[f].hunks[h].removed = moved_kept(all[f].rel,all[f].hunks[h].removed,mut arrived)
         }
     }
 }
@@ -188,23 +196,31 @@ priv fn moved_old_tests(changes: SlopChanges, rel: str) -> Vec<SlopRange> needs 
     slop_inline_ranges(ext,text)
 }
 
+priv fn moved_inside(tests: Vec<SlopRange>, number: u64) -> bool {
+    for range in tests { if number >= range.start && number <= range.end { return true } }
+    false
+}
+
+priv fn moved_gone(changes: SlopChanges, rel: str, edits: Vec<MovedEdit>, wanted: Set<str>) -> Map<str,u64> needs { std.sys.Process } {
+    let gone = Map.new<str,u64>()
+    let useful = for edit in edits { if edit.removed && wanted.contains(edit.text) { break true } } else { false }
+    if !useful { return gone }
+    let tests = moved_old_tests(changes,rel)
+    for edit in edits {
+        if !edit.removed || !wanted.contains(edit.text) { continue }
+        if !moved_inside(tests,edit.number) { moved_add(mut gone,edit.text,1) }
+    }
+    for edit in edits { if !edit.removed { let _ = moved_take(mut gone,edit.text) } }
+    gone
+}
+
 /// Wanted lines that the change took out of product code, per language.
 priv fn moved_out(changes: SlopChanges, wanted: Set<str>) -> Map<str,u64> needs { std.sys.Process } {
     let out = Map.new<str,u64>()
     let .Some(diffs) = changes.diffs else { return out }
     for rel in diffs.keys() {
         if slop_test_file(rel) { continue }
-        let edits = moved_edits(diffs.get(rel) ?? "")
-        let useful = for edit in edits { if edit.removed && wanted.contains(edit.text) { break true } } else { false }
-        if !useful { continue }
-        let tests = moved_old_tests(changes,rel)
-        let gone = Map.new<str,u64>()
-        for edit in edits {
-            if !edit.removed || !wanted.contains(edit.text) { continue }
-            let inside = for range in tests { if edit.number >= range.start && edit.number <= range.end { break true } } else { false }
-            if !inside { moved_add(mut gone,edit.text,1) }
-        }
-        for edit in edits { if !edit.removed { let _ = moved_take(mut gone,edit.text) } }
+        let gone = moved_gone(changes,rel,moved_edits(diffs.get(rel) ?? ""),wanted)
         let language = moved_language(rel)
         for line in gone.keys() { moved_add(mut out,"$language\u{0}$line",gone.get(line) ?? 0) }
     }

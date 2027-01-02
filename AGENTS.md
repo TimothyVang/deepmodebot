@@ -51,3 +51,4 @@
 | `plugins/` | what users install: skills, commands, agents and plugin manifests |
 | `test/` | Node tests of the packaged command line |
 | `trending/` | the generated catalog of trending repositories |
+| `ui/` | source of the live page that builds into `native/data/live-view/` |

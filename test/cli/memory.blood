@@ -20,6 +20,30 @@ priv fn equivalent(a:std.json.Value,b:std.json.Value) -> bool {
     a == b
 }
 
+priv fn json_difference(a:std.json.Value,b:std.json.Value,path:str = "$") -> str {
+    if equivalent(a,b) { return "" }
+    if a is .Object {keys,values} {
+        if b is .Object {keys:other,..} {
+            for i in 0..keys.len() {
+                let value = b.get(keys[i]) ?? { return "$path.${keys[i]} is missing on the right" }
+                let inner = json_difference(values[i],value,"$path.${keys[i]}")
+                if !inner.is_empty() { return inner }
+            }
+            for i in 0..other.len() { if (try a.get(other[i])) is .Err(_) { return "$path.${other[i]} is missing on the left" } }
+        }
+    }
+    if a is .List {items} {
+        if b is .List {items:other} {
+            if items.len() != other.len() { return "$path has ${items.len()} and ${other.len()} items" }
+            for i in 0..items.len() {
+                let inner = json_difference(items[i],other[i],"$path[$i]")
+                if !inner.is_empty() { return inner }
+            }
+        }
+    }
+    "$path: ${a.encode()} vs ${b.encode()}"
+}
+
 priv fn memory(exe:str,root:str,action:str,extra:Vec<str> = []) -> str needs {std.sys.Process} fails {Failure} {
     let args:Vec<str> = ["memory",action.clone(),"--root",root.clone()]
     for arg in extra { args.push(arg.clone()) }
