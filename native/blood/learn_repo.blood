@@ -4,7 +4,9 @@ priv const LEARN_BRANCH: str = "deepmode/lessons"
 priv const LEARN_SOURCE: str = "native/blood/learn_repo.blood"
 
 @derive(std.Json)
-priv struct LearnSent { lines: Vec<str> = [], at: str = "", note: str = "", open: str = "", voted: str = "" }
+priv struct LearnSent { lines: Vec<str> = [], at: str = "", note: str = "", open: str = "", head: str = "", voted: str = "" }
+
+priv struct LearnOffer { url: str, head: str }
 
 @derive(std.Json)
 priv struct LearnVote { approve: bool, reason: str }
@@ -20,7 +22,7 @@ priv fn learn_public(line: str) -> bool {
     true
 }
 
-/// A line that repeats the person's own words from a chat, or the name of their account, stays on this computer.
+/// A line that repeats two or more of the person's own words from a chat, or the name of their account, stays on this computer.
 priv fn learn_personal(db: u64, line: str) -> bool needs { Sqlite,std.Unsafe,std.sys.Env } fails { DbError } {
     let said = learn_squash(line)
     let parts = home_dir().replace("\\","/").split("/")
@@ -28,7 +30,7 @@ priv fn learn_personal(db: u64, line: str) -> bool needs { Sqlite,std.Unsafe,std
     if account.len() > 2 && said.contains(account) { return true }
     for row in learn_rows(db,"SELECT quote FROM evidence",[],1)? {
         let quote = learn_squash(row[0])
-        if quote.split(" ").len() >= 4 && said.contains(quote) { return true }
+        if quote.contains(" ") && said.contains(quote) { return true }
     }
     false
 }
@@ -95,16 +97,21 @@ priv fn learn_publish(db: u64, config: LearnConfig) -> str needs { Sqlite,std.Un
     if lines == sent.lines || (!sent.at.is_empty() && sent.at > learn_ago(24)) { return "" }
     let dir = native_join(config.repo,".worktrees/deepmode-lessons-${learn_mark(learn_now())}")
     let result = try learn_publish_now(config,dir,lines)
-    let note = match result {
-        .Ok(url) => url.clone()
-        .Err(DbError { message }) => "not sent: $message"
+    sent.at = learn_now()
+    match result {
+        .Ok(offer) => {
+            sent.lines = lines
+            sent.note = offer.url.clone()
+            sent.open = offer.url.clone()
+            sent.head = offer.head.clone()
+        }
+        .Err(DbError { message }) => { sent.note = "not sent: $message" }
     }
-    let done = result.is_ok()
-    learn_write("sent.json",std.json.encode(LearnSent { lines:if done { lines } else { sent.lines },at:learn_now(),note:note.clone(),open:if done { note.clone() } else { sent.open },voted:sent.voted }))?
-    note
+    learn_write("sent.json",std.json.encode(sent))?
+    sent.note
 }
 
-priv fn learn_publish_now(config: LearnConfig, dir: str, lines: Vec<str>) -> str needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
+priv fn learn_publish_now(config: LearnConfig, dir: str, lines: Vec<str>) -> LearnOffer needs { std.sys.Fs,std.sys.Env,std.sys.Process } fails { DbError } {
     let dmb = studio_executable()?
     let _ = learn_git("fetch",config.repo,["fetch","--quiet","origin","main"])?
     let _ = learn_git("waiting until the learner is in main",config.repo,["cat-file","-e","origin/main:$LEARN_SOURCE"])?
@@ -114,7 +121,8 @@ priv fn learn_publish_now(config: LearnConfig, dir: str, lines: Vec<str>) -> str
     let _ = learn_git("stage",dir,["add","AGENTS.md",".deepmodebot"])?
     let _ = learn_git("commit",dir,["commit","--quiet","-m","Add lessons learned from earlier chats"])?
     let _ = learn_git("push",dir,["push","--quiet","--force-with-lease","origin","HEAD:refs/heads/$LEARN_BRANCH"])?
-    learn_pull_request(dir,lines)?
+    let head = learn_git("read the commit",dir,["rev-parse","HEAD"])?.trim()
+    LearnOffer { url:learn_pull_request(dir,lines)?,head }
 }
 
 /// True only when a check on this commit succeeded and none failed or is still running. A skipped check proves nothing.
@@ -130,11 +138,17 @@ priv fn learn_checks_green(view: std.json.Value) -> bool {
     passed
 }
 
+/// Only the exact commit this computer pushed may be merged, once. Anything added to the branch later needs the person.
+priv fn learn_may_land(sent: LearnSent, view: std.json.Value) -> bool {
+    let head = board_display(view,"headRefOid")
+    !head.is_empty() && head == sent.head && head != sent.voted && board_display(view,"baseRefName") == "main" && learn_checks_green(view)
+}
+
 priv fn learn_votes(db: u64, config: LearnConfig, diff: str) -> bool needs { Sqlite,std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { DbError } {
     let yes: u64 = 0
     for model in [config.challenger.clone(),config.finder.clone(),config.challenger.clone()] {
-        let ask = LearnAsk { kind:"vote",model:model.clone(),effort:"medium",system:LEARN_VOTE_SYSTEM.clone(),prompt:"DIFF\n${learn_clip(diff,60000)}",schema:LEARN_VOTE_SCHEMA.clone() }
-        let vote = std.json.decode<LearnVote>(learn_ask(db,ask)?.encode()) ?? { fail DbError { message:"a reviewer answered in the wrong form" } }
+        let ask = LearnAsk { kind:"vote",model:model.clone(),effort:"medium",system:LEARN_VOTE_SYSTEM.clone(),prompt:"DIFF\n$diff",schema:LEARN_VOTE_SCHEMA.clone() }
+        let vote = std.json.decode<LearnVote>(learn_ask(db,config,ask)?.encode()) ?? { fail DbError { message:"a reviewer answered in the wrong form" } }
         if vote.approve { yes += 1 }
     }
     yes >= 2
@@ -151,11 +165,14 @@ priv fn learn_land(db: u64, config: LearnConfig) -> str needs { Sqlite,std.Unsaf
         learn_write("sent.json",std.json.encode(sent))?
         return ""
     }
-    if head.is_empty() || head == sent.voted || board_display(view,"baseRefName") != "main" || !learn_checks_green(view) { return "" }
+    if !learn_may_land(sent,view) || !learn_three_left(db,config)? { return "" }
     let _ = learn_git("fetch",config.repo,["fetch","--quiet","origin","main"])?
     let policy = std.json.Value.parse(learn_git("read the merge policy",config.repo,["show","origin/main:.deepmodebot.json"]) ?? "{}") ?? .Null
     if (policy.get("autonomousMerge") ?? .Null).as_bool() == .Some(false) { return "" }
-    let good = learn_votes(db,config,learn_step_of("read the change","gh",["pr","diff",sent.open.clone()])?)?
+    let diff = learn_step_of("read the change","gh",["pr","diff",sent.open.clone()])?
+    if diff.len() > 60000 { fail DbError { message:"the change is too large to review" } }
+    let good = learn_votes(db,config,diff)?
+    if learn_stopped(config) { return "" }
     sent.voted = head.clone()
     sent.note = if good { "merged ${sent.open}" } else { "the reviewers did not approve ${sent.open}" }
     if good {
@@ -174,6 +191,13 @@ test "a pull request without finished green checks is never merged" {
     }
 }
 
+test "only the commit that was offered is merged, and only once" {
+    let view = std.json.Value.parse(r#"{"headRefOid":"abc","baseRefName":"main","statusCheckRollup":[{"conclusion":"SUCCESS"}]}"#)?
+    assert learn_may_land(LearnSent { head:"abc" },view)
+    assert !learn_may_land(LearnSent { head:"other" },view) && !learn_may_land(LearnSent {},view)
+    assert !learn_may_land(LearnSent { head:"abc",voted:"abc" },view)
+}
+
 test "private words keep a lesson out of the public repository" {
     assert learn_public("- Finish every part before you say done.")
     for line in ["- Open C:\\Users\\me","- Write to me@example.com","- See https://x.y","- Look in ~/notes"] { assert !learn_public(line) }
@@ -186,9 +210,10 @@ test "a lesson that repeats the person's words or account name is not public" {
         let db = open_db(":memory:",false)?
         defer { let _ = Sqlite.close(db) }
         execute(db,LEARN_SCHEMA)?
-        execute(db,"INSERT INTO turns VALUES(1,'k','omp','s','/','x','p','r','b',1,'read'); INSERT INTO cases VALUES(1,'t','s','c','open','','x'); INSERT INTO evidence VALUES(1,1,'struggle','I keep having to remind you'),(1,1,'fix','tests')")?
+        execute(db,"INSERT INTO turns VALUES(1,'k','omp','s','/','x','p','r','b',1,'read'),(2,'k2','omp','s','/','x','p','r','b',1,'read'); INSERT INTO cases VALUES(1,'t','s','c','open','','x'); INSERT INTO evidence VALUES(1,1,'struggle','I keep having to remind you'),(1,2,'struggle','Project Bluebird'),(1,1,'fix','tests')")?
         assert learn_personal(db,"- When told \"I keep  having to remind YOU\", check first.")?
         assert learn_personal(db,"- Ask Maria before merging.")?
+        assert learn_personal(db,"- Check project bluebird first.")?
         assert !learn_personal(db,"- Run the tests before you say done.")?
     }
 }

@@ -26,7 +26,8 @@ priv struct LearnConfig {
     on: bool = false,
     repo: str = "",
     rules: str = "",
-    daily_calls: u64 = 60,
+    /// No number means no daily limit, and 0 means no model calls.
+    daily_calls: Option<u64> = .None,
     finder: str = "anthropic/claude-opus-5-6",
     challenger: str = "openai-codex/gpt-6.2-sol",
 }

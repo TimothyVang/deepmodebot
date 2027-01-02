@@ -35,7 +35,7 @@ priv fn learn_replay_arm(db: u64, config: LearnConfig, prompts: Vec<str>, lesson
     let text = if lesson.is_empty() { "" } else { "Standing rule: $lesson\n\n" }
     for i in 0..prompts.len() { text.push("Request ${i+1}:\n${prompts[i]}\n\n") }
     let ask = LearnAsk { kind:"replay",model:config.finder.clone(),effort:"low",system:LEARN_REPLY_SYSTEM.clone(),prompt:text,schema:LEARN_REPLY_SCHEMA.clone() }
-    let got = std.json.decode<LearnAnswers>(learn_ask(db,ask)?.encode()) ?? { fail DbError { message:"the replay answered in the wrong form" } }
+    let got = std.json.decode<LearnAnswers>(learn_ask(db,config,ask)?.encode()) ?? { fail DbError { message:"the replay answered in the wrong form" } }
     let out = ""
     for reply in got.answers { out.push("Answer ${reply.n}: ${learn_clip(reply.answer,1500)}\n") }
     out
@@ -88,7 +88,7 @@ priv fn learn_replay(db: u64, config: LearnConfig) -> bool needs { Sqlite,std.Un
     for i in 0..prompts.len() { text.push("Request ${i+1}:\n${prompts[i]}\n\n") }
     text.push("AGENT A\n$a\nAGENT B\n$b")
     let ask = LearnAsk { kind:"blind",model:config.challenger.clone(),effort:"medium",system:LEARN_BLIND_SYSTEM.clone(),prompt:text,schema:LEARN_BLIND_SCHEMA.clone() }
-    let verdict = std.json.decode<LearnBlind>(learn_ask(db,ask)?.encode()) ?? { fail DbError { message:"the blind judge answered in the wrong form" } }
+    let verdict = std.json.decode<LearnBlind>(learn_ask(db,config,ask)?.encode()) ?? { fail DbError { message:"the blind judge answered in the wrong form" } }
     let result = learn_replay_result(verdict,with)
     let state = learn_next_state(result,row[3] == "1",row[4] == "1")
     execute_bound(db,"UPDATE lessons SET replay=?2,reason=?3,state=?4,live_at=CASE WHEN ?4 IN ('live','hint','asks') THEN ?5 ELSE '' END WHERE id=?1 AND state='checked'",

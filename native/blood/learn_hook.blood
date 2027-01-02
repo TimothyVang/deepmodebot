@@ -85,7 +85,7 @@ priv fn learn_prompt(harness: str, sid: str, cwd: str, prompt: str) -> str needs
     let note = LearnNote { session:session.clone(),at:learn_now(),shown,wrong:learn_wrong(prompt) }
     for dir in ["inbox","seen"] { std.sys.Fs.make_dir_all(learn_file(dir)) ?? { return "" } }
     std.sys.Fs.write_atomic(learn_file("inbox/$session-${std.sys.Clock.wall().ns}.json"),std.json.encode(note)) ?? { return "" }
-    if config.daily_calls > 0 && !learn_working() { learn_start_worker() }
+    if (config.daily_calls ?? 1) > 0 && !learn_working() { learn_start_worker() }
     if lines.is_empty() { return "" }
     std.sys.Fs.write_atomic(seen_path,std.text.join(seen,"\n")) ?? { return "" }
     "Lessons from this person's earlier chats that fit this prompt. The prompt itself always wins over them.\n${std.text.join(lines,"\n")}\nIf the person says one is wrong, run `dmb lessons off <number>`."
