@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "Packaged route, source URLs and worked beat timings",
+    "cause_key": "The existing motion skill routes platform studies and render stacks but gives no specific character timing or bounded pose correction workflow for short cartoons.",
+    "domain": "motion-graphics",
+    "files": [
+      "plugins/deepmodebot/skills/motion-graphics/SKILL.md",
+      "plugins/deepmodebot/skills/motion-graphics/references/character-shorts.md"
+    ],
+    "fixed": [
+      "pose-first",
+      "source-trace"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "deepmodebot-motion-graphics",
+    "predicted": [
+      "pose-first",
+      "source-trace"
+    ],
+    "proposal_sha256": "0a5aac499101db543dd971677f425ced091f31f79917fed8188c9fe940d2895d",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Route 2D and 2.5D shorts to a sourced pose, contact, parallax and frame-local repair workflow with production-specific tool choices."
+  },
+  "name": "The existing motion skill routes platform studies and render stacks but gives no specific character timing or bounded pose correction workflow for short cartoons.",
+  "opened_round": 1,
+  "problem_id": "P-3883672e",
+  "proposal_id": "nik7517-2026-character-shorts",
+  "schema_version": 1
+}
