@@ -177,6 +177,12 @@ priv const UI_CRAFT_RULES: Vec<UiCraftRule> = [
     UiCraftRule { id: "ui-large-list-no-virtualization", severity: "P1",
         message: "Unbounded rows/logs/messages list rendered in a scroll container without virtualization.",
         sources: ["TanStack/virtual", "petyosi/react-virtuoso"] },
+    UiCraftRule { id: "ui-streaming-item-live-region", severity: "P1",
+        message: "`aria-live=\"polite\"`/`\"assertive\"` or `role=\"alert\"` placed inside a list iteration loop; move a single live region outside the loop or render one summary region.",
+        sources: ["vinayagrw/agentic-ui-patterns"] },
+    UiCraftRule { id: "ui-unsandboxed-genui-iframe", severity: "P1",
+        message: "Generative UI `<iframe srcDoc>` missing `sandbox` or combining `allow-scripts` with `allow-same-origin`.",
+        sources: ["vinayagrw/agentic-ui-patterns", "modelcontextprotocol/ext-apps"] },
     UiCraftRule { id: "ui-no-perf-budget", severity: "P1",
         message: "No recognized bundle/performance budget marker found in package.json or known configuration files; verify the project budget.",
         sources: ["ai/size-limit", "GoogleChrome/lighthouse-ci"] },
@@ -249,10 +255,12 @@ priv const UC_ASTRO_CLIENT_LOAD_OVERUSE: u64 = 54
 priv const UC_TOAST_WITHOUT_LIVE_REGION: u64 = 55
 priv const UC_ANIMATED_COMMAND_PALETTE: u64 = 56
 priv const UC_LARGE_LIST_NO_VIRTUALIZATION: u64 = 57
-priv const UC_PROJECT_BUDGET: u64 = 58
-priv const UC_PROJECT_A11Y: u64 = 59
-priv const UC_PROJECT_VISUAL: u64 = 60
-priv const UC_PROJECT_VITALS: u64 = 61
+priv const UC_STREAMING_ITEM_LIVE_REGION: u64 = 58
+priv const UC_UNSANDBOXED_GENUI_IFRAME: u64 = 59
+priv const UC_PROJECT_BUDGET: u64 = 60
+priv const UC_PROJECT_A11Y: u64 = 61
+priv const UC_PROJECT_VISUAL: u64 = 62
+priv const UC_PROJECT_VITALS: u64 = 63
 
 priv const UC_COMPONENT_EXTS: Vec<str> = ["jsx", "tsx", "vue", "svelte", "astro"]
 priv const UC_STYLE_BLOCK_EXTS: Vec<str> = ["html", "htm", "vue", "svelte", "astro"]
@@ -894,6 +902,137 @@ priv fn uc_markup(c: UcCtx, mut rows: Vec<Vec<u64>>) {
     if scroll && !uc_any(c.low,["react-virtuoso","@tanstack/react-virtual","@tanstack/virtual","react-window","virtua","usevirtualizer","<virtuoso",".slice("]) {
         rows[UC_LARGE_LIST_NO_VIRTUALIZATION] = uc_first_re(c,c.low,compile_rule(r"\b(?:rows|logs|messages|events|items|entries|records|lines|results)\??\.map\("))
     }
+    uc_streaming_live(c,mut rows)
+    uc_unsandboxed_iframes(c,mut rows)
+}
+
+priv fn uc_balanced_end(text: str, start: u64, open: u8, close: u8) -> u64 {
+    let depth: u64 = 1
+    let i = craft_code(text,start)
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == open { depth += 1 }
+        else if b == close {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i = craft_code(text,i+1)
+    }
+    text.len()
+}
+
+priv fn uc_push_live(c: UcCtx, start: u64, end: u64, live_re: Pattern, mut rows: Vec<Vec<u64>>) {
+    for m in craft_hits(c.low[start..end],live_re) {
+        rows[UC_STREAMING_ITEM_LIVE_REGION].push(craft_line(c.lines,start + m.start))
+    }
+}
+
+priv fn uc_svelte_each_end(low: str, start: u64, each_open: Pattern, each_close: Pattern) -> u64 {
+    let pos = start
+    let depth: u64 = 1
+    while pos < low.len() {
+        let next_open = find_rule(each_open,low,pos)
+        let next_close = find_rule(each_close,low,pos) ?? { return low.len() }
+        if next_open is .Some(op) && op.start < next_close.start {
+            depth += 1
+            pos = op.end
+        } else {
+            depth -= 1
+            pos = next_close.end
+            if depth == 0 { return next_close.start }
+        }
+    }
+    low.len()
+}
+
+priv fn uc_vfor_block_end(c: UcCtx, name: str, tag_end: u64) -> u64 {
+    let open_re = compile_rule("<${name}\\b")
+    let close_re = compile_rule("</${name}\\s*>")
+    let depth: u64 = 1
+    let scan = tag_end + 1
+    while scan < c.low.len() {
+        let nc = find_rule(close_re,c.low,scan) ?? { return tag_end }
+        let no = find_rule(open_re,c.low,scan)
+        if no is .Some(op) && op.start < nc.start {
+            let op_end = uc_tag_end(c.text,op.end)
+            if !c.low[op.end..op_end].trim_end().ends_with("/") { depth += 1 }
+            scan = op_end + 1
+        } else {
+            depth -= 1
+            scan = nc.end
+            if depth == 0 { return nc.start }
+        }
+    }
+    tag_end
+}
+
+priv fn uc_streaming_svelte(c: UcCtx, live_re: Pattern, mut rows: Vec<Vec<u64>>) {
+    if !c.low.contains("{#each") { return }
+    let each_open = compile_rule(r"\{#each\b")
+    let each_close = compile_rule(r"\{/each\}")
+    for h in craft_hits(c.low,each_open) {
+        let end = uc_svelte_each_end(c.low,h.end,each_open,each_close)
+        uc_push_live(c,h.end,end,live_re,mut rows)
+    }
+}
+
+priv fn uc_streaming_vue(c: UcCtx, live_re: Pattern, mut rows: Vec<Vec<u64>>) {
+    if !c.low.contains("v-for") { return }
+    let vfor_re = compile_rule(r"(?:^|\s)v-for\s*=")
+    let tag_re = compile_rule(r"<([a-z][a-z0-9-]*)\b")
+    let pos: u64 = 0
+    while pos < c.low.len() {
+        let th = find_rule(tag_re,c.low,pos) ?? { break }
+        pos = th.end
+        let tag_end = uc_tag_end(c.text,th.end)
+        let attrs = c.low[th.end..tag_end]
+        if !uc_match(attrs,vfor_re) { continue }
+        let block_end = if attrs.trim_end().ends_with("/") { tag_end } else { uc_vfor_block_end(c,th.groups[1],tag_end) }
+        uc_push_live(c,th.end,block_end,live_re,mut rows)
+    }
+}
+
+priv fn uc_streaming_angular(c: UcCtx, live_re: Pattern, mut rows: Vec<Vec<u64>>) {
+    if !c.low.contains("@for") { return }
+    for h in craft_hits(c.low,compile_rule(r"@for\s*\(")) {
+        let paren_end = uc_balanced_end(c.low,h.end,40,41)
+        let brace_pos = paren_end + 1
+        while brace_pos < c.low.len() && (c.low.byte(brace_pos) == 32 || c.low.byte(brace_pos) == 9 || c.low.byte(brace_pos) == 10 || c.low.byte(brace_pos) == 13) {
+            brace_pos += 1
+        }
+        if brace_pos >= c.low.len() || c.low.byte(brace_pos) != 123 { continue }
+        let brace_start = brace_pos + 1
+        let brace_end = uc_balanced_end(c.low,brace_start,123,125)
+        uc_push_live(c,brace_start,brace_end,live_re,mut rows)
+    }
+}
+
+priv fn uc_streaming_live(c: UcCtx, mut rows: Vec<Vec<u64>>) {
+    let live_re = compile_rule(r#"\baria-live\s*=\s*\{?\s*["'](?:polite|assertive)["']|\brole\s*=\s*\{?\s*["']alert["']"#)
+    if !uc_match(c.low,live_re) { return }
+    for call in craft_call_bodies(c.low,compile_rule(r"\.(?:map|foreach)\(")) {
+        let body_start = call.offset + (if c.low[call.offset..].starts_with(".map(") { 5 } else { 9 })
+        uc_push_live(c,body_start,body_start + call.body.len(),live_re,mut rows)
+    }
+    uc_streaming_svelte(c,live_re,mut rows)
+    uc_streaming_vue(c,live_re,mut rows)
+    uc_streaming_angular(c,live_re,mut rows)
+}
+
+priv fn uc_unsandboxed_iframes(c: UcCtx, mut rows: Vec<Vec<u64>>) {
+    let srcdoc_re = compile_rule(r"(?:^|\s)srcdoc\s*=")
+    let sandbox_re = compile_rule(r#"(?:^|\s)sandbox(?:\s*=\s*(?:\{([^}]*)\}|["']([^"']*)["']|([^\s/>]+)))?(?:\s|/|$)"#)
+    for t in uc_tags(c,"iframe") {
+        if !uc_match(t.attrs,srcdoc_re) { continue }
+        if find_rule(sandbox_re,t.attrs,0) is .Some(h) {
+            let sval = "${h.groups[1]} ${h.groups[2]} ${h.groups[3]}"
+            if sval.contains("allow-scripts") && sval.contains("allow-same-origin") {
+                rows[UC_UNSANDBOXED_GENUI_IFRAME].push(t.line)
+            }
+        } else if !t.attrs.contains("{...") {
+            rows[UC_UNSANDBOXED_GENUI_IFRAME].push(t.line)
+        }
+    }
 }
 
 priv fn uc_libraries(c: UcCtx, rel: str, mut rows: Vec<Vec<u64>>) {
@@ -985,6 +1124,7 @@ priv fn ui_craft_scan(ctx: UiScanContext, ext: str, cleaned: str, low: str) -> V
     uc_libraries(c,rel,mut rows)
     rows[UC_Z_INDEX_ARMS_RACE] = uc_sorted(rows[UC_Z_INDEX_ARMS_RACE])
     rows[UC_SLOW_UI_TRANSITION] = uc_sorted(rows[UC_SLOW_UI_TRANSITION])
+    rows[UC_STREAMING_ITEM_LIVE_REGION] = uc_sorted(rows[UC_STREAMING_ITEM_LIVE_REGION])
     let findings: Vec<UiFinding> = []
     for i in 0..rows.len() {
         for n in rows[i] { findings.push(uc_finding(i,rel,n)) }
@@ -1091,6 +1231,8 @@ test "UI craft rules detect each problematic fixture and spare its correction" {
         ("ui-toast-without-live-region","A.tsx","<div className=\"toast\">Saved</div>","<div className=\"toast\" role=\"status\">Saved</div>"),
         ("ui-animated-command-palette","A.tsx","<CommandDialog className=\"animate-in zoom-in-95\">","<CommandDialog>"),
         ("ui-large-list-no-virtualization","A.tsx","<div className=\"overflow-y-auto\">{logs.map((l) => <Row key={l.id} />)}</div>","import { Virtuoso } from \"react-virtuoso\";\n<Virtuoso data={logs} />"),
+        ("ui-streaming-item-live-region","A.tsx","<div>{items.map((x) => <div key={x.id} aria-live=\"polite\">{x.text}</div>)}</div>","<div aria-live=\"polite\">{items.map((x) => <div key={x.id}>{x.text}</div>)}</div>"),
+        ("ui-unsandboxed-genui-iframe","A.tsx","<iframe srcDoc={html} sandbox=\"allow-scripts allow-same-origin\" />","<iframe srcDoc={html} sandbox=\"allow-scripts\" />"),
     ]
     assert fixtures.len() == UC_PROJECT_BUDGET
     let ids = Set.new<str>()
@@ -1162,4 +1304,17 @@ test "UI contrast handles opacity, WCAG reference values and large type" {
     assert uc_color("rgb(0 0 0 / 100%)").len() == 3
     assert !uc_low_contrast(uc_decls("color: #949494; background-color: #ffffff; font-size: 32px;"))
     assert uc_low_contrast(uc_decls("color: #949494; background-color: #ffffff;"))
+}
+
+test "UI agentic streaming live-region and sandboxed srcDoc edge cases" {
+    let tsx_live = "<div>\n  <div aria-live=\"polite\">Summary</div>\n  {items.map((x) => (\n    <div key={x.id} aria-live=\"off\">\n      <span role=\"alert\">{x.err}</span>\n    </div>\n  ))}\n  {logs.forEach((l) => {\n    return <p aria-live=\"assertive\">{l}</p>;\n  })}\n</div>"
+    assert uc_test_lines("A.tsx",tsx_live,"ui-streaming-item-live-region") == [5,9]
+    let svelte_live = "{#each items as item}\n  <div aria-live=\"polite\">{item}</div>\n{/each}\n<div role=\"status\">Done</div>"
+    assert uc_test_lines("A.svelte",svelte_live,"ui-streaming-item-live-region") == [2]
+    let vue_live = "<template>\n  <li v-for=\"m in msgs\" :key=\"m.id\">\n    <span aria-live=\"polite\">{{ m.text }}</span>\n  </li>\n  <div aria-live=\"polite\">Summary</div>\n</template>"
+    assert uc_test_lines("A.vue",vue_live,"ui-streaming-item-live-region") == [3]
+    let ng_live = "@for (item of items; track item.id) {\n  <div aria-live=\"polite\">{{ item.name }}</div>\n}\n<div aria-live=\"polite\">Summary</div>"
+    assert uc_test_lines("A.html",ng_live,"ui-streaming-item-live-region") == [2]
+    let iframes = "<iframe srcDoc={html} />\n<iframe srcDoc={html} sandbox=\"allow-scripts allow-same-origin\" />\n<iframe srcDoc={html} sandbox=\"allow-scripts\" />\n<iframe srcDoc={html} sandbox=\"\" />\n<iframe srcDoc={html} sandbox />\n<iframe src=\"https://example.com\" />"
+    assert uc_test_lines("A.tsx",iframes,"ui-unsandboxed-genui-iframe") == [1,2]
 }

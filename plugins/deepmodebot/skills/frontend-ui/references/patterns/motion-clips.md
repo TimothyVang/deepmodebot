@@ -1,6 +1,6 @@
 # Motion vocabulary from reference talks & films
 
-Distilled visual vocabulary from 29 reference talks/clips for prompts and motion reviews. Raw clips: `TimothyVang/frontend:reference/youtube/<id>/clips/`.
+Distilled visual vocabulary from 57 reference talks/clips for prompts and motion reviews. Raw clips: `TimothyVang/frontend:reference/youtube/<id>/clips/`.
 
 ## Springs, layout & fluid gestures
 
@@ -36,3 +36,9 @@ Distilled visual vocabulary from 29 reference talks/clips for prompts and motion
   - *Linear (`icRjQePEa_A`, sync & agent diffs):* meeting bullets morphing in place into issues + agent assignment; local-first sync replica vs server-wait diagram; Kanban drop animating only the receiving hidden-column bucket + 3-seed (`Accent`, `Background`, `Contrast`) live theme derivation; sidebar `Agents` status list + inline document diff card + **Guides** thematic diff chapters (`1 of 6`) + `≈ +232 -17` (`Meaningful code` vs `Total`) PR badge.
   - *Figma & Notion (`5t8dh3DSdBk`, `b00sgRR_Vc0`):* selection-over-hover z-order drag + hiding selection bounds during arrow-key nudge; viewport-clamped smart paste; multi-select sub-group alignment; on-canvas AI trigger safe-polygon + overshoot delay; menu arrow autoscroll with bottom padding; `tabular-nums` keeping `9. → 10.` list text and live timers (`7DN3Ectm6UY`) rock-steady; `@`-mention popover staying open across intra-token arrowing; `Enter` flipping to newline inside chat code blocks (`6DSW1rN-ZV4`).
   - *Perceived speed & physicality (`XqhduyTnEM8`, `qSQZ8B-2nU0`):* `400–1000 ms` high-stakes submit spinner floor vs broken 1-frame flash; retrograde-ribbed and goal-gradient progress bars; container-only styling turning 3 words into tabs, segmented controls, tags, or switches in `<100 ms`; OLED `#000000` scroll-smear wiggle test.
+
+## Additional reference clips (motion, AI & UI craft)
+
+- **Motion systems & interactive choreography (`zQPZ2982i78`, `ubK6Q53jKg8`, `v9sUj8rFf7I`, `hCMrEfPG2Yg`, `lbaXnx0KLA8`, `o-zkvb0iFDQ`, `UsMDkEsR-ok`):** physics-based layout transitions, staggered reveal timing, gesture-driven drawers/sheets, and tactile button press curves.
+- **Shaders, 3D & spatial UI craft (`mGyyTVk8Ggw`, `Z4aSGCs_O5A`, `qIvsFGvlHdo`, `hRzOnEe65u0`, `MD8VQzvMVek`, `DBhSfROq3wU`, `EDSh-qFHUQA`):** WebGL shader transitions, depth-layered cards, spatial camera easing, and audio-reactive visualizers.
+- **Agent surfaces, tool UI & design systems (`K8Fwli2qd9A`, `MZjV27K2KR4`, `loKm4JcT4U4`, `VTfpIT6AKc8`, `qu1jE41O_8o`, `9iJK-Vl6PhE`, `z0TxGngTyU4`):** streaming agent card morphs, approval/diff review states, generative UI containers, and token-driven theming.

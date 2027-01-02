@@ -66,6 +66,8 @@ Each row is a distinct finding; prefix each ID with `ui-`. Sources link to the c
 | toast-without-live-region | Announce status changes accessibly. | [Sonner](https://github.com/emilkowalski/sonner) |
 | animated-command-palette | Review latency on frequent keyboard actions. | [cmdk](https://github.com/dip/cmdk) |
 | large-list-no-virtualization | Consider virtualization for unbounded lists. | [TanStack Virtual](https://github.com/TanStack/virtual), [Virtuoso](https://github.com/petyosi/react-virtuoso) |
+| streaming-item-live-region | Use one global live region instead of per-item live announcements. | [agentic-ui-patterns](https://github.com/vinayagrw/agentic-ui-patterns) |
+| unsandboxed-genui-iframe | Sandbox srcdoc iframes without combining allow-scripts and allow-same-origin. | [agentic-ui-patterns](https://github.com/vinayagrw/agentic-ui-patterns), [ext-apps](https://github.com/modelcontextprotocol/ext-apps) |
 
 ## Project-level checks
 
