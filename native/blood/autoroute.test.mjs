@@ -195,7 +195,15 @@ compare("api-engineering",({repo,run,verify,write})=>{
   for (const prompt of [
     "design a webhook",
     "design a public REST API",
+    "design a login API",
     "implement Standard Webhooks verification",
+    "ensure idempotency for payments",
+    "implement idempotency keys",
+    "prevent SSRF in webhook delivery",
+    "build a GraphQL endpoint",
+    "define a gRPC service",
+    "stream updates over server-sent events",
+    "add a WebSocket reconnect loop",
   ]) {
     const packet=run(["menu","--root",repo,"--prompt",prompt,"--json"]);
     assert.ok(packet.advisory_prior.reference_skill_hints.includes("skill://api-engineering"),prompt);
