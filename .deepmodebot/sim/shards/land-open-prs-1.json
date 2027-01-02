@@ -1,0 +1,33 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "Guidance from older pull requests never reached the current playbooks: go.work monorepos were not named, and research had no rule for when to stop searching",
+    "domain": "deepmodebot-harness",
+    "files": [
+      "plugins/deepmodebot/skills/deepmodebot/references/playbooks/feature.md",
+      "plugins/deepmodebot/skills/deepmodebot/references/techniques/research.md"
+    ],
+    "fixed": [
+      "skill-integrity"
+    ],
+    "missed": [],
+    "passed": 1,
+    "policy": "anthropic/claude-opus-5-6",
+    "predicted": [
+      "skill-integrity"
+    ],
+    "proposal_sha256": "fecbc34ac1d3069ddd0afa2fc09eef0c4e7a593f83c4c2ae6b72ddf976a7f3f5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Name go.work and any root workspaces field as monorepo signs (PR 90), and add a stop-searching rule to the research technique (PR 68). dmb check had already passed on these edits before this entry was saved."
+  },
+  "name": "Guidance from older pull requests never reached the current playbooks: go.work monorepos were not named, and research had no rule for when to stop searching",
+  "opened_round": 1,
+  "problem_id": "P-44efaea0",
+  "proposal_id": "land-open-prs-1",
+  "schema_version": 1
+}
