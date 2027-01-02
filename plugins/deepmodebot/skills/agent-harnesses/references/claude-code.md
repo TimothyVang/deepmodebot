@@ -4,6 +4,8 @@ Read when deepmodebot runs inside Anthropic Claude Code (CLI `claude`, its IDE e
 
 Checked: Claude Code 2.1.322 on Windows, 2026-11-11, against [code.claude.com/docs](https://code.claude.com/docs/en/overview) (canonical docs site; index at [llms.txt](https://code.claude.com/docs/llms.txt)) and local `claude --help`.
 
+Changelog entries for 2.1.353, 2.1.354 and 2.1.358 merged 2027-01-01. Flags were not re-run on those versions; check `claude --help` if one differs.
+
 ## Auth, billing, models
 
 - Credential precedence, first wins: cloud provider (`CLAUDE_CODE_USE_BEDROCK` / `_VERTEX` / `_FOUNDRY`), `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `apiKeyHelper`, `CLAUDE_CODE_OAUTH_TOKEN`, Anthropic profile, then subscription OAuth from `/login` ([authentication](https://code.claude.com/docs/en/authentication)).
@@ -11,6 +13,7 @@ Checked: Claude Code 2.1.322 on Windows, 2026-11-11, against [code.claude.com/do
 - Subscription in CI: `claude setup-token` creates a long-lived token; export it as `CLAUDE_CODE_OAUTH_TOKEN` ([authentication](https://code.claude.com/docs/en/authentication)). Check with `claude auth status` (claude 2.1.322 --help).
 - Credentials file: `~/.claude/.credentials.json` (Linux, Windows `%USERPROFILE%\.claude`), macOS Keychain ([authentication](https://code.claude.com/docs/en/authentication)).
 - Models: `--model <alias|full id>`, `/model`, or `model` setting. Aliases include `default`, `best` (= `opus`), `fable`, `opus`, `sonnet`, `haiku` ([model-config](https://code.claude.com/docs/en/model-config)).
+- Defaults since 2.1.354: `claude-opus-5-6` and `claude-sonnet-5-6` on most plans, both with a 1M context window and both starting at medium effort. Off by default on Enterprise. Pin others with `ANTHROPIC_DEFAULT_OPUS_MODEL` / `ANTHROPIC_DEFAULT_SONNET_MODEL`. Sonnet 5.6 errors when `CLAUDE_CODE_EXTRA_BODY` sets thinking to `disabled` or `between_tools` ([changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)).
 - Effort: `--effort low|medium|high|xhigh|max` (claude 2.1.322 --help), `/effort`, env `CLAUDE_CODE_EFFORT_LEVEL`; the keyword `ultrathink` raises effort for one turn ([model-config](https://code.claude.com/docs/en/model-config)).
 - Update: `claude update`; install a version: `claude install [stable|latest|<ver>]` (claude 2.1.322 --help). Health: `claude doctor`.
 
@@ -32,6 +35,7 @@ Source: [memory](https://code.claude.com/docs/en/memory).
 - Portable fix: put `@AGENTS.md` as the first line of `CLAUDE.md`. Avoid symlinks on Windows ([memory](https://code.claude.com/docs/en/memory)).
 - Setting to read both: `pluginConfigs."cc-plugin-agents-md@builtin".options.instructionFiles = "claude-md-and-agents-md"` in user settings or `/config` > Project instructions ([memory](https://code.claude.com/docs/en/memory)).
 - Auto memory: `~/.claude/projects/<project>/memory/MEMORY.md` plus topic files, shared across worktrees of one repo ([memory](https://code.claude.com/docs/en/memory)).
+- Claude Code warns when `MEMORY.md` passes 200 lines or 25KB (2.1.354); move detail into topic files. `/doctor prompt-audit` also checks saved memories ([changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)).
 - Subagents get the full CLAUDE.md hierarchy and a git status snapshot, but not the conversation, invoked skills, or files already read. Built-in `Explore` and `Plan` skip CLAUDE.md; custom agents can set `omitClaudeMd: true` ([sub-agents](https://code.claude.com/docs/en/sub-agents)).
 
 ## Skills and commands
@@ -94,6 +98,7 @@ Exact names from [tools-reference](https://code.claude.com/docs/en/tools-referen
 ## Headless and SDK
 
 - `claude -p "<prompt>"` prints and exits. `--output-format text|json|stream-json`, `--input-format stream-json`, `--json-schema '<schema>'`, `--include-partial-messages` (claude 2.1.322 --help).
+- `--output-format json` includes `earlier_results` (2.1.353) ([changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)).
 - Control: `--allowedTools`, `--disallowedTools`, `--tools "Read,Grep"` (restrict built-in set), `--permission-mode`, `--permission-prompts none` (auto-deny prompts), `--max-budget-usd`, `--max-turns N`, `--fallback-model`, `--append-system-prompt`, `--add-dir` (claude 2.1.322 --help; `--max-turns` in [cli-reference](https://code.claude.com/docs/en/cli-reference), not in local help).
 - MCP isolation: `--mcp-config <file|json>` with `--strict-mcp-config` (claude 2.1.322 --help).
 - Sessions: `-c/--continue`, `-r/--resume <id|name>`, `--fork-session`, `--session-id <uuid>`, `--no-session-persistence` (claude 2.1.322 --help).
@@ -107,6 +112,7 @@ Exact names from [tools-reference](https://code.claude.com/docs/en/tools-referen
 
 - Config: `"hooks": { "<Event>": [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": "..." } ] } ] }` in any settings file, plugin `hooks/hooks.json`, or skill/agent frontmatter ([hooks](https://code.claude.com/docs/en/hooks)).
 - Events: `SessionStart`, `Setup`, `UserPromptSubmit`, `UserPromptExpansion`, `PreToolUse`, `PermissionRequest`, `PermissionDenied`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `Notification`, `MessageDisplay`, `SubagentStart`, `SubagentStop`, `TaskCreated`, `TaskCompleted`, `Stop`, `StopFailure`, `TeammateIdle`, `InstructionsLoaded`, `ConfigChange`, `CwdChanged`, `DirectoryAdded`, `FileChanged`, `WorktreeCreate`, `WorktreeRemove`, `PreCompact`, `PostCompact`, `PreModelSwitch`, `PostModelSwitch`, `Elicitation`, `ElicitationResult`, `SessionEnd` ([hooks](https://code.claude.com/docs/en/hooks)).
+- Since 2.1.354: to block structured output, use a `PreToolUse` hook on `StructuredOutput`, because blocking it from `SubagentStop` was reverted. `mcp_tool` hooks retry, so they may run twice and must be safe to repeat; `"onFailure": "block"` blocks the action if the retry also fails. A managed `PostToolUse` hook cannot turn a failed call into a success ([changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)).
 - Input is JSON on stdin. Exit 0: success, stdout JSON applies. Exit 2: blocking error, stderr is the reason. Other codes: non-blocking error ([hooks](https://code.claude.com/docs/en/hooks)).
 - PreToolUse deny via JSON: `hookSpecificOutput.permissionDecision: "deny"` plus `permissionDecisionReason`. A hook `allow` never overrides a deny or ask rule ([hooks](https://code.claude.com/docs/en/hooks), [permissions](https://code.claude.com/docs/en/permissions)).
 - Matchers use bare tool names, not `Tool(spec)` ([tools-reference](https://code.claude.com/docs/en/tools-reference)).
@@ -114,6 +120,7 @@ Exact names from [tools-reference](https://code.claude.com/docs/en/tools-referen
 ## MCP
 
 - Add: `claude mcp add [-s local|project|user] [-t stdio|sse|http] [-e K=V] [-H "Header: v"] <name> <cmd|url> [-- args]`; also `add-json`, `list`, `get`, `remove`, `login`, `reset-project-choices` (claude 2.1.322 --help). Default scope `local`.
+- Skills served by MCP servers are generally available (2.1.353) ([changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)).
 - Storage: local and user scope in `~/.claude.json`; project scope in `.mcp.json` at repo root (committed, needs per-user approval) ([mcp](https://code.claude.com/docs/en/mcp)).
 - `.mcp.json` supports `${VAR}` and `${VAR:-default}`; `type` accepts `stdio`, `sse`, `http` (alias `streamable-http`), WebSocket ([mcp](https://code.claude.com/docs/en/mcp)).
 - Tool names: `mcp__<server>__<tool>`. Output warns at 10,000 tokens, caps at 25,000 (`MAX_MCP_OUTPUT_TOKENS`); text over 50,000 chars spills to a file ([mcp](https://code.claude.com/docs/en/mcp)).
@@ -144,6 +151,7 @@ Exact names from [tools-reference](https://code.claude.com/docs/en/tools-referen
 - Deny rules for outside paths: `"deny": ["Edit(//tmp/**)", "Edit(~/**)"]` [inference from rule syntax]. Deny beats allow and holds in all modes ([permissions](https://code.claude.com/docs/en/permissions)).
 - Bash writes: `tee` targets and redirects are checked against working dirs (v2.1.269+), but arbitrary programs are not ([permissions](https://code.claude.com/docs/en/permissions)). Only the sandbox contains them.
 - Sandbox writes default to: working dir, a per-user temp dir, added dirs. Sandboxed commands get `$TMPDIR` pointed at that temp dir, so temp files land outside the repo. Tune with `sandbox.filesystem.allowWrite` / `denyWrite`; `sandbox.excludedCommands` escape it ([sandboxing](https://code.claude.com/docs/en/sandboxing)). No documented key removes the temp dir [unverified]; set `TMPDIR` to `<repo>/.scratch/tmp` (deepmodebot's self-ignoring scratch folder) in the settings `env` block instead [inference].
+- `sandbox.filesystem.ask` was added in 2.1.354. Bash refuses `find` with both `-prune` and `-delete` (2.1.353) ([changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)).
 - `CLAUDE_CODE_TMPDIR` overrides the temp dir Claude Code hands unsandboxed commands when `$TMPDIR` is unset, and also moves the session scratchpad ([sandboxing](https://code.claude.com/docs/en/sandboxing), [claude-directory](https://code.claude.com/docs/en/claude-directory)).
 - Scratchpad: with a claude.ai login, Claude is given a per-session scratchpad for temp files, used instead of `/tmp`, writable without prompts: `%TEMP%\claude\<hash>\<session>\scratchpad\` on Windows, `/tmp/claude-<uid>/...` on Linux. Hooks get it as `scratchpad_dir`. Turn it off with `enableArtifact: false` ([claude-directory](https://code.claude.com/docs/en/claude-directory), [hooks](https://code.claude.com/docs/en/hooks)).
 - The write block still lets through plan files, the scratchpad, and `.md` files under `~/.claude/projects/<project>/memory/`. Keep these inside the repo with `plansDirectory` (relative to the project root) and turn off auto memory with `autoMemoryEnabled: false` ([settings-reference](https://code.claude.com/docs/en/settings-reference), [memory](https://code.claude.com/docs/en/memory)).

@@ -2,7 +2,7 @@
 
 **Use when:** the user asks to reverse-engineer, break down, audit, or remake a video ("how was this video made", "is this AI or real footage", "break down this video", "extract VIDEO.md", "remake/recreate this video", "separate vocals/music/SFX stems", "how did this transition or magic trick work").
 
-Built around [JuneYaooo/rea-video](https://github.com/JuneYaooo/rea-video) (Apache-2.0) and the open [VIDEO.md](https://videomd.github.io/videomd/) layered breakdown format: work backward from observed frames and audio stems to how each shot was produced, separate observed facts from inference, and verify remakes by frame-diff measurement.
+Built around [JuneYaooo/rea-video](https://github.com/JuneYaooo/rea-video) (Apache-2.0) and the open [VIDEO.md](https://github.com/ReaVideoLab/videomd) layered breakdown format: work backward from observed frames and audio stems to how each shot was produced, separate observed facts from inference, and verify remakes by frame-diff measurement.
 
 ## Procedure
 

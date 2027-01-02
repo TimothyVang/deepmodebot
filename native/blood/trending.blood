@@ -1,18 +1,25 @@
 namespace dmb
 
+priv const TRENDING_TOPICS:str = "agent-skills,claude-skills,claude-code,mcp,mcp-server,ai-agents"
+
 priv struct TrendingOptions {
     dir:str,
     req:TrendingRequest,
     json:bool = false,
     offline:bool = false,
+    refresh:bool = true,
+    fixed:bool = false,
+    custom:bool = false,
     terms:Vec<str> = [],
+    skill:str = "",
 }
 
 priv fn trending_value(mut opts:TrendingOptions,sub:str,token:str,val:str,limit:u64,update:bool) -> bool {
     if token == "--limit" { opts.req.limit = std.num.parse_u64(val) ?? limit }
-    else if token == "--out" && sub != "org" { opts.dir = val.clone() }
-    else if update && token == "--topics" { opts.req.topics = trending_csv(val) }
-    else if update && token == "--orgs" { opts.req.orgs = trending_csv(val) }
+    else if token == "--out" && sub != "org" { opts.dir = val.clone(); opts.fixed = true }
+    else if sub == "docs" && token == "--skill" { opts.skill = val.clone() }
+    else if update && token == "--topics" { opts.req.topics = trending_csv(val); opts.custom = true }
+    else if update && token == "--orgs" { opts.req.orgs = trending_csv(val); opts.custom = true }
     else if update && token == "--api-base" { opts.req.base = val.clone() }
     else if sub != "org" || (token != "--days" && token != "--min-stars") { return false }
     true
@@ -22,13 +29,14 @@ priv fn trending_options(sub:str,args:Vec<str>) -> TrendingOptions needs { std.s
     let update = sub == "update"
     let limit:u64 = if update { 10 } else if sub == "org" { 25 } else { 20 }
     let opts = TrendingOptions { dir:trending_dir(),req:TrendingRequest { limit } }
-    if update { opts.req.topics = trending_csv("agent-skills,claude-skills,claude-code,mcp,mcp-server,ai-agents") }
+    if update { opts.req.topics = trending_csv(TRENDING_TOPICS) }
     let i:u64 = 0
     while i < args.len() {
         let token = args[i]
         i += 1
         if token == "--json" { opts.json = true; continue }
         if token == "--offline" { opts.offline = true; continue }
+        if token == "--no-refresh" { opts.refresh = false; continue }
         if !token.starts_with("-") {
             if sub == "org" { opts.req.orgs.push(trending_org(token)) }
             else { opts.terms.push(token.clone()) }
@@ -42,6 +50,30 @@ priv fn trending_options(sub:str,args:Vec<str>) -> TrendingOptions needs { std.s
     opts
 }
 
+priv fn trending_save(dir:str,cat:Catalog,today:str) needs { std.sys.Fs } fails { UsageError } {
+    let readme = trending_readme(cat,today)
+    let json = pretty_json(std.json.encode(cat))
+    let file = "catalog.json"
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(native_join(dir,file),"$json\n")?
+        file = "README.md"
+        std.sys.Fs.write_atomic(native_join(dir,file),readme)?
+    } catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"failed writing $file: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn trending_observe(mut cat:Catalog,opts:TrendingOptions,today:str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock } fails { UsageError } {
+    let out = trending_fetch(if opts.custom { opts.req.clone() } else { trending_discovery(opts.req,today) })
+    if out.repos.is_empty() && !out.errors.is_empty() {
+        fail UsageError { message:"no GitHub search succeeded, so the catalog is unchanged: ${out.errors[0]}" }
+    }
+    cat.sources.insert("dmb-net","${out.count} repos (${out.errors.len()} errors)")
+    trending_merge_items(mut cat,out.repos,today)
+}
+
 priv fn trending_update(opts:TrendingOptions,today:str) -> str
     needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock } fails { UsageError } {
     let path = native_join(opts.dir,"catalog.json")
@@ -49,22 +81,8 @@ priv fn trending_update(opts:TrendingOptions,today:str) -> str
     let n = trending_merge_references(mut cat,today)?
     cat.sources.insert("reference-library","$n repos")
     if opts.offline { cat.updated = .Some(today.clone()) }
-    else {
-        let out = trending_fetch(opts.req)
-        cat.sources.insert("dmb-net","${out.count} repos (${out.errors.len()} errors)")
-        trending_merge_items(mut cat,out.repos,today)
-    }
-    let readme = trending_readme(cat,today)
-    let json = pretty_json(std.json.encode(cat))
-    let file = "catalog.json"
-    try {
-        std.sys.Fs.make_dir_all(opts.dir)?
-        std.sys.Fs.write_atomic(path,"$json\n")?
-        file = "README.md"
-        std.sys.Fs.write_atomic(native_join(opts.dir,file),readme)?
-    } catch {
-        std.sys.IoError { kind,.. } => { fail UsageError { message:"failed writing $file: ${gate_map_error(kind)}" } }
-    }
+    else { trending_observe(mut cat,opts,today)? }
+    trending_save(opts.dir,cat,today)?
     "updated $path (${cat.repos.len()} repos)"
 }
 
@@ -76,7 +94,7 @@ priv fn trending_list(cat:Catalog,limit:u64) -> Vec<CatalogEntry> {
     rows.slice(0,limit)
 }
 
-priv fn trending_results(opts:TrendingOptions,search:bool,today:str) needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } {
+priv fn trending_results(opts:TrendingOptions,extra:str,search:bool,today:str) needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } {
     let cat = trending_load_catalog(native_join(opts.dir,"catalog.json"))
     if cat.repos.is_empty() { let _ = trending_merge_references(mut cat,today) ?? 0 }
     let entries = if search { trending_search(cat,opts.terms,opts.req.limit) } else { trending_list(cat,opts.req.limit) }
@@ -85,7 +103,7 @@ priv fn trending_results(opts:TrendingOptions,search:bool,today:str) needs { std
         let items = std.json.encode(entries)
         let updated = std.json.encode(cat.updated)
         let tail = if search { "\"query\":${std.json.encode(opts.terms)},\"results\":$items" } else { "\"repos\":$items" }
-        rules_print(pretty_json("{\"count\":$count,$tail,\"updated\":$updated}"))
+        rules_print(pretty_json("{\"count\":$count,$extra$tail,\"updated\":$updated}"))
         return
     }
     if search {
@@ -96,15 +114,35 @@ priv fn trending_results(opts:TrendingOptions,search:bool,today:str) needs { std
     for row in entries { rules_print("${trending_line(row,.None)} · [${trending_category(row)}]") }
 }
 
-priv fn trending_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+priv fn trending_lookup(sub:str,mut opts:TrendingOptions,today:str) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock,std.sys.Dns,std.sys.Stdio } {
+    if sub == "docs" { return trending_docs(opts,today) }
+    if opts.terms.is_empty() {
+        std.sys.Stdio.eprintln("trending $sub: provide at least one search term")
+        return 2
+    }
+    let docs = if opts.fixed { opts.dir.clone() } else { trending_cache_dir() }
+    if opts.refresh {
+        opts.dir = trending_refresh(opts,today)
+        trending_refresh_docs(docs,today)
+    }
+    let changes = doc_search(doc_load(native_join(docs,"docs.json")),opts.terms,8,[])
+    let extra = if changes.is_empty() { "" } else { "\"docs\":${std.json.encode(changes)}," }
+    trending_results(opts,extra,true,today)
+    if !opts.json { for change in changes { rules_print(doc_line(change)) } }
+    0
+}
+
+priv fn trending_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock,std.sys.Dns,std.sys.Stdio } fails { std.sys.IoError } {
     let sub = args.get(0) ?? "help"
-    if ci_in(["help","--help","-h"],sub) {
+    if sub == "help" || ci_in(args,"--help") || ci_in(args,"-h") {
         rules_print(std.text.join([
             "Usage:",
             "dmb trending list [--out DIR] [--limit 20] [--json]",
             "dmb trending search|find <terms...> [--out DIR] [--limit 20] [--no-refresh] [--json]",
             "dmb trending expand <repo|terms...> [--prompt TEXT] [--out DIR] [--limit 5] [--offline] [--json]",
             "dmb trending update [--out DIR] [--topics t1,t2] [--orgs o1,o2] [--limit 10] [--api-base URL] [--offline]",
+            "dmb trending docs [terms...] [--skill NAME] [--out DIR] [--limit 20] [--no-refresh] [--json]",
             "dmb trending org <orgs...> [--limit 25] [--permissive-only] [--json]"
         ],"\n"))
         return 0
@@ -112,8 +150,9 @@ priv fn trending_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys
     let rest = args.slice(1,args.len())
     let today = repo_today()
     if sub == "expand" { return trending_expand(rest,today)? }
-    if !ci_in(["list","find","search","update","org"],sub) { return trending_net_cli(args) }
+    if !ci_in(["list","find","search","update","org","docs"],sub) { return trending_net_cli(args) }
     let opts = trending_options(sub,rest)
+    if ci_in(["find","search","docs"],sub) { return trending_lookup(sub,mut opts,today) }
     if sub == "update" {
         let status = trending_update(opts,today) catch {
             UsageError { message } => { std.sys.Stdio.eprintln("trending update: $message"); return 1 }
@@ -121,12 +160,6 @@ priv fn trending_cli(args:Vec<str>) -> u8 needs { std.sys.Fs,std.sys.Env,std.sys
         rules_print(status)
     } else if sub == "org" {
         rules_print(trending_show(trending_fetch(opts.req),opts.req.orgs.len(),opts.json))
-    } else {
-        if sub != "list" && opts.terms.is_empty() {
-            std.sys.Stdio.eprintln("trending $sub: provide at least one search term")
-            return 2
-        }
-        trending_results(opts,sub != "list",today)
-    }
+    } else { trending_results(opts,"",false,today) }
     0
 }

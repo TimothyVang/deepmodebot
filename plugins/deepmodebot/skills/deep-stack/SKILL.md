@@ -5,6 +5,8 @@ description: "2026 default software stack and decision rules for any app, plus a
 
 # Stack picks and ship loop
 
+Vendor docs change daily. Before relying on a dated fact here, run `dmb trending docs --skill deep-stack [words]`. It lists new and changed pages for the docs this skill tracks, or the pages matching your words. Read the page, then act.
+
 The references hold dated decision rules distilled from 2026 public talks on building software with agents. Source transcripts are not shipped. Paths below are relative to this skill (`skill://deep-stack/...`). When two rules conflict, the newer date wins.
 
 ## Route

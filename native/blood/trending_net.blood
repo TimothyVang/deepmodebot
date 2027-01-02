@@ -11,10 +11,13 @@ priv struct TrendingResponse {
     repos:Vec<std.json.Value> = [],
 }
 
+priv struct TrendingQuery { label:str,query:str }
+
 priv struct TrendingRequest {
     base:str = TRENDING_API,
     topics:Vec<str> = [],
     orgs:Vec<str> = [],
+    queries:Vec<TrendingQuery> = [],
     limit:u64 = 5,
 }
 
@@ -53,7 +56,7 @@ priv fn trending_form(query:str) -> str {
 
 priv fn trending_stars(row:std.json.Value) -> i64 { (row.get("stargazers_count") ?? .Null).as_i64() ?? 0 }
 
-priv fn trending_net_item(row:std.json.Value,topic:str) -> std.json.Value fails { UsageError } {
+priv fn trending_net_item(row:std.json.Value,topic:str,found_by:str = "") -> std.json.Value fails { UsageError } {
     let name = hook_string(row,"full_name") ?? { fail UsageError { message:"missing full_name" } }
     let obj = Map.new<str,std.json.Value>()
     obj.insert("full_name",cockpit_str(name))
@@ -65,6 +68,10 @@ priv fn trending_net_item(row:std.json.Value,topic:str) -> std.json.Value fails 
         obj.insert(field.clone(),cockpit_str(value))
     }
     if !topic.is_empty() { obj.insert("topic",cockpit_str(topic)) }
+    if !found_by.is_empty() {
+        obj.insert("found_by",cockpit_str(found_by))
+        obj.insert("topics",model_list(visual_strings(row,"topics")))
+    }
     rules_obj(obj)
 }
 
@@ -78,7 +85,7 @@ priv fn trending_item_order(a:std.json.Value,b:std.json.Value) -> Ordering {
     if left < right { .Less } else { .Greater }
 }
 
-priv struct TrendingJob { request:RepoRequest,tag:str,label:str }
+priv struct TrendingJob { request:RepoRequest,tag:str,label:str,found_by:str = "" }
 
 priv fn trending_prepare(req:TrendingRequest,term:str,org:bool) -> TrendingJob
     needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
@@ -91,13 +98,31 @@ priv fn trending_prepare(req:TrendingRequest,term:str,org:bool) -> TrendingJob
     TrendingJob { request:repo_get_prepare(req.base,path)?,tag,label }
 }
 
+priv fn trending_prepare_query(req:TrendingRequest,query:TrendingQuery) -> TrendingJob
+    needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    let path = "/search/repositories?q=${trending_form(query.query)}&sort=stars&order=desc&per_page=30"
+    TrendingJob { request:repo_get_prepare(req.base,path)?,tag:"",label:query.label.clone(),found_by:query.label.clone() }
+}
+
+priv fn trending_prepare_at(req:TrendingRequest,i:u64) -> TrendingJob
+    needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    let topics = req.topics.len()
+    let named = topics+req.orgs.len()
+    if i < topics { return trending_prepare(req,req.topics[i],false)? }
+    if i < named { return trending_prepare(req,req.orgs[i-topics],true)? }
+    trending_prepare_query(req,req.queries[i-named])?
+}
+
 priv fn trending_fetch_one(job:TrendingJob) -> Vec<std.json.Value> needs { std.sys.Process } fails { UsageError } {
     let label = job.label
     let data = repo_get_execute(job.request) catch {
         UsageError { message } => { fail UsageError { message:"$message for $label" } }
     }
     let items:Vec<std.json.Value> = []
-    for row in rules_rows(data,"items") { items.push(trending_net_item(row,job.tag)?) }
+    for row in rules_rows(data,"items") {
+        if (row.get("private") ?? .Null).as_bool() ?? false { continue }
+        items.push(trending_net_item(row,job.tag,job.found_by)?)
+    }
     items
 }
 
@@ -105,16 +130,14 @@ priv fn trending_fetch(req:TrendingRequest) -> TrendingResponse needs { std.sys.
     let output = TrendingResponse {}
     let seen = Set.new<str>()
     let deadline = std.sys.Clock.now()+20000000000
-    let total = req.topics.len()+req.orgs.len()
+    let total = req.topics.len()+req.orgs.len()+req.queries.len()
     let start:u64 = 0
     while start < total {
         if std.sys.Clock.now() >= deadline { output.errors.push("trending request timed out after 20s"); break }
         let jobs:Vec<TrendingJob> = []
         let end = std.num.min(start+4,total)
         for i in start..end {
-            let org = i >= req.topics.len()
-            let term = if org { req.orgs[i-req.topics.len()] } else { req.topics[i] }
-            let job = trending_prepare(req,term,org) catch {
+            let job = trending_prepare_at(req,i) catch {
                 UsageError { message } => { output.errors.push(message); continue }
             }
             jobs.push(job)

@@ -7,6 +7,8 @@ metadata:
 
 # Architecture: monorepos, ontology, databases, backend infrastructure
 
+Vendor docs change daily. Before relying on a dated fact here, run `dmb trending docs --skill software-architecture [words]`. It lists new and changed pages for the docs this skill tracks, or the pages matching your words. Read the page, then act.
+
 Read before designing or changing a project's shape: repo layout and workspace tooling, the domain vocabulary and data model, the database and its migrations, or the backend services, jobs, APIs, observability, and deployment. Researched 2026-11-11 from primary sources (official docs, specs, vendor pricing and engineering blogs, GitHub releases and licenses). Each claim carries its link; `[inference]` and `[unverified]` mean what they say. Versions, licenses, and free tiers move: recheck the one you pick.
 
 | File | Read when |

@@ -16,7 +16,7 @@ test("Blood package ships only Blood sources and runtime data from native", () =
   const { files } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   assert.deepEqual(files.filter(path => /^native(?:\/|$)/.test(path)).sort(), ["native/blood/*.blood", "native/data"]);
   for (const name of [
-    "arena.html", "brand.json", "catalog.json", "font8x8_basic.hex",
+    "arena.html", "brand.json", "catalog.json", "doc-sources.json", "font8x8_basic.hex",
     "gen_ui_template.html", "guardrails-catalog.json", "index.html",
     "repo-references.json", "rule-paths.json",
   ]) {

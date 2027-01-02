@@ -1,0 +1,47 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "repo-checks",
+    "cause_key": "The repository catalog and the vendor documentation go stale because the Blood port dropped refresh-on-find and creation-date discovery, and nothing checked documentation indexes",
+    "domain": "deepmodebot-harness",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/repositories.md",
+      ".omp/skills/verify-deepmodebot/features/repositories.md",
+      "native/blood/net_http.blood",
+      "native/blood/repo_ops.blood",
+      "native/blood/trending.blood",
+      "native/blood/trending_catalog_merge.blood",
+      "native/blood/trending_net.blood",
+      "native/blood/trending_docs.blood",
+      "native/blood/trending_refresh.blood",
+      "native/blood/trending_refresh_tests.blood",
+      "native/data/doc-sources.json"
+    ],
+    "fixed": [
+      "trending-refresh-tests",
+      "repo-check"
+    ],
+    "missed": [
+      "packaged-cli-tests"
+    ],
+    "passed": 2,
+    "policy": "claude-opus-5-6",
+    "predicted": [
+      "trending-refresh-tests",
+      "repo-check",
+      "packaged-cli-tests"
+    ],
+    "proposal_sha256": "acdc4c94dfe2bdbaaf14d553fb583e33a46e9a969dc429b6a673d8775f958333",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 3,
+    "what": "Restore refresh-on-find from the published catalog with a local rebuild fallback, add new-repository searches, and add dmb trending docs to diff vendor documentation indexes. Staged after the edits were written and after earlier test runs, before the final evaluation run."
+  },
+  "name": "The repository catalog and the vendor documentation go stale because the Blood port dropped refresh-on-find and creation-date discovery, and nothing checked documentation indexes",
+  "opened_round": 1,
+  "problem_id": "P-787b756c",
+  "proposal_id": "keep-current-refresh",
+  "schema_version": 1
+}

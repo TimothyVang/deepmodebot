@@ -1,0 +1,292 @@
+namespace dmb
+
+@derive(std.Json)
+priv struct DocChange { date:str,kind:str,source:str,url:str,title:str = "" }
+
+@derive(std.Json)
+priv struct DocState {
+    updated:Option<str> = .None,
+    errors:Map<str,str> = Map.new<str,str>(),
+    changes:Vec<DocChange> = [],
+    sources:Map<str,Map<str,str>> = Map.new<str,Map<str,str>>(),
+}
+
+priv struct DocPage { title:str,stamp:str }
+priv struct DocSource { name:str,url:str,prefix:str,skill:str = "" }
+
+priv fn doc_sources() -> Vec<DocSource> needs { std.sys.Fs,std.sys.Env } fails { UsageError } {
+    let raw = package_asset("native/data/doc-sources.json") catch { DbError { message } => { fail UsageError { message } } }
+    let doc = std.json.Value.parse(raw) ?? { fail UsageError { message:"invalid embedded doc-sources.json" } }
+    let out:Vec<DocSource> = []
+    for row in rules_rows(doc,"sources") {
+        out.push(DocSource { name:board_display(row,"name"),url:board_display(row,"url"),prefix:board_display(row,"prefix"),skill:board_display(row,"skill") })
+    }
+    out
+}
+
+priv fn doc_host(url:str) -> str { (std.text.splitn(url,"/",4).get(2) ?? "").clone() }
+
+priv fn doc_url(raw:str,source:DocSource) -> Option<str> {
+    let url = raw.trim().split("#")[0].clone()
+    if url.starts_with("/") && !url.starts_with("//") { url = "https://${doc_host(source.url)}$url" }
+    if !url.starts_with("https://") || url.len() > 500 || url.ends_with(".xml") { return .None }
+    for c in url.chars() { if c <= 32 || c == 34 || c == 60 || c == 62 || c == 96 || c == 127 { return .None } }
+    if !source.prefix.is_empty() && !url.starts_with(source.prefix) { return .None }
+    .Some(url)
+}
+
+priv fn doc_stamp(text:str) -> str { first_chars(std.enc.hex_32(std.crypto.sha256(text)),8) }
+
+// An llms.txt index lists `[title](url): summary`; a sitemap lists <loc> with an optional <lastmod>.
+priv fn doc_pages(text:str,source:DocSource) -> Map<str,DocPage> {
+    let out = Map.new<str,DocPage>()
+    if text.contains("<loc>") {
+        for part in text.split("<loc>").slice(1,text.split("<loc>").len()) {
+            let end = part.find("</loc>") ?? { continue }
+            let url = doc_url(part[0..end].clone(),source) ?? { continue }
+            let stamp = ""
+            if (try part.find("<lastmod>")) is .Ok(at) {
+                let rest = part[at+9..part.len()].clone()
+                stamp = first_chars(rest.trim(),10)
+            }
+            out.insert(url,DocPage { title:"",stamp })
+        }
+        return out
+    }
+    for line in text.split("\n") {
+        let rest = line.clone()
+        loop {
+            let mid = rest.find("](") ?? { break }
+            let tail = rest[mid+2..rest.len()].clone()
+            let end = tail.find(")") ?? { break }
+            let head = rest[0..mid].clone()
+            let at = head.rfind("[") ?? { break }
+            let title = head[at+1..head.len()].clone()
+            rest = tail[end+1..tail.len()].clone()
+            if doc_url(tail[0..end].clone(),source) is .Some(url) {
+                out.insert(url,DocPage { title:expand_quote(first_chars(title,120)),stamp:doc_stamp("$title\n${rest.trim()}") })
+            }
+        }
+    }
+    out
+}
+
+priv fn doc_diff(mut state:DocState,name:str,pages:Map<str,DocPage>,today:str) -> Vec<DocChange> {
+    let found:Vec<DocChange> = []
+    let next = Map.new<str,str>()
+    let known = state.sources.remove(name)
+    let changed:Vec<DocChange> = []
+    let urls = pages.keys()
+    urls.sort()
+    for url in urls {
+        let page = pages.get(url) ?? { continue }
+        next.insert(url.clone(),page.stamp.clone())
+        if known is .Some(old) {
+            let row = DocChange { date:today.clone(),kind:"new",source:name.clone(),url:url.clone(),title:page.title.clone() }
+            if (try old.get(url)) is .Ok(stamp) {
+                if stamp != page.stamp { row.kind = "changed"; changed.push(row) }
+            } else { found.push(row) }
+        }
+    }
+    // A rebuilt sitemap restamps every page; that says nothing about content.
+    if changed.len() < 20 || changed.len()*2 < pages.len() { for row in changed { found.push(row.clone()) } }
+    if known is .Some(old) {
+        let gone = old.keys()
+        gone.sort()
+        for url in gone {
+            if !next.contains(url) { found.push(DocChange { date:today.clone(),kind:"removed",source:name.clone(),url:url.clone() }) }
+        }
+    }
+    state.sources.insert(name.clone(),next)
+    found
+}
+
+priv fn doc_load(path:str) -> DocState needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? { return DocState {} }
+    std.json.decode<DocState>(text) ?? DocState {}
+}
+
+priv fn doc_save(dir:str,state:DocState) needs { std.sys.Fs } fails { UsageError } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(native_join(dir,"docs.json"),"${pretty_json(ordered_json(std.json.Value.parse(std.json.encode(state)) ?? .Null))}\n")?
+    } catch {
+        std.sys.IoError { kind,.. } => { fail UsageError { message:"failed writing docs.json: ${gate_map_error(kind)}" } }
+    }
+}
+
+priv fn doc_adopt(dir:str) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let text = trending_published("docs.json") ?? { return }
+    let state = std.json.decode<DocState>(text) ?? { return }
+    if (state.updated ?? "") > (doc_load(native_join(dir,"docs.json")).updated ?? "") { doc_save(dir,state)? }
+}
+
+priv fn doc_fetch(source:DocSource,hosts:Vec<str>,env:std.sys.EnvMap) -> Map<str,DocPage>
+    needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        let (status,text) = net_get(source.url,8388608,15000,hosts)?
+        if status != 200 { fail UsageError { message:"HTTP $status" } }
+        let pages = doc_pages(text,source)
+        if pages.is_empty() { fail UsageError { message:"the index lists no pages" } }
+        pages
+    }
+}
+
+priv fn doc_refresh(mut state:DocState,sources:Vec<DocSource>,today:str)
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let hosts:Vec<str> = []
+    for source in sources { hosts.push(doc_host(source.url)) }
+    let env = std.sys.Env.snapshot()
+    let fetched:u64 = 0
+    let errors = Map.new<str,str>()
+    let start:u64 = 0
+    while start < sources.len() {
+        let end = std.num.min(start+8,sources.len())
+        let jobs = sources.slice(start,end)
+        let results = std.tasks.par_map(jobs,|source| try doc_fetch(source,hosts,env))
+        for i in 0..results.len() {
+            let name = jobs[i].name.clone()
+            match results[i] {
+                .Ok(pages) => {
+                    fetched += 1
+                    for row in doc_diff(mut state,name,pages,today) { state.changes.push(row.clone()) }
+                }
+                .Err(err) => { errors.insert(name,err.message.clone()) }
+            }
+        }
+        start = end
+    }
+    if fetched == 0 { fail UsageError { message:"no documentation index could be read" } }
+    let cutoff = repo_shift_date(today,-120)
+    let recent:Vec<DocChange> = []
+    for row in state.changes { if row.date >= cutoff { recent.push(row.clone()) } }
+    state.changes = recent
+    state.errors = errors
+    state.updated = .Some(today.clone())
+}
+
+// Checked today, and every listed source was tried. A source that failed today
+// waits for tomorrow; one added since the last check does not.
+priv fn doc_current(state:DocState,sources:Vec<DocSource>,today:str) -> bool {
+    if (state.updated ?? "") < today { return false }
+    for source in sources {
+        if !state.sources.contains(source.name) && !state.errors.contains(source.name) { return false }
+    }
+    true
+}
+
+// Bring the saved state up to today: the published copy first, for its change
+// history, then the live indexes.
+priv fn doc_update(dir:str,today:str) -> DocState
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock,std.sys.Dns } fails { UsageError } {
+    let path = native_join(dir,"docs.json")
+    let sources = doc_sources()?
+    let state = doc_load(path)
+    if doc_current(state,sources,today) { return state }
+    if state.sources.is_empty() { doc_adopt(dir)?; state = doc_load(path) }
+    if doc_current(state,sources,today) { return state }
+    doc_refresh(mut state,sources,today)?
+    doc_save(dir,state)?
+    state
+}
+
+priv fn doc_has(text:str,terms:Vec<str>) -> bool {
+    let low = std.text.ascii_lower_str(text)
+    for term in terms { if !low.contains(std.text.ascii_lower_str(term)) { return false } }
+    true
+}
+
+// Newest recorded changes first. An empty `names` means every source.
+priv fn doc_matches(state:DocState,terms:Vec<str>,limit:u64,names:Vec<str>) -> Vec<DocChange> {
+    let out:Vec<DocChange> = []
+    let i = state.changes.len()
+    while i > 0 && out.len() < limit {
+        i -= 1
+        let row = state.changes[i]
+        if !names.is_empty() && !ci_in(names,row.source) { continue }
+        if row.kind == "removed" && !terms.is_empty() { continue }
+        if doc_has("${row.source} ${row.title} ${row.url}",terms) { out.push(row.clone()) }
+    }
+    out
+}
+
+priv fn doc_page_order(a:DocChange,b:DocChange) -> Ordering {
+    if a.url.len() != b.url.len() { return if a.url.len() < b.url.len() { .Less } else { .Greater } }
+    if a.url < b.url { .Less } else if a.url > b.url { .Greater } else { .Equal }
+}
+
+// Tracked pages whose address matches, shortest first because overview pages sit highest.
+priv fn doc_inventory(state:DocState,terms:Vec<str>,limit:u64,names:Vec<str>,skip:Vec<DocChange>) -> Vec<DocChange> {
+    let seen = Map.new<str,bool>()
+    for row in skip { seen.insert(row.url.clone(),true) }
+    let out:Vec<DocChange> = []
+    for name in state.sources.keys() {
+        if !names.is_empty() && !ci_in(names,name) { continue }
+        let pages = state.sources.get(name) ?? { continue }
+        for url in pages.keys() {
+            if seen.contains(url) || !doc_has("$name $url",terms) { continue }
+            out.push(DocChange { date:state.updated.clone() ?? "",kind:"page",source:name.clone(),url:url.clone() })
+        }
+    }
+    out.sort_by(doc_page_order)
+    if out.len() <= limit { return out }
+    out.slice(0,limit)
+}
+
+priv fn doc_search(state:DocState,terms:Vec<str>,limit:u64,names:Vec<str>) -> Vec<DocChange> {
+    let out = doc_matches(state,terms,limit,names)
+    if terms.is_empty() || out.len() >= limit { return out }
+    for row in doc_inventory(state,terms,limit-out.len(),names,out.clone()) { out.push(row.clone()) }
+    out
+}
+
+priv fn doc_skill_sources(skill:str,sources:Vec<DocSource>) -> Vec<str> fails { UsageError } {
+    let names:Vec<str> = []
+    let skills:Vec<str> = []
+    for source in sources {
+        if source.skill == skill { names.push(source.name.clone()) }
+        if !ci_in(skills,source.skill) { skills.push(source.skill.clone()) }
+    }
+    if names.is_empty() {
+        skills.sort()
+        fail UsageError { message:"no documentation is tracked for skill '$skill'; use one of: ${std.text.join(skills,", ")}" }
+    }
+    names
+}
+
+priv fn doc_line(row:DocChange) -> str {
+    let title = if row.title.is_empty() { "" } else { " · ${row.title}" }
+    "doc ${row.kind} ${row.date} · ${row.source}$title · ${row.url}"
+}
+
+priv fn trending_docs(opts:TrendingOptions,today:str) -> u8
+    needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.tasks.Tasks,std.sys.Clock,std.sys.Dns,std.sys.Stdio } {
+    let only:Vec<str> = []
+    if !opts.skill.is_empty() {
+        only = try { doc_skill_sources(opts.skill,doc_sources()?)? } catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("trending docs: $message"); return 2 }
+        }
+    }
+    let dir = if opts.fixed { opts.dir.clone() } else { trending_cache_dir() }
+    let path = native_join(dir,"docs.json")
+    let state = doc_load(path)
+    let status:u8 = 0
+    if opts.refresh {
+        state = doc_update(dir,today) catch {
+            UsageError { message } => { std.sys.Stdio.eprintln("trending docs: $message"); status = 1; doc_load(path) }
+        }
+    }
+    let pages:u64 = 0
+    for urls in state.sources.values_view() { pages += urls.len() }
+    let names = state.errors.keys()
+    names.sort()
+    for name in names { std.sys.Stdio.eprintln("warning: $name: ${state.errors.get(name) ?? ""}") }
+    let shown = doc_search(state,opts.terms,opts.req.limit,only)
+    if opts.json {
+        rules_print(pretty_json("{\"changes\":${std.json.encode(shown)},\"count\":${state.changes.len()},\"errors\":${std.json.encode(state.errors)},\"pages\":$pages,\"sources\":${state.sources.len()},\"updated\":${std.json.encode(state.updated)}}"))
+        return status
+    }
+    rules_print("docs checked ${state.updated ?? "never"} ($path); $pages pages in ${state.sources.len()} sources; ${state.changes.len()} changes in the last 120 days")
+    for row in shown { rules_print(doc_line(row)) }
+    status
+}

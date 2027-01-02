@@ -139,7 +139,14 @@ priv fn roadmap_case(pair:Pair,base:str,program:str) needs {std.sys.Process,std.
 
 priv fn errors_case(pair:Pair,base:str,program:str) needs {std.sys.Process,std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Stdio} fails {Failure,std.sys.IoError} {
     let ops = setup_ops(base,"errors",program)?
-    for cmd in ["sync-roadmap","trending","pr-overlap"] { let _ = dual_run(pair,ops,[cmd.clone(),"--help"])?}
+    for cmd in ["sync-roadmap","pr-overlap"] { let _ = dual_run(pair,ops,[cmd.clone(),"--help"])? }
+    let help:Vec<str> = ["trending","--help"]
+    let reference = input_run(ops.reference,pair.reference,help,"",30000000000)?
+    let candidate = input_run(ops.candidate,pair.candidate,help,"",30000000000)?
+    let legacy = success(reference)?
+    let docs = "dmb trending docs [terms...] [--skill NAME] [--out DIR] [--limit 20] [--no-refresh] [--json]"
+    let expected = legacy.replace("dmb trending org","$docs\ndmb trending org")
+    same("trending help",candidate,Result {status:0,out:expected,err:reference.err})?
     let _ = dual_run(pair,ops,["pr-overlap","check","--repo","acme/notes"],2)?
     let _ = dual_run(pair,ops,["pr-overlap","claims","--repo","invalid"],2)?
     let _ = dual_run(pair,ops,["pr-overlap","comment","--repo","acme/notes"],2)?
