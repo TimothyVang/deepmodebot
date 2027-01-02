@@ -36,7 +36,7 @@ Prefer [Standard Webhooks](https://www.standardwebhooks.com/) (`webhook-id`, `we
 - **Stripe / `open-agent-email` `t=...,v1=...` format:** Compute HMAC-SHA256 over `<t>.<raw_utf8_body>` and parse comma-delimited `v1=<hex>` signatures (`t=...,v1=<old_or_new>,v1=<rotated>`).
 - **Anti-replay window:** Reject missing or non-numeric timestamps and timestamps outside `abs(now - t) <= 300` seconds (`DEFAULT_TOLERANCE_SECONDS = 300`).
 - **Dual-secret zero-downtime rotation:** Verify every candidate signature matching the expected version prefix (`v1,` / `v1a,` or `v1=`) in constant time (`crypto.timingSafeEqual` / `hmac.compare_digest`) and accept only if `anyMatch` is true (never early-return on the first mismatch). Keep dual signing active for 24h during rotation.
-- **Hard fail-closed rule:** Reject `SamurAIGPT/pixelrelay`'s `webhook_verify.py` anti-pattern of `return True` when `signing_secret` or `public_key` is unset. An unset verification key MUST raise or return `false` (`401`/`500`) in every environment except an explicit local-only test flag.
+- **Hard fail-closed rule:** Reject `SamurAIGPT/pixelrelay`'s `webhook_verify.py` anti-pattern of `return True` when `signing_secret` or `public_key` is unset. An unset verification key MUST raise or return `false` (`401`/`500`) in every environment; tests must pass an explicit test secret (e.g., `whsec_...`) rather than bypassing verification when unset.
 
 ### Outbound webhook delivery hygiene
 
