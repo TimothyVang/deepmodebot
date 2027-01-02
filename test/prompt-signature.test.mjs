@@ -47,7 +47,7 @@ test('all adapters retain original prompt bytes and rot identifies the lost requ
   assert.equal(rot.method, 'verbatim_normalized');
   assert.ok(rot.retained > 0);
   assert.deepEqual(rot.missing, [verify]);
-  assert.match(prompt(['translate', '--stdin', '--prompt', 'other'], { input, code: 2 }), /exactly one/);
+  assert.match(prompt(['translate', '--stdin', '--prompt', 'other'], { code: 2 }), /exactly one/);
   assert.match(prompt(['translate', '--stdin', '--format', 'xml'], { input: 'a\u0001b', code: 2 }), /XML 1\.0/);
   assert.match(prompt(['translate', '--stdin'], { input: 'a'.repeat(131073), code: 2 }), /128 KiB/);
 });
