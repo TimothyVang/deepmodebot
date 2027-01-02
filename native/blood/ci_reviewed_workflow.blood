@@ -1,0 +1,82 @@
+namespace dmb
+
+priv const CI_REVIEWED_WORKFLOW: str = "DMB_REVIEWED_WORKFLOW_SHA256"
+priv const CI_WORKFLOW_PATH: str = ".deepmodebot/ci.yml"
+priv const CI_REVIEWED_LIMIT: u64 = 1048576
+
+priv fn ci_reviewed_invalid_run(opts: CiOptions) -> bool needs { std.sys.Env } {
+    opts.action == "run" && (!opts.full || opts.build_worktree.is_some()) && std.sys.Env.var(CI_REVIEWED_WORKFLOW).is_some()
+}
+
+priv fn ci_reviewed_git(root: str, args: Vec<str>) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = root.clone()
+    cmd.args = ["--no-optional-locks","-c","core.quotePath=false","--literal-pathspecs"]
+    cmd.args.append_cloned(args)
+    let out = std.sys.run_bytes(cmd,CI_REVIEWED_LIMIT) ?? { return .None }
+    if out.truncated || out.status != (.Code { code:0 }) { return .None }
+    let stdout = move out.stdout
+    .Some(std.bytes.Bytes.from_vec(move stdout))
+}
+
+priv fn ci_reviewed_clean_head(root: str) -> Option<str> needs { std.sys.Process } {
+    let status = ci_reviewed_git(root,["status","--porcelain=v1","--untracked-files=normal","--ignore-submodules=none"]) ?? { return .None }
+    if status.len() != 0 { return .None }
+    let head = ci_reviewed_git(root,["rev-parse","--verify","HEAD"]) ?? { return .None }
+    .Some(std.text.from_utf8_lossy(head.view_of()).trim())
+}
+
+priv fn ci_reviewed_patch(root: str, base: str, head: str) -> Option<str> needs { std.sys.Process } {
+    let patch = ci_reviewed_git(root,["diff","--binary","--full-index","--no-color","--no-ext-diff","--no-textconv","--no-renames",
+        "--no-relative","--src-prefix=a/","--dst-prefix=b/","--diff-algorithm=myers","--no-indent-heuristic","-U0",
+        base.clone(),head.clone(),"--",CI_WORKFLOW_PATH]) ?? { return .None }
+    if patch.len() == 0 { return .None }
+    .Some(std.enc.hex_32(std.crypto.sha256(patch.view_of())))
+}
+
+priv fn ci_reviewed_bytes(root: str) -> Option<str> needs { std.sys.Fs } {
+    let path = native_join(root,CI_WORKFLOW_PATH)
+    let meta = std.sys.Fs.lstat(path) ?? { return .None }
+    if meta.kind != .File || meta.len > CI_REVIEWED_LIMIT { return .None }
+    let fd = std.sys.Fs.open(path,.Read) ?? { return .None }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let raw = std.bytes.Bytes.new()
+    let len = std.sys.Fs.read_at(fd,0,CI_REVIEWED_LIMIT+1,mut raw) ?? { return .None }
+    if len != meta.len { return .None }
+    .Some(std.enc.hex_32(std.crypto.sha256(raw.view_of())))
+}
+
+priv fn ci_reviewed_matches(root: str, base: str, head: str, pin: str) -> bool needs { std.sys.Fs,std.sys.Process } {
+    let fields = pin.split(":")
+    if fields.len() != 4 || base.is_empty() || head.is_empty() || base == head || fields[0] != base || fields[1] != head { return false }
+    ci_reviewed_patch(root,base,head) == .Some(fields[2].clone()) && ci_reviewed_bytes(root) == .Some(fields[3].clone())
+}
+
+priv fn ci_reviewed_slop(run: str) -> bool {
+    ci_local_slop(run) && !std.text.split_whitespace(run).contains("--staged") && !std.text.split_whitespace(run).contains("--prompt")
+}
+
+priv fn ci_reviewed_guard(wf: CiWorkflow) -> bool {
+    for id in wf.jobs.keys_view() {
+        let job = wf.jobs.get_view(id) ?? { continue }
+        for step in job.steps {
+            if !step.continue_on_error && ci_reviewed_slop(step.run) { return true }
+        }
+    }
+    false
+}
+
+priv fn ci_reviewed_validate(root: str, wf: CiWorkflow, pin: str) needs { std.sys.Fs,std.sys.Process } fails { UsageError } {
+    if !ci_reviewed_guard(wf) { fail UsageError { message:"reviewed workflow requires a mandatory direct anti-slop step" } }
+    let head = ci_reviewed_clean_head(root) ?? { fail UsageError { message:"reviewed workflow requires a clean exact HEAD" } }
+    let (_,base) = slop_scope(root,false,[],head,"")?
+    if !ci_reviewed_matches(root,base,head,pin) { fail UsageError { message:"reviewed workflow does not match the current base, HEAD, patch and file bytes" } }
+    let names = ci_reviewed_git(root,["diff","--name-only","--no-renames","-z",base,head]) ?? {
+        fail UsageError { message:"cannot check the reviewed workflow for other protected changes" }
+    }
+    for rel in std.text.from_utf8_lossy(names.view_of()).split("\u{0}") {
+        if rel != CI_WORKFLOW_PATH && slop_protected_config(rel) {
+            fail UsageError { message:"workflow approval does not cover protected config $rel" }
+        }
+    }
+}

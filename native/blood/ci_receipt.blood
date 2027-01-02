@@ -65,8 +65,10 @@ priv fn ci_receipt_tools(root: str, wf: CiWorkflow) -> str needs { std.sys.Fs,st
 }
 
 priv fn ci_fingerprint(root: str, wf: CiWorkflow) -> str needs { std.sys.Fs,std.sys.Process,std.sys.Env,CiVolumes,std.Unsafe } fails { UsageError } {
+    let approval = std.sys.Env.var(CI_REVIEWED_WORKFLOW) ?? ""
+    if std.sys.Env.var(CI_REVIEWED_WORKFLOW).is_some() { ci_reviewed_validate(root,wf,approval)? }
     let source = ci_source_digest(root) ?? { fail UsageError { message:"cannot snapshot CI source inputs (unreadable file or symlink)" } }
-    let data = rules_bytes("full-ci-v3\u{0}$root\u{0}$source\u{0}${ci_workflow_debug(wf)}\u{0}")
+    let data = rules_bytes("full-ci-v4\u{0}$root\u{0}$source\u{0}${ci_workflow_debug(wf)}\u{0}$approval\u{0}")
     let identity = ci_build_identity(root)?
     data.push_u64_le(identity.len())
     data.push_bytes(identity)

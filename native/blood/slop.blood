@@ -146,11 +146,15 @@ priv fn slop_file_perf(rel: str, ext: str, text: str, mut result: SlopTestResult
     }
 }
 
-priv fn slop_file(changes: SlopChanges, change: MovedFile, opts: GateScan, count: bool, exempt: Vec<str>, glossary: Option<Glossary>) -> SlopTestResult needs { std.sys.Fs, std.sys.Process } {
+priv fn slop_protected_config(rel: str) -> bool {
+    SLOP_CONFIGS.contains(rel) || rel.starts_with(".deepmodebot/guardrails/")
+}
+
+priv fn slop_file(changes: SlopChanges, change: MovedFile, opts: GateScan, count: bool, exempt: Vec<str>, glossary: Option<Glossary>, reviewed: bool) -> SlopTestResult needs { std.sys.Fs, std.sys.Process } {
     let rel = change.rel
     let result = SlopTestResult {}
-    let approved = opts.allow_config || (opts.allow_workflow_change && rel == ".deepmodebot/ci.yml")
-    if !approved && (SLOP_CONFIGS.contains(rel) || rel.starts_with(".deepmodebot/guardrails/")) {
+    let approved = opts.allow_config || ((opts.allow_workflow_change || reviewed) && rel == CI_WORKFLOW_PATH)
+    if !approved && slop_protected_config(rel) {
         result.findings.push(SlopFinding { severity: "P1", rule: "config-tamper", file: rel.clone(), line: 1,
             message: "Guardrail config `${rel}` modified without opt-in.",
             fix: "Fix code instead of loosening guardrails, or pass --allow-config-change." })
@@ -190,12 +194,20 @@ priv fn slop_scratch_file(root: str, rel: str) -> Vec<SlopFinding> needs { std.s
     reward_scan(rel,added,[],text,false)
 }
 
-priv fn slop_files(changes: SlopChanges, opts: GateScan) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn slop_reviewed_workflow(changes: SlopChanges, opts: GateScan) -> bool needs { std.sys.Fs,std.sys.Env,std.sys.Process } {
+    if opts.staged || !opts.files.is_empty() || !opts.base.is_empty() || !changes.changed.contains(CI_WORKFLOW_PATH) { return false }
+    let pin = std.sys.Env.var(CI_REVIEWED_WORKFLOW) ?? { return false }
+    let head = ci_reviewed_clean_head(changes.root) ?? { return false }
+    ci_reviewed_matches(changes.root,changes.baseline,head,pin)
+}
+
+priv fn slop_files(changes: SlopChanges, opts: GateScan) -> Vec<SlopFinding> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
+    let reviewed = slop_reviewed_workflow(changes,opts)
     let count = !opts.allow_untested && opts.files.is_empty() && !slop_has_tests(changes.changed)
     let exempt = slop_allowed_suppressions(changes.root,changes.staged)
     let glossary = required_glossary(changes.root)
     let moved = moved_files(changes,changes.changed)
-    let scans = std.tasks.par_map(moved,|change| slop_file(changes,change,opts,count,exempt,glossary))
+    let scans = std.tasks.par_map(moved,|change| slop_file(changes,change,opts,count,exempt,glossary,reviewed))
     let rows: Vec<SlopFinding> = []
     let total: u64 = 0
     let peak: u64 = 0

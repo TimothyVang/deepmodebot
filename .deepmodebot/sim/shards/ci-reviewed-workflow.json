@@ -1,0 +1,43 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Mandatory full local CI cannot approve a legitimate workflow-only edit, and an unrestricted waiver would leak into evidence reused by normal CI.",
+    "domain": "dmb",
+    "files": [
+      "native/blood/ci_reviewed_workflow.blood",
+      "native/blood/ci_cli.blood",
+      "native/blood/ci_receipt.blood",
+      "native/blood/ci_scheduler.blood",
+      "native/blood/slop.blood",
+      "test/ci-reviewed-workflow.test.mjs",
+      ".omp/skills/verify-deepmodebot/features/README.md",
+      ".agents/skills/verify-deepmodebot/features/README.md"
+    ],
+    "fixed": [
+      "workflow-only-approval",
+      "approval-scope",
+      "full-receipt-isolation"
+    ],
+    "missed": [],
+    "passed": 5,
+    "policy": "full-ci",
+    "predicted": [
+      "workflow-only-approval",
+      "approval-scope",
+      "full-receipt-isolation"
+    ],
+    "proposal_sha256": "db6146da5b776ea027acc736f999b1a9a799f4f83e7ed22f35080a76a1f5b4f4",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 5,
+    "what": "Accept independently supplied exact workflow-only approvals on clean full CI; rebind receipts to verified approval and do not publish approved steps to ordinary caches."
+  },
+  "name": "Mandatory full local CI cannot approve a legitimate workflow-only edit, and an unrestricted waiver would leak into evidence reused by normal CI.",
+  "opened_round": 1,
+  "problem_id": "P-87fb2b38",
+  "proposal_id": "ci-reviewed-workflow",
+  "schema_version": 1
+}

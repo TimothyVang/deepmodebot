@@ -1,0 +1,35 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "ci-reviewed-workflow",
+    "cause_key": "P-87fb2b38",
+    "domain": "ci",
+    "files": [
+      "native/blood/ci_cli.blood",
+      "native/blood/ci_reviewed_workflow.blood"
+    ],
+    "fixed": [
+      "approval-mode-refusal",
+      "anti-slop-complexity"
+    ],
+    "missed": [],
+    "passed": 2,
+    "policy": "blood",
+    "predicted": [
+      "approval-mode-refusal",
+      "anti-slop-complexity"
+    ],
+    "proposal_sha256": "d5c2718d841216d3ab655c4fb6316ed7f46f6d7788be2bcf0d949faa34162a02",
+    "round": 2,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 2,
+    "what": "Validate the reviewed pin invocation at the CLI boundary before resolving or running build worktrees, preserving refusal and exit status without adding branches to execution."
+  },
+  "name": "Mandatory full local CI cannot approve a legitimate workflow-only edit, and an unrestricted waiver would leak into evidence reused by normal CI.",
+  "opened_round": 2,
+  "problem_id": "P-87fb2b38",
+  "proposal_id": "ci-reviewed-workflow-mode",
+  "schema_version": 1
+}
