@@ -68,6 +68,18 @@ priv fn yt_meta_blocked(vid:str,blocked:std.json.Value) -> std.json.Value {
         ("observed_utc",blocked.get("observed_utc") ?? .Null),("error",blocked.get("evidence") ?? .Null)])
 }
 
+priv fn yt_meta_write_blocked(fd:view std.os.Fd,output:str,vid:str,blocked:std.json.Value)
+    needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError } {
+    let row = yt_meta_blocked(vid,blocked)
+    let raw = ordered_json(row)
+    std.sys.Fs.write_all(fd,"$raw\n")?
+    let parent = std.path.parent_in(std.path.host_flavor(),output) ?? ""
+    let path = if parent.is_empty() { "blocked.json" } else { native_join(parent,"blocked.json") }
+    std.sys.Fs.write_atomic(path,pretty_json(raw))?
+    let status = if (row.get("http_status") ?? .Null).as_u64() is .Some(n) { "Some($n)" } else { "None" }
+    std.sys.Stdio.write_out("blocked id=$vid status=$status wrote=$path\n")?
+}
+
 priv fn yt_meta_batch(input:str,output:str) -> u8
     needs { std.sys.Fs,std.sys.Clock,std.sys.Env,std.sys.Process,std.sys.Stdio } fails { std.sys.IoError } {
     let ids = std.json.decode<Vec<str>>(std.sys.Fs.read_text(input) ?? "") ?? {
@@ -86,14 +98,7 @@ priv fn yt_meta_batch(input:str,output:str) -> u8
         let rec = yt_fetch_watch(vid) catch {
             YtError { message,blocked } => {
                 if !(blocked is .Null) {
-                    let row = yt_meta_blocked(vid,blocked)
-                    let raw = ordered_json(row)
-                    std.sys.Fs.write_all(fd,"$raw\n")?
-                    let parent = std.path.parent_in(std.path.host_flavor(),output) ?? ""
-                    let path = if parent.is_empty() { "blocked.json" } else { native_join(parent,"blocked.json") }
-                    std.sys.Fs.write_atomic(path,pretty_json(raw))?
-                    let status = if (row.get("http_status") ?? .Null).as_u64() is .Some(n) { "Some($n)" } else { "None" }
-                    std.sys.Stdio.write_out("blocked id=$vid status=$status wrote=$path\n")?
+                    yt_meta_write_blocked(fd,output,vid,blocked)?
                     return 3
                 }
                 errors += 1

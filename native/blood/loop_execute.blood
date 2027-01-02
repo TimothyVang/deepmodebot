@@ -166,22 +166,36 @@ priv fn loop_plan_retry(mut run:LoopRun,exit:Option<i32>,progressed:bool,mut pre
     delay
 }
 
+priv fn loop_begin_execution(mut run:LoopRun) -> Option<u8>
+    needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe } fails { std.sys.IoError } {
+    let supervised = run.ctx.opts.supervise
+    let improve = run.state.identity.is_improve
+    run.slop = loop_head_slop_counts(run.ctx.root,run.skip)
+    run.started = std.sys.Clock.now()
+    if (try loop_check_time(run.state)) is .Err(stop) {
+        return .Some(loop_end(run,stop.code,stop.reason,run.state.iteration,false))
+    }
+    loop_verify_round(mut run)
+    if supervised && loop_cancelled(run) { return .Some(loop_end(run,6,"cancelled",run.state.iteration)) }
+    if loop_initial_result(run,improve)? is .Some(code) { return .Some(code) }
+    if supervised && run.cap.is_some() && run.state.unpriced_worker { return .Some(loop_end(run,2,"unknown_cost",run.state.iteration)) }
+    if improve { loop_restore_cycle(mut run) }
+    .None
+}
+
+priv fn loop_admit_round(run:LoopRun,iter:u64,cooldown:f64)
+    needs { std.sys.Clock,std.sys.Process,std.sys.Stdio } fails { LoopStop } {
+    if loop_over_budget(run,iter) { fail LoopStop { code:2,reason:"cost_cap" } }
+    if iter > 1 { loop_sleep(run.state,cooldown) }
+    loop_check_time(run.state)?
+}
+
 priv fn loop_execute(mut run: LoopRun,lock:view std.os.Fd) -> u8
     needs { LeaseHost,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks,Sqlite,std.Unsafe } fails { std.sys.IoError } {
     let ctx = run.ctx
-    let fields = ctx.goal.fields
     let improve = run.state.identity.is_improve
-    let cooldown = std.num.parse_f64(fields.get("cooldown_seconds") ?? "") ?? 0.0
-    run.slop = loop_head_slop_counts(ctx.root,run.skip)
-    run.started = std.sys.Clock.now()
-    if (try loop_check_time(run.state)) is .Err(stop) {
-        return loop_end(run,stop.code,stop.reason,run.state.iteration,false)
-    }
-    loop_verify_round(mut run)
-    if ctx.opts.supervise && loop_cancelled(run) { return loop_end(run,6,"cancelled",run.state.iteration) }
-    if loop_initial_result(run,improve)? is .Some(code) { return code }
-    if ctx.opts.supervise && run.cap.is_some() && run.state.unpriced_worker { return loop_end(run,2,"unknown_cost",run.state.iteration) }
-    if improve { loop_restore_cycle(mut run) }
+    let cooldown = std.num.parse_f64(ctx.goal.fields.get("cooldown_seconds") ?? "") ?? 0.0
+    if loop_begin_execution(mut run)? is .Some(code) { return code }
     let previous = loop_normalize_stall_output(run.gate.output)
     let workspace = if ctx.opts.supervise { "" } else { loop_workspace_state(ctx.root,run.own) }
     run.own.insert(".scratch/loop")
@@ -190,9 +204,7 @@ priv fn loop_execute(mut run: LoopRun,lock:view std.os.Fd) -> u8
         loop_sleep(run.state,delay)
         delay = 0.0
         let iter = run.state.iteration+1
-        if loop_over_budget(run,iter) { return loop_end(run,2,"cost_cap",iter-1) }
-        if iter > 1 { loop_sleep(run.state,cooldown) }
-        if (try loop_check_time(run.state)) is .Err(stop) { return loop_end(run,stop.code,stop.reason,iter-1) }
+        if (try loop_admit_round(run,iter,cooldown)) is .Err(stop) { return loop_end(run,stop.code,stop.reason,iter-1) }
         run.state.iteration = iter
         let attempts = run.invocation_cost.priced+run.invocation_cost.unpriced
         let (exit,progressed) = match try loop_dispatch_round(mut run,lock,mut workspace) {

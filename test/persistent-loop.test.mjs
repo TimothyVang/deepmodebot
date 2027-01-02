@@ -282,7 +282,7 @@ test("a killed loop continues with its iterations, spend, and budget intact", as
 
 test("a time window expires across interruption without launching another worker", async () => {
   const p = project("interrupted-window", [{ hangMs: 60_000 }, { write: "done.txt" }]);
-  const run = await killDuringLaunch(p, 1, "--hours", "0.001");
+  const run = await killDuringLaunch(p, 1, "--hours", "0.003");
   const { deadline_ms } = p.status().run_state;
   await run.kill();
   await sleep(Math.max(0, deadline_ms - Date.now()) + 10);
@@ -297,7 +297,7 @@ test("a time window expires across interruption without launching another worker
 
 test("a time window clips cooldown and preserves a completed attempt", () => {
   const p = project("cooldown-window", [{ cost: 1 }, { write: "done.txt" }], { cooldown_seconds: 120 });
-  const r = p.loop("run", "goal.md", "--harness", "claude", "--hours", "0.001");
+  const r = p.loop("run", "goal.md", "--harness", "claude", "--hours", "0.003");
   assert.equal(r.status, 2, r.stderr);
   assert.equal(p.summary().exit_reason, "time_window");
   assert.equal(p.summary().iterations_run, 1);
@@ -316,6 +316,20 @@ test("a time window repeats improvement cycles unless a cycle target was set", (
     assert.equal(p.summary().exit_reason, reason);
     assert.equal(p.launches().length, launches);
   }
+});
+
+test("a time window expires during rate-limit backoff without admitting a retry", () => {
+  const p = project("rate-window", [
+    { cost: 1, exit: 1, say: "HTTP 429 Retry-After: 60" },
+    { write: "done.txt" },
+  ]);
+  const started = performance.now();
+  const r = p.loop("run", "goal.md", "--harness", "claude", "--hours", "0.003");
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.ok(performance.now() - started < 45_000, "the retry delay must not outlive the time window");
+  assert.equal(p.summary().exit_reason, "time_window");
+  assert.equal(p.launches().length, 1);
+  assert.equal(existsSync(join(p.root, "done.txt")), false);
 });
 
 test("a time window rejects invalid input and non-running actions", () => {

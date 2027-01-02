@@ -28,17 +28,19 @@ priv fn loop_parse_positive_cost_usd(raw: str,label: str) -> f64 fails { DbError
     n
 }
 
+priv fn loop_parse_window_ms(raw:str) -> i64 fails { DbError } {
+    let ms = std.f64.round((std.num.parse_f64(raw.trim()) ?? 0.0)*3600000.0)
+    if !std.f64.is_finite(ms) || ms < 1.0 || ms > 9000000000000000.0 {
+        fail DbError { message:"--hours must specify a finite duration of at least one millisecond within range" }
+    }
+    ms.to_i64()
+}
+
 priv fn loop_cli_value(mut o:LoopCliOpts,flag:str,raw:str) fails { DbError } {
     match flag {
         "--harness" => o.harness_opt = .Some(raw.clone())
         "--write-goal" => o.write_goal_opt = .Some(raw.clone())
-        "--hours" => {
-            let ms = std.f64.round((std.num.parse_f64(raw.trim()) ?? 0.0)*3600000.0)
-            if !std.f64.is_finite(ms) || ms < 1.0 || ms > 9000000000000000.0 {
-                fail DbError { message:"--hours must specify a finite duration of at least one millisecond within range" }
-            }
-            o.window_ms = .Some(ms.to_i64())
-        }
+        "--hours" => o.window_ms = .Some(loop_parse_window_ms(raw)?)
         "--max-cost" => {
             let _ = loop_parse_positive_cost_usd(raw,flag)?
             o.max_cost_opt = .Some(raw.clone())
@@ -87,14 +89,19 @@ priv fn loop_parse_cli_opts(action: str,args: Vec<str>) -> LoopCliOpts fails { D
             }
         }
     }
+    if o.window_ms.is_some() { loop_validate_window_action(action)? }
     loop_validate_cli_opts(action,o)?
     o
 }
 
-priv fn loop_validate_cli_opts(action:str,o:LoopCliOpts) fails { DbError } {
-    if o.window_ms.is_some() && action != "run" && action != "improve" && !o.supervise {
-        fail DbError { message:"--hours requires loop run, improve, or supervise" }
+priv fn loop_validate_window_action(action:str) fails { DbError } {
+    match action {
+        "run" | "improve" | "supervise" | "watch" => ()
+        _ => fail DbError { message:"--hours requires loop run, improve, or supervise" }
     }
+}
+
+priv fn loop_validate_cli_opts(action:str,o:LoopCliOpts) fails { DbError } {
     if o.background && (action != "supervise" || o.dry_run || o.ticket.is_some()) {
         fail DbError { message:"--background requires loop supervise without --dry-run" }
     }

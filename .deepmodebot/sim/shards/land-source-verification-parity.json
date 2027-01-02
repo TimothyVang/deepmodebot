@@ -1,0 +1,29 @@
+{
+  "attempt": {
+    "accepted": true,
+    "backfilled": false,
+    "benchmark": "",
+    "cause_key": "Integration resolved the omp feature maps but missed their agents mirrors",
+    "domain": "verification",
+    "files": [
+      ".agents/skills/verify-deepmodebot/features/repositories.md",
+      ".agents/skills/verify-deepmodebot/features/sources.md"
+    ],
+    "fixed": [],
+    "missed": [],
+    "passed": 1,
+    "policy": "skill-integrity",
+    "predicted": [],
+    "proposal_sha256": "c53a5773edd7691cafcd743e2e3cc50e7c6e39e899898330028f7ede02429aa5",
+    "round": 1,
+    "sample": "s1",
+    "split": "evolve",
+    "total": 1,
+    "what": "Mirror the offline candidate and metadata verification contracts in both installed skill trees"
+  },
+  "name": "Integration resolved the omp feature maps but missed their agents mirrors",
+  "opened_round": 1,
+  "problem_id": "P-266f11d7",
+  "proposal_id": "land-source-verification-parity",
+  "schema_version": 1
+}
